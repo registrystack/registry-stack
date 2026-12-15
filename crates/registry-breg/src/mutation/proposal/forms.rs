@@ -74,7 +74,7 @@ pub(super) async fn insert(
         }
     }
     if entry.values.is_empty() {
-        return Err(MutationError::InvalidRequest);
+        return Err(MutationError::InvalidRequestAt(RequestLocation::input()));
     }
     let input_ids = form
         .inputs

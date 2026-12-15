@@ -25,8 +25,9 @@ use crate::problem::ProblemCode;
 
 use super::{
     fixed_problem, invalid_query, invalid_query_at, profile_not_authorized, refusal_problem,
-    unavailable, ActingForPartiesRequest, ActingForSourceQuery, Authenticated, AuthorizedSurface,
-    HttpService, ReadServiceError, RecordReadRefusal, VerifiedRequestClaims,
+    unavailable, ActingForPartiesPageInfo, ActingForPartiesRequest, ActingForParty,
+    ActingForSourceQuery, AuthenticatedBearer, AuthorizedSurface, HttpService, ReadServiceError,
+    RecordReadRefusal, VerifiedRequestClaims,
 };
 
 const MAX_PARTIES_LIMIT: u16 = 200;
@@ -184,13 +185,22 @@ pub(super) fn bind_target_acting_for(
     Ok(Some(party))
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActingForPartiesResponse<'a> {
+    register: &'a str,
+    parties: Vec<ActingForParty>,
+    page_info: ActingForPartiesPageInfo,
+}
+
 pub(super) async fn list_parties(
     State(service): State<Arc<HttpService>>,
     Extension(correlation): Extension<RequestCorrelation>,
-    Authenticated(claims): Authenticated,
+    AuthenticatedBearer(bearer): AuthenticatedBearer,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    let (claims, register) = bearer.into_parts();
     mark_acting_for_handled();
     match parse_acting_for_header(&headers) {
         Ok(None) => {}
@@ -262,7 +272,11 @@ pub(super) async fn list_parties(
         })
         .await
     {
-        Ok(page) => match serde_json::to_vec(&page) {
+        Ok(page) => match serde_json::to_vec(&ActingForPartiesResponse {
+            register: &register,
+            parties: page.parties,
+            page_info: page.page_info,
+        }) {
             Ok(body) => {
                 let mut response = (StatusCode::OK, body).into_response();
                 response.headers_mut().insert(
@@ -335,12 +349,12 @@ fn parse_parties_query(
         }
         let (key, value) = pair.split_once('=').ok_or(None)?;
         let key = percent_decode(key).ok_or(None)?;
-        let value = percent_decode(value).ok_or(None)?;
         match key.as_str() {
             "limit" => {
                 if limit.is_some() {
                     return Err(Some("limit"));
                 }
+                let value = percent_decode(value).ok_or(Some("limit"))?;
                 let parsed: u16 = value.parse().map_err(|_| Some("limit"))?;
                 if parsed == 0 || parsed > MAX_PARTIES_LIMIT || parsed.to_string() != value {
                     return Err(Some("limit"));
@@ -348,10 +362,11 @@ fn parse_parties_query(
                 limit = Some(parsed);
             }
             "cursor" => {
-                if cursor.is_some()
-                    || value.is_empty()
-                    || value.len() > crate::query::MAX_CURSOR_TOKEN_BYTES
-                {
+                if cursor.is_some() {
+                    return Err(Some("cursor"));
+                }
+                let value = percent_decode(value).ok_or(Some("cursor"))?;
+                if value.is_empty() || value.len() > crate::query::MAX_CURSOR_TOKEN_BYTES {
                     return Err(Some("cursor"));
                 }
                 cursor = Some(value);

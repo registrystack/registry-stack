@@ -338,6 +338,7 @@ async fn insert_programme(
     id
 }
 
+#[derive(Debug, Eq, PartialEq)]
 struct Counts {
     applications: i64,
     references: i64,
@@ -1033,6 +1034,66 @@ async fn profiles_without_the_grant_or_outside_the_row_boundary_cannot_read() {
     fixture.finish().await;
 }
 
+async fn check_download_refusal(
+    fixture: &client_http::ClientFixture,
+    claims: VerifiedRequestClaims,
+    uri: &str,
+    expected: (StatusCode, &str, Option<&str>),
+    canaries: &[&str],
+) -> Vec<(String, String, String)> {
+    let (status, code, field_path) = expected;
+    let detail = match code {
+        "resource.not-found" => "The requested resource was not found.",
+        "profile.not-authorized" => "No access profile admits this caller for this request.",
+        "query.invalid" => "The query request is invalid.",
+        "request.access-reason-required" => {
+            "The access profile requires a valid Registry-Access-Reason header."
+        }
+        _ => unreachable!("unexpected refusal code {code}"),
+    };
+    let before = fixture.audit_capture.entries().len();
+    let response = send(
+        fixture,
+        claims,
+        Request::builder().uri(uri).body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(response.status, status, "{code}: status");
+    let problem = response.json();
+    assert_eq!(problem["code"].as_str(), Some(code), "{code}: code");
+    assert_eq!(problem["detail"].as_str(), Some(detail), "{code}: detail");
+    assert_eq!(
+        problem.get("fieldPath"),
+        field_path.map(Value::from).as_ref(),
+        "{code}: fieldPath"
+    );
+    assert!(
+        !response.body.windows(EVIDENCE.len()).any(|w| w == EVIDENCE),
+        "{code}: disclosed attachment bytes"
+    );
+    assert!(response.headers.get("repr-digest").is_none(), "{code}");
+    assert!(
+        response.headers.get("content-disposition").is_none(),
+        "{code}"
+    );
+    if code == "query.invalid" {
+        assert_eq!(problem["type"], registry_breg::problem::type_uri(code));
+        assert_eq!(problem["title"], "Bad Request");
+        assert_eq!(problem["status"], status.as_u16());
+        assert!(problem["traceId"].is_string());
+        assert_eq!(
+            problem.as_object().unwrap().len(),
+            7,
+            "extra query disclosure"
+        );
+    }
+    let rendered = problem.to_string();
+    for canary in canaries {
+        assert!(!rendered.contains(canary), "{code}: echoed canary");
+    }
+    audited_since(fixture, before)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn early_download_refusals_audit_the_attachment_operation_without_caller_values() {
     let mut source = record_source();
@@ -1041,84 +1102,177 @@ async fn early_download_refusals_audit_the_attachment_operation_without_caller_v
         client_http::ClientFixture::start(compile(source).unwrap(), clerk("zone-a")).await;
     let programme = insert_programme(&fixture, true, "zone-a").await;
     let record = register(&fixture, programme, "early-download-refusals", EVIDENCE).await;
+    let before_counts = counts(&fixture).await;
+    let record_id = record.to_string();
     let actor = || claims("attachment-audit-actor", "zone-a", "application:manage");
+    let overlong_query = format!("?accessProfile={}", "overlong-query-canary".repeat(120));
     let mut observed = Vec::new();
-    let cases = [
+    let mut audit_canaries = vec![
+        "attachment-audit-actor",
+        "invalid-record-canary",
+        "slot-name-canary",
+        record_id.as_str(),
+    ];
+
+    type EarlyCase<'a> = (
+        VerifiedRequestClaims,
+        &'a str,
+        &'a str,
+        &'a str,
+        (StatusCode, &'a str),
+        &'a str,
+        &'a [&'a str],
+    );
+    let early_cases: [EarlyCase<'_>; 5] = [
         (
             claims("viewer", "zone-a", "application:view"),
-            record.to_string(),
+            record_id.as_str(),
             "evidence",
             "?accessProfile=viewer",
-            StatusCode::NOT_FOUND,
+            (StatusCode::NOT_FOUND, "resource.not-found"),
             DOWNLOAD_OPERATION,
+            &["viewer"],
         ),
         (
             actor(),
-            "invalid-record-canary".to_owned(),
+            "invalid-record-canary",
             "evidence",
             "",
-            StatusCode::NOT_FOUND,
+            (StatusCode::NOT_FOUND, "resource.not-found"),
             DOWNLOAD_OPERATION,
+            &["invalid-record-canary"],
         ),
         (
             claims("ungranted", "zone-a", "ungranted:scope"),
-            record.to_string(),
+            record_id.as_str(),
             "evidence",
             "",
-            StatusCode::FORBIDDEN,
+            (StatusCode::FORBIDDEN, "profile.not-authorized"),
             DOWNLOAD_OPERATION,
-        ),
-        (
-            actor(),
-            record.to_string(),
-            "evidence",
-            "?unexpected=query-canary",
-            StatusCode::BAD_REQUEST,
-            DOWNLOAD_OPERATION,
+            &["ungranted"],
         ),
         (
             claims("auditor", "zone-a", "application:audit"),
-            record.to_string(),
+            record_id.as_str(),
             "evidence",
             "?accessProfile=auditor",
-            StatusCode::BAD_REQUEST,
+            (StatusCode::BAD_REQUEST, "request.access-reason-required"),
             DOWNLOAD_OPERATION,
+            &["auditor"],
         ),
         (
             actor(),
-            record.to_string(),
+            record_id.as_str(),
             "slot-name-canary",
             "",
-            StatusCode::NOT_FOUND,
+            (StatusCode::NOT_FOUND, "resource.not-found"),
             "records.application.get:attachment",
+            &["slot-name-canary"],
         ),
     ];
-    for (claims, record, slot, query, expected_status, operation) in cases {
-        let before = fixture.audit_capture.entries().len();
-        let response = send(
-            &fixture,
-            claims,
-            Request::builder()
-                .uri(format!(
-                    "/v1/records/applications/{record}/attachments/{slot}{query}"
-                ))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(response.status, expected_status);
-        assert!(response.headers.get("repr-digest").is_none());
-        observed.push((audited_since(&fixture, before), operation));
+    for (claims, target, slot, query, (status, code), operation, canaries) in early_cases {
+        let uri = format!("/v1/records/applications/{target}/attachments/{slot}{query}");
+        observed.push((
+            check_download_refusal(&fixture, claims, &uri, (status, code, None), canaries).await,
+            operation,
+        ));
     }
+
+    let query_cases: [(&str, &str, &[&str]); 9] = [
+        (
+            "?unexpected=query-canary",
+            "query",
+            &["unexpected", "query-canary"],
+        ),
+        (
+            "?accessProfile=clerk&accessProfile=dup-profile-canary",
+            "accessProfile",
+            &["clerk", "dup-profile-canary"],
+        ),
+        (
+            "?accessProfile=bad-%GG-profile-canary",
+            "accessProfile",
+            &["bad-%GG-profile-canary", "%GG"],
+        ),
+        (
+            "?malformed-pair-canary",
+            "query",
+            &["malformed-pair-canary"],
+        ),
+        (
+            "?bad%GGkey=bad-key-value-canary",
+            "query",
+            &["bad%GGkey", "%GG", "bad-key-value-canary"],
+        ),
+        (overlong_query.as_str(), "query", &["overlong-query-canary"]),
+        (
+            "?unknown-name-canary=%GG",
+            "query",
+            &["unknown-name-canary", "%GG"],
+        ),
+        ("?accessProfile", "accessProfile", &[]),
+        ("?%61ccessProfile", "accessProfile", &["%61ccessProfile"]),
+    ];
+    let precedence_cases: [(_, &str, &str, &str, &str, &[&str]); 3] = [
+        (
+            claims("ungranted", "zone-a", "ungranted:scope"),
+            "evidence",
+            "?accessProfile=clerk&accessProfile=ungranted-dup-canary",
+            "accessProfile",
+            DOWNLOAD_OPERATION,
+            &["clerk", "ungranted-dup-canary"],
+        ),
+        (
+            claims("auditor", "zone-a", "application:audit"),
+            "evidence",
+            "?unknownParamCanary=auditor-query-canary",
+            "query",
+            DOWNLOAD_OPERATION,
+            &["unknownParamCanary", "auditor-query-canary", "auditor"],
+        ),
+        (
+            actor(),
+            "slot-name-canary",
+            "?accessProfile=clerk&accessProfile=slot-dup-canary",
+            "accessProfile",
+            "records.application.get:attachment",
+            &["slot-name-canary", "clerk", "slot-dup-canary"],
+        ),
+    ];
+    for (claims, slot, query, field_path, operation, canaries) in query_cases
+        .into_iter()
+        .map(|(q, fp, c)| (actor(), "evidence", q, fp, DOWNLOAD_OPERATION, c))
+        .chain(precedence_cases)
+    {
+        let uri = format!("/v1/records/applications/{record_id}/attachments/{slot}{query}");
+        observed.push((
+            check_download_refusal(
+                &fixture,
+                claims,
+                &uri,
+                (StatusCode::BAD_REQUEST, "query.invalid", Some(field_path)),
+                canaries,
+            )
+            .await,
+            operation,
+        ));
+        audit_canaries.extend(
+            canaries
+                .iter()
+                .copied()
+                .filter(|c| !matches!(*c, "clerk" | "auditor")),
+        );
+    }
+
+    assert_eq!(counts(&fixture).await, before_counts);
     let audit = serde_json::to_string(&fixture.audit_capture.entries()).unwrap();
+    assert_file(
+        &download(&fixture, actor(), &record_id, "evidence", Some("clerk")).await,
+        EVIDENCE,
+    );
+    postgres_harness::assert_every_audit_request_answered_once(&fixture.audit_capture.entries());
     fixture.finish().await;
-    for canary in [
-        "attachment-audit-actor",
-        "invalid-record-canary",
-        "query-canary",
-        "slot-name-canary",
-        &record.to_string(),
-    ] {
+    for canary in audit_canaries {
         assert!(!audit.contains(canary));
     }
     for (entries, operation) in observed {
@@ -3009,4 +3163,116 @@ fn the_invoke_operation_documents_every_file_refusal() {
             ["application/problem+json"]["examples"]["attachment.too-large"]["value"]["title"],
         "Content Too Large"
     );
+    let register_responses = &openapi["paths"]["/v1/actions/register"]["post"]["responses"];
+    let unprocessable = &register_responses["422"]["content"]["application/problem+json"];
+    assert_eq!(
+        examples("/v1/actions/register", "422"),
+        BTreeSet::from(["attachment.digest-mismatch".to_owned()])
+    );
+    assert_eq!(
+        unprocessable["schema"],
+        json!({
+            "allOf": [
+                {"$ref": "#/components/schemas/Problem"},
+                {
+                    "type": "object",
+                    "properties": {
+                        "code": {"enum": ["attachment.digest-mismatch"]}
+                    }
+                }
+            ]
+        })
+    );
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/response",
+            "$defs": {"response": &unprocessable["schema"]},
+            "components": &openapi["components"]
+        }))
+        .unwrap();
+    assert!(validator.is_valid(&unprocessable["examples"]["attachment.digest-mismatch"]["value"]));
+    assert!(!validator.is_valid(&json!({
+        "type": "https://id.registrystack.org/problems/registry-breg/action/refused",
+        "title": "Unprocessable Entity",
+        "status": 422,
+        "detail": "Declared refusal.",
+        "code": "action.refused",
+        "refusalCode": "blank-name",
+        "traceId": "11111111111111111111111111111111"
+    })));
+    let problem_validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&openapi["components"]["schemas"]["Problem"])
+        .unwrap();
+    let proposal_rejected = &openapi["paths"]["/v1/proposals/{proposal_id}/submit"]["post"]
+        ["responses"]["409"]["content"]["application/problem+json"]["examples"]
+        ["proposal.rejected"]["value"];
+    let not_found = &register_responses["404"]["content"]["application/problem+json"]["examples"]
+        ["resource.not-found"]["value"];
+    for (status, expected_codes, out_of_set) in [
+        (
+            "409",
+            &[
+                "attachment.slot-write-once",
+                "idempotency.key-reused",
+                "mutation.conflict",
+            ][..],
+            proposal_rejected,
+        ),
+        ("413", &["attachment.too-large"][..], not_found),
+        (
+            "415",
+            &["attachment.content-type", "unsupported.media-type"][..],
+            not_found,
+        ),
+    ] {
+        let content = &register_responses[status]["content"]["application/problem+json"];
+        assert_eq!(
+            content["schema"],
+            json!({
+                "allOf": [
+                    {"$ref": "#/components/schemas/Problem"},
+                    {
+                        "type": "object",
+                        "properties": {
+                            "code": {"enum": expected_codes}
+                        }
+                    }
+                ]
+            }),
+            "status {status} retains shared Problem $ref under allOf with narrowed code.enum"
+        );
+        let status_validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$ref": "#/$defs/response",
+                "$defs": {"response": &content["schema"]},
+                "components": &openapi["components"]
+            }))
+            .unwrap();
+        for example in content["examples"].as_object().unwrap().values() {
+            assert!(
+                problem_validator.is_valid(&example["value"]),
+                "status {status} example satisfies shared Problem schema"
+            );
+            assert!(
+                status_validator.is_valid(&example["value"]),
+                "status {status} example satisfies narrowed response schema"
+            );
+        }
+        assert!(
+            problem_validator.is_valid(out_of_set),
+            "status {status} out-of-set probe satisfies shared Problem schema"
+        );
+        assert!(
+            !status_validator.is_valid(out_of_set),
+            "status {status} narrowed schema rejects valid out-of-set Problem"
+        );
+    }
+    assert!(openapi["paths"]["/v1/actions/rename"]["post"]["responses"]
+        .get("422")
+        .is_none());
 }

@@ -501,7 +501,7 @@ pub(super) async fn dispatch(
             }
             Err(_) => return refusal(acting_for, invalid_request()).await,
         };
-    let parsed = match parse_body(surface.action, route.kind, &body) {
+    let parsed = match parse_body(&service.registry, surface.action, route.kind, &body) {
         Ok(parsed) => parsed,
         Err(error) => return refusal(acting_for, invalid_action_request(error)).await,
     };
@@ -706,6 +706,7 @@ fn condition_inputs(action: &CompiledAction) -> BTreeSet<&str> {
 }
 
 fn parse_body(
+    registry: &CompiledRegistry,
     action: &CompiledAction,
     kind: ActionRouteKind,
     bytes: &[u8],
@@ -780,6 +781,9 @@ fn parse_body(
     }
     let mut preconditions = BTreeMap::new();
     if kind == ActionRouteKind::Invoke {
+        if let Some(name) = crate::plan::input_for_empty_effect(registry, action, &input) {
+            return Err(ParseActionError::at(json_pointer(["input", name])));
+        }
         if let Some(value) = envelope.get("preconditions") {
             for (name, value) in value
                 .as_object()

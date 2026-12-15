@@ -9,6 +9,7 @@ use crate::model::{
     CompiledPlanMutation, CompiledPlanTargetBinding, CompiledPlanValue, CompiledRegistry,
 };
 use crate::mutation::{link_key_refused, MutationError};
+use crate::plan::omitted_optional_input_index;
 use crate::proposal_workflow::{
     ContractFingerprint, EffectId, EntityId, FieldId, FieldValue, FrozenApplicationPreconditions,
     FrozenGuardTargetSnapshot, FrozenInputTarget, FrozenPlannerKind, FrozenPlanningBinding,
@@ -20,7 +21,8 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-pub(crate) struct ResolvedProposalTargets {
+pub(crate) struct ResolvedProposalTargets<'a> {
+    action: &'a CompiledAction,
     pub effects: Vec<CompiledPlanEffect>,
     pub effect_records: BTreeMap<String, Uuid>,
     pub records: BTreeMap<(String, Uuid), Operation>,
@@ -47,19 +49,19 @@ pub(crate) struct PreparedProposalPlan {
 
 /// The evaluator has already checked the plan ceiling and dependency DAG.
 /// This binding pass checks concrete identities, aliases and storage bounds.
-pub(crate) fn resolve_targets(
+pub(crate) fn resolve_targets<'a>(
     registry: &CompiledRegistry,
-    action: &CompiledAction,
+    action: &'a CompiledAction,
     input: &Map<String, Value>,
     effects: Vec<CompiledPlanEffect>,
     reserved_create_ids: &BTreeMap<String, Uuid>,
-) -> Result<ResolvedProposalTargets, MutationError> {
+) -> Result<ResolvedProposalTargets<'a>, MutationError> {
     if !action.execution.is_proposal()
         || canonical_size(input)? > action.maximum_snapshot_bytes as usize
     {
         return Err(MutationError::InvalidRequest);
     }
-    validate_inputs(action, input)?;
+    validate_inputs(registry, action, input)?;
     crate::action_outcome::validate_compiled_plan(action, &effects)
         .map_err(|_| MutationError::InvalidRequest)?;
     let mut effect_records = BTreeMap::new();
@@ -119,6 +121,7 @@ pub(crate) fn resolve_targets(
         return Err(MutationError::InvalidRequest);
     }
     Ok(ResolvedProposalTargets {
+        action,
         effects,
         effect_records,
         records,
@@ -128,6 +131,7 @@ pub(crate) fn resolve_targets(
 /// Preserve the shared input ABI: missing remains missing, while an optional
 /// function input may explicitly carry null. Fixed mappings require typed values.
 pub(crate) fn validate_inputs(
+    registry: &CompiledRegistry,
     action: &CompiledAction,
     input: &Map<String, Value>,
 ) -> Result<(), MutationError> {
@@ -138,6 +142,11 @@ pub(crate) fn validate_inputs(
                 crate::problem_location::RequestLocation::action_input(&declared.api_name),
             ));
         }
+    }
+    if let Some(name) = crate::plan::input_for_empty_effect(registry, action, input) {
+        return Err(MutationError::InvalidRequestAt(
+            crate::problem_location::RequestLocation::action_input(name),
+        ));
     }
     Ok(())
 }
@@ -172,7 +181,7 @@ pub(crate) fn validate_draft_inputs(
 pub(crate) fn materialize_create_fields(
     registry: &CompiledRegistry,
     input: &Map<String, Value>,
-    resolved: &ResolvedProposalTargets,
+    resolved: &ResolvedProposalTargets<'_>,
 ) -> Result<ProposalCandidateFields, MutationError> {
     let mut creates = BTreeMap::new();
     for effect in &resolved.effects {
@@ -189,6 +198,9 @@ pub(crate) fn materialize_create_fields(
             .ok_or(MutationError::InvalidRequest)?;
         let mut fields = Map::new();
         for mutation in &effect.mutations {
+            if omitted_optional_input_index(resolved.action, entity, input, mutation).is_some() {
+                continue;
+            }
             let field_id = match mutation {
                 CompiledPlanMutation::Set { field, .. } | CompiledPlanMutation::Clear { field } => {
                     field
@@ -234,7 +246,7 @@ pub(crate) async fn authorize_candidates_before_allocation(
     registry: &CompiledRegistry,
     authority: &crate::postgres::ProposalAuthority,
     input: &Map<String, Value>,
-    resolved: &ResolvedProposalTargets,
+    resolved: &ResolvedProposalTargets<'_>,
     creates: &ProposalCandidateFields,
     bases: &ProposalPatchBases,
 ) -> Result<ProposalCandidateFields, MutationError> {
@@ -269,7 +281,11 @@ pub(crate) async fn authorize_candidates_before_allocation(
         let after = patches
             .entry(key.clone())
             .or_insert_with(|| bases[&key].1.clone());
+        let compiled = &registry.entities()[entity];
         for mutation in &effect.mutations {
+            if omitted_optional_input_index(resolved.action, compiled, input, mutation).is_some() {
+                continue;
+            }
             match mutation {
                 CompiledPlanMutation::Set { field, value } => {
                     after.insert(field.clone(), resolve_plan_value(input, resolved, value)?);
@@ -301,7 +317,7 @@ pub(crate) async fn authorize_candidates_before_allocation(
 
 fn resolve_plan_value(
     input: &Map<String, Value>,
-    resolved: &ResolvedProposalTargets,
+    resolved: &ResolvedProposalTargets<'_>,
     value: &CompiledPlanValue,
 ) -> Result<Value, MutationError> {
     match value {
@@ -341,7 +357,7 @@ pub(crate) fn prepare(
     input: &Map<String, Value>,
     input_revision: i64,
     package_fingerprint: &str,
-    resolved: &ResolvedProposalTargets,
+    resolved: &ResolvedProposalTargets<'_>,
     bases: ProposalPatchBases,
     guard_bases: BTreeMap<String, (Uuid, i64, Map<String, Value>)>,
 ) -> Result<PreparedProposalPlan, MutationError> {
@@ -366,7 +382,7 @@ pub(crate) fn prepare_with_reserved_create_fields(
     input: &Map<String, Value>,
     input_revision: i64,
     package_fingerprint: &str,
-    resolved: &ResolvedProposalTargets,
+    resolved: &ResolvedProposalTargets<'_>,
     reserved_create_fields: BTreeMap<(String, Uuid), Map<String, Value>>,
     bases: ProposalPatchBases,
     guard_bases: BTreeMap<String, (Uuid, i64, Map<String, Value>)>,
@@ -451,6 +467,9 @@ pub(crate) fn prepare_with_reserved_create_fields(
         };
         let mut fields = Vec::new();
         for mutation in &effect.mutations {
+            if omitted_optional_input_index(action, entity, input, mutation).is_some() {
+                continue;
+            }
             let (CompiledPlanMutation::Set { field, .. } | CompiledPlanMutation::Clear { field }) =
                 mutation;
             if !changed.insert((key.clone(), field.clone())) {

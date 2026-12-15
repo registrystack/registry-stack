@@ -196,6 +196,259 @@ class GeneratedGateTests(unittest.TestCase):
         self.assertIn("--project minimal", script)
         self.assertIn('"$repository_root/products/breg/generated/minimal" "$temporary_root/minimal"', script)
 
+    def _run_check_generated(
+        self,
+        *,
+        hook_envelope_override: bytes | None = None,
+        install_redocly: bool = True,
+        install_global_redocly: bool = False,
+        include_redocly_config: bool = True,
+        redocly_exit: int = 0,
+        redocly_stderr: str = "",
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object] | None, bool, list[str]]:
+        product = SCRIPT_DIR.parent
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scripts_dir = root / "products/breg/scripts"
+            scripts_dir.mkdir(parents=True)
+            for script_name in ("check-generated.sh", "compare-generated-tree.py"):
+                shutil.copy2(SCRIPT_DIR / script_name, scripts_dir / script_name)
+
+            config_source = product / "redocly.yaml"
+            if include_redocly_config and config_source.is_file():
+                shutil.copy2(config_source, root / "products/breg/redocly.yaml")
+
+            generated_root = root / "products/breg/generated"
+            for subtree in ("authoring", "runtime", "event-schemas", "facility", "minimal"):
+                shutil.copytree(product / "generated" / subtree, generated_root / subtree)
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            cargo = bin_dir / "cargo"
+            cargo.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, shutil, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "example = args[args.index('--example') + 1]\n"
+                "output = Path(args[args.index('--output') + 1])\n"
+                "generated = Path(os.environ['STUB_GENERATED_ROOT'])\n"
+                "if example == 'authoring-schema':\n"
+                "    shutil.copytree(generated / 'authoring', output, dirs_exist_ok=True)\n"
+                "elif example == 'runtime-schema':\n"
+                "    shutil.copytree(generated / 'runtime', output, dirs_exist_ok=True)\n"
+                "elif example == 'example-artifacts':\n"
+                "    project = args[args.index('--project') + 1] if '--project' in args else 'facility'\n"
+                "    shutil.copytree(generated / project, output, dirs_exist_ok=True)\n"
+                "elif example == 'proposal-event-schema':\n"
+                "    shutil.copy2(generated / 'event-schemas/proposal-lifecycle.schema.json', output)\n"
+                "elif example == 'hook-envelope-schema':\n"
+                "    override = os.environ.get('STUB_HOOK_ENVELOPE_OVERRIDE')\n"
+                "    if override is not None:\n"
+                "        output.write_text(override, encoding='utf-8')\n"
+                "    else:\n"
+                "        shutil.copy2(generated / 'event-schemas/hook-envelope.schema.json', output)\n"
+                "else:\n"
+                "    raise SystemExit(f'unexpected example: {example}')\n",
+                encoding="utf-8",
+            )
+            cargo.chmod(0o755)
+
+            redocly_probe = root / "redocly-call.json"
+            if install_redocly:
+                pinned_redocly = root / "docs/site/node_modules/.bin/redocly"
+                pinned_redocly.parent.mkdir(parents=True)
+                pinned_redocly.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, os, sys\n"
+                    "from pathlib import Path\n"
+                    "args = sys.argv[1:]\n"
+                    "openapi_args = [arg for arg in args if arg.endswith('generated/openapi.json')]\n"
+                    "payload = {\n"
+                    "    'argv': [sys.argv[0], *args],\n"
+                    "    'telemetry': os.environ.get('REDOCLY_TELEMETRY'),\n"
+                    "    'suppress_update_notice': os.environ.get('REDOCLY_SUPPRESS_UPDATE_NOTICE'),\n"
+                    "    'existing_openapi_args': [arg for arg in openapi_args if Path(arg).is_file()],\n"
+                    "}\n"
+                    "Path(os.environ['STUB_REDOCLY_PROBE']).write_text(json.dumps(payload), encoding='utf-8')\n"
+                    "stderr_text = os.environ.get('STUB_REDOCLY_STDERR', '')\n"
+                    "if stderr_text:\n"
+                    "    sys.stderr.write(stderr_text)\n"
+                    "raise SystemExit(int(os.environ['STUB_REDOCLY_EXIT']))\n",
+                    encoding="utf-8",
+                )
+                pinned_redocly.chmod(0o755)
+
+            global_decoy_marker = root / "global-redocly-invoked.txt"
+            if install_global_redocly:
+                global_redocly = bin_dir / "redocly"
+                global_redocly.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import os\n"
+                    "from pathlib import Path\n"
+                    "Path(os.environ['STUB_GLOBAL_REDOCLY_MARKER']).write_text('invoked', encoding='utf-8')\n"
+                    "raise SystemExit(0)\n",
+                    encoding="utf-8",
+                )
+                global_redocly.chmod(0o755)
+
+            env = dict(os.environ)
+            env.pop("REDOCLY_TELEMETRY", None)
+            env.pop("REDOCLY_SUPPRESS_UPDATE_NOTICE", None)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+            env["STUB_GENERATED_ROOT"] = str(generated_root)
+            env["STUB_REDOCLY_PROBE"] = str(redocly_probe)
+            env["STUB_REDOCLY_EXIT"] = str(redocly_exit)
+            env["STUB_REDOCLY_STDERR"] = redocly_stderr
+            env["STUB_GLOBAL_REDOCLY_MARKER"] = str(global_decoy_marker)
+            if hook_envelope_override is not None:
+                env["STUB_HOOK_ENVELOPE_OVERRIDE"] = hook_envelope_override.decode("utf-8")
+
+            result = subprocess.run(
+                ["bash", str(scripts_dir / "check-generated.sh")],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            recorded = (
+                json.loads(redocly_probe.read_text(encoding="utf-8"))
+                if redocly_probe.is_file()
+                else None
+            )
+            remaining_temp_dirs = sorted(
+                path.name for path in root.glob(".breg-generated.*")
+            )
+            return result, recorded, global_decoy_marker.exists(), remaining_temp_dirs
+
+    def test_check_generated_compares_hook_envelope_schema(self) -> None:
+        script = (SCRIPT_DIR / "check-generated.sh").read_text(encoding="utf-8")
+        self.assertIn("--example hook-envelope-schema", script)
+        self.assertIn("products/breg/generated/event-schemas/hook-envelope.schema.json", script)
+        result, recorded, global_invoked, remaining = self._run_check_generated(
+            hook_envelope_override=b'{"drifted": true}\n',
+            install_redocly=True,
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn(
+            "Base Registry Engine hook envelope schema differs from the committed artifact.",
+            result.stderr,
+        )
+        self.assertIn("--example hook-envelope-schema", result.stderr)
+        self.assertIsNone(recorded)
+        self.assertFalse(global_invoked)
+        self.assertEqual([], remaining)
+
+    def test_redocly_config_enforces_recommended_and_security_defined(self) -> None:
+        import yaml
+
+        config_path = SCRIPT_DIR.parent / "redocly.yaml"
+        self.assertTrue(config_path.is_file(), f"missing {config_path}")
+        raw_text = config_path.read_text(encoding="utf-8")
+        self.assertNotIn("/home/", raw_text)
+        self.assertNotIn("/tmp/", raw_text)
+        self.assertNotIn("scratch", raw_text)
+        config = yaml.safe_load(raw_text)
+        self.assertEqual(["recommended"], config["extends"])
+        self.assertEqual("off", config["telemetry"])
+        self.assertNotIn("apis", config)
+        self.assertEqual(
+            {
+                "no-empty-servers": "off",
+                "operation-summary": "warn",
+                "security-defined": "error",
+            },
+            config["rules"],
+        )
+        lockfile = SCRIPT_DIR.parents[2] / "docs/site/package-lock.json"
+        lock = json.loads(lockfile.read_text(encoding="utf-8"))
+        redocly_pkg = lock["packages"]["node_modules/@redocly/cli"]
+        self.assertIn("redocly", redocly_pkg["bin"])
+
+    def test_check_generated_lints_compiled_facility_and_minimal_openapi_with_pinned_redocly(
+        self,
+    ) -> None:
+        result, recorded, global_invoked, remaining = self._run_check_generated(
+            install_redocly=True,
+            install_global_redocly=True,
+            redocly_exit=0,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertFalse(global_invoked)
+        self.assertIsNotNone(recorded)
+        assert recorded is not None
+        argv = recorded["argv"]
+        assert isinstance(argv, list)
+        self.assertTrue(argv[0].endswith("/docs/site/node_modules/.bin/redocly"), argv)
+        self.assertEqual("lint", argv[1])
+        self.assertIn("--lint-config", argv)
+        self.assertEqual("error", argv[argv.index("--lint-config") + 1])
+        self.assertIn("--config", argv)
+        self.assertTrue(
+            argv[argv.index("--config") + 1].endswith("/products/breg/redocly.yaml"),
+            argv,
+        )
+        self.assertEqual("off", recorded["telemetry"])
+        self.assertEqual("true", recorded["suppress_update_notice"])
+        existing = recorded["existing_openapi_args"]
+        assert isinstance(existing, list)
+        self.assertEqual(2, len(existing), argv)
+        self.assertTrue(
+            any(
+                "/.breg-generated." in path and path.endswith("/facility/generated/openapi.json")
+                for path in existing
+            ),
+            existing,
+        )
+        self.assertTrue(
+            any(
+                "/.breg-generated." in path and path.endswith("/minimal/generated/openapi.json")
+                for path in existing
+            ),
+            existing,
+        )
+        self.assertTrue(
+            all("/products/breg/generated/" not in path for path in existing),
+            existing,
+        )
+        self.assertEqual([], remaining)
+
+    def test_check_generated_fails_visibly_without_pinned_redocly_or_global_fallback(self) -> None:
+        result, recorded, global_invoked, remaining = self._run_check_generated(
+            install_redocly=False,
+            install_global_redocly=True,
+        )
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertFalse(global_invoked)
+        self.assertIsNone(recorded)
+        self.assertIn("docs/site/node_modules/.bin/redocly", result.stderr)
+        self.assertIn("npm --prefix docs/site ci --ignore-scripts", result.stderr)
+        self.assertEqual([], remaining)
+
+    def test_check_generated_propagates_redocly_lint_failure(self) -> None:
+        result, recorded, global_invoked, remaining = self._run_check_generated(
+            install_redocly=True,
+            redocly_exit=1,
+            redocly_stderr="security-defined error\n",
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertFalse(global_invoked)
+        self.assertIsNotNone(recorded)
+        self.assertIn("security-defined error", result.stderr)
+        self.assertEqual([], remaining)
+
+    def test_check_generated_fails_when_redocly_config_is_missing(self) -> None:
+        result, recorded, global_invoked, remaining = self._run_check_generated(
+            install_redocly=True,
+            include_redocly_config=False,
+        )
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertFalse(global_invoked)
+        self.assertIsNone(recorded)
+        self.assertIn("products/breg/redocly.yaml", result.stderr)
+        self.assertEqual([], remaining)
+
     def test_facility_console_typecheck_inputs_resolve(self) -> None:
         product = SCRIPT_DIR.parent
         console = product / "examples/facility/console"

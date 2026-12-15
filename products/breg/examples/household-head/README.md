@@ -28,6 +28,8 @@ The real-PostgreSQL end-to-end test lives in `crates/registry-breg/tests/postgre
 
 The committed `openapi.json` is generated from `registry.yaml` with
 `cargo run --locked -p registry-breg --example example-artifacts -- --output <directory> --project household-head`
-(copy `generated/openapi.json`). It documents `Registry-Acting-For` and its
-response echo on the Start and Proposal routes, and `actingFor` on Proposal
-documents.
+(copy `generated/openapi.json`). It documents `GET /v1/acting-for/parties`
+(`BRegActingForPartiesPageV1`, a display-only page carrying required top-level
+`register` from the accepted issuer audience alongside `parties` and
+`pageInfo`), `Registry-Acting-For` and its response echo on the Start and
+Proposal routes, and `actingFor` on Proposal documents.

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { basename, dirname, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import type { RequiredFilterAlternative } from './core.ts'
 import { checkInstalledClient, generatedVersionComment, packageName, packageVersion } from './generator-package.ts'
 
 type Node = Record<string, any>
@@ -55,8 +56,9 @@ interface QueryProfile {
   selectable: string[]
   filterable: { property: string; operators: string[] }[]
   sortable: { property: string; directions: string[] }[]
-  requiredFilters?: string[][]
+  requiredFilters?: RequiredFilterAlternative[]
 }
+const maxRequiredFilterMinimumLength = 1024
 const filterOperators = new Set(['equals', 'in', 'range', 'is-null', 'is-not-null', 'prefix', 'contains'])
 // A property name goes into a $filter, $orderby or $select value as written, so it must be a
 // plain identifier.
@@ -105,26 +107,47 @@ function queryProfiles(operation: Node, pointer: string): QueryProfile[] | undef
     const sortable = listOf('sortableProperties', 'directions', new Set(['asc', 'desc'])) as QueryProfile['sortable']
     const profile: QueryProfile = { profile: value.profile, maximumPageSize: value.maximumPageSize, allowCount: value.allowCount,
       selectable, filterable, sortable }
-    const required = value.requiredFilters
+    const required: unknown = value.requiredFilters
     if (required !== undefined) {
       const requiredAt = child(at, 'requiredFilters')
-      if (!Array.isArray(required) || required.some((alternative: unknown) => !Array.isArray(alternative))) {
-        fail(requiredAt, 'expected a list of alternatives, each a list of property names')
+      if (!Array.isArray(required)) {
+        return fail(requiredAt, 'expected a list of required filter alternatives')
       }
-    }
-    // BReg publishes an empty list for a profile that requires no filter.
-    if (Array.isArray(required) && required.length) {
-      const requiredAt = child(at, 'requiredFilters')
-      profile.requiredFilters = required.map((alternative: unknown[], index: number) => {
-        const alternativeAt = child(requiredAt, String(index))
-        if (!alternative.length) fail(alternativeAt, 'expected at least one property')
-        return names(alternative, alternativeAt).map((name, position) => {
-          if (!filterable.some(entry => entry.property === name && entry.operators.includes('equals'))) {
-            fail(child(alternativeAt, String(position)), 'required filter is not an equality filter')
+      // BReg publishes an empty list for a profile that requires no filter.
+      if (required.length) {
+        profile.requiredFilters = required.map((alternative: unknown, index: number): RequiredFilterAlternative => {
+          const alternativeAt = child(requiredAt, String(index))
+          if (!alternative || typeof alternative !== 'object' || Array.isArray(alternative)) {
+            return fail(alternativeAt, 'expected a required filter alternative object')
           }
-          return name
+          const entry = alternative as Record<string, unknown>
+          for (const entryKey of Object.keys(entry)) {
+            if (entryKey !== 'fields' && entryKey !== 'minimumLength') {
+              return fail(child(alternativeAt, entryKey), 'unsupported required filter property')
+            }
+          }
+          const fieldsAt = child(alternativeAt, 'fields')
+          const rawFields = names(entry.fields, fieldsAt)
+          if (!rawFields.length) return fail(fieldsAt, 'expected at least one property')
+          const seen = new Set<string>()
+          const fields = rawFields.map((name, position) => {
+            const fieldAt = child(fieldsAt, String(position))
+            if (seen.has(name)) return fail(fieldAt, 'duplicate required filter property')
+            seen.add(name)
+            if (!filterable.some(filter => filter.property === name && filter.operators.includes('equals'))) {
+              return fail(fieldAt, 'required filter is not an equality filter')
+            }
+            return name
+          })
+          if (!Object.hasOwn(entry, 'minimumLength')) return { fields }
+          const minimumLength = entry.minimumLength
+          if (typeof minimumLength !== 'number' || !Number.isSafeInteger(minimumLength)
+            || minimumLength < 1 || minimumLength > maxRequiredFilterMinimumLength) {
+            return fail(child(alternativeAt, 'minimumLength'), 'expected a minimumLength from 1 to ' + maxRequiredFilterMinimumLength)
+          }
+          return { fields, minimumLength }
         })
-      })
+      }
     }
     return profile
   })
@@ -169,6 +192,17 @@ const bregRoutes = [
   'review-completions',
 ]
 const bregRoute = new RegExp('^/v1/(?:' + bregRoutes.join('|') + ')$')
+const bregProbePaths = new Set(['/health', '/ready'])
+const bregMetadataPaths = new Set(['/openapi.json', '/v1/registry', '/v1/schemas/{record_type_id}'])
+// QGIS connects directly to the /v1/gis adapter. Native SDK GIS uses /v1/records.
+const bregExcludedGisPaths = new Set([
+  '/v1/gis',
+  '/v1/gis/api',
+  '/v1/gis/conformance',
+  '/v1/gis/collections',
+  '/v1/gis/collections/{collection}',
+  '/v1/gis/collections/{collection}/items',
+])
 const bregBatchGet = new RegExp('^/v1/records/' + record + ':get$')
 const bregIngestionRunList = new RegExp('^/v1/records/' + record + '/ingestion-runs$')
 
@@ -606,11 +640,22 @@ export function generate(source: string, settings: Settings = {}): string {
 
   for (const [path, item] of members(doc.paths)) {
     const pathPointer = child('/paths', path)
-    if (breg && !bregRoute.test(path)) fail(pathPointer, 'outside BReg route scheme')
+    const bregProbe = breg && bregProbePaths.has(path)
+    const bregMetadata = breg && bregMetadataPaths.has(path)
+    const bregExcludedGis = breg && bregExcludedGisPaths.has(path)
+    if (breg && !bregRoute.test(path) && !bregProbe && !bregMetadata && !bregExcludedGis) {
+      fail(pathPointer, 'outside BReg route scheme')
+    }
     if (!/^\/(?!\/)[a-zA-Z0-9_./{}:-]+$/u.test(path)) fail(pathPointer, 'unsupported path template')
     for (const [method, operation] of members(item)) {
       if (!methods.has(method)) continue
       const pointer = child(pathPointer, method)
+      if (bregProbe && method !== 'get' && method !== 'head') fail(pointer, 'unsupported BReg probe method')
+      if (bregMetadata && method !== 'get') fail(pointer, 'unsupported BReg metadata method')
+      if (bregExcludedGis) {
+        if (method !== 'get') fail(pointer, 'unsupported BReg GIS method')
+        continue
+      }
       // OpenAPI permits an omitted operationId. Derive a stable name from the verb
       // and template, using the same collision check as explicit identifiers.
       const fallbackId = () => method + path.replace(/\{([^}]+)\}/gu, '/by/$1')
@@ -714,9 +759,14 @@ export function generate(source: string, settings: Settings = {}): string {
       if (signatureOnly(operation)) definition.signed = true
       // Honor anonymous routes on documents that declare a default security policy.
       // The wallet verifier declares bearer authority only on its protected routes.
+      // BReg documents declare security per operation with no root default, so explicit
+      // empty security on operational probes marks them anonymous.
       const defaultSecurity = doc.security ?? (title === 'Registry Evidence OpenID4VP verifier API' ? [] : undefined)
       const security = operation.security ?? defaultSecurity
-      if (defaultSecurity !== undefined && Array.isArray(security) && security.length === 0) definition.anonymous = true
+      const publicBregProbe = bregProbe && Array.isArray(operation.security) && operation.security.length === 0
+      if ((defaultSecurity !== undefined && Array.isArray(security) && security.length === 0) || publicBregProbe) {
+        definition.anonymous = true
+      }
       if (headerKey && receiptLookup) {
         inputs.push('{ idempotencyKey: string }')
         requiredOptions = true
@@ -730,7 +780,7 @@ export function generate(source: string, settings: Settings = {}): string {
         || /^(checkDocument|createEvidence|createEvidenceRequestBatch|getTaskAssertion|preview\w+)$/u.test(id)
         || title === 'Registry Discovery' && path === '/v1/evidence-types/resolve'
         || receiptLookup
-      definition.mutating = method !== 'get' && !(method === 'post' && safePost)
+      definition.mutating = method !== 'get' && !(bregProbe && method === 'head') && !(method === 'post' && safePost)
       if (title === 'Registry Messaging API') definition.messaging = true
       let requestType = ''
       let availabilityRequest: { schema: Node; pointer: string } | undefined
@@ -776,6 +826,7 @@ export function generate(source: string, settings: Settings = {}): string {
         const variants: Node[] = []
         const statusTypes = new Set<string>()
         const content = status === '304' ? [] : members(response.content)
+        if (bregProbe && method === 'head' && content.length) fail(child(at, 'content'), 'HEAD probe response must be empty')
         if ('x-registry-empty-answer' in response && status !== '404' && status !== '410') {
           fail(at, 'x-registry-empty-answer requires status 404 or 410')
         }
@@ -933,7 +984,7 @@ export function generate(source: string, settings: Settings = {}): string {
             filter.operators.map(operator => quote(operator)).join(' | ') + '>')
           const optional = filters.length ? '{ ' + filters.join('; ') + ' }' : 'never'
           const where = entry.requiredFilters
-            ? 'where: (' + entry.requiredFilters.map(alternative => '{ ' + alternative.map(property =>
+            ? 'where: (' + entry.requiredFilters.map(alternative => '{ ' + alternative.fields.map(property =>
               quote(property) + ': ' + value(property)).join('; ') + ' }').join(' | ') + ') & ' + optional
             : 'where?: ' + optional
           const order = entry.sortable.flatMap(sort => sort.directions.map(direction =>

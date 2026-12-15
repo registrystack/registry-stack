@@ -1558,6 +1558,23 @@ impl CompiledEntity {
                 })
             })
     }
+
+    /// Resolve a field's public API name from its logical identifier across
+    /// stored fields, derived fields, and the canonical record identifier.
+    pub(crate) fn api_field_name(&self, field_id: &str) -> Option<&str> {
+        self.stored_fields
+            .iter()
+            .find(|field| field.logical.id == field_id)
+            .map(|field| field.logical.api_name.as_str())
+            .or_else(|| {
+                self.derived_fields
+                    .get(field_id)
+                    .map(|field| field.logical.api_name.as_str())
+            })
+            .or_else(|| {
+                (self.canonical_id.id == field_id).then_some(self.canonical_id.api_name.as_str())
+            })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -2193,6 +2210,41 @@ pub enum CompiledRequiredFilter {
     },
 }
 
+/// One required-filter alternative projected to API field names for metadata,
+/// `x-registry-queryProfiles`, OpenAPI Problem examples, and live
+/// `400 query.filter-required` Problem responses.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RequiredFilterAlternative {
+    pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_length: Option<u32>,
+}
+
+/// Project compiled required-filter alternatives to the API field names
+/// callers write in `$filter`, keeping each alternative's optional
+/// `minimumLength`.
+pub(crate) fn project_required_filters(
+    alternatives: &[CompiledRequiredFilter],
+    entity: &CompiledEntity,
+) -> Vec<RequiredFilterAlternative> {
+    alternatives
+        .iter()
+        .map(|alternative| RequiredFilterAlternative {
+            fields: alternative
+                .fields()
+                .iter()
+                .map(|field_id| {
+                    entity
+                        .api_field_name(field_id)
+                        .map_or_else(|| field_id.clone(), str::to_owned)
+                })
+                .collect(),
+            minimum_length: alternative.minimum_length(),
+        })
+        .collect()
+}
+
 impl CompiledRequiredFilter {
     pub fn fields(&self) -> &[String] {
         match self {
@@ -2229,28 +2281,14 @@ impl CompiledQueryOperation {
         .then(|| format!("{}.{}", self.entity_id, self.profile_id))
     }
 
-    /// The required field sets under the names a caller writes in `$filter`:
-    /// the API field names of `entity`, the record type the operation answers
-    /// with.
-    pub(crate) fn required_filter_api_names(&self, entity: &CompiledEntity) -> Vec<Vec<String>> {
-        self.required_filters
-            .iter()
-            .map(|alternative| {
-                alternative
-                    .fields()
-                    .iter()
-                    .map(|field_id| {
-                        entity
-                            .stored_fields
-                            .iter()
-                            .map(|field| &field.logical)
-                            .chain(entity.derived_fields.values().map(|field| &field.logical))
-                            .find(|field| field.id == *field_id)
-                            .map_or_else(|| field_id.clone(), |field| field.api_name.clone())
-                    })
-                    .collect()
-            })
-            .collect()
+    /// The required filter alternatives projected to the API field names of
+    /// `entity`, the record type the operation answers with, retaining any
+    /// `minimumLength` bound.
+    pub(crate) fn projected_required_filters(
+        &self,
+        entity: &CompiledEntity,
+    ) -> Vec<RequiredFilterAlternative> {
+        project_required_filters(&self.required_filters, entity)
     }
 }
 
@@ -2572,5 +2610,101 @@ impl CompiledStatisticalDataset {
     /// cells: it declares a measure that is not additive or releases a sum.
     pub fn uses_row_cube(&self) -> bool {
         crate::statistics::uses_row_cube(&self.measures, self.sum_disclosure.is_some())
+    }
+}
+
+#[cfg(test)]
+mod api_field_name_tests {
+    use super::*;
+    use crate::compiler::{compile_project_with_assets, CompileProfile};
+    use crate::contract::{parse_project_json, ModuleAssetSource};
+    use serde_json::json;
+
+    #[test]
+    fn api_field_name_resolves_stored_derived_and_canonical_fields() {
+        let source = json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {
+                "id": "api-field-name-test",
+                "version": "1",
+                "defaultLanguage": "en",
+                "canonicalBaseIri": "https://api-field-name.example.test"
+            },
+            "datasets": {"records": {}},
+            "recordTypes": {
+                "person": {
+                    "primaryDataset": "records",
+                    "route": "people",
+                    "mutationMode": "mutable",
+                    "classification": "internal",
+                    "fields": [
+                        {"id": "national-id", "type": "string", "maximumLength": 32, "classification": "internal"},
+                        {"id": "family-name", "apiName": "surname", "type": "string", "maximumLength": 64, "classification": "internal"}
+                    ],
+                    "derived": [{
+                        "id": "summary",
+                        "sql": "sql/summary.sql",
+                        "key": "id",
+                        "fields": [{
+                            "id": "display-label",
+                            "type": "string",
+                            "maximumLength": 64,
+                            "classification": "internal"
+                        }]
+                    }]
+                }
+            },
+            "accessProfiles": {
+                "reader": {
+                    "default": true,
+                    "principalClaim": "sub",
+                    "requiredScopes": "unrestricted",
+                    "permissions": {
+                        "records": [{
+                            "recordType": "person",
+                            "operations": ["get", "list"],
+                            "rowBoundaries": "unrestricted",
+                            "readableFields": ["national-id", "family-name", "display-label"],
+                            "filterableFields": ["national-id", "family-name", "display-label"]
+                        }]
+                    }
+                }
+            }
+        });
+        let assets = [ModuleAssetSource {
+            module: None,
+            path: "sql/summary.sql".to_owned(),
+            bytes: b"SELECT person.id AS id, person.family_name AS display_label FROM registry_source.person AS person"
+                .to_vec(),
+        }];
+        let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let registry =
+            compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring).unwrap();
+        let entity = &registry.entities()["person"];
+
+        assert_eq!(entity.api_field_name("national-id"), Some("nationalId"));
+        assert_eq!(entity.api_field_name("family-name"), Some("surname"));
+        assert_eq!(entity.api_field_name("display-label"), Some("displayLabel"));
+        assert_eq!(entity.api_field_name("id"), Some("id"));
+        assert_eq!(entity.api_field_name("missing-field"), None);
+
+        let projected = project_required_filters(
+            &[
+                CompiledRequiredFilter::MinimumLength {
+                    fields: vec!["family-name".to_owned(), "display-label".to_owned()],
+                    minimum_length: 3,
+                },
+                CompiledRequiredFilter::Fields(vec!["id".to_owned(), "national-id".to_owned()]),
+            ],
+            entity,
+        );
+        assert_eq!(
+            serde_json::to_value(&projected).unwrap(),
+            json!([
+                {"fields": ["surname", "displayLabel"], "minimumLength": 3},
+                {"fields": ["id", "nationalId"]}
+            ])
+        );
     }
 }

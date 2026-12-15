@@ -1195,7 +1195,7 @@ fn operation_document(
     if additions {
         append_proposal_additions_schema(&mut response_schema);
     }
-    let mut document = json!({"operationId":id,"x-registry-accessProfiles":profiles,"parameters":parameters,
+    let mut document = json!({"operationId":id,"x-registry-accessProfiles":profiles,"security":bearer_security(),"parameters":parameters,
         "responses":{"200":{"description":"Authorized Proposal operation","content":{"application/json":{"schema":response_schema}}},"404":{"description":"Resource unavailable to this caller"}}});
     if method != "get" && id != "proposals.get-task-grant-context" {
         document["responses"]["412"] =
@@ -1419,5 +1419,178 @@ mod tests {
             .remove("applicant");
         submission["submitGuards"] = json!([]);
         assert!(!validator.is_valid(&submission));
+    }
+
+    fn compile_fixture(
+        source: &[u8],
+        assets: &[crate::contract::ModuleAssetSource],
+    ) -> crate::CompiledRegistry {
+        let project = crate::contract::parse_project_yaml(source).unwrap();
+        crate::compiler::compile_project_with_assets(
+            &project,
+            &[],
+            assets,
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .unwrap()
+    }
+
+    fn facility_registry() -> crate::CompiledRegistry {
+        let assets = [crate::contract::ModuleAssetSource {
+            module: None,
+            path: "plans/correct-address.rhai".to_owned(),
+            bytes: include_bytes!(
+                "../../../products/breg/examples/facility/plans/correct-address.rhai"
+            )
+            .to_vec(),
+        }];
+        compile_fixture(
+            include_bytes!("../../../products/breg/examples/facility/registry.yaml"),
+            &assets,
+        )
+    }
+
+    fn assert_filtered_proposal_paths_bearer_security(paths: &Map<String, Value>) {
+        let bearer = bearer_security();
+        for (path, item) in paths {
+            for (method, operation) in item.as_object().expect("path item") {
+                assert_eq!(
+                    operation["security"], bearer,
+                    "{method} {path} must declare bearerAuth security"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn static_proposal_operations_declare_bearer_security_on_existing_fixtures() {
+        let bearer = bearer_security();
+        let review_completion = json!([{"reviewCompletion": []}]);
+        let fixtures = [
+            ("facility", facility_registry()),
+            (
+                "minimal",
+                compile_fixture(
+                    include_bytes!("../../../products/breg/examples/minimal/registry.yaml"),
+                    &[],
+                ),
+            ),
+            (
+                "household-head",
+                compile_fixture(
+                    include_bytes!("../../../products/breg/examples/household-head/registry.yaml"),
+                    &[],
+                ),
+            ),
+            (
+                "required-attachment",
+                compile_fixture(
+                    include_bytes!(
+                        "../../../products/breg/examples/required-attachment/registry.yaml"
+                    ),
+                    &[],
+                ),
+            ),
+        ];
+        for (name, registry) in fixtures {
+            let api: Value = serde_json::from_slice(
+                &registry.artifacts().entries()["generated/openapi.json"].bytes,
+            )
+            .unwrap();
+            let paths = api["paths"].as_object().unwrap();
+            let review_sec = &paths["/v1/review-completions"]["post"]["security"];
+            assert_eq!(*review_sec, review_completion, "{name}: review completion");
+            assert_ne!(*review_sec, bearer, "{name}: review completion");
+            let mut checked = 0;
+            for (path, item) in paths {
+                for (method, operation) in item.as_object().unwrap() {
+                    let id = operation["operationId"].as_str().unwrap_or_default();
+                    if path.starts_with("/v1/proposals") || id.ends_with(".start") {
+                        assert_eq!(operation["security"], bearer, "{name}: {method} {path}");
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(checked > 0, "{name}: expected Proposal operations");
+        }
+    }
+
+    #[test]
+    fn filtered_proposal_builder_declares_bearer_security_and_preserves_visibility() {
+        let registry = facility_registry();
+        let build = |visible: &BTreeSet<(String, String, ProposalOperation)>| {
+            let mut paths = Map::new();
+            append_proposal_openapi(
+                &mut paths,
+                registry.actions(),
+                registry.entities(),
+                Some(visible),
+            )
+            .unwrap();
+            paths
+        };
+
+        assert!(build(&BTreeSet::new()).is_empty());
+
+        let narrow_paths = build(&BTreeSet::from([
+            (
+                "correct-address".into(),
+                "facility-correction-applier".into(),
+                ProposalOperation::List,
+            ),
+            (
+                "correct-address".into(),
+                "facility-correction-applier".into(),
+                ProposalOperation::Get,
+            ),
+        ]));
+        assert_eq!(
+            narrow_paths
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "/v1/proposals",
+                "/v1/proposals/{proposal_id}",
+                "/v1/proposals/{proposal_id}/submissions/{submission_version}",
+            ])
+        );
+        assert_filtered_proposal_paths_bearer_security(&narrow_paths);
+
+        let merged_paths = build(&BTreeSet::from([
+            (
+                "correct-address".into(),
+                "facility-correction-author".into(),
+                ProposalOperation::Get,
+            ),
+            (
+                "correct-address".into(),
+                "proposal-reviewer".into(),
+                ProposalOperation::GetReviewContext,
+            ),
+        ]));
+        assert_eq!(
+            merged_paths
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "/v1/proposals/review-context",
+                "/v1/proposals/{proposal_id}",
+                "/v1/proposals/{proposal_id}/attachments/supporting-document",
+                "/v1/proposals/{proposal_id}/review-context",
+                "/v1/proposals/{proposal_id}/submissions/{submission_version}",
+            ])
+        );
+        assert_filtered_proposal_paths_bearer_security(&merged_paths);
+        let attachment = merged_paths
+            ["/v1/proposals/{proposal_id}/attachments/supporting-document"]
+            .as_object()
+            .unwrap();
+        assert_eq!(attachment.keys().collect::<Vec<_>>(), vec!["get"]);
+        assert_eq!(
+            attachment["get"]["x-registry-accessProfiles"],
+            json!(["facility-correction-author", "proposal-reviewer"])
+        );
     }
 }

@@ -533,6 +533,15 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
         let mut action_names = BTreeMap::<String, &SourcedId>::new();
         for id in &sourced_ids {
             let name = default_api_name(&recording_action_id(&id.value));
+            if reserved_logical_name(&name) {
+                return Err(diagnostic(
+                    "init.selection.issued-permission-action-name",
+                    &id.path,
+                    &format!(
+                        "this Record type would generate the reserved recording Action API name `{name}`. Choose another Record type ID."
+                    ),
+                ));
+            }
             if let Some(first) = action_names.insert(name.clone(), id) {
                 let mut refusal = diagnostic(
                     "init.selection.issued-permission-action-name",

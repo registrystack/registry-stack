@@ -9461,7 +9461,7 @@ fn required_filter_alternatives(
             }
         }
     }
-    profile
+    let compiled = profile
         .required_filters
         .iter()
         .map(|alternative| {
@@ -9475,7 +9475,25 @@ fn required_filter_alternatives(
                 None => CompiledRequiredFilter::Fields(fields),
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    if kind == CompiledQueryKind::List && !compiled.is_empty() {
+        let projected = crate::model::project_required_filters(&compiled, entity);
+        let problem_bytes = crate::problem::filter_required_problem_bytes(&projected);
+        if problem_bytes > crate::problem::MAXIMUM_PROBLEM_BYTES {
+            errors.push(Diagnostic::error(
+                "breg.access-profile.required-filters-too-large",
+                format!(
+                    "recordTypes[id={}].accessProfiles[id={}].requiredFilters",
+                    entity.id, profile.id
+                ),
+                &format!(
+                    "requiredFilters produces a query.filter-required problem response of {problem_bytes} bytes, exceeding the {}-byte limit",
+                    crate::problem::MAXIMUM_PROBLEM_BYTES
+                ),
+            ));
+        }
+    }
+    compiled
 }
 
 fn canonical_spatial_span(value: &serde_json::Number) -> serde_json::Number {

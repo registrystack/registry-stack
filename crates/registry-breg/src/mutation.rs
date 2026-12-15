@@ -3975,12 +3975,9 @@ fn normalize_mutation_body(
         MutationBody::Create(data) => {
             Ok(MutationBody::Create(normalize_create_data(entity, data)?))
         }
-        MutationBody::Patch(operations) => Ok(MutationBody::Patch(
-            operations
-                .iter()
-                .map(|operation| normalize_patch_operation(entity, operation))
-                .collect::<Result<Vec<_>, _>>()?,
-        )),
+        MutationBody::Patch(operations) => {
+            normalize_patch(entity, operations).map(MutationBody::Patch)
+        }
         MutationBody::Tombstone => Ok(MutationBody::Tombstone),
     }
 }
@@ -3991,7 +3988,8 @@ fn normalize_batch_items(
 ) -> Result<Vec<BatchMutationItem>, MutationError> {
     items
         .iter()
-        .map(|item| match item {
+        .enumerate()
+        .map(|(index, item)| match item {
             BatchMutationItem::Create(data) => Ok(BatchMutationItem::Create(
                 normalize_create_data(entity, data)?,
             )),
@@ -4002,10 +4000,8 @@ fn normalize_batch_items(
             } => Ok(BatchMutationItem::Patch {
                 record_id: record_id.clone(),
                 expected_etag: expected_etag.clone(),
-                patch: patch
-                    .iter()
-                    .map(|operation| normalize_patch_operation(entity, operation))
-                    .collect::<Result<Vec<_>, _>>()?,
+                patch: normalize_patch(entity, patch)
+                    .map_err(|error| error.in_batch_item(index))?,
             }),
         })
         .collect()
@@ -4031,15 +4027,27 @@ fn normalize_create_data(
     Ok(normalized)
 }
 
+fn normalize_patch(
+    entity: &CompiledEntity,
+    operations: &[PatchOperation],
+) -> Result<Vec<PatchOperation>, MutationError> {
+    operations
+        .iter()
+        .enumerate()
+        .map(|(index, operation)| normalize_patch_operation(entity, index, operation))
+        .collect()
+}
+
 fn normalize_patch_operation(
     entity: &CompiledEntity,
+    index: usize,
     operation: &PatchOperation,
 ) -> Result<PatchOperation, MutationError> {
     let normalized_path = |path: &str, write: bool| -> Result<String, MutationError> {
         let api_name = patch_field(path)?;
         let field_id = field_id_for_api_name(entity, &api_name)?;
         if write && entity.is_generated_identifier_immutable(field_id) {
-            return Err(MutationError::InvalidRequest);
+            return Err(patch_location(index, PatchMember::Path));
         }
         Ok(format!("/data/{}", encode_pointer_segment(field_id)))
     };

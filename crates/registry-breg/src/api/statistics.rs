@@ -953,17 +953,8 @@ async fn execute(
             if !single_content_type(headers, "application/json") {
                 return Err(unsupported_media_type());
             }
-            let bytes = to_bytes(body, 4096).await.map_err(|_| invalid_request())?;
-            let value = parse_json_strict(&bytes).map_err(|_| invalid_request())?;
-            let object = value
-                .as_object()
-                .filter(|o| o.len() == 1)
-                .ok_or_else(invalid_request)?;
-            let status = match object.get("status").and_then(Value::as_str) {
-                Some("provisional") => ReleaseStatus::Provisional,
-                Some("final") => ReleaseStatus::Final,
-                _ => return Err(invalid_request()),
-            };
+            let value = read_json_body(body).await?;
+            let status = parse_release_status(&value).map_err(body_refusal)?;
             let outcome = backend
                 .dry_run(StatisticsDryRunRequest {
                     context,
@@ -993,22 +984,13 @@ async fn execute(
             if !single_content_type(headers, "application/json") {
                 return Err(unsupported_media_type());
             }
-            let bytes = to_bytes(body, 4096).await.map_err(|_| invalid_request())?;
-            let value = parse_json_strict(&bytes).map_err(|_| invalid_request())?;
+            let value = read_json_body(body).await?;
             let canonical = registry_platform_canonical_json::canonicalize_json(&value)
                 .map_err(|_| invalid_request())?;
             let digest: [u8; 32] = Sha256::digest(canonical).into();
-            let object = value
-                .as_object()
-                .filter(|o| o.len() == 1)
-                .ok_or_else(invalid_request)?;
-            let period = period.ok_or_else(|| concealed(FailedCheck::Visibility))?;
             let held = if route.kind == Kind::Publish {
-                let status = match object.get("status").and_then(Value::as_str) {
-                    Some("provisional") => ReleaseStatus::Provisional,
-                    Some("final") => ReleaseStatus::Final,
-                    _ => return Err(invalid_request()),
-                };
+                let status = parse_release_status(&value).map_err(body_refusal)?;
+                let period = period.ok_or_else(|| concealed(FailedCheck::Visibility))?;
                 backend
                     .publish(StatisticsPublishRequest {
                         context,
@@ -1024,12 +1006,8 @@ async fn execute(
                     })
                     .await
             } else {
-                let reason = match object.get("reason").and_then(Value::as_str) {
-                    Some("computation-error") => WithdrawalReason::ComputationError,
-                    Some("source-data-error") => WithdrawalReason::SourceDataError,
-                    Some("disclosure-risk") => WithdrawalReason::DisclosureRisk,
-                    _ => return Err(invalid_request()),
-                };
+                let reason = parse_withdrawal_reason(&value).map_err(body_refusal)?;
+                let period = period.ok_or_else(|| concealed(FailedCheck::Visibility))?;
                 backend
                     .withdraw(StatisticsWithdrawalRequest {
                         context,
@@ -1057,6 +1035,59 @@ async fn execute(
         }
     };
     result
+}
+
+#[allow(clippy::result_large_err)] // HTTP errors carry their complete response.
+async fn read_json_body(body: Body) -> Result<Value, Response> {
+    let bytes = to_bytes(body, 4096).await.map_err(|_| invalid_request())?;
+    parse_json_strict(&bytes).map_err(|_| invalid_request())
+}
+
+/// Parse a single-member statistical command object, naming `location` when
+/// `member` is absent or invalid. Non-object roots and unknown top-level
+/// members stay unlocated.
+fn parse_single_member<T>(
+    value: &Value,
+    member: &str,
+    location: RequestLocation,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Result<T, Option<RequestLocation>> {
+    let object = value.as_object().ok_or(None)?;
+    if object.keys().any(|key| key.as_str() != member) {
+        return Err(None);
+    }
+    object
+        .get(member)
+        .and_then(Value::as_str)
+        .and_then(parse)
+        .ok_or(Some(location))
+}
+
+fn parse_release_status(value: &Value) -> Result<ReleaseStatus, Option<RequestLocation>> {
+    parse_single_member(
+        value,
+        "status",
+        RequestLocation::statistics_release_status(),
+        |status| match status {
+            "provisional" => Some(ReleaseStatus::Provisional),
+            "final" => Some(ReleaseStatus::Final),
+            _ => None,
+        },
+    )
+}
+
+fn parse_withdrawal_reason(value: &Value) -> Result<WithdrawalReason, Option<RequestLocation>> {
+    parse_single_member(
+        value,
+        "reason",
+        RequestLocation::statistics_withdrawal_reason(),
+        |reason| match reason {
+            "computation-error" => Some(WithdrawalReason::ComputationError),
+            "source-data-error" => Some(WithdrawalReason::SourceDataError),
+            "disclosure-risk" => Some(WithdrawalReason::DisclosureRisk),
+            _ => None,
+        },
+    )
 }
 
 #[allow(clippy::result_large_err)] // HTTP errors carry their complete response.

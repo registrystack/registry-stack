@@ -4,6 +4,7 @@
 //! type's own `get` authority and the selected profile's `readableAttachments`
 //! grant. Every other case answers the same concealed refusal.
 use super::*;
+use crate::problem_location::QUERY_CONTAINER;
 use base64::Engine as _;
 
 pub(super) fn routes(service: &HttpService) -> Router<Arc<HttpService>> {
@@ -50,13 +51,13 @@ async fn download(
     audit_route.id = crate::attachment::record_attachment_operation_id(&route.id, declared_slot);
     let options = match parse_options(raw_query.as_deref()) {
         Ok(options) => options,
-        Err(()) => {
+        Err(error) => {
             return audited_known_read_refusal(
                 &service,
                 &audit_route,
                 &claims,
                 record_id,
-                invalid_query(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -204,22 +205,27 @@ fn representation_digest(sha256: &str) -> Option<String> {
 }
 
 /// Only `accessProfile` is accepted, once.
-fn parse_options(raw: Option<&str>) -> Result<QueryOptions, ()> {
+fn parse_options(raw: Option<&str>) -> Result<QueryOptions, QueryParseError> {
     let mut profile = None;
     if raw.is_some_and(|value| value.len() > 2048) {
-        return Err(());
+        return Err(QueryParseError::InvalidAt(QUERY_CONTAINER));
     }
     for pair in raw
         .unwrap_or_default()
         .split('&')
         .filter(|pair| !pair.is_empty())
     {
-        let (name, value) = pair.split_once('=').ok_or(())?;
-        let name = percent_decode(name).map_err(|_| ())?;
-        let value = percent_decode(value).map_err(|_| ())?;
-        match name.as_str() {
-            "accessProfile" if profile.is_none() => profile = Some(value),
-            _ => return Err(()),
+        let (name, value) = pair
+            .split_once('=')
+            .map_or((pair, None), |(name, value)| (name, Some(value)));
+        let name = percent_decode(name).map_err(|_| QueryParseError::InvalidAt(QUERY_CONTAINER))?;
+        if name != "accessProfile" {
+            return Err(QueryParseError::InvalidAt(QUERY_CONTAINER));
+        }
+        let value = percent_decode(value.ok_or(QueryParseError::InvalidAt("accessProfile"))?)
+            .map_err(|_| QueryParseError::InvalidAt("accessProfile"))?;
+        if profile.replace(value).is_some() {
+            return Err(QueryParseError::InvalidAt("accessProfile"));
         }
     }
     let mut options = QueryOptions::default();
@@ -252,8 +258,42 @@ mod tests {
                 .map(String::as_str),
             Some("clerk")
         );
-        assert!(parse_options(Some("accessProfile=a&accessProfile=b")).is_err());
-        assert!(parse_options(Some("fields=name")).is_err());
-        assert!(parse_options(Some("accessProfile")).is_err());
+        assert_eq!(
+            parse_options(Some("%61ccessProfile=cl%65rk"))
+                .expect("encoded profile")
+                .access_profile()
+                .map(String::as_str),
+            Some("clerk")
+        );
+        let mut query = String::from("accessProfile=");
+        query.push_str(&"a".repeat(2048 - query.len()));
+        assert!(parse_options(Some(&query)).is_ok());
+        query.push('a');
+        assert_eq!(
+            parse_options(Some(&query)).err(),
+            Some(QueryParseError::InvalidAt(QUERY_CONTAINER))
+        );
+    }
+
+    #[test]
+    fn download_query_locates_only_the_known_profile_or_query_container() {
+        for (query, location) in [
+            ("accessProfile=a&accessProfile=b", "accessProfile"),
+            ("accessProfile=a&%61ccessProfile=b", "accessProfile"),
+            ("accessProfile=%GG", "accessProfile"),
+            ("accessProfile=%ff", "accessProfile"),
+            ("fields=name", QUERY_CONTAINER),
+            ("unknown", QUERY_CONTAINER),
+            ("access%GGProfile=value", QUERY_CONTAINER),
+            ("unknown=%GG", QUERY_CONTAINER),
+            ("accessProfile", "accessProfile"),
+            ("%61ccessProfile", "accessProfile"),
+        ] {
+            assert_eq!(
+                parse_options(Some(query)).err(),
+                Some(QueryParseError::InvalidAt(location)),
+                "{query}"
+            );
+        }
     }
 }

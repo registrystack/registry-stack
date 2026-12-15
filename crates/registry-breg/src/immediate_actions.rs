@@ -610,14 +610,7 @@ fn compile_handler(
             attachments: BTreeMap::new(),
         };
         let diagnostics_start = errors.len();
-        let target = compile_target(
-            inputs,
-            entities,
-            &slot.id,
-            &synthetic,
-            collected.source.is_proposal(),
-            errors,
-        );
+        let target = compile_target(inputs, entities, &collected.source, &synthetic, errors);
         for diagnostic in &mut errors[diagnostics_start..] {
             diagnostic.path = diagnostic
                 .path
@@ -1850,9 +1843,7 @@ fn compile_effects(
     let mut target_uses = BTreeMap::<(String, String, Operation), CompiledActionTargetUse>::new();
     for (index, effect) in action.effects().iter().enumerate() {
         let id = effective_action_effect_id(effect, index);
-        let Some(target) =
-            compile_target(inputs, entities, &id, effect, action.is_proposal(), errors)
-        else {
+        let Some(target) = compile_target(inputs, entities, action, effect, errors) else {
             continue;
         };
         let Some(target_entity) = entities.get(&target.entity_id) else {
@@ -2026,9 +2017,8 @@ fn compile_effects(
 fn compile_target(
     inputs: &BTreeMap<&str, &CompiledActionInput>,
     entities: &BTreeMap<String, CompiledEntity>,
-    effect_id: &str,
+    action: &ActionSource,
     effect: &ActionEffectSource,
-    proposal: bool,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CompiledPlanTarget> {
     if !matches!(effect.operation, Operation::Create | Operation::Patch) {
@@ -2053,7 +2043,7 @@ fn compile_target(
                 ));
                 return None;
             };
-            validate_mutable_target(entity, Operation::Create, proposal, errors)?;
+            validate_mutable_target(entity, Operation::Create, action.is_proposal(), errors)?;
             Some(CompiledPlanTarget {
                 entity_id: entity_id.clone(),
                 binding: CompiledPlanTargetBinding::Create,
@@ -2076,8 +2066,17 @@ fn compile_target(
                 ));
                 return None;
             };
+            if !input.required
+                && matches!(action.plan, crate::contract::ActionPlanSource::Fixed { .. })
+            {
+                errors.push(Diagnostic::error(
+                    "breg.action.effect-target-required",
+                    "actions[].plan.effects[].target.fromInput",
+                    &format!("an Action patch target must refer to a required reference input; add `required: true` to input `{input_id}`"),
+                ));
+            }
             let entity = entities.get(target)?;
-            validate_mutable_target(entity, Operation::Patch, proposal, errors)?;
+            validate_mutable_target(entity, Operation::Patch, action.is_proposal(), errors)?;
             Some(CompiledPlanTarget {
                 entity_id: target.clone(),
                 binding: CompiledPlanTargetBinding::Existing {
@@ -2086,7 +2085,6 @@ fn compile_target(
             })
         }
         _ => {
-            let _ = effect_id;
             errors.push(Diagnostic::error(
                 "breg.action.effect-target-invalid",
                 "actions[].plan.effects[].target",
@@ -3073,6 +3071,18 @@ fn validate_field_type_bounds(
                 "breg.action.input-structured-schema-invalid",
                 path,
                 "structured input schema or byte bound is invalid",
+            ));
+        }
+        FieldTypeSource::Structured { schema, .. }
+            if jsonschema::JSONSchema::options()
+                .with_draft(jsonschema::Draft::Draft202012)
+                .compile(schema)
+                .is_ok_and(|compiled| compiled.is_valid(&serde_json::Value::Null)) =>
+        {
+            errors.push(Diagnostic::error(
+                "breg.action.input-structured-nullable",
+                path,
+                "a structured input schema must not accept null; remove null from the schema and leave the input optional, and use `clear` to empty a field",
             ));
         }
         _ => {}

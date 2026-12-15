@@ -10,10 +10,35 @@
 /// The prefix every Base Registry Engine problem type resolves under.
 pub const PROBLEM_TYPE_BASE: &str = "https://id.registrystack.org/problems/registry-breg/";
 
+/// Maximum UTF-8 byte length of a Base Registry Engine
+/// `application/problem+json` response body admitted by the BReg client.
+pub(crate) const MAXIMUM_PROBLEM_BYTES: usize = 8 * 1024;
+
 /// Resolve one public problem code to its type URI.
 #[must_use]
 pub fn type_uri(code: &str) -> String {
     format!("{PROBLEM_TYPE_BASE}{}", code.replace('.', "/"))
+}
+
+/// Serialize the complete `400 query.filter-required` Problem object with a
+/// 32-character lowercase hex `traceId` and return its exact UTF-8 byte length.
+#[must_use]
+pub(crate) fn filter_required_problem_bytes(
+    alternatives: &[crate::model::RequiredFilterAlternative],
+) -> usize {
+    let code = ProblemCode::QueryFilterRequired;
+    let body = serde_json::json!({
+        "type": code.type_uri(),
+        "title": code.title(),
+        "status": code.status(),
+        "detail": code.description(),
+        "code": code.code(),
+        "traceId": "00000000000000000000000000000000",
+        "requiredFilters": alternatives,
+    });
+    serde_json::to_vec(&body)
+        .expect("query.filter-required Problem serialization is infallible")
+        .len()
 }
 
 /// One public problem code, its status, and the value-free text that describes
@@ -147,13 +172,11 @@ impl ProblemCode {
         Self::WriteOutsideBoundary,
     ];
 
-    /// The codes a documented HTTP operation can answer with. The readiness
-    /// probe is an operational route with no documented operation, so its code
-    /// is registered and published but never listed in a generated document.
-    /// External view routes are not package operations either, so their
-    /// incomplete-coverage code is published in the catalogue only. The
-    /// shared task-grant refusal belongs to authentication, outside the
-    /// generated package operation catalogue.
+    /// The codes a documented HTTP operation can answer with, including the
+    /// readiness probe's `runtime.not-ready`. External view routes are not
+    /// package operations, so their incomplete-coverage code is published in
+    /// the catalogue only. The shared task-grant refusal belongs to
+    /// authentication, outside the generated package operation catalogue.
     pub const DOCUMENTED: &'static [Self] = &[
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
@@ -203,6 +226,7 @@ impl ProblemCode {
         Self::RequestTimeout,
         Self::ResourceNotFound,
         Self::RuntimeFieldEncryptionUnavailable,
+        Self::RuntimeNotReady,
         Self::ServiceUnavailable,
         Self::SourceUnavailable,
         Self::StatisticalDatasetDomainViolation,
@@ -582,6 +606,21 @@ mod tests {
     }
 
     #[test]
+    fn readiness_problem_has_exact_documented_contract() {
+        let problem = ProblemCode::RuntimeNotReady;
+        assert!(ProblemCode::ALL.contains(&problem));
+        assert!(ProblemCode::DOCUMENTED.contains(&problem));
+        assert_eq!(problem.status(), 503);
+        assert_eq!(problem.title(), "Service Unavailable");
+        assert_eq!(problem.code(), "runtime.not-ready");
+        assert_eq!(problem.description(), "Registry runtime is not ready.");
+        assert_eq!(
+            problem.type_uri(),
+            "https://id.registrystack.org/problems/registry-breg/runtime/not-ready"
+        );
+    }
+
+    #[test]
     fn only_problems_outside_package_operations_are_excluded() {
         let undocumented: Vec<_> = ProblemCode::ALL
             .iter()
@@ -593,7 +632,6 @@ mod tests {
             vec![
                 ProblemCode::ExternalViewIncomplete,
                 ProblemCode::DevelopmentTaskAssertion,
-                ProblemCode::RuntimeNotReady
             ]
         );
     }

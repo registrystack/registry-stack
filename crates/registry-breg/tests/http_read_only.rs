@@ -30,6 +30,9 @@ use zeroize::Zeroizing;
 #[path = "../src/query.rs"]
 mod strict_query;
 
+#[path = "support/required_filters.rs"]
+mod required_filters_support;
+
 const PROJECT: &str = r#"
 apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
@@ -1657,12 +1660,49 @@ async fn lookup_body_exactness_origin_types_and_unresolved_equivalence_are_value
         ]
     );
 
-    for body in [
-        json!({"selector": "by-local-reference"}),
-        json!({"selector": "by-local-reference", "values": {"administrativeArea": "area-a", "localHouseholdNumber": "7"}}),
-        json!({"selector": "by-local-reference", "values": {"administrativeArea": "area-a", "localHouseholdNumber": 7, "privateNote": "DO-NOT-LEAK"}}),
-        json!({"selector": "by-local-reference", "values": {"administrativeArea": "area-a", "localHouseholdNumber": 7}, "extra": "DO-NOT-LEAK"}),
-        json!({"selector": "by-local-reference", "values": {"administrative-area": "area-a", "local-household-number": 7}}),
+    for (case, body, expected_field_path) in [
+        ("missing selector", json!({}), Some("/selector")),
+        ("empty selector", json!({"selector": ""}), Some("/selector")),
+        (
+            "wrong selector type",
+            json!({"selector": ["DO-NOT-LEAK"]}),
+            Some("/selector"),
+        ),
+        (
+            "wrong values type",
+            json!({"selector": "by-local-reference", "values": ["DO-NOT-LEAK"]}),
+            Some("/values"),
+        ),
+        (
+            "missing values",
+            json!({"selector": "by-local-reference"}),
+            Some("/values"),
+        ),
+        (
+            "missing selector field",
+            json!({"selector": "by-local-reference", "values": {"administrativeArea": "area-a"}}),
+            Some("/values"),
+        ),
+        (
+            "wrong selector value type",
+            json!({"selector": "by-local-reference", "values": {"administrativeArea": "area-a", "localHouseholdNumber": "7"}}),
+            Some("/values"),
+        ),
+        (
+            "withheld selector field",
+            json!({"selector": "by-local-reference", "values": {"administrativeArea": "area-a", "localHouseholdNumber": 7, "privateNote": "DO-NOT-LEAK"}}),
+            Some("/values"),
+        ),
+        (
+            "extra top-level field",
+            json!({"selector": "by-local-reference", "values": {"administrativeArea": "area-a", "localHouseholdNumber": 7}, "extra": "DO-NOT-LEAK"}),
+            None,
+        ),
+        (
+            "kebab-case selector fields",
+            json!({"selector": "by-local-reference", "values": {"administrative-area": "area-a", "local-household-number": 7}}),
+            Some("/values"),
+        ),
     ] {
         let before = harness.records.calls();
         let response = harness
@@ -1673,31 +1713,47 @@ async fn lookup_body_exactness_origin_types_and_unresolved_equivalence_are_value
                 body,
             )
             .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
         let body = body_json(response).await;
-        assert_eq!(body["code"], "request.invalid");
-        assert!(!body.to_string().contains("DO-NOT-LEAK"));
-        assert_eq!(harness.records.calls(), before);
+        assert_eq!(body["code"], "request.invalid", "{case}");
+        match expected_field_path {
+            Some(field_path) => assert_eq!(body["fieldPath"], field_path, "{case}"),
+            None => assert!(body.get("fieldPath").is_none(), "{case}"),
+        }
+        let rendered = body.to_string();
+        assert!(!rendered.contains("DO-NOT-LEAK"), "{case}");
+        assert!(!rendered.contains("privateNote"), "{case}");
+        assert!(!rendered.contains("extra"), "{case}");
+        assert_eq!(harness.records.calls(), before, "{case}");
     }
 
     let oversized_body = format!(
-        r#"{{"selector":"by-household-code","values":{{"householdCode":"{}"}}}}"#,
+        r#"{{"selector":"by-household-code","values":{{"householdCode":"DO-NOT-LEAK{}"}}}}"#,
         "x".repeat(17 * 1024)
     );
-    let before = harness.records.calls();
-    let oversized = harness
-        .send_body(
-            Method::POST,
-            "/v1/records/households:lookup?accessProfile=operator",
-            operator_claims.clone(),
-            Some("application/json"),
-            Body::from(oversized_body),
-        )
-        .await;
-    assert_eq!(oversized.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(oversized).await["code"], "request.invalid");
-    assert_eq!(harness.records.calls(), before);
+    for (case, raw_body) in [
+        ("oversized body", oversized_body),
+        ("non-JSON body", r#"{"selector":"DO-NOT-LEAK""#.to_owned()),
+    ] {
+        let before = harness.records.calls();
+        let response = harness
+            .send_body(
+                Method::POST,
+                "/v1/records/households:lookup?accessProfile=operator",
+                operator_claims.clone(),
+                Some("application/json"),
+                Body::from(raw_body),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        let body = body_json(response).await;
+        assert_eq!(body["code"], "request.invalid", "{case}");
+        assert!(body.get("fieldPath").is_none(), "{case}");
+        assert!(!body.to_string().contains("DO-NOT-LEAK"), "{case}");
+        assert_eq!(harness.records.calls(), before, "{case}");
+    }
 
+    let before = harness.records.calls();
     let unknown = harness
         .send_json(
             Method::POST,
@@ -1706,6 +1762,7 @@ async fn lookup_body_exactness_origin_types_and_unresolved_equivalence_are_value
             json!({"selector": "missing-canary", "values": {"householdCode": "DO-NOT-LEAK"}}),
         )
         .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     let unknown_body = problem_shape(unknown).await;
     let ungranted = harness
         .send_json(
@@ -1715,10 +1772,13 @@ async fn lookup_body_exactness_origin_types_and_unresolved_equivalence_are_value
             json!({"selector": "by-private-note", "values": {"privateNote": "DO-NOT-LEAK"}}),
         )
         .await;
+    assert_eq!(ungranted.status(), StatusCode::NOT_FOUND);
     let ungranted_body = problem_shape(ungranted).await;
     assert_eq!(unknown_body, ungranted_body);
     assert!(!unknown_body.to_string().contains("DO-NOT-LEAK"));
     assert_eq!(unknown_body["code"], "lookup.unresolved");
+    assert!(unknown_body.get("fieldPath").is_none());
+    assert_eq!(harness.records.calls(), before);
 
     let claim_origin_claims = Some(caseworker_claims_with_direct(
         "case-management",
@@ -1754,6 +1814,7 @@ async fn lookup_body_exactness_origin_types_and_unresolved_equivalence_are_value
     );
     assert_eq!(selector.values[0].value, "hh-001");
 
+    let before = harness.records.calls();
     let claim_values_body = harness
         .send_json(
             Method::POST,
@@ -1776,7 +1837,9 @@ async fn lookup_body_exactness_origin_types_and_unresolved_equivalence_are_value
     // or values.
     assert_eq!(claim_values_problem["fieldPath"], "/values");
     assert!(!claim_values_problem.to_string().contains("DO-NOT-LEAK"));
+    assert_eq!(harness.records.calls(), before);
 
+    let before = harness.records.calls();
     let missing_claim = harness
         .send_json(
             Method::POST,
@@ -1792,7 +1855,9 @@ async fn lookup_body_exactness_origin_types_and_unresolved_equivalence_are_value
             json!({"selector": "by-household-code"}),
         )
         .await;
+    assert_eq!(missing_claim.status(), StatusCode::NOT_FOUND);
     assert_eq!(problem_shape(missing_claim).await, unknown_body);
+    assert_eq!(harness.records.calls(), before);
 }
 
 #[tokio::test]
@@ -2522,7 +2587,7 @@ async fn a_list_that_pins_no_alternative_is_refused_before_any_query() {
         );
         assert_eq!(
             body["requiredFilters"],
-            json!([["label"], ["jurisdiction"]]),
+            json!([{"fields": ["label"]}, {"fields": ["jurisdiction"]}]),
             "{query}"
         );
         assert_eq!(
@@ -2598,6 +2663,195 @@ async fn each_equality_term_in_a_bounded_alternative_needs_enough_characters() {
 }
 
 #[tokio::test]
+async fn required_filters_shape_matches_across_problem_metadata_and_query_profiles() {
+    let source = PROJECT
+        .replace(
+            "      - {id: jurisdiction, type: string, required: true, maximumLength: 32, classification: internal}",
+            "      - {id: jurisdiction, type: string, required: true, maximumLength: 32, classification: internal}\n      - {id: national-id, type: string, maximumLength: 32, classification: internal}\n      - {id: family-name, type: string, maximumLength: 64, classification: internal}\n      - {id: home-jurisdiction, type: string, maximumLength: 32, classification: internal}",
+        )
+        .replace(
+            "          readableFields: [label, secret, jurisdiction]\n          writableFields: [label, secret, jurisdiction]\n          filterableFields: [label, jurisdiction]",
+            "          readableFields: [label, secret, jurisdiction, national-id, family-name, home-jurisdiction]\n          writableFields: [label, secret, jurisdiction]\n          filterableFields: [label, jurisdiction, national-id, family-name, home-jurisdiction]\n          requiredFilters:\n            - {fields: [national-id, family-name], minimumLength: 4}\n            - {fields: [home-jurisdiction]}",
+        );
+    assert_ne!(source, PROJECT);
+    let expected = json!([
+        {"fields": ["familyName", "nationalId"], "minimumLength": 4},
+        {"fields": ["homeJurisdiction"]}
+    ]);
+
+    let compiled = compile_project(
+        &parse_project_yaml(source.as_bytes()).expect("project parses"),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .expect("project compiles");
+    let static_openapi: Value = serde_json::from_slice(
+        &compiled
+            .artifacts()
+            .get("generated/openapi.json")
+            .expect("static OpenAPI is generated")
+            .bytes,
+    )
+    .expect("static OpenAPI is JSON");
+    assert_eq!(
+        static_openapi["paths"]["/v1/records/cases"]["get"]["x-registry-queryProfiles"]
+            ["caseworker"]["requiredFilters"],
+        expected,
+        "static x-registry-queryProfiles should match metadata shape"
+    );
+    assert_eq!(
+        static_openapi["paths"]["/v1/records/cases"]["get"]["x-registry-queryProfiles"]["public"]
+            ["requiredFilters"],
+        json!([]),
+        "profile without requiredFilters keeps empty list in x-registry-queryProfiles"
+    );
+
+    let harness = Harness::from_project(&source, true);
+    let metadata = body_json(
+        harness
+            .send(
+                Method::GET,
+                "/v1/registry?accessProfile=caseworker",
+                Some(caseworker_claims("case-management")),
+            )
+            .await,
+    )
+    .await;
+    let list_metadata = metadata_operation(&metadata, "records.case.list");
+    assert_eq!(list_metadata["query"]["requiredFilters"], expected);
+
+    let public_metadata = body_json(
+        harness
+            .send(Method::GET, "/v1/registry", Some(public_claims()))
+            .await,
+    )
+    .await;
+    let public_list_metadata = metadata_operation(&public_metadata, "records.case.list");
+    assert!(
+        public_list_metadata["query"]
+            .get("requiredFilters")
+            .is_none(),
+        "profile without requiredFilters omits requiredFilters from metadata"
+    );
+
+    let live_openapi = body_json(
+        harness
+            .send(
+                Method::GET,
+                "/openapi.json?accessProfile=caseworker",
+                Some(caseworker_claims("case-management")),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(
+        live_openapi["paths"]["/v1/records/cases"]["get"]["x-registry-queryProfile"]
+            ["requiredFilters"],
+        expected
+    );
+    let example = &live_openapi["paths"]["/v1/records/cases"]["get"]["responses"]["400"]["content"]
+        ["application/problem+json"]["examples"]["query.filter-required"]["value"];
+    assert_eq!(example["requiredFilters"], expected);
+
+    let response =
+        required_filters_list(&harness, "&$filter=nationalId%20eq%20'CANARY-SHORT'").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let problem = body_json(response).await;
+    assert_eq!(problem["code"], "query.filter-required");
+    assert_eq!(
+        problem["type"],
+        "https://id.registrystack.org/problems/registry-breg/query/filter-required"
+    );
+    assert_eq!(problem["requiredFilters"], expected);
+    assert!(!problem.to_string().contains("CANARY-SHORT"));
+
+    let schema = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&live_openapi["components"]["schemas"]["Problem"])
+        .expect("Problem schema compiles");
+    for (name, body) in [("live problem", &problem), ("openapi example", example)] {
+        if let Err(errors) = schema.validate(body) {
+            let errors = errors.map(|error| error.to_string()).collect::<Vec<_>>();
+            panic!("{name} failed Problem schema validation: {errors:?}\n{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn real_client_accepts_live_largest_valid_filter_required_problem() {
+    let target = required_filters_support::MAXIMUM_PROBLEM_BYTES;
+    let fixture = required_filters_support::build_exact_problem_size_fixture(target)
+        .expect("largest valid requiredFilters fixture builds");
+    let project = registry_breg::parse_project_json(&serde_json::to_vec(&fixture.project).unwrap())
+        .expect("project parses");
+    let registry = Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("largest valid requiredFilters compiles"),
+    );
+    let records = Arc::new(RecordingReadService::default());
+    let readiness = Arc::new(ControlledReadiness(AtomicBool::new(true)));
+    let service = HttpService::new(
+        registry,
+        read_identity(),
+        records.clone(),
+        readiness,
+        cursor_codec(),
+    );
+    let app = router(Arc::new(service));
+
+    // Verify exact live response bytes (no truncation, no request value disclosure).
+    let mut raw_request = Request::builder()
+        .method(Method::GET)
+        .uri("/v1/records/people?$filter=f0n00aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%20eq%20'CANARY-SECRET'")
+        .body(Body::empty())
+        .unwrap();
+    raw_request.extensions_mut().insert(public_claims());
+    let raw_response = app.clone().call(raw_request).await.unwrap();
+    assert_eq!(raw_response.status(), StatusCode::BAD_REQUEST);
+    let raw_bytes = to_bytes(raw_response.into_body(), 16 * 1024).await.unwrap();
+    assert_eq!(
+        raw_bytes.len(),
+        target,
+        "live 400 query.filter-required body must reach the exact 8 KiB budget without truncation"
+    );
+    let raw_json: Value = serde_json::from_slice(&raw_bytes).unwrap();
+    assert_eq!(raw_json["requiredFilters"], fixture.required_filters);
+    assert!(!raw_json.to_string().contains("CANARY-SECRET"));
+
+    // Drive the real BaseRegistryClient over loopback HTTP against the live BReg router.
+    let served = app.layer(axum::middleware::from_fn(
+        |mut request: Request<Body>, next: axum::middleware::Next| async move {
+            request.extensions_mut().insert(public_claims());
+            next.run(request).await
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+    let client = registry_breg_client::BaseRegistryClient::new(
+        registry_breg_client::BaseRegistryClientConfig::new_without_peer_policy(url),
+    )
+    .unwrap();
+    let client_error = client
+        .list_records("people", &registry_breg_client::BRegListRequest::default())
+        .await
+        .expect_err("live largest valid 400 query.filter-required returns a client Problem error");
+    task.abort();
+    assert!(
+        matches!(
+            client_error,
+            registry_breg_client::BaseRegistryClientError::Problem {
+                status: 400,
+                code: registry_breg_client::BRegProblemCode::QueryFilterRequired,
+                ..
+            }
+        ),
+        "expected 400 query.filter-required Problem from real client, got {client_error:?}"
+    );
+    assert_eq!(records.calls(), 0);
+}
+
+#[tokio::test]
 async fn bounded_equality_terms_are_checked_on_first_pages_and_continuations() {
     let source = PROJECT.replace(
         "          filterableFields: [label, jurisdiction]",
@@ -2667,7 +2921,7 @@ async fn the_refusal_and_its_example_fit_the_documented_problem_schema() {
         ["application/problem+json"]["examples"]["query.filter-required"]["value"];
     assert_eq!(
         example["requiredFilters"],
-        json!([["label"], ["jurisdiction"]]),
+        json!([{"fields": ["label"]}, {"fields": ["jurisdiction"]}]),
         "{example}"
     );
     let body = body_json(required_filters_list(&harness, "").await).await;
@@ -3471,6 +3725,1428 @@ async fn head_is_refused_on_governed_reads_and_answered_only_by_probes() {
     assert_eq!(removed.status(), StatusCode::NOT_FOUND);
 }
 
+fn compile_openapi_response_schema(
+    openapi: &Value,
+    path: &str,
+    method: &str,
+    status: &str,
+    media: &str,
+) -> jsonschema::JSONSchema {
+    let schema = &openapi["paths"][path][method]["responses"][status]["content"][media]["schema"];
+    jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/response",
+            "$defs": {"response": schema},
+            "components": openapi["components"].clone(),
+        }))
+        .unwrap_or_else(|error| panic!("{method} {path} {status} schema compiles: {error}"))
+}
+
+async fn load_static_and_runtime_openapi(
+    ready: bool,
+) -> (Arc<registry_breg::CompiledRegistry>, Harness, Value, Value) {
+    let project = parse_project_yaml(PROJECT.as_bytes()).expect("project parses");
+    let registry = Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles"),
+    );
+    let static_openapi: Value = serde_json::from_slice(
+        &registry
+            .artifacts()
+            .get("generated/openapi.json")
+            .expect("static openapi artifact")
+            .bytes,
+    )
+    .expect("static openapi parses");
+
+    let harness = Harness::new(ready);
+    let response = harness
+        .send(Method::GET, "/openapi.json", Some(public_claims()))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert!(response.headers().contains_key("traceparent"));
+    let runtime_openapi = body_json(response).await;
+    (registry, harness, static_openapi, runtime_openapi)
+}
+
+fn assert_openapi_static_runtime_parity(
+    static_openapi: &Value,
+    runtime_openapi: &Value,
+    paths: &[&str],
+    schema_names: &[&str],
+) {
+    for path in paths {
+        assert!(
+            runtime_openapi["paths"][path].is_object(),
+            "runtime OpenAPI includes {path}"
+        );
+        assert_eq!(
+            runtime_openapi["paths"][path], static_openapi["paths"][path],
+            "runtime and static OpenAPI match for {path}"
+        );
+    }
+    for schema_name in schema_names {
+        assert!(
+            runtime_openapi["components"]["schemas"][schema_name].is_object(),
+            "runtime OpenAPI includes {schema_name}"
+        );
+        assert_eq!(
+            runtime_openapi["components"]["schemas"][schema_name],
+            static_openapi["components"]["schemas"][schema_name],
+            "runtime and static OpenAPI match for {schema_name}"
+        );
+    }
+}
+
+async fn assert_response_schema(
+    response: axum::response::Response,
+    status: StatusCode,
+    schema: &jsonschema::JSONSchema,
+    context: &str,
+) -> Value {
+    let media = if status.is_success() {
+        "application/json"
+    } else {
+        "application/problem+json"
+    };
+    assert_eq!(response.status(), status, "{context}");
+    assert_eq!(response.headers()[CONTENT_TYPE], media, "{context}");
+    assert_eq!(response.headers()["cache-control"], "no-store", "{context}");
+    assert!(
+        response.headers().contains_key("traceparent"),
+        "{context} missing traceparent"
+    );
+    let body = body_json(response).await;
+    assert!(
+        schema.is_valid(&body),
+        "{context} body failed schema: {body}"
+    );
+    body
+}
+
+#[tokio::test]
+async fn public_probe_openapi_matches_static_runtime_and_live_responses() {
+    let (registry, harness, static_openapi, runtime_openapi) =
+        load_static_and_runtime_openapi(false).await;
+    assert_openapi_static_runtime_parity(
+        &static_openapi,
+        &runtime_openapi,
+        &["/health", "/ready"],
+        &["HealthStatus", "ReadyStatus"],
+    );
+
+    let health_schema = compile_openapi_response_schema(
+        &runtime_openapi,
+        "/health",
+        "get",
+        "200",
+        "application/json",
+    );
+    let ready_schema = compile_openapi_response_schema(
+        &runtime_openapi,
+        "/ready",
+        "get",
+        "200",
+        "application/json",
+    );
+    let not_ready_schema = compile_openapi_response_schema(
+        &runtime_openapi,
+        "/ready",
+        "get",
+        "503",
+        "application/problem+json",
+    );
+
+    let health_get = harness.send(Method::GET, "/health", None).await;
+    assert_response_schema(health_get, StatusCode::OK, &health_schema, "GET /health").await;
+
+    let health_head = harness.send(Method::HEAD, "/health", None).await;
+    assert_eq!(health_head.status(), StatusCode::OK);
+    assert_eq!(health_head.headers()["cache-control"], "no-store");
+    assert!(health_head.headers().contains_key("traceparent"));
+    assert!(to_bytes(health_head.into_body(), usize::MAX)
+        .await
+        .expect("head health body")
+        .is_empty());
+
+    // Readiness transition: not ready -> ready -> not ready.
+    for expected_ready in [false, true, false] {
+        harness.readiness.0.store(expected_ready, Ordering::SeqCst);
+        let (expected_status, expected_schema, label) = if expected_ready {
+            (StatusCode::OK, &ready_schema, "GET /ready ready")
+        } else {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                &not_ready_schema,
+                "GET /ready not-ready",
+            )
+        };
+        let get_response = harness.send(Method::GET, "/ready", None).await;
+        assert_response_schema(get_response, expected_status, expected_schema, label).await;
+
+        let head_response = harness.send(Method::HEAD, "/ready", None).await;
+        assert_eq!(head_response.status(), expected_status);
+        assert_eq!(head_response.headers()["cache-control"], "no-store");
+        assert!(head_response.headers().contains_key("traceparent"));
+        assert!(
+            to_bytes(head_response.into_body(), usize::MAX)
+                .await
+                .expect("head ready body")
+                .is_empty(),
+            "HEAD /ready with ready={expected_ready} must have an empty body"
+        );
+    }
+
+    let dev_service = HttpService::new(
+        registry,
+        read_identity(),
+        Arc::new(RecordingReadService::default()),
+        Arc::new(ControlledReadiness(AtomicBool::new(true))),
+        cursor_codec(),
+    )
+    .with_declared_posture_for_test(registry_platform_config::DeclaredPosture {
+        posture: registry_platform_config::Posture::Development,
+        source: registry_platform_config::PostureSource::Flag,
+    });
+    let dev_app = router(Arc::new(dev_service));
+    let dev_ready = send_to(&dev_app, Method::GET, "/ready", None).await;
+    let dev_body = assert_response_schema(
+        dev_ready,
+        StatusCode::OK,
+        &ready_schema,
+        "development GET /ready",
+    )
+    .await;
+    assert_eq!(dev_body["posture"], "development");
+    assert_eq!(harness.records.calls(), 0);
+}
+
+#[tokio::test]
+async fn discovery_document_openapi_matches_static_runtime_and_live_responses() {
+    let (_registry, harness, static_openapi, runtime_openapi) =
+        load_static_and_runtime_openapi(true).await;
+
+    assert_openapi_static_runtime_parity(
+        &static_openapi,
+        &runtime_openapi,
+        &[
+            "/openapi.json",
+            "/v1/registry",
+            "/v1/schemas/{record_type_id}",
+        ],
+        &["OpenApiDocument", "RegistryMetadata", "RecordTypeSchema"],
+    );
+
+    let openapi_200 = compile_openapi_response_schema(
+        &runtime_openapi,
+        "/openapi.json",
+        "get",
+        "200",
+        "application/json",
+    );
+    let registry_200 = compile_openapi_response_schema(
+        &runtime_openapi,
+        "/v1/registry",
+        "get",
+        "200",
+        "application/json",
+    );
+    let schema_200 = compile_openapi_response_schema(
+        &runtime_openapi,
+        "/v1/schemas/{record_type_id}",
+        "get",
+        "200",
+        "application/json",
+    );
+    assert!(openapi_200.is_valid(&runtime_openapi));
+
+    let filtered_openapi = harness
+        .send(
+            Method::GET,
+            "/openapi.json?accessProfile=public",
+            Some(public_claims()),
+        )
+        .await;
+    assert_response_schema(
+        filtered_openapi,
+        StatusCode::OK,
+        &openapi_200,
+        "GET /openapi.json?accessProfile=public",
+    )
+    .await;
+
+    for (uri, claims) in [
+        ("/v1/registry", public_claims()),
+        ("/v1/registry?accessProfile=public", public_claims()),
+        (
+            "/v1/registry?accessProfile=caseworker",
+            caseworker_claims("case-management"),
+        ),
+    ] {
+        let response = harness.send(Method::GET, uri, Some(claims)).await;
+        assert_eq!(
+            response
+                .headers()
+                .get("registry-engine-version")
+                .and_then(|value| value.to_str().ok()),
+            Some(registry_platform_buildinfo::DISPLAY_VERSION),
+            "{uri} engine version header"
+        );
+        assert_response_schema(response, StatusCode::OK, &registry_200, uri).await;
+    }
+
+    // Validate real disclosure (`mayBeWithheld` + `disclosure`) and `eventRecord` metadata shapes.
+    let disclosure_meta = disclosure_harness()
+        .send(Method::GET, "/v1/registry", Some(public_claims()))
+        .await;
+    assert_response_schema(
+        disclosure_meta,
+        StatusCode::OK,
+        &registry_200,
+        "disclosure /v1/registry",
+    )
+    .await;
+    let event_record_meta = Harness::from_project(EVENT_RECORD_PROJECT, true)
+        .send(
+            Method::GET,
+            "/v1/registry",
+            Some(registry_principal_claims("full-review")),
+        )
+        .await;
+    assert_response_schema(
+        event_record_meta,
+        StatusCode::OK,
+        &registry_200,
+        "eventRecord /v1/registry",
+    )
+    .await;
+
+    for uri in ["/v1/schemas/case", "/v1/schemas/case?accessProfile=public"] {
+        let response = harness.send(Method::GET, uri, Some(public_claims())).await;
+        assert_response_schema(response, StatusCode::OK, &schema_200, uri).await;
+    }
+
+    for (path, uri) in [
+        ("/openapi.json", "/openapi.json"),
+        ("/v1/registry", "/v1/registry"),
+        ("/v1/schemas/{record_type_id}", "/v1/schemas/case"),
+    ] {
+        let head = harness.send(Method::HEAD, uri, Some(public_claims())).await;
+        assert_eq!(head.status(), StatusCode::NOT_FOUND, "HEAD {uri}");
+        assert!(head.headers().get("registry-engine-version").is_none());
+
+        let unauth_schema = compile_openapi_response_schema(
+            &runtime_openapi,
+            path,
+            "get",
+            "401",
+            "application/problem+json",
+        );
+        let unauth = harness.send(Method::GET, uri, None).await;
+        assert_eq!(unauth.headers()["www-authenticate"], "Bearer");
+        assert!(unauth.headers().get("registry-engine-version").is_none());
+        assert_response_schema(
+            unauth,
+            StatusCode::UNAUTHORIZED,
+            &unauth_schema,
+            &format!("{uri} 401"),
+        )
+        .await;
+
+        let bad_request_schema = compile_openapi_response_schema(
+            &runtime_openapi,
+            path,
+            "get",
+            "400",
+            "application/problem+json",
+        );
+        for (header_value, expected_code) in [
+            ("not-a-uuid", "request.acting-for-invalid"),
+            (
+                "00000000-0000-4000-8000-0000000000aa",
+                "request.acting-for-not-applicable",
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .header("registry-acting-for", header_value)
+                .body(Body::empty())
+                .expect("acting-for request");
+            request.extensions_mut().insert(public_claims());
+            let mut app = harness.app.clone();
+            let response = app.call(request).await.expect("acting-for response");
+            assert!(response.headers().get("registry-engine-version").is_none());
+            let body = assert_response_schema(
+                response,
+                StatusCode::BAD_REQUEST,
+                &bad_request_schema,
+                &format!("{uri} 400"),
+            )
+            .await;
+            assert_eq!(body["code"], expected_code);
+        }
+
+        let not_found_schema = compile_openapi_response_schema(
+            &runtime_openapi,
+            path,
+            "get",
+            "404",
+            "application/problem+json",
+        );
+        let invalid_query = harness
+            .send(
+                Method::GET,
+                &format!("{uri}?$select=label"),
+                Some(public_claims()),
+            )
+            .await;
+        assert!(invalid_query
+            .headers()
+            .get("registry-engine-version")
+            .is_none());
+        assert_response_schema(
+            invalid_query,
+            StatusCode::NOT_FOUND,
+            &not_found_schema,
+            &format!("{uri} 404"),
+        )
+        .await;
+    }
+
+    let unknown_profile_registry = harness
+        .send(
+            Method::GET,
+            "/v1/registry?accessProfile=missing",
+            Some(public_claims()),
+        )
+        .await;
+    assert!(unknown_profile_registry
+        .headers()
+        .get("registry-engine-version")
+        .is_none());
+    let registry_404 = compile_openapi_response_schema(
+        &runtime_openapi,
+        "/v1/registry",
+        "get",
+        "404",
+        "application/problem+json",
+    );
+    assert_response_schema(
+        unknown_profile_registry,
+        StatusCode::NOT_FOUND,
+        &registry_404,
+        "unknown profile /v1/registry",
+    )
+    .await;
+
+    let hidden_schema = harness
+        .send(Method::GET, "/v1/schemas/note", Some(public_claims()))
+        .await;
+    let schema_404 = compile_openapi_response_schema(
+        &runtime_openapi,
+        "/v1/schemas/{record_type_id}",
+        "get",
+        "404",
+        "application/problem+json",
+    );
+    assert_response_schema(
+        hidden_schema,
+        StatusCode::NOT_FOUND,
+        &schema_404,
+        "hidden /v1/schemas/note",
+    )
+    .await;
+
+    // Caller with only a statistical dataset surface sees /openapi.json without
+    // /v1/schemas/{record_type_id} or RecordTypeSchema, while a caller with no
+    // visible surface still receives a concealed 404.
+    const DATASET_ONLY_PROJECT: &str = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: discovery-surface-split
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://discovery-split.example.test
+  timezone: UTC
+datasets:
+  split-ds: {}
+vocabularies:
+  bucket:
+    values: [alpha, beta]
+recordTypes:
+  entry:
+    primaryDataset: split-ds
+    route: entries
+    mutationMode: mutable
+    fields:
+      - {id: active, type: boolean, required: true, classification: internal}
+      - {id: bucket, type: vocabulary-code, vocabulary: bucket, required: true, classification: internal}
+      - {id: secret-note, type: string, maximumLength: 64, classification: restricted}
+      - {id: valid-from, type: date, required: true, classification: internal}
+      - {id: valid-to, type: date, classification: internal}
+    temporal:
+      startField: valid-from
+      endField: valid-to
+statisticalDatasets:
+  entries-by-bucket:
+    recordType: entry
+    population: "active eq true"
+    period: {type: flow, field: valid-from, granularity: month, firstPeriod: "2025-01"}
+    dimensions: [bucket]
+    disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5}
+accessProfiles:
+  record-reader:
+    principalClaim: registry_principal
+    requiredScopes: [registry.read]
+    permissions:
+      records:
+        - recordType: entry
+          operations: [get, list]
+          readableFields: [active, bucket, valid-from, valid-to]
+          filterableFields: [active, bucket, valid-from, valid-to]
+          allowCount: true
+          rowBoundaries: unrestricted
+      datasets:
+        - dataset: entries-by-bucket
+          operations: [publish, read-releases]
+  dataset-only:
+    principalClaim: registry_principal
+    requiredScopes: [stats.read]
+    permissions:
+      datasets:
+        - dataset: entries-by-bucket
+          operations: [read-releases]
+"#;
+    let split = Harness::from_project(DATASET_ONLY_PROJECT, true);
+    let scoped_claims = |principal: &str, scope: &str| {
+        VerifiedRequestClaims::authenticated(
+            "registry_principal",
+            principal,
+            BTreeSet::from([scope.to_owned()]),
+            None,
+            BTreeMap::new(),
+        )
+        .expect("scoped claims")
+    };
+
+    let dataset_claims = scoped_claims("analyst-1", "stats.read");
+    let dataset_openapi = assert_response_schema(
+        split
+            .send(Method::GET, "/openapi.json", Some(dataset_claims.clone()))
+            .await,
+        StatusCode::OK,
+        &openapi_200,
+        "dataset-only /openapi.json",
+    )
+    .await;
+    assert!(dataset_openapi["paths"].get("/openapi.json").is_some());
+    assert!(dataset_openapi["paths"].get("/v1/registry").is_some());
+    assert!(dataset_openapi["paths"]
+        .get("/v1/statistics/entries-by-bucket/releases")
+        .is_some());
+    assert!(dataset_openapi["paths"]
+        .get("/v1/schemas/{record_type_id}")
+        .is_none());
+    assert!(dataset_openapi["components"]["schemas"]
+        .get("OpenApiDocument")
+        .is_some());
+    assert!(dataset_openapi["components"]["schemas"]
+        .get("RegistryMetadata")
+        .is_some());
+    assert!(dataset_openapi["components"]["schemas"]
+        .get("RecordTypeSchema")
+        .is_none());
+    let rendered_dataset_openapi = dataset_openapi.to_string();
+    for hidden in ["secret-note", "secretNote", "\"entry\""] {
+        assert!(
+            !rendered_dataset_openapi.contains(hidden),
+            "dataset-only OpenAPI leaked {hidden}"
+        );
+    }
+    let dataset_metadata_response = split
+        .send(Method::GET, "/v1/registry", Some(dataset_claims.clone()))
+        .await;
+    assert_eq!(
+        dataset_metadata_response
+            .headers()
+            .get("registry-engine-version")
+            .and_then(|value| value.to_str().ok()),
+        Some(registry_platform_buildinfo::DISPLAY_VERSION),
+    );
+    let dataset_metadata = assert_response_schema(
+        dataset_metadata_response,
+        StatusCode::OK,
+        &registry_200,
+        "dataset-only /v1/registry",
+    )
+    .await;
+    assert_eq!(dataset_metadata["recordTypes"], json!([]));
+    assert_eq!(dataset_metadata["operations"], json!([]));
+    assert!(dataset_metadata.get("actions").is_none());
+    assert!(dataset_metadata.get("proposals").is_none());
+    assert!(dataset_metadata["statisticalDatasets"]
+        .as_array()
+        .is_some_and(|datasets| datasets.len() == 1));
+    let rendered_dataset_metadata = dataset_metadata.to_string();
+    for hidden in ["secret-note", "secretNote"] {
+        assert!(
+            !rendered_dataset_metadata.contains(hidden),
+            "dataset-only metadata leaked {hidden}"
+        );
+    }
+    let dataset_record_schema = split
+        .send(Method::GET, "/v1/schemas/entry", Some(dataset_claims))
+        .await;
+    assert_eq!(dataset_record_schema.status(), StatusCode::NOT_FOUND);
+
+    let record_claims = scoped_claims("reader-1", "registry.read");
+    let record_openapi = body_json(
+        split
+            .send(Method::GET, "/openapi.json", Some(record_claims.clone()))
+            .await,
+    )
+    .await;
+    assert!(record_openapi["paths"].get("/v1/registry").is_some());
+    assert!(record_openapi["paths"]
+        .get("/v1/schemas/{record_type_id}")
+        .is_some());
+    assert!(record_openapi["components"]["schemas"]
+        .get("RecordTypeSchema")
+        .is_some());
+    let record_metadata = assert_response_schema(
+        split
+            .send(Method::GET, "/v1/registry", Some(record_claims.clone()))
+            .await,
+        StatusCode::OK,
+        &registry_200,
+        "record+publisher /v1/registry",
+    )
+    .await;
+    let publisher_ops = record_metadata["statisticalDatasets"][0]["operations"]
+        .as_array()
+        .expect("publisher dataset operations");
+    assert!(publisher_ops.contains(&json!("publish-release")));
+    assert!(!publisher_ops.contains(&json!("dry-run-release")));
+    let temporal_schema = assert_response_schema(
+        split
+            .send(Method::GET, "/v1/schemas/entry", Some(record_claims))
+            .await,
+        StatusCode::OK,
+        &schema_200,
+        "temporal /v1/schemas/entry",
+    )
+    .await;
+    assert!(temporal_schema.get("x-registry-temporal").is_some());
+
+    let empty_claims = scoped_claims("nobody-1", "unrelated.scope");
+    let empty_openapi = split
+        .send(Method::GET, "/openapi.json", Some(empty_claims.clone()))
+        .await;
+    let empty_registry = split
+        .send(Method::GET, "/v1/registry", Some(empty_claims.clone()))
+        .await;
+    let empty_schema = split
+        .send(Method::GET, "/v1/schemas/entry", Some(empty_claims))
+        .await;
+    assert_eq!(empty_openapi.status(), StatusCode::NOT_FOUND);
+    assert_eq!(empty_registry.status(), StatusCode::NOT_FOUND);
+    assert!(empty_registry
+        .headers()
+        .get("registry-engine-version")
+        .is_none());
+    assert_eq!(empty_schema.status(), StatusCode::NOT_FOUND);
+    let empty_openapi_problem = problem_shape(empty_openapi).await;
+    assert_eq!(empty_openapi_problem, problem_shape(empty_registry).await);
+    assert_eq!(empty_openapi_problem, problem_shape(empty_schema).await);
+    assert_eq!(harness.records.calls(), 0);
+    assert_eq!(split.records.calls(), 0);
+}
+
+#[tokio::test]
+async fn gis_metadata_openapi_matches_static_runtime_and_live_responses() {
+    let (_registry, without_origin, static_openapi, runtime_openapi) =
+        load_static_and_runtime_openapi(true).await;
+    let with_origin = Harness::from_project_with_public_origin(
+        PROJECT,
+        true,
+        Some("https://registry.example.test"),
+    );
+
+    assert_openapi_static_runtime_parity(
+        &static_openapi,
+        &runtime_openapi,
+        &[
+            "/v1/gis",
+            "/v1/gis/api",
+            "/v1/gis/conformance",
+            "/v1/gis/collections",
+        ],
+        &[
+            "GisLandingDocument",
+            "GisServiceDescription",
+            "GisConformanceDocument",
+            "GisCollectionsDocument",
+        ],
+    );
+    assert!(runtime_openapi["paths"]
+        .get("/v1/gis/collections/{collection}")
+        .is_none());
+    assert!(runtime_openapi["paths"]
+        .get("/v1/gis/collections/{collection}/items")
+        .is_none());
+
+    for (path, media_type) in [
+        ("/v1/gis", "application/json"),
+        (
+            "/v1/gis/api",
+            "application/vnd.oai.openapi+json;version=3.0",
+        ),
+        ("/v1/gis/conformance", "application/json"),
+        ("/v1/gis/collections", "application/json"),
+    ] {
+        let ok_schema =
+            compile_openapi_response_schema(&runtime_openapi, path, "get", "200", media_type);
+        for uri in [path.to_owned(), format!("{path}?f=json")] {
+            let response = with_origin
+                .send(Method::GET, &uri, Some(public_claims()))
+                .await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(response.headers()[CONTENT_TYPE], media_type, "{uri}");
+            assert_eq!(response.headers()["cache-control"], "no-store", "{uri}");
+            assert_eq!(response.headers()["vary"], "authorization, accept", "{uri}");
+            assert!(
+                response.headers().contains_key("traceparent"),
+                "{uri} missing traceparent"
+            );
+            let body = body_json(response).await;
+            assert!(
+                ok_schema.is_valid(&body),
+                "{uri} body failed schema: {body}"
+            );
+            if path == "/v1/gis" {
+                assert_eq!(body["registry"]["collections"], 0);
+            }
+            if path == "/v1/gis/api" {
+                assert_eq!(body["paths"], json!({}));
+            }
+            if path == "/v1/gis/conformance" {
+                assert_eq!(body, json!({"conformsTo": []}));
+            }
+            if path == "/v1/gis/collections" {
+                assert_eq!(body["collections"], json!([]));
+            }
+        }
+
+        let unavailable_schema = compile_openapi_response_schema(
+            &runtime_openapi,
+            path,
+            "get",
+            "503",
+            "application/problem+json",
+        );
+        let unavailable = without_origin
+            .send(Method::GET, path, Some(public_claims()))
+            .await;
+        let unavailable_body = assert_response_schema(
+            unavailable,
+            StatusCode::SERVICE_UNAVAILABLE,
+            &unavailable_schema,
+            &format!("{path} without public_origin 503"),
+        )
+        .await;
+        assert_eq!(unavailable_body["code"], "source.unavailable");
+
+        let head = with_origin
+            .send(Method::HEAD, path, Some(public_claims()))
+            .await;
+        assert_eq!(head.status(), StatusCode::NOT_FOUND, "HEAD {path}");
+
+        let unauth_schema = compile_openapi_response_schema(
+            &runtime_openapi,
+            path,
+            "get",
+            "401",
+            "application/problem+json",
+        );
+        let unauth = with_origin.send(Method::GET, path, None).await;
+        assert_eq!(unauth.headers()["www-authenticate"], "Bearer");
+        assert_response_schema(
+            unauth,
+            StatusCode::UNAUTHORIZED,
+            &unauth_schema,
+            &format!("{path} 401"),
+        )
+        .await;
+
+        let bad_request_schema = compile_openapi_response_schema(
+            &runtime_openapi,
+            path,
+            "get",
+            "400",
+            "application/problem+json",
+        );
+        for table in [
+            GIS_SHARED_INVALID_QUERIES,
+            GIS_METADATA_ONLY_INVALID_QUERIES,
+        ] {
+            for &(case, query, field_path) in table {
+                let bad_uri = format!("{path}{query}");
+                let bad = with_origin
+                    .send(Method::GET, &bad_uri, Some(public_claims()))
+                    .await;
+                assert_gis_problem(
+                    bad,
+                    StatusCode::BAD_REQUEST,
+                    &bad_request_schema,
+                    &format!("{path} {case}"),
+                    "query.invalid",
+                    Some(field_path),
+                )
+                .await;
+            }
+        }
+
+        let unauth_invalid_uri =
+            format!("{path}?f=gis-format-canary&unknownParamCanary=unknown-value-canary");
+        let unauth_invalid = with_origin
+            .send(Method::GET, &unauth_invalid_uri, None)
+            .await;
+        assert_gis_problem(
+            unauth_invalid,
+            StatusCode::UNAUTHORIZED,
+            &unauth_schema,
+            &format!("{path} unauthenticated invalid query"),
+            "authentication.refused",
+            None,
+        )
+        .await;
+
+        for (header_value, expected_code) in [
+            ("not-a-uuid", "request.acting-for-invalid"),
+            (
+                "00000000-0000-4000-8000-0000000000aa",
+                "request.acting-for-not-applicable",
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header("registry-acting-for", header_value)
+                .body(Body::empty())
+                .expect("acting-for request");
+            request.extensions_mut().insert(public_claims());
+            let mut app = with_origin.app.clone();
+            let response = app.call(request).await.expect("acting-for response");
+            let body = assert_response_schema(
+                response,
+                StatusCode::BAD_REQUEST,
+                &bad_request_schema,
+                &format!("{path} acting-for 400"),
+            )
+            .await;
+            assert_eq!(body["code"], expected_code);
+        }
+    }
+
+    // Zero-surface caller keeps /openapi.json concealed as 404 while unconditional GIS
+    // metadata routes still answer 200 (with origin) or 503 (without origin).
+    let no_surface_claims = VerifiedRequestClaims::authenticated(
+        "unrelated_principal",
+        "nobody-gis",
+        BTreeSet::from(["unrelated.scope".to_owned()]),
+        None,
+        BTreeMap::new(),
+    )
+    .expect("no-surface claims");
+    let concealed = with_origin
+        .send(
+            Method::GET,
+            "/openapi.json",
+            Some(no_surface_claims.clone()),
+        )
+        .await;
+    assert_eq!(concealed.status(), StatusCode::NOT_FOUND);
+    let nobody_gis = with_origin
+        .send(Method::GET, "/v1/gis", Some(no_surface_claims.clone()))
+        .await;
+    assert_eq!(nobody_gis.status(), StatusCode::OK);
+    let nobody_gis_no_origin = without_origin
+        .send(Method::GET, "/v1/gis", Some(no_surface_claims))
+        .await;
+    assert_eq!(
+        nobody_gis_no_origin.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    assert_eq!(without_origin.records.calls(), 0);
+    assert_eq!(with_origin.records.calls(), 0);
+}
+
+#[tokio::test]
+async fn gis_per_collection_openapi_matches_static_runtime_access_profile_and_live_responses() {
+    const SPATIAL_PROJECT: &str = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: spatial-http-read-only, version: "1", defaultLanguage: en, canonicalBaseIri: https://spatial-http.example.test}
+datasets: {ds: {}}
+recordTypes:
+  mapped-record:
+    primaryDataset: ds
+    route: mapped-records
+    mutationMode: create-only
+    geojson: {geometryField: location}
+    fields:
+      - {id: code, type: string, maximumLength: 32, classification: public, required: true}
+      - {id: label, type: string, maximumLength: 80, classification: public}
+      - {id: hidden-secret, type: string, maximumLength: 80, classification: internal}
+      - {id: location, type: crs84-point, precision: 6, classification: public}
+accessProfiles:
+  map-reader:
+    default: true
+    principalClaim: principal
+    requiredScopes: [mapped.gis.read]
+    permissions:
+      records:
+        - {recordType: mapped-record, rowBoundaries: unrestricted, operations: [get, list], readableFields: [code, label, location], spatialQueries: {bbox: {maximumLongitudeSpanDegrees: 2, maximumLatitudeSpanDegrees: 2}}}
+  plain-reader:
+    principalClaim: principal
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - {recordType: mapped-record, rowBoundaries: unrestricted, operations: [get, list], readableFields: [code, label, location]}
+"#;
+    let project = parse_project_yaml(SPATIAL_PROJECT.as_bytes()).expect("spatial project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("spatial compiles");
+    let static_openapi: Value = serde_json::from_slice(
+        &registry
+            .artifacts()
+            .get("generated/openapi.json")
+            .expect("static openapi")
+            .bytes,
+    )
+    .expect("static openapi JSON");
+    let with_origin = Harness::from_project_with_public_origin(
+        SPATIAL_PROJECT,
+        true,
+        Some("https://registry.example.test"),
+    );
+    let without_origin = Harness::from_project_with_public_origin(SPATIAL_PROJECT, true, None);
+    let claims_for = |claim: &str, subject: &str, scopes: &[&str]| {
+        VerifiedRequestClaims::authenticated(
+            claim,
+            subject,
+            scopes.iter().map(|s| (*s).to_owned()).collect(),
+            None,
+            BTreeMap::new(),
+        )
+        .expect("claims")
+    };
+    let gis_claims = claims_for("principal", "gis-caller", &["mapped.gis.read"]);
+    let plain_claims = claims_for("principal", "plain-caller", &[]);
+    let nobody_claims = claims_for("unrelated_principal", "nobody", &[]);
+    let col_path = "/v1/gis/collections/{collection}";
+    let items_path = "/v1/gis/collections/{collection}/items";
+
+    let runtime_openapi = body_json(
+        with_origin
+            .send(Method::GET, "/openapi.json", Some(gis_claims.clone()))
+            .await,
+    )
+    .await;
+    assert_openapi_static_runtime_parity(
+        &static_openapi,
+        &runtime_openapi,
+        &[col_path, items_path],
+        &["GisCollectionDocument", "GisFeatureCollection"],
+    );
+
+    // Caller without GIS scope or narrowed via ?accessProfile=plain-reader omits per-collection
+    // GIS routes and never leaks map-reader collection IDs or hidden fields.
+    for (label, uri, claims) in [
+        ("plain-caller", "/openapi.json", plain_claims.clone()),
+        (
+            "narrowed-plain",
+            "/openapi.json?accessProfile=plain-reader",
+            gis_claims.clone(),
+        ),
+    ] {
+        let filtered = body_json(with_origin.send(Method::GET, uri, Some(claims)).await).await;
+        for path in [col_path, items_path] {
+            assert!(
+                filtered["paths"].get(path).is_none(),
+                "{label}: must omit {path}"
+            );
+        }
+        assert!(!filtered.to_string().contains("mapped-record.map-reader"));
+        assert!(!filtered.to_string().contains("hiddenSecret"));
+    }
+
+    // Zero-surface caller remains concealed 404 on /openapi.json.
+    assert_eq!(
+        with_origin
+            .send(Method::GET, "/openapi.json", Some(nobody_claims))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Live positive + refusal parity for both per-collection routes.
+    let col_uri = "/v1/gis/collections/mapped-record.map-reader";
+    let items_uri = "/v1/gis/collections/mapped-record.map-reader/items";
+    for (path, uri, media_type) in [
+        (col_path, col_uri, "application/json"),
+        (
+            col_path,
+            "/v1/gis/collections/mapped-record.map-reader?f=json",
+            "application/json",
+        ),
+        (items_path, items_uri, "application/geo+json"),
+        (
+            items_path,
+            "/v1/gis/collections/mapped-record.map-reader/items?bbox=100,10,101,11&limit=1000&f=json",
+            "application/geo+json",
+        ),
+    ] {
+        let schema =
+            compile_openapi_response_schema(&runtime_openapi, path, "get", "200", media_type);
+        let resp = with_origin
+            .send(Method::GET, uri, Some(gis_claims.clone()))
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        assert_eq!(resp.headers()[CONTENT_TYPE], media_type, "{uri}");
+        assert_eq!(resp.headers()["cache-control"], "no-store", "{uri}");
+        assert_eq!(resp.headers()["vary"], "authorization, accept", "{uri}");
+        assert!(resp.headers().contains_key("traceparent"), "{uri}");
+        let body = body_json(resp).await;
+        assert!(schema.is_valid(&body), "{uri}: {body}");
+    }
+
+    for (path, uri, claims, expected_status, use_origin) in [
+        (col_path, col_uri, None, StatusCode::UNAUTHORIZED, true),
+        (
+            col_path,
+            col_uri,
+            Some(plain_claims.clone()),
+            StatusCode::FORBIDDEN,
+            true,
+        ),
+        (
+            col_path,
+            "/v1/gis/collections/mapped-record.plain-reader",
+            Some(gis_claims.clone()),
+            StatusCode::NOT_FOUND,
+            true,
+        ),
+        (
+            col_path,
+            col_uri,
+            Some(gis_claims.clone()),
+            StatusCode::SERVICE_UNAVAILABLE,
+            false,
+        ),
+        (
+            items_path,
+            items_uri,
+            Some(plain_claims.clone()),
+            StatusCode::FORBIDDEN,
+            true,
+        ),
+        (
+            items_path,
+            "/v1/gis/collections/mapped-record.map-reader/items?cursor=abc&limit=5",
+            Some(gis_claims.clone()),
+            StatusCode::BAD_REQUEST,
+            true,
+        ),
+        (
+            items_path,
+            items_uri,
+            Some(gis_claims.clone()),
+            StatusCode::SERVICE_UNAVAILABLE,
+            false,
+        ),
+    ] {
+        let harness = if use_origin {
+            &with_origin
+        } else {
+            &without_origin
+        };
+        let status_key = expected_status.as_u16().to_string();
+        let schema = compile_openapi_response_schema(
+            &runtime_openapi,
+            path,
+            "get",
+            &status_key,
+            "application/problem+json",
+        );
+        let resp = harness.send(Method::GET, uri, claims).await;
+        assert_response_schema(resp, expected_status, &schema, uri).await;
+    }
+
+    let problem_schema = |path: &str, status: &str| {
+        compile_openapi_response_schema(
+            &runtime_openapi,
+            path,
+            "get",
+            status,
+            "application/problem+json",
+        )
+    };
+    let col_400_schema = problem_schema(col_path, "400");
+    let items_400_schema = problem_schema(items_path, "400");
+
+    let calls_before_refusals = with_origin.records.calls();
+    for table in [
+        GIS_SHARED_INVALID_QUERIES,
+        GIS_METADATA_ONLY_INVALID_QUERIES,
+    ] {
+        for &(case, query, field_path) in table {
+            let uri = format!("{col_uri}{query}");
+            let response = with_origin
+                .send(Method::GET, &uri, Some(gis_claims.clone()))
+                .await;
+            assert_gis_problem(
+                response,
+                StatusCode::BAD_REQUEST,
+                &col_400_schema,
+                &format!("collection {case}"),
+                "query.invalid",
+                Some(field_path),
+            )
+            .await;
+        }
+    }
+
+    let oversized_cursor_query = format!(
+        "?cursor=gis-cursor-oversized-canary{}",
+        "a".repeat(registry_breg::query::MAX_CURSOR_TOKEN_BYTES)
+    );
+    let items_only_queries: &[(&str, &str, &str)] = &[
+        ("malformed bbox", "?bbox=bad-bbox-canary", "bbox"),
+        ("inverted bbox", "?bbox=101,10,100,11", "bbox"),
+        ("bbox span exceeded", "?bbox=100,10,105,11", "bbox"),
+        (
+            "duplicate bbox",
+            "?bbox=100,10,101,11&bbox=100,10,101,11",
+            "bbox",
+        ),
+        ("zero limit", "?limit=0", "limit"),
+        ("over-max limit", "?limit=10001", "limit"),
+        ("non-numeric limit", "?limit=gis-limit-canary", "limit"),
+        ("duplicate limit", "?limit=1&limit=2", "limit"),
+        ("empty cursor", "?cursor=", "cursor"),
+        (
+            "control-byte cursor",
+            "?cursor=gis-cursor-canary%0A",
+            "cursor",
+        ),
+        (
+            "oversized cursor",
+            oversized_cursor_query.as_str(),
+            "cursor",
+        ),
+        (
+            "duplicate cursor",
+            "?cursor=gis-cursor-a&cursor=gis-cursor-b",
+            "cursor",
+        ),
+        (
+            "cursor with limit",
+            "?cursor=gis-cursor-canary&limit=5",
+            "cursor",
+        ),
+        (
+            "cursor with bbox",
+            "?cursor=gis-cursor-canary&bbox=100,10,101,11",
+            "cursor",
+        ),
+        (
+            "accessProfile parameter",
+            "?accessProfile=map-reader",
+            "query",
+        ),
+        (
+            "disallowed crs parameter",
+            "?crs=http%3A%2F%2Fgis-crs-canary.example%2Fcrs",
+            "query",
+        ),
+        ("disallowed offset parameter", "?offset=10", "query"),
+        (
+            "limit with retired $top",
+            "?limit=1&%24top=gis-retired-canary",
+            "query",
+        ),
+    ];
+    for table in [GIS_SHARED_INVALID_QUERIES, items_only_queries] {
+        for &(case, query, field_path) in table {
+            let refusals_before = with_origin.records.refusal_calls();
+            let uri = format!("{items_uri}{query}");
+            let response = with_origin
+                .send(Method::GET, &uri, Some(gis_claims.clone()))
+                .await;
+            assert_gis_problem(
+                response,
+                StatusCode::BAD_REQUEST,
+                &items_400_schema,
+                &format!("items {case}"),
+                "query.invalid",
+                Some(field_path),
+            )
+            .await;
+            assert_eq!(
+                with_origin.records.refusal_calls(),
+                refusals_before + 1,
+                "items {case}: refusal audited"
+            );
+        }
+    }
+
+    let refusals_before = with_origin.records.refusal_calls();
+    let forged_cursor = with_origin
+        .send(
+            Method::GET,
+            &format!("{items_uri}?cursor=gis-forged-cursor-canary&f=json"),
+            Some(gis_claims.clone()),
+        )
+        .await;
+    assert_gis_problem(
+        forged_cursor,
+        StatusCode::BAD_REQUEST,
+        &items_400_schema,
+        "items forged cursor keeps query.cursor-invalid",
+        "query.cursor-invalid",
+        None,
+    )
+    .await;
+    assert_eq!(
+        with_origin.records.refusal_calls(),
+        refusals_before + 1,
+        "forged cursor refusal audited"
+    );
+
+    let invalid_probe_query = "?f=gis-format-canary&bbox=bad-bbox-canary&limit=0&%24top=gis-retired-canary&unknownParamCanary=unknown-value-canary";
+    for (label, path, target, suffix) in [
+        ("collection", col_path, col_uri, ""),
+        ("items", items_path, items_uri, "/items"),
+    ] {
+        let schema_401 = problem_schema(path, "401");
+        let schema_403 = problem_schema(path, "403");
+        let schema_404 = problem_schema(path, "404");
+        let uri = format!("{target}{invalid_probe_query}");
+        let unauth = with_origin.send(Method::GET, &uri, None).await;
+        assert_gis_problem(
+            unauth,
+            StatusCode::UNAUTHORIZED,
+            &schema_401,
+            &format!("{label} unauthenticated invalid query"),
+            "authentication.refused",
+            None,
+        )
+        .await;
+
+        let forbidden = with_origin
+            .send(Method::GET, &uri, Some(plain_claims.clone()))
+            .await;
+        assert_gis_problem(
+            forbidden,
+            StatusCode::FORBIDDEN,
+            &schema_403,
+            &format!("{label} unauthorized invalid query"),
+            "profile.not-authorized",
+            None,
+        )
+        .await;
+
+        let hidden_uri =
+            format!("/v1/gis/collections/mapped-record.plain-reader{suffix}{invalid_probe_query}");
+        let unknown_uri =
+            format!("/v1/gis/collections/unknown.collection{suffix}{invalid_probe_query}");
+        let hidden_resp = with_origin
+            .send(Method::GET, &hidden_uri, Some(gis_claims.clone()))
+            .await;
+        let mut hidden_body = assert_gis_problem(
+            hidden_resp,
+            StatusCode::NOT_FOUND,
+            &schema_404,
+            &format!("{label} hidden collection invalid query"),
+            "resource.not-found",
+            None,
+        )
+        .await;
+        let unknown_resp = with_origin
+            .send(Method::GET, &unknown_uri, Some(gis_claims.clone()))
+            .await;
+        let mut unknown_body = assert_gis_problem(
+            unknown_resp,
+            StatusCode::NOT_FOUND,
+            &schema_404,
+            &format!("{label} unknown collection invalid query"),
+            "resource.not-found",
+            None,
+        )
+        .await;
+        hidden_body
+            .as_object_mut()
+            .expect("problem object")
+            .remove("traceId")
+            .expect("traceId");
+        unknown_body
+            .as_object_mut()
+            .expect("problem object")
+            .remove("traceId")
+            .expect("traceId");
+        assert!(
+            hidden_body == unknown_body,
+            "{label}: hidden and unknown collections must stay indistinguishable"
+        );
+    }
+    assert_eq!(with_origin.records.calls(), calls_before_refusals);
+    assert_eq!(without_origin.records.calls(), 0);
+}
+
+const GIS_SHARED_INVALID_QUERIES: &[(&str, &str, &str)] = &[
+    ("invalid f format", "?f=xml", "f"),
+    ("invalid f canary", "?f=gis-format-canary", "f"),
+    ("empty f format", "?f=", "f"),
+    ("duplicate f format", "?f=json&f=gis-format-canary", "f"),
+    (
+        "unknown parameter",
+        "?unknownParamCanary=unknown-value-canary",
+        "query",
+    ),
+    ("retired $top", "?%24top=gis-retired-canary", "query"),
+    (
+        "retired $skiptoken",
+        "?%24skiptoken=gis-retired-canary",
+        "query",
+    ),
+];
+
+const GIS_METADATA_ONLY_INVALID_QUERIES: &[(&str, &str, &str)] = &[
+    ("unknown accessProfile", "?accessProfile=public", "query"),
+    ("non-accepted bbox", "?bbox=100,10,101,11", "query"),
+    ("non-accepted limit", "?limit=1", "query"),
+    ("non-accepted cursor", "?cursor=gis-cursor-canary", "query"),
+];
+
+const GIS_FORBIDDEN_CANARIES: &[&str] = &[
+    "xml",
+    "gis-format-canary",
+    "bad-bbox-canary",
+    "gis-limit-canary",
+    "gis-cursor-canary",
+    "gis-cursor-oversized-canary",
+    "gis-cursor-a",
+    "gis-cursor-b",
+    "gis-forged-cursor-canary",
+    "gis-retired-canary",
+    "gis-crs-canary",
+    "unknownParamCanary",
+    "unknown-value-canary",
+    "accessProfile",
+    "public",
+    "map-reader",
+    "plain-reader",
+    "hiddenSecret",
+    "hidden-secret",
+    "offset",
+    "$top",
+    "$skiptoken",
+];
+
+async fn assert_gis_problem(
+    response: axum::response::Response,
+    status: StatusCode,
+    schema: &jsonschema::JSONSchema,
+    case: &str,
+    expected_code: &str,
+    expected_field_path: Option<&str>,
+) -> Value {
+    assert_eq!(response.status(), status, "{case}: status");
+    assert_eq!(
+        response.headers()[CONTENT_TYPE],
+        "application/problem+json",
+        "{case}: content-type"
+    );
+    assert_eq!(
+        response.headers()["cache-control"],
+        "no-store",
+        "{case}: cache-control"
+    );
+    assert!(
+        response.headers().contains_key("traceparent"),
+        "{case}: missing traceparent"
+    );
+    if status == StatusCode::UNAUTHORIZED {
+        assert_eq!(
+            response.headers()["www-authenticate"],
+            "Bearer",
+            "{case}: www-authenticate"
+        );
+    }
+    let body = body_json(response).await;
+    let rendered = body.to_string();
+    for &canary in GIS_FORBIDDEN_CANARIES {
+        assert!(
+            !rendered.contains(canary),
+            "{case}: response echoed forbidden canary"
+        );
+    }
+    if expected_code == "query.invalid" && expected_field_path == Some("query") {
+        for forbidden in ["bbox", "limit", "cursor"] {
+            assert!(
+                !rendered.contains(forbidden),
+                "{case}: response echoed non-accepted parameter"
+            );
+        }
+    }
+    assert!(
+        schema.is_valid(&body),
+        "{case}: problem failed OpenAPI schema"
+    );
+    let expected_type = format!(
+        "https://id.registrystack.org/problems/registry-breg/{}",
+        expected_code.replace('.', "/")
+    );
+    assert_eq!(
+        body["type"].as_str(),
+        Some(expected_type.as_str()),
+        "{case}: type"
+    );
+    assert_eq!(
+        body["status"].as_u64(),
+        Some(u64::from(status.as_u16())),
+        "{case}: status member"
+    );
+    assert_eq!(body["code"].as_str(), Some(expected_code), "{case}: code");
+    if expected_code == "query.invalid" {
+        assert_eq!(body["title"].as_str(), Some("Bad Request"), "{case}: title");
+        assert_eq!(
+            body["detail"].as_str(),
+            Some("The query request is invalid."),
+            "{case}: detail"
+        );
+    }
+    assert_eq!(
+        body.get("fieldPath").and_then(Value::as_str),
+        expected_field_path,
+        "{case}: fieldPath"
+    );
+    if expected_field_path.is_none() {
+        assert!(
+            body.get("fieldPath").is_none(),
+            "{case}: unexpected fieldPath member"
+        );
+    }
+    body
+}
+
 #[tokio::test]
 async fn profile_and_resource_concealment_complete_before_record_io() {
     let harness = Harness::new(true);
@@ -3934,9 +5610,18 @@ async fn caller_filtered_discovery_conceals_counts_vocabularies_events_queries_a
             .map(String::as_str)
             .collect::<BTreeSet<_>>(),
         BTreeSet::from([
+            "/health",
+            "/openapi.json",
+            "/ready",
+            "/v1/gis",
+            "/v1/gis/api",
+            "/v1/gis/collections",
+            "/v1/gis/conformance",
             "/v1/records/public-records",
             "/v1/records/public-records/{record_id}",
             "/v1/records/public-records:get",
+            "/v1/registry",
+            "/v1/schemas/{record_type_id}",
         ])
     );
     assert_eq!(
@@ -3946,7 +5631,19 @@ async fn caller_filtered_discovery_conceals_counts_vocabularies_events_queries_a
             .keys()
             .map(String::as_str)
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["Problem", "public-record"])
+        BTreeSet::from([
+            "GisCollectionsDocument",
+            "GisConformanceDocument",
+            "GisLandingDocument",
+            "GisServiceDescription",
+            "HealthStatus",
+            "OpenApiDocument",
+            "Problem",
+            "ReadyStatus",
+            "RecordTypeSchema",
+            "RegistryMetadata",
+            "public-record",
+        ])
     );
     assert_eq!(
         public_openapi["paths"]["/v1/records/public-records"]["get"]["x-registry-accessProfile"],
@@ -4026,7 +5723,7 @@ async fn caller_filtered_discovery_conceals_counts_vocabularies_events_queries_a
             .as_object()
             .expect("caseworker paths")
             .len(),
-        8
+        17
     );
     for path in [
         "/v1/records/classified-records",
@@ -4071,8 +5768,20 @@ async fn caller_filtered_discovery_conceals_counts_vocabularies_events_queries_a
     assert!(protected_openapi["paths"]
         .as_object()
         .expect("caseworker paths")
-        .values()
-        .flat_map(|path| path.as_object().expect("path methods").values())
+        .iter()
+        .filter(|(path, _)| !matches!(
+            path.as_str(),
+            "/health"
+                | "/ready"
+                | "/openapi.json"
+                | "/v1/registry"
+                | "/v1/schemas/{record_type_id}"
+                | "/v1/gis"
+                | "/v1/gis/api"
+                | "/v1/gis/conformance"
+                | "/v1/gis/collections"
+        ))
+        .flat_map(|(_, path)| path.as_object().expect("path methods").values())
         .all(|operation| operation["x-registry-accessProfile"] == "caseworker"));
     let protected_metadata = body_json(
         send_to(

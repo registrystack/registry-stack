@@ -362,6 +362,14 @@ async fn a_public_read_profile_keeps_its_filter_projection_and_row_ceiling() {
         let (status, body) = list(&app, &idp, query).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
         assert_eq!(body["code"], code);
+        if code == "query.filter-required" {
+            assert_eq!(
+                body["requiredFilters"],
+                json!([{"fields": ["label"], "minimumLength": 4}]),
+                "{query}: {body}"
+            );
+            assert!(!body.to_string().contains("viz"));
+        }
     }
     for (method, path) in [
         (
@@ -402,7 +410,7 @@ async fn a_list_without_the_required_filter_is_refused() {
     let (status, body) = list(&app, &idp, "").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["code"], "query.filter-required");
-    assert_eq!(body["requiredFilters"], json!([["label"]]));
+    assert_eq!(body["requiredFilters"], json!([{"fields": ["label"]}]));
     let (status, body) = list(&app, &idp, "?$filter=label%20ne%20'other'").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["code"], "query.filter-required");

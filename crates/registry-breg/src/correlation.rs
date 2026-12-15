@@ -132,8 +132,8 @@ pub(crate) struct PublicProblem {
     declared_constraint: Option<Box<crate::mutation::RowLocalConstraintViolation>>,
     timer_window_fields: Option<(String, String)>,
     statistical_detail: Option<(&'static str, &'static str)>,
-    /// The acceptable search criteria of a refused list, as API field names.
-    required_filters: Option<Vec<Vec<String>>>,
+    /// The acceptable search criteria of a refused list, as `{fields, minimumLength?}` entries with API field names.
+    required_filters: Option<Vec<crate::model::RequiredFilterAlternative>>,
     /// The sorted access profile identifiers that admitted the token on an
     /// ambiguous route.
     access_profiles: Option<Vec<String>>,
@@ -359,11 +359,14 @@ pub(crate) fn timer_window_response(at_field: String, not_after_field: String) -
 }
 
 /// Refuse a list that did not pin one of the alternative search criteria its
-/// grant requires. The alternatives are API field names the caller already
-/// reads from the surface's `filterableFields`, so naming them discloses
-/// nothing further. `requiredFilters` carries them, and the detail stays the
-/// fixed description of the code, so it keeps within the documented bound.
-pub(crate) fn filter_required_response(alternatives: Vec<Vec<String>>) -> Response {
+/// grant requires. The alternatives carry API field names the caller already
+/// reads from the surface's `filterableFields` and any declared
+/// `minimumLength`, so naming them discloses nothing further. `requiredFilters`
+/// carries them, and the detail stays the fixed description of the code, so the
+/// complete Problem stays within the compile-time bound.
+pub(crate) fn filter_required_response(
+    alternatives: Vec<crate::model::RequiredFilterAlternative>,
+) -> Response {
     let code = crate::problem::ProblemCode::QueryFilterRequired;
     let mut response = problem_response(
         StatusCode::BAD_REQUEST,
@@ -744,6 +747,38 @@ mod refusal_guard_tests {
         assert!(
             response.extensions().get::<RefusalNote>().is_none(),
             "concealed 412 must carry no RefusalNote for development body rewriting"
+        );
+    }
+
+    #[tokio::test]
+    async fn filter_required_problem_wire_length_matches_compiler_size_helper() {
+        let alternatives = vec![
+            crate::model::RequiredFilterAlternative {
+                fields: vec!["familyName".to_owned(), "nationalId".to_owned()],
+                minimum_length: Some(4),
+            },
+            crate::model::RequiredFilterAlternative {
+                fields: vec!["homeJurisdiction".to_owned()],
+                minimum_length: None,
+            },
+        ];
+        let response = finish(filter_required_response(alternatives.clone()));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("problem body reads");
+        assert_eq!(
+            bytes.len(),
+            crate::problem::filter_required_problem_bytes(&alternatives)
+        );
+        let parsed: Value = serde_json::from_slice(&bytes).expect("problem body is JSON");
+        assert_eq!(parsed["code"], "query.filter-required");
+        assert_eq!(
+            parsed["requiredFilters"],
+            serde_json::json!([
+                {"fields": ["familyName", "nationalId"], "minimumLength": 4},
+                {"fields": ["homeJurisdiction"]}
+            ])
         );
     }
 }

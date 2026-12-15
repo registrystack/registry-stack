@@ -1823,6 +1823,43 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         "/items/3/patch/0",
         "/items/3/patch/0/path",
         "/values",
+        "/ids",
+        "/selector",
+        "/submissionVersion",
+        "/effectDigest",
+        "/reason",
+        "/status",
+        "/expected",
+        "/expected/actionId",
+        "/expected/subject",
+        "/expected/subject/source",
+        "/expected/subject/subjectType",
+        "/expected/subject/id",
+        "/expected/subject/version",
+        "/expected/subject/digest",
+        "/expected/contract",
+        "/expected/contract/id",
+        "/expected/contract/revision",
+        "/expected/contract/schemaDigest",
+        "/requestId",
+        "/taskId",
+        "/taskRevision",
+        "/policy",
+        "/purpose",
+        "/fields",
+        "/targetInput",
+        "/attachments",
+        "/attachments/evidence",
+        "/attachments/evidence/contentType",
+        "/attachments/evidence/sha256",
+        "/attachments/evidence/content",
+        "/projection",
+        "/type",
+        "/eventId",
+        "/resultId",
+        "/completedAt",
+        "Content-Type",
+        "query",
         "Idempotency-Key",
         "If-Match",
     ]
@@ -1841,6 +1878,7 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         "$orderby",
         "$count",
         "bbox",
+        "f",
         "accessProfile",
         "asOf",
         "snapshot",
@@ -1881,6 +1919,27 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         json!("/items/3/patch/0/from"),
         json!("/items/3/patch/x"),
         json!("/values/householdCode"),
+        json!("/ids/0"),
+        json!("/selector/id"),
+        json!("/submissionVersion/0"),
+        json!("/status/value"),
+        json!("/expected/id"),
+        json!("/expected/subject/revision"),
+        json!("/expected/contract/version"),
+        json!("/expected/contract/id/extra"),
+        json!("/policy/id"),
+        json!("/fields/0"),
+        json!("/targetInput/caseId"),
+        json!("/attachments/"),
+        json!("/attachments/UPPER/content"),
+        json!("/attachments/a~1b/content"),
+        json!(format!("/attachments/a{}/content", "b".repeat(64))),
+        json!("/attachments/evidence/bytes"),
+        json!("/attachments/evidence/content/extra"),
+        json!("/projection/id"),
+        json!("/eventId/value"),
+        json!("content-type"),
+        json!("f"),
         json!("/value"),
         json!("/otherIngestionMember"),
         json!("/prefixDigest/extra"),
@@ -1906,6 +1965,13 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         "/items/3",
         "/values",
         "/prefixDigest",
+        "/status",
+        "/expected/subject/id",
+        "/attachments/evidence",
+        "/selector",
+        "/completedAt",
+        "Content-Type",
+        "F",
         "/chunkIndex",
         "/inputDigest",
         "/through",
@@ -1929,6 +1995,13 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         ));
     }
 
+    let required = problem_response(BRegProblemCode::AttachmentRequired);
+    refused.push(response_for(
+        &required,
+        serde_json::from_slice(&required.body).unwrap(),
+        json!("/attachments/evidence/content"),
+    ));
+
     let accepted_count = accepted.len();
     let accepted_paths = accepted
         .iter()
@@ -1949,6 +2022,7 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         .unwrap()
         .value;
     let binding = create_binding(&metadata);
+    let mut rendered_for_code = String::new();
     for index in 0..total {
         let error = fixture
             .client
@@ -1993,9 +2067,17 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         assert!(!rendered.contains("/data"));
         assert!(!rendered.contains("/items"));
         assert!(!rendered.contains("$select"));
+        assert!(!rendered.contains("/attachments"));
+        assert!(!rendered.contains("/expected"));
+        // Even short names like "f" occur in the fixed error message.
+        if index == 0 || index == request_path_count {
+            rendered_for_code.clone_from(&rendered);
+        } else if index < accepted_count {
+            assert_eq!(rendered, rendered_for_code);
+        }
         if let Some(path) = accepted_paths
             .get(index)
-            .filter(|path| !matches!(path.as_str(), "from" | "to" | "status" | "query"))
+            .filter(|path| !matches!(path.as_str(), "f" | "from" | "to" | "status" | "query"))
         {
             assert!(!rendered.contains(path));
         }

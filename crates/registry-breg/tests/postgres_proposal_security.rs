@@ -2550,8 +2550,803 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
     fixture.finish().await;
 }
 
+const TASK_CONTEXT_CANARY_HEADER: &str = "x-task-context-canary";
+const TASK_CONTEXT_CANARY_HEADER_VALUE: &str = "task-context-header-canary";
+
+#[derive(Clone, Copy)]
+enum TaskContextFieldPath<'a> {
+    Exact(Option<&'a str>),
+    AbsentOrContainer(&'a str),
+}
+
+struct TaskContextRefusalExpect<'a> {
+    code: registry_breg::problem::ProblemCode,
+    field_path: TaskContextFieldPath<'a>,
+    admitted_action: bool,
+    audit_phases: &'static [&'static str],
+    canaries: &'a [&'a str],
+}
+
+impl<'a> TaskContextRefusalExpect<'a> {
+    const fn admitted(
+        code: registry_breg::problem::ProblemCode,
+        field_path: TaskContextFieldPath<'a>,
+        canaries: &'a [&'a str],
+    ) -> Self {
+        Self {
+            code,
+            field_path,
+            admitted_action: true,
+            audit_phases: &["refusal"],
+            canaries,
+        }
+    }
+
+    const fn invalid_at(field_path: TaskContextFieldPath<'a>, canaries: &'a [&'a str]) -> Self {
+        Self::admitted(
+            registry_breg::problem::ProblemCode::RequestInvalid,
+            field_path,
+            canaries,
+        )
+    }
+
+    const fn route_refusal(
+        code: registry_breg::problem::ProblemCode,
+        canaries: &'a [&'a str],
+    ) -> Self {
+        Self {
+            code,
+            field_path: TaskContextFieldPath::Exact(None),
+            admitted_action: false,
+            audit_phases: &["refusal"],
+            canaries,
+        }
+    }
+
+    const fn unaudited(code: registry_breg::problem::ProblemCode, canaries: &'a [&'a str]) -> Self {
+        Self {
+            code,
+            field_path: TaskContextFieldPath::Exact(None),
+            admitted_action: false,
+            audit_phases: &[],
+            canaries,
+        }
+    }
+}
+
+struct TaskContextCheck<'a> {
+    fixture: &'a client_http::ClientFixture,
+    http: reqwest::Client,
+}
+
+impl TaskContextCheck<'_> {
+    async fn assert_fixed_member(
+        &self,
+        url: &str,
+        valid: &Value,
+        field_path: &str,
+        case: &str,
+        replacement: Option<Value>,
+        canary: Option<&str>,
+    ) {
+        let body = mutate_pointer(valid, field_path, replacement);
+        let expect = TaskContextRefusalExpect::invalid_at(
+            TaskContextFieldPath::Exact(Some(field_path)),
+            canary.as_slice(),
+        );
+        self.assert_refusal(
+            url,
+            Some("application/json"),
+            &body,
+            &expect,
+            &format!("fixed member {field_path}: {case}"),
+        )
+        .await;
+    }
+
+    async fn assert_refusal(
+        &self,
+        url: &str,
+        content_type: Option<&str>,
+        body: &str,
+        expect: &TaskContextRefusalExpect<'_>,
+        label: &str,
+    ) -> reqwest::header::HeaderMap {
+        let before = self.fixture.audit_capture.entries().len();
+        let mut request = self
+            .http
+            .post(url)
+            .header(TASK_CONTEXT_CANARY_HEADER, TASK_CONTEXT_CANARY_HEADER_VALUE);
+        if let Some(content_type) = content_type {
+            request = request.header("content-type", content_type);
+        }
+        let response = request.body(body.to_owned()).send().await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let problem: Value = response.json().await.unwrap();
+        assert_task_context_problem(status, &problem, expect, label);
+        let entries = self.fixture.audit_capture.entries();
+        let added = &entries[before..];
+        let phases = added
+            .iter()
+            .map(|entry| entry["record"]["phase"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(phases, expect.audit_phases, "{label}: audit phases");
+        if let Some(refusal) = added.last() {
+            assert_eq!(refusal["phase"], "response", "{label}: audit phase");
+            assert_eq!(refusal["record"]["method"], "POST", "{label}: method");
+            if expect.admitted_action {
+                assert_eq!(
+                    refusal["record"]["actionId"], "correct-name",
+                    "{label}: actionId"
+                );
+                assert_eq!(
+                    refusal["record"]["operationId"],
+                    "proposals.correct-name.get-task-grant-context",
+                    "{label}: operationId"
+                );
+            } else {
+                assert_eq!(
+                    refusal["record"]["operationId"], "proposals.get-task-grant-context",
+                    "{label}: route operationId"
+                );
+                assert!(
+                    refusal["record"].get("actionId").is_none(),
+                    "{label}: route refusal must not disclose actionId"
+                );
+            }
+            let journal = serde_json::to_string(added).unwrap();
+            assert_task_context_canaries_absent(&journal, expect.canaries, label, "audit");
+        }
+        headers
+    }
+}
+
+fn mutate_pointer(base: &Value, pointer: &str, replacement: Option<Value>) -> String {
+    let mut root = base.clone();
+    let segments = pointer
+        .strip_prefix('/')
+        .expect("JSON pointer starts with /")
+        .split('/')
+        .collect::<Vec<_>>();
+    let (last, parents) = segments.split_last().expect("non-empty JSON pointer");
+    let mut cursor = &mut root;
+    for key in parents {
+        cursor = cursor
+            .as_object_mut()
+            .expect("parent is JSON object")
+            .get_mut(*key)
+            .expect("parent member exists");
+    }
+    let object = cursor
+        .as_object_mut()
+        .expect("target parent is JSON object");
+    match replacement {
+        Some(value) => {
+            object.insert((*last).to_owned(), value);
+        }
+        None => {
+            object.remove(*last);
+        }
+    }
+    root.to_string()
+}
+
+fn assert_task_context_canaries_absent(haystack: &str, extra: &[&str], label: &str, surface: &str) {
+    const BASELINE_CANARIES: &[&str] = &[
+        TASK_CONTEXT_CANARY_HEADER,
+        TASK_CONTEXT_CANARY_HEADER_VALUE,
+        "current-name-canary",
+        "Proposed",
+        "source-value-canary",
+        "version-value-canary",
+        "contract-id-canary",
+        "policy-id-canary",
+        "policy-version-canary",
+        "purpose-value-canary",
+    ];
+    for canary in BASELINE_CANARIES
+        .iter()
+        .copied()
+        .chain(extra.iter().copied())
+    {
+        assert!(
+            !haystack.contains(canary),
+            "{label}: {surface} echoed canary {canary:?}"
+        );
+    }
+}
+
+fn assert_task_context_problem(
+    status: StatusCode,
+    problem: &Value,
+    expect: &TaskContextRefusalExpect<'_>,
+    label: &str,
+) {
+    assert_eq!(status.as_u16(), expect.code.status(), "{label}: status");
+    assert_eq!(
+        problem["code"].as_str(),
+        Some(expect.code.code()),
+        "{label}: code"
+    );
+    assert_eq!(
+        problem["detail"].as_str(),
+        Some(expect.code.description()),
+        "{label}: detail"
+    );
+    match expect.field_path {
+        TaskContextFieldPath::Exact(expected) => assert_eq!(
+            problem.get("fieldPath"),
+            expected.map(Value::from).as_ref(),
+            "{label}: fieldPath ({problem})"
+        ),
+        TaskContextFieldPath::AbsentOrContainer(container) => match problem.get("fieldPath") {
+            None => {}
+            Some(Value::String(actual)) if actual == container => {}
+            other => panic!(
+                "{label}: expected absent fieldPath or fixed container {container:?}, got {other:?}"
+            ),
+        },
+    }
+    assert_task_context_canaries_absent(&problem.to_string(), expect.canaries, label, "problem");
+}
+
+async fn assert_task_context_fixed_members(
+    check: &TaskContextCheck<'_>,
+    path: &str,
+    valid: &Value,
+    policy_digest: &str,
+) {
+    for (field_path, str_canary, arr_canary) in [
+        ("/expected", "expected-str-canary", "expected-arr-canary"),
+        (
+            "/expected/subject",
+            "subject-str-canary",
+            "subject-arr-canary",
+        ),
+        (
+            "/expected/contract",
+            "contract-str-canary",
+            "contract-arr-canary",
+        ),
+        ("/policy", "policy-str-canary", "policy-arr-canary"),
+    ] {
+        for (case, replacement, canary) in [
+            ("missing", None, None),
+            ("string", Some(json!(str_canary)), Some(str_canary)),
+            ("null", Some(Value::Null), None),
+            ("array", Some(json!([arr_canary])), Some(arr_canary)),
+        ] {
+            check
+                .assert_fixed_member(path, valid, field_path, case, replacement, canary)
+                .await;
+        }
+    }
+
+    let expected = &valid["expected"];
+    let subject = &expected["subject"];
+    let contract = &expected["contract"];
+    let policy = &valid["policy"];
+    for (field_path, positional) in [
+        (
+            "/expected",
+            json!([expected["actionId"], subject, contract]),
+        ),
+        (
+            "/expected/subject",
+            json!([
+                subject["source"],
+                subject["subjectType"],
+                subject["id"],
+                subject["version"],
+                subject["digest"],
+            ]),
+        ),
+        (
+            "/expected/contract",
+            json!([
+                contract["id"],
+                contract["revision"],
+                contract["schemaDigest"]
+            ]),
+        ),
+        (
+            "/policy",
+            json!([policy["id"], policy["version"], policy["digest"]]),
+        ),
+    ] {
+        check
+            .assert_fixed_member(
+                path,
+                valid,
+                field_path,
+                "complete positional array",
+                Some(positional),
+                None,
+            )
+            .await;
+    }
+
+    for (field_path, arr_canary) in [
+        ("/expected/actionId", "action-id-arr-canary"),
+        ("/purpose", "purpose-arr-canary"),
+    ] {
+        for (case, replacement, canary) in [
+            ("missing", None, None),
+            ("number", Some(json!(42)), None),
+            ("null", Some(Value::Null), None),
+            ("array", Some(json!([arr_canary])), Some(arr_canary)),
+        ] {
+            check
+                .assert_fixed_member(path, valid, field_path, case, replacement, canary)
+                .await;
+        }
+    }
+
+    for (field_path, wrong) in [
+        ("/expected/subject/source", json!(123)),
+        ("/expected/subject/subjectType", json!(true)),
+        ("/expected/subject/id", json!(123)),
+        ("/expected/subject/version", json!(1)),
+        ("/expected/subject/digest", json!(123)),
+        ("/expected/contract/id", json!(123)),
+        ("/expected/contract/revision", json!(1)),
+        ("/expected/contract/schemaDigest", json!(123)),
+    ] {
+        for (case, replacement) in [
+            ("missing", None),
+            ("wrong type", Some(wrong)),
+            ("null", Some(Value::Null)),
+        ] {
+            check
+                .assert_fixed_member(path, valid, field_path, case, replacement, None)
+                .await;
+        }
+    }
+
+    for (field_path, bad_uuid) in [
+        ("/requestId", "bad-request-uuid-canary"),
+        ("/taskId", "bad-task-uuid-canary"),
+    ] {
+        for (case, replacement, canary) in [
+            ("missing", None, None),
+            ("number", Some(json!(123)), None),
+            ("null", Some(Value::Null), None),
+            ("malformed uuid", Some(json!(bad_uuid)), Some(bad_uuid)),
+        ] {
+            check
+                .assert_fixed_member(path, valid, field_path, case, replacement, canary)
+                .await;
+        }
+    }
+
+    for (field_path, case, replacement, canary) in [
+        ("/taskRevision", "missing", None, None),
+        (
+            "/taskRevision",
+            "string",
+            Some(json!("three-rev-canary")),
+            Some("three-rev-canary"),
+        ),
+        ("/taskRevision", "float", Some(json!(1.5)), None),
+        ("/taskRevision", "bool", Some(json!(true)), None),
+        ("/taskRevision", "null", Some(Value::Null), None),
+        (
+            "/policy",
+            "missing nested id",
+            Some(json!({"version": "policy-version-canary", "digest": policy_digest})),
+            None,
+        ),
+        (
+            "/policy",
+            "malformed nested digest",
+            Some(json!({
+                "id": "policy-id-canary",
+                "version": "policy-version-canary",
+                "digest": "bad-policy-digest-canary",
+            })),
+            Some("bad-policy-digest-canary"),
+        ),
+        ("/fields", "missing", None, None),
+        (
+            "/fields",
+            "string",
+            Some(json!("fields-str-canary")),
+            Some("fields-str-canary"),
+        ),
+        ("/fields", "null", Some(Value::Null), None),
+        (
+            "/fields",
+            "object",
+            Some(json!({"field": "fields-obj-canary"})),
+            Some("fields-obj-canary"),
+        ),
+        (
+            "/fields",
+            "numeric element",
+            Some(json!(["proposedName", 42])),
+            None,
+        ),
+        (
+            "/fields",
+            "object element",
+            Some(json!([{"nested": "fields-elem-canary"}])),
+            Some("fields-elem-canary"),
+        ),
+    ] {
+        check
+            .assert_fixed_member(path, valid, field_path, case, replacement, canary)
+            .await;
+    }
+}
+
+async fn assert_task_context_unlocated_and_unknown(
+    check: &TaskContextCheck<'_>,
+    path: &str,
+    valid: &Value,
+) {
+    const EMPTY: &[&str] = &[];
+
+    let valid_json = valid.to_string();
+    let positional = json!([
+        valid["expected"],
+        valid["requestId"],
+        valid["taskId"],
+        valid["taskRevision"],
+        valid["policy"],
+        valid["purpose"],
+        valid["fields"],
+    ])
+    .to_string();
+    let duplicate_root = format!(
+        r#"{},"purpose":"duplicate-purpose-canary"}}"#,
+        valid_json
+            .strip_suffix('}')
+            .expect("JSON object ends with closing brace")
+    );
+    let unknown_root = mutate_pointer(
+        valid,
+        "/unknownRootKeyCanary",
+        Some(json!("unknown-root-val-canary")),
+    );
+    let mut unknown_root_with_bad_member = valid.clone();
+    let root_obj = unknown_root_with_bad_member.as_object_mut().unwrap();
+    root_obj.insert(
+        "zzzUnknownRootCanary".to_owned(),
+        json!("zzz-root-val-canary"),
+    );
+    root_obj.insert("purpose".to_owned(), json!(42));
+    let unknown_root_with_bad_member = unknown_root_with_bad_member.to_string();
+
+    for (label, body, canaries) in [
+        ("empty body", "", EMPTY),
+        (
+            "malformed json",
+            r#"{"expected":"malformed-body-canary"#,
+            &["malformed-body-canary"][..],
+        ),
+        (
+            "duplicate top-level key",
+            duplicate_root.as_str(),
+            &["duplicate-purpose-canary"][..],
+        ),
+        (
+            "array root",
+            r#"["array-root-canary"]"#,
+            &["array-root-canary"][..],
+        ),
+        ("complete positional array root", positional.as_str(), EMPTY),
+        (
+            "string root",
+            r#""scalar-root-canary""#,
+            &["scalar-root-canary"][..],
+        ),
+        ("null root", "null", EMPTY),
+        ("number root", "42", EMPTY),
+        (
+            "unknown top-level key",
+            unknown_root.as_str(),
+            &["unknownRootKeyCanary", "unknown-root-val-canary"][..],
+        ),
+        (
+            "unknown top-level key alongside bad member",
+            unknown_root_with_bad_member.as_str(),
+            &["zzzUnknownRootCanary", "zzz-root-val-canary"][..],
+        ),
+    ] {
+        let expect =
+            TaskContextRefusalExpect::invalid_at(TaskContextFieldPath::Exact(None), canaries);
+        check
+            .assert_refusal(
+                path,
+                Some("application/json"),
+                body,
+                &expect,
+                &format!("unlocated root: {label}"),
+            )
+            .await;
+    }
+
+    for (container, key_canary, val_canary) in [
+        (
+            "/expected",
+            "unknownExpectedKeyCanary",
+            "unknown-expected-val-canary",
+        ),
+        (
+            "/expected/subject",
+            "unknownSubjectKeyCanary",
+            "unknown-subject-val-canary",
+        ),
+        (
+            "/expected/contract",
+            "unknownContractKeyCanary",
+            "unknown-contract-val-canary",
+        ),
+        (
+            "/policy",
+            "unknownPolicyKeyCanary",
+            "unknown-policy-val-canary",
+        ),
+    ] {
+        let body = mutate_pointer(
+            valid,
+            &format!("{container}/{key_canary}"),
+            Some(json!(val_canary)),
+        );
+        let canaries = [key_canary, val_canary];
+        let expect = TaskContextRefusalExpect::invalid_at(
+            TaskContextFieldPath::AbsentOrContainer(container),
+            &canaries,
+        );
+        check
+            .assert_refusal(
+                path,
+                Some("application/json"),
+                &body,
+                &expect,
+                &format!("unknown key in {container}"),
+            )
+            .await;
+    }
+}
+
+async fn assert_task_context_controls(
+    check: &TaskContextCheck<'_>,
+    task_base_url: &str,
+    id: &str,
+    valid: &Value,
+) {
+    use registry_breg::problem::ProblemCode;
+    const EMPTY: &[&str] = &[];
+
+    let task_path =
+        format!("{task_base_url}/v1/proposals/{id}/task-grant-context?accessProfile=task-context");
+    for (label, content_type, body, canary) in [
+        (
+            "text/plain media type",
+            Some("text/plain"),
+            r#"{"malformed-media-canary":true}"#,
+            Some("malformed-media-canary"),
+        ),
+        (
+            "wrong media type with parameter precedes missing members",
+            Some("text/plain; boundary=media-header-canary"),
+            "{}",
+            Some("media-header-canary"),
+        ),
+        (
+            "missing content-type precedes missing members",
+            None,
+            "{}",
+            None,
+        ),
+    ] {
+        let expect = TaskContextRefusalExpect::admitted(
+            ProblemCode::UnsupportedMediaType,
+            TaskContextFieldPath::Exact(None),
+            canary.as_slice(),
+        );
+        check
+            .assert_refusal(&task_path, content_type, body, &expect, label)
+            .await;
+    }
+
+    let unknown_proposal_id = uuid::Uuid::new_v4().to_string();
+    let unknown_proposal_canaries = [unknown_proposal_id.as_str()];
+    let id_canaries = [id];
+    let missing_profile_canaries = ["missing-profile-canary", id];
+    for (label, url, expect) in [
+        (
+            "unknown profile conceals missing members",
+            format!(
+                "{task_base_url}/v1/proposals/{id}/task-grant-context?accessProfile=missing-profile-canary"
+            ),
+            TaskContextRefusalExpect::route_refusal(
+                ProblemCode::ProfileNotAuthorized,
+                &missing_profile_canaries,
+            ),
+        ),
+        (
+            "unauthorized clerk caller conceals missing members",
+            format!(
+                "{}/v1/proposals/{id}/task-grant-context?accessProfile=task-context",
+                check.fixture.http.base_url
+            ),
+            TaskContextRefusalExpect::route_refusal(
+                ProblemCode::ProfileNotAuthorized,
+                &id_canaries,
+            ),
+        ),
+        (
+            "unknown proposal uuid conceals missing members",
+            format!(
+                "{task_base_url}/v1/proposals/{unknown_proposal_id}/task-grant-context?accessProfile=task-context"
+            ),
+            TaskContextRefusalExpect::route_refusal(
+                ProblemCode::ResourceNotFound,
+                &unknown_proposal_canaries,
+            ),
+        ),
+        (
+            "non-uuid proposal path conceals missing members",
+            format!(
+                "{task_base_url}/v1/proposals/bad-proposal-id-canary/task-grant-context?accessProfile=task-context"
+            ),
+            TaskContextRefusalExpect::unaudited(
+                ProblemCode::ResourceNotFound,
+                &["bad-proposal-id-canary"][..],
+            ),
+        ),
+    ] {
+        check
+            .assert_refusal(&url, Some("application/json"), "{}", &expect, label)
+            .await;
+    }
+
+    // Unauthenticated callers receive 401 before body parsing or location reporting.
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let unauth_url = format!(
+        "http://{}/v1/proposals/{id}/task-grant-context?accessProfile=task-context",
+        listener.local_addr().unwrap()
+    );
+    let unauth_app = registry_breg::api::router(check.fixture.service());
+    let unauth_task = tokio::spawn(async move {
+        axum::serve(listener, unauth_app).await.unwrap();
+    });
+    for (label, body, canaries) in [
+        ("unauthenticated missing members", "{}", EMPTY),
+        (
+            "unauthenticated wrong-typed member",
+            r#"{"expected":"unauth-expected-canary"}"#,
+            &["unauth-expected-canary"][..],
+        ),
+    ] {
+        let expect =
+            TaskContextRefusalExpect::unaudited(ProblemCode::AuthenticationRefused, canaries);
+        let headers = check
+            .assert_refusal(&unauth_url, Some("application/json"), body, &expect, label)
+            .await;
+        assert!(
+            headers
+                .get("www-authenticate")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains("Bearer")),
+            "{label}: missing Bearer challenge"
+        );
+    }
+    unauth_task.abort();
+
+    // Semantic validity, identity mismatch, and unauthorized field requests remain concealed 404s.
+    let other_proposal_id = uuid::Uuid::new_v4().to_string();
+    let semantic_string_cases = [
+        (
+            "mismatched actionId",
+            "/expected/actionId",
+            "other-action-canary",
+        ),
+        (
+            "invalid LocalId actionId",
+            "/expected/actionId",
+            "INVALID ACTION CANARY",
+        ),
+        (
+            "wrong subjectType",
+            "/expected/subject/subjectType",
+            "record-canary",
+        ),
+        (
+            "mismatched subject id uuid",
+            "/expected/subject/id",
+            other_proposal_id.as_str(),
+        ),
+        (
+            "non-uuid subject id string",
+            "/expected/subject/id",
+            "bad-subject-id-canary",
+        ),
+        (
+            "malformed subject digest string",
+            "/expected/subject/digest",
+            "bad-subject-digest-canary",
+        ),
+        (
+            "bad contract id prefix",
+            "/expected/contract/id",
+            "bad-contract-id-canary",
+        ),
+        (
+            "malformed contract revision string",
+            "/expected/contract/revision",
+            "bad-contract-rev-canary",
+        ),
+        (
+            "malformed contract schemaDigest string",
+            "/expected/contract/schemaDigest",
+            "bad-schema-digest-canary",
+        ),
+    ];
+    let semantic_value_cases = [
+        (
+            "nil requestId",
+            "/requestId",
+            json!(uuid::Uuid::nil()),
+            None,
+        ),
+        ("nil taskId", "/taskId", json!(uuid::Uuid::nil()), None),
+        ("zero taskRevision", "/taskRevision", json!(0), None),
+        ("negative taskRevision", "/taskRevision", json!(-1), None),
+        ("empty policy id", "/policy/id", json!(""), None),
+        ("empty purpose", "/purpose", json!(""), None),
+        ("empty fields", "/fields", json!([]), None),
+        (
+            "duplicate fields",
+            "/fields",
+            json!(["proposedName", "proposedName"]),
+            None,
+        ),
+        (
+            "invalid field apiName",
+            "/fields",
+            json!(["bad-field-canary"]),
+            Some("bad-field-canary"),
+        ),
+        (
+            "unauthorized review-context field",
+            "/fields",
+            json!(["currentName"]),
+            Some("currentName"),
+        ),
+    ];
+    for (case, pointer, value, canary) in semantic_string_cases
+        .into_iter()
+        .map(|(case, pointer, text)| (case, pointer, json!(text), Some(text)))
+        .chain(semantic_value_cases)
+    {
+        let body = mutate_pointer(valid, pointer, Some(value));
+        let expect = TaskContextRefusalExpect::admitted(
+            ProblemCode::ResourceNotFound,
+            TaskContextFieldPath::Exact(None),
+            canary.as_slice(),
+        );
+        check
+            .assert_refusal(
+                &task_path,
+                Some("application/json"),
+                &body,
+                &expect,
+                &format!("semantic 404 concealment: {case}"),
+            )
+            .await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn task_grant_context_malformed_requests_are_audited_and_fail_closed() {
+    use registry_breg::problem::ProblemCode;
+
     let mut source = source(false);
     let proposal_targets =
         source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"].clone();
@@ -2607,59 +3402,78 @@ async fn task_grant_context_malformed_requests_are_audited_and_fail_closed() {
         "{}/v1/proposals/{id}/task-grant-context?accessProfile=task-context",
         task_service.base_url
     );
-    for (content_type, body, expected) in [
-        (
-            "application/json",
-            r#"{"expected":"malformed-body-canary"#,
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            "text/plain",
-            r#"{"malformed-media-canary":true}"#,
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        ),
-    ] {
-        let before = fixture.audit_capture.entries().len();
-        let response = reqwest::Client::new()
-            .post(&path)
-            .header("content-type", content_type)
-            .body(body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), expected, "{content_type}");
-        let entries = fixture.audit_capture.entries();
-        let refusals = entries[before..]
-            .iter()
-            .filter(|entry| entry["record"]["phase"] == "refusal")
-            .collect::<Vec<_>>();
-        assert_eq!(refusals.len(), 1, "{content_type} has one refusal audit");
-        assert_eq!(refusals[0]["record"]["actionId"], "correct-name");
-        assert_eq!(
-            refusals[0]["record"]["operationId"],
-            "proposals.correct-name.get-task-grant-context"
-        );
-        assert_eq!(refusals[0]["record"]["method"], "POST");
-        let journal = serde_json::to_string(&entries[before..]).unwrap();
-        assert!(!journal.contains("malformed-body-canary"));
-        assert!(!journal.contains("malformed-media-canary"));
-    }
+    let subject_digest = format!("sha256:{}", "b".repeat(64));
+    let contract_revision = format!("sha256:{}", "c".repeat(64));
+    let schema_digest = format!("sha256:{}", "d".repeat(64));
+    let policy_digest = format!("sha256:{}", "e".repeat(64));
+    let valid = json!({
+        "expected": {
+            "actionId": "correct-name",
+            "subject": {
+                "source": "source-value-canary",
+                "subjectType": "proposal",
+                "id": id,
+                "version": "version-value-canary",
+                "digest": subject_digest,
+            },
+            "contract": {
+                "id": "urn:registry:breg:review-context:contract-id-canary",
+                "revision": contract_revision,
+                "schemaDigest": schema_digest,
+            },
+        },
+        "requestId": uuid::Uuid::new_v4(),
+        "taskId": uuid::Uuid::new_v4(),
+        "taskRevision": 3,
+        "policy": {
+            "id": "policy-id-canary",
+            "version": "policy-version-canary",
+            "digest": &policy_digest,
+        },
+        "purpose": "purpose-value-canary",
+        "fields": ["proposedName"],
+    });
+
+    let check = TaskContextCheck {
+        fixture: &fixture,
+        http: reqwest::Client::new(),
+    };
+    // The valid object starts a read before the unbound draft is refused.
+    let expect = TaskContextRefusalExpect {
+        audit_phases: &["attempt", "refusal"],
+        ..TaskContextRefusalExpect::admitted(
+            ProblemCode::ResourceNotFound,
+            TaskContextFieldPath::Exact(None),
+            &[],
+        )
+    };
+    check
+        .assert_refusal(
+            &path,
+            Some("application/json"),
+            &valid.to_string(),
+            &expect,
+            "valid object for unbound draft",
+        )
+        .await;
+    assert_task_context_fixed_members(&check, &path, &valid, &policy_digest).await;
+    assert_task_context_unlocated_and_unknown(&check, &path, &valid).await;
+    assert_task_context_controls(&check, &task_service.base_url, id, &valid).await;
+    postgres_harness::assert_every_audit_request_answered_once(&fixture.audit_capture.entries());
 
     fixture
         .audit_capture
         .fail_on(registry_breg::audit::AUDIT_SCHEMA, "refusal");
-    let response = reqwest::Client::new()
-        .post(path)
-        .header("content-type", "application/json")
-        .body("{")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::SERVICE_UNAVAILABLE,
-        "an unaudited malformed request must not receive the ordinary refusal"
-    );
+    for (label, body) in [
+        ("unaudited malformed json", "{"),
+        ("unaudited missing required members", "{}"),
+    ] {
+        let expect = TaskContextRefusalExpect::unaudited(ProblemCode::SourceUnavailable, &[]);
+        check
+            .assert_refusal(&path, Some("application/json"), body, &expect, label)
+            .await;
+    }
+    postgres_harness::assert_every_audit_request_answered_once(&fixture.audit_capture.entries());
     drop(task_service);
     fixture.finish().await;
 }

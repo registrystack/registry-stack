@@ -2,9 +2,13 @@
 
 //! The closed locations a record or query refusal may name in `fieldPath`.
 //!
-//! A location is a fixed envelope member (`/data`, `/items/3`,
-//! `/items/3/patch/0/path`, `/0/path` in a JSON Patch document, `/values` in a
-//! lookup body), a compiled
+//! A location is a fixed envelope member (`/data`, `/ids`, `/items/3`,
+//! `/items/3/patch/0/path`, `/0/path` in a JSON Patch document, `/selector` or
+//! `/values` in a lookup body, `/status` or `/reason` in a statistical release
+//! body, `/projection` or `/selector` in an external source-change body,
+//! `/type`, `/eventId`, `/requestId`, `/resultId`, or `/completedAt` in a
+//! review completion body, or `/submissionVersion`, `/effectDigest`, or
+//! `/reason` in a Proposal Apply body), a compiled
 //! API name the caller's grant already admits (`/data/householdCode`), or a
 //! fixed query parameter or header name. A caller-supplied name that is
 //! unknown or withheld is never echoed: the location stops at its container,
@@ -39,6 +43,9 @@ pub const PROPOSAL_LIST_QUERY_PARAMETERS: &[&str] = &[
 /// Fixed query locations unique to the ingestion-run collection surface.
 pub const INGESTION_LIST_QUERY_PARAMETERS: &[&str] = &["inputDigest"];
 
+/// Fixed query locations unique to the GIS adapter surface.
+pub const GIS_QUERY_PARAMETERS: &[&str] = &["f"];
+
 /// The fixed container used when an unrecognized query name cannot be echoed.
 pub const QUERY_CONTAINER: &str = "query";
 
@@ -49,6 +56,10 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "Idempotency-Key";
 /// The header a batch `request.invalid` refusal names when a caller sends it:
 /// each batch item carries its own `ifMatch` instead.
 pub const IF_MATCH_HEADER: &str = "If-Match";
+
+/// The header a `request.invalid` refusal names when the request media type is
+/// missing or not the single expected value.
+pub const CONTENT_TYPE_HEADER: &str = "Content-Type";
 
 /// One member of a JSON Patch operation object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,6 +97,90 @@ impl BatchItemMember {
             Self::IfMatch => "ifMatch",
             Self::Data => "data",
             Self::Patch => "patch",
+        }
+    }
+}
+
+/// One fixed member of a Proposal Apply body.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProposalApplyMember {
+    SubmissionVersion,
+    EffectDigest,
+    Reason,
+}
+
+impl ProposalApplyMember {
+    /// Fixed wire members of a Proposal Apply body, in validation order.
+    pub const ALL: [Self; 3] = [Self::SubmissionVersion, Self::EffectDigest, Self::Reason];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SubmissionVersion => "submissionVersion",
+            Self::EffectDigest => "effectDigest",
+            Self::Reason => "reason",
+        }
+    }
+
+    const fn pointer(self) -> &'static str {
+        match self {
+            Self::SubmissionVersion => "/submissionVersion",
+            Self::EffectDigest => "/effectDigest",
+            Self::Reason => "/reason",
+        }
+    }
+}
+
+/// One fixed member of a review completion body.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewCompletionMember {
+    Type,
+    EventId,
+    RequestId,
+    ResultId,
+    CompletedAt,
+}
+
+impl ReviewCompletionMember {
+    /// Fixed wire members of `ReviewCompletion`, in protocol declaration order.
+    pub const ALL: [Self; 5] = [
+        Self::Type,
+        Self::EventId,
+        Self::RequestId,
+        Self::ResultId,
+        Self::CompletedAt,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::EventId => "eventId",
+            Self::RequestId => "requestId",
+            Self::ResultId => "resultId",
+            Self::CompletedAt => "completedAt",
+        }
+    }
+
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "type" => Some(Self::Type),
+            "eventId" => Some(Self::EventId),
+            "requestId" => Some(Self::RequestId),
+            "resultId" => Some(Self::ResultId),
+            "completedAt" => Some(Self::CompletedAt),
+            _ => None,
+        }
+    }
+
+    const fn pointer(self) -> &'static str {
+        match self {
+            Self::Type => "/type",
+            Self::EventId => "/eventId",
+            Self::RequestId => "/requestId",
+            Self::ResultId => "/resultId",
+            Self::CompletedAt => "/completedAt",
         }
     }
 }
@@ -160,12 +255,20 @@ enum Scope {
     Record,
     /// Relative to a JSON Patch document: `/<index>...`.
     Patch,
-    /// Relative to a batch body: `/items...` or `/changeContext`.
+    /// Relative to a batch body: `/ids`, `/items...` or `/changeContext`.
     Batch,
-    /// Relative to an Action or Proposal body: `/input...`.
+    /// Relative to an Action or Proposal body: `/input...` and fixed Proposal
+    /// command members.
     Input,
-    /// Relative to a lookup body: `/values`.
+    /// Relative to a lookup body: `/selector` or `/values`.
     Lookup,
+    /// Relative to a statistical release or withdrawal body: `/status` or `/reason`.
+    Statistics,
+    /// Relative to an external source-change body: `/projection` or `/selector`.
+    ExternalSourceChange,
+    /// Relative to a review completion body: `/type`, `/eventId`, `/requestId`,
+    /// `/resultId`, or `/completedAt`.
+    ReviewCompletion,
 }
 
 /// A validated location inside a record write body.
@@ -176,6 +279,38 @@ pub struct RequestLocation {
 }
 
 impl RequestLocation {
+    /// Only fixed task context members can extend the pointer. Policy details
+    /// and selected field indices stop at their respective containers.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn task_context_members(parent: Option<&Self>) -> &'static [&'static str] {
+        match parent.map_or("", Self::as_str) {
+            "" => &[
+                "expected",
+                "requestId",
+                "taskId",
+                "taskRevision",
+                "policy",
+                "purpose",
+                "fields",
+            ],
+            "/expected" => &["actionId", "subject", "contract"],
+            "/expected/subject" => &["source", "subjectType", "id", "version", "digest"],
+            "/expected/contract" => &["id", "revision", "schemaDigest"],
+            _ => &[],
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn task_context_member(parent: Option<&Self>, key: &str) -> Option<Self> {
+        let name = Self::task_context_members(parent)
+            .iter()
+            .find(|&&name| name == key)?;
+        Some(Self {
+            pointer: format!("{}/{name}", parent.map_or("", Self::as_str)),
+            scope: Scope::Input,
+        })
+    }
+
     /// Fixed members of the Proposal ask-answer command. No submitted value is echoed.
     pub fn proposal_answer_text() -> Self {
         Self {
@@ -271,12 +406,84 @@ impl RequestLocation {
         }
     }
 
+    /// The `selector` member of a lookup body.
+    #[must_use]
+    pub fn lookup_selector() -> Self {
+        Self {
+            pointer: "/selector".to_owned(),
+            scope: Scope::Lookup,
+        }
+    }
+
     /// The `values` member of a lookup body.
     #[must_use]
     pub fn lookup_values() -> Self {
         Self {
             pointer: "/values".to_owned(),
             scope: Scope::Lookup,
+        }
+    }
+
+    /// The `status` member of a statistical release dry-run or publish body.
+    #[must_use]
+    pub fn statistics_release_status() -> Self {
+        Self {
+            pointer: "/status".to_owned(),
+            scope: Scope::Statistics,
+        }
+    }
+
+    /// The `reason` member of a statistical release withdrawal body.
+    #[must_use]
+    pub fn statistics_withdrawal_reason() -> Self {
+        Self {
+            pointer: "/reason".to_owned(),
+            scope: Scope::Statistics,
+        }
+    }
+
+    /// The `projection` member of an external source-change body.
+    #[must_use]
+    pub fn external_source_change_projection() -> Self {
+        Self {
+            pointer: "/projection".to_owned(),
+            scope: Scope::ExternalSourceChange,
+        }
+    }
+
+    /// The `selector` member of an external source-change body.
+    #[must_use]
+    pub fn external_source_change_selector() -> Self {
+        Self {
+            pointer: "/selector".to_owned(),
+            scope: Scope::ExternalSourceChange,
+        }
+    }
+
+    /// One fixed member of a Proposal Apply body.
+    #[must_use]
+    pub fn proposal_apply(member: ProposalApplyMember) -> Self {
+        Self {
+            pointer: member.pointer().to_owned(),
+            scope: Scope::Input,
+        }
+    }
+
+    /// One fixed member of a review completion body.
+    #[must_use]
+    pub fn review_completion(member: ReviewCompletionMember) -> Self {
+        Self {
+            pointer: member.pointer().to_owned(),
+            scope: Scope::ReviewCompletion,
+        }
+    }
+
+    /// The `ids` member of a batch get body.
+    #[must_use]
+    pub fn batch_ids() -> Self {
+        Self {
+            pointer: "/ids".to_owned(),
+            scope: Scope::Batch,
         }
     }
 
@@ -318,7 +525,12 @@ impl RequestLocation {
         let pointer = match self.scope {
             Scope::Record => format!("/items/{index}{}", self.pointer),
             Scope::Patch => format!("/items/{index}/patch{}", self.pointer),
-            Scope::Batch | Scope::Input | Scope::Lookup => return self,
+            Scope::Batch
+            | Scope::Input
+            | Scope::Lookup
+            | Scope::Statistics
+            | Scope::ExternalSourceChange
+            | Scope::ReviewCompletion => return self,
         };
         if pointer.chars().count() > MAX_FIELD_PATH_CHARS {
             return Self::batch_item(index, None);
@@ -339,13 +551,16 @@ fn escape_segment(value: &str) -> String {
     value.replace('~', "~0").replace('/', "~1")
 }
 
-/// Whether `path` is one of the closed record write locations above.
+/// Whether `path` is one of the closed record request locations above.
 #[must_use]
 pub fn is_record_request_location(path: &str) -> bool {
     if path.chars().count() > MAX_FIELD_PATH_CHARS {
         return false;
     }
-    if matches!(path, "/items" | "/changeContext") {
+    if matches!(
+        path,
+        "/ids" | "/items" | "/changeContext" | "/selector" | "/values"
+    ) {
         return true;
     }
     if path.strip_prefix('/').is_some_and(|name| {
@@ -381,6 +596,7 @@ pub fn is_query_parameter_location(path: &str) -> bool {
         || STATISTICS_QUERY_PARAMETERS.contains(&path)
         || PROPOSAL_LIST_QUERY_PARAMETERS.contains(&path)
         || INGESTION_LIST_QUERY_PARAMETERS.contains(&path)
+        || GIS_QUERY_PARAMETERS.contains(&path)
         || path == QUERY_CONTAINER
 }
 
@@ -456,7 +672,95 @@ mod tests {
                 .as_str(),
             "/items/4/ifMatch"
         );
+        assert_eq!(RequestLocation::batch_ids().as_str(), "/ids");
+        assert_eq!(RequestLocation::lookup_selector().as_str(), "/selector");
         assert_eq!(RequestLocation::lookup_values().as_str(), "/values");
+        assert_eq!(
+            RequestLocation::external_source_change_projection().as_str(),
+            "/projection"
+        );
+        assert_eq!(
+            RequestLocation::external_source_change_selector().as_str(),
+            "/selector"
+        );
+        for (member, wire_name, pointer) in [
+            (ReviewCompletionMember::Type, "type", "/type"),
+            (ReviewCompletionMember::EventId, "eventId", "/eventId"),
+            (ReviewCompletionMember::RequestId, "requestId", "/requestId"),
+            (ReviewCompletionMember::ResultId, "resultId", "/resultId"),
+            (
+                ReviewCompletionMember::CompletedAt,
+                "completedAt",
+                "/completedAt",
+            ),
+        ] {
+            assert_eq!(member.name(), wire_name);
+            assert_eq!(
+                ReviewCompletionMember::from_wire_name(wire_name),
+                Some(member)
+            );
+            assert_eq!(RequestLocation::review_completion(member).as_str(), pointer);
+        }
+        assert_eq!(
+            ReviewCompletionMember::from_wire_name("unknownMemberCanary"),
+            None
+        );
+        assert_eq!(
+            RequestLocation::review_completion(ReviewCompletionMember::EventId)
+                .in_batch_item(0)
+                .as_str(),
+            "/eventId"
+        );
+        for (member, wire_name, pointer) in [
+            (
+                ProposalApplyMember::SubmissionVersion,
+                "submissionVersion",
+                "/submissionVersion",
+            ),
+            (
+                ProposalApplyMember::EffectDigest,
+                "effectDigest",
+                "/effectDigest",
+            ),
+            (ProposalApplyMember::Reason, "reason", "/reason"),
+        ] {
+            assert_eq!(member.name(), wire_name);
+            assert_eq!(RequestLocation::proposal_apply(member).as_str(), pointer);
+        }
+        assert_eq!(
+            ProposalApplyMember::ALL,
+            [
+                ProposalApplyMember::SubmissionVersion,
+                ProposalApplyMember::EffectDigest,
+                ProposalApplyMember::Reason,
+            ]
+        );
+        assert_eq!(
+            RequestLocation::proposal_apply(ProposalApplyMember::SubmissionVersion)
+                .in_batch_item(0)
+                .as_str(),
+            "/submissionVersion"
+        );
+        assert_eq!(CONTENT_TYPE_HEADER, "Content-Type");
+    }
+
+    #[test]
+    fn review_completion_members_match_protocol_wire_names() {
+        let wire = serde_json::to_value(registry_review_protocol::ReviewCompletion {
+            event_type: registry_review_protocol::ReviewCompletionType::ReviewCompleted,
+            event_id: uuid::Uuid::nil(),
+            request_id: uuid::Uuid::nil(),
+            result_id: uuid::Uuid::nil(),
+            completed_at: chrono::DateTime::UNIX_EPOCH,
+        })
+        .expect("protocol completion serializes");
+        let object = wire.as_object().expect("protocol completion is an object");
+        let expected: std::collections::BTreeSet<&str> = ReviewCompletionMember::ALL
+            .into_iter()
+            .map(ReviewCompletionMember::name)
+            .collect();
+        let actual: std::collections::BTreeSet<&str> = object.keys().map(String::as_str).collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -468,6 +772,7 @@ mod tests {
             "/12/op",
             "/0/path",
             "/0/value",
+            "/ids",
             "/items",
             "/changeContext",
             "/items/3",
@@ -479,6 +784,8 @@ mod tests {
             "/items/3/data/householdCode",
             "/items/3/patch/0",
             "/items/3/patch/0/path",
+            "/selector",
+            "/values",
         ] {
             assert!(is_record_request_location(path), "{path}");
         }
@@ -493,19 +800,48 @@ mod tests {
             "/items/3/other",
             "/items/3/data/a/b",
             "/items/3/patch/0/from",
+            "/ids/0",
             "/input/name",
+            "/projection",
+            "/selector/extra",
+            "/values/householdCode",
+            "/type",
+            "/eventId",
+            "/requestId",
+            "/resultId",
+            "/completedAt",
+            "/submissionVersion",
+            "/effectDigest",
+            "/reason",
         ] {
             assert!(!is_record_request_location(path), "{path}");
         }
         assert!(is_query_parameter_location("$select"));
+        assert!(is_query_parameter_location("accessProfile"));
         assert!(is_query_parameter_location("limit"));
         assert!(is_query_parameter_location("cursor"));
         assert!(is_query_parameter_location("pendingManualApplication"));
         assert!(is_query_parameter_location("inputDigest"));
         assert!(is_query_parameter_location("status"));
+        assert!(is_query_parameter_location("bbox"));
+        assert!(is_query_parameter_location("f"));
         assert!(is_query_parameter_location("query"));
         for retired in ["$top", "$skiptoken", "top", "after"] {
             assert!(!is_query_parameter_location(retired), "{retired}");
+        }
+        for disallowed_gis in [
+            "crs",
+            "offset",
+            "filter",
+            "datetime",
+            "properties",
+            "sortby",
+            "format",
+        ] {
+            assert!(
+                !is_query_parameter_location(disallowed_gis),
+                "{disallowed_gis}"
+            );
         }
         assert!(!is_query_parameter_location("$expand"));
         assert!(!is_query_parameter_location("select"));

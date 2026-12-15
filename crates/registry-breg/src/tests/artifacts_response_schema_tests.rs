@@ -597,18 +597,31 @@ fn immediate_action_input_and_condition_schemas_are_strict_envelopes() {
     );
 }
 
-fn response_validator(openapi: &Value, path: &str, method: &str, status: &str) -> JSONSchema {
-    let response_schema = &openapi["paths"][path][method]["responses"][status]["content"]
-        ["application/json"]["schema"];
+fn openapi_schema_validator(components: &Value, schema: &Value) -> JSONSchema {
     JSONSchema::options()
         .with_draft(Draft::Draft202012)
         .compile(&json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$ref": "#/$defs/response",
-            "$defs": {"response": response_schema},
-            "components": openapi["components"].clone()
+            "$defs": {"response": schema},
+            "components": components
         }))
-        .expect("response schema compiles")
+        .expect("OpenAPI schema compiles")
+}
+
+fn response_validator(openapi: &Value, path: &str, method: &str, status: &str) -> JSONSchema {
+    openapi_schema_validator(
+        &openapi["components"],
+        &openapi["paths"][path][method]["responses"][status]["content"]["application/json"]
+            ["schema"],
+    )
+}
+
+fn problem_response_validator(components: &Value, response: &Value) -> JSONSchema {
+    openapi_schema_validator(
+        components,
+        &response["content"]["application/problem+json"]["schema"],
+    )
 }
 
 fn inline_validator(schema: &Value) -> JSONSchema {
@@ -1617,6 +1630,53 @@ fn the_required_filter_refusal_is_documented_only_where_a_profile_requires_a_fil
     assert!(!declares(&static_list(&compiled_required_filter_registry(
         false
     ))));
+
+    let validator = inline_validator(&super::problem_schema());
+    let valid_problem = |required_filters: Value| {
+        json!({
+            "type": "https://id.registrystack.org/problems/registry-breg/query/filter-required",
+            "title": "Bad Request",
+            "status": 400,
+            "detail": "The list did not carry the search criteria its access profile requires.",
+            "code": "query.filter-required",
+            "traceId": "11111111111111111111111111111111",
+            "requiredFilters": required_filters,
+        })
+    };
+    assert_valid(
+        &validator,
+        &valid_problem(json!([
+            {"fields": ["familyName", "nationalId"], "minimumLength": 4},
+            {"fields": ["nationalId"]}
+        ])),
+    );
+    for invalid in [
+        valid_problem(json!([["nationalId"]])),
+        valid_problem(json!([])),
+        valid_problem(json!([{"fields": []}])),
+        valid_problem(json!([{"fields": ["nationalId"], "minimumLength": 0}])),
+        valid_problem(json!([{"fields": ["nationalId"], "minimumLength": 1025}])),
+        valid_problem(json!([{"fields": ["nationalId"], "extra": true}])),
+        json!({
+            "type": "https://id.registrystack.org/problems/registry-breg/query/filter-required",
+            "title": "Bad Request",
+            "status": 400,
+            "detail": "The list did not carry the search criteria its access profile requires.",
+            "code": "query.filter-required",
+            "traceId": "11111111111111111111111111111111",
+        }),
+        json!({
+            "type": "https://id.registrystack.org/problems/registry-breg/query/invalid",
+            "title": "Bad Request",
+            "status": 400,
+            "detail": "The query request is invalid.",
+            "code": "query.invalid",
+            "traceId": "11111111111111111111111111111111",
+            "requiredFilters": [{"fields": ["nationalId"]}],
+        }),
+    ] {
+        assert_invalid(&validator, &invalid);
+    }
 }
 
 /// `registrar` and `clerk` both list `person`. With `required`, the registrar
@@ -1829,6 +1889,2342 @@ fn scripted_create_documents_the_boundary_refusal_when_its_row_can_be_request_on
             declares_write_boundary_refusal(invoke),
             documented,
             "{case}"
+        );
+    }
+}
+
+fn compile_scripted_immediate_action(refusals: Value) -> CompiledRegistry {
+    let mut source = minimal_project_source();
+    source["actionPlans"] = json!({"update-plan": {
+        "runtime": "rhai",
+        "source": "plans/update.rhai",
+        "entrypoint": "plan",
+        "abi": "registry.action-plan/v1",
+        "capabilities": []
+    }});
+    source["actions"]["update-contact-email"]["plan"] = json!({
+        "type": "scripted",
+        "actionPlan": "update-plan",
+        "inputs": ["contact", "email"],
+        "refusals": refusals,
+        "writes": [{
+            "id": "contact-email",
+            "target": {"fromInput": "contact"},
+            "operation": "patch",
+            "fields": ["email"]
+        }]
+    });
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    compile_project_with_assets(
+        &project,
+        &[],
+        &[ModuleAssetSource {
+            module: None,
+            path: "plans/update.rhai".into(),
+            bytes: b"fn plan(ctx) { #{effects: [#{id: \"contact-email\", set: #{email: ctx.inputs.email}}]} }"
+                .to_vec(),
+        }],
+        CompileProfile::Authoring,
+    )
+    .unwrap()
+}
+
+fn simple_problem_example(code: crate::problem::ProblemCode) -> Value {
+    super::problem_example(&code.status().to_string(), code.code(), code.description())
+}
+
+fn out_of_set_problem_example(status: u16, expected_codes: &[&str]) -> Value {
+    use crate::problem::ProblemCode;
+
+    // Explicit known valid out-of-set probes per status (same-status whenever
+    // the closed catalog has another code at that status outside expected_codes),
+    // without scanning DOCUMENTED in order or fabricating unrelated extra fields.
+    let code = match status {
+        400 => ProblemCode::QueryInvalid,
+        403 => ProblemCode::IngestionProfileMismatch,
+        404 => ProblemCode::LookupUnresolved,
+        409 => ProblemCode::ProposalRejected,
+        410 => ProblemCode::ProposalSubmissionExpired,
+        412 => ProblemCode::ProposalReviewResultMismatch,
+        415 if !expected_codes.contains(&ProblemCode::AttachmentContentType.code()) => {
+            ProblemCode::AttachmentContentType
+        }
+        500 => ProblemCode::StatisticalDatasetDomainViolation,
+        503 => ProblemCode::RuntimeNotReady,
+        // Statuses with no remaining documented code outside expected_codes.
+        401 | 413 | 415 | 504 => ProblemCode::ResourceNotFound,
+        other => panic!("unexpected immediate action problem status {other}"),
+    };
+    assert!(
+        !expected_codes.contains(&code.code()),
+        "status {status}: out-of-set probe {} is in expected_codes {expected_codes:?}",
+        code.code()
+    );
+    simple_problem_example(code)
+}
+
+fn assert_narrowed_problem_schema(
+    components: &Value,
+    problem_validator: &JSONSchema,
+    response: &Value,
+    expected_codes: &[&str],
+    out_of_set_example: &Value,
+    context: &str,
+) -> JSONSchema {
+    let content = &response["content"]["application/problem+json"];
+    assert_eq!(
+        content["schema"],
+        super::problem_code_schema(expected_codes),
+        "{context}: schema retains shared Problem $ref under allOf with narrowed code.enum"
+    );
+    let validator = problem_response_validator(components, response);
+    let examples = content["examples"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{context}: missing problem examples"));
+    assert!(!examples.is_empty(), "{context}: expected problem examples");
+    for (key, example) in examples {
+        let value = &example["value"];
+        assert_valid(problem_validator, value);
+        assert_valid(&validator, value);
+        assert!(
+            expected_codes.contains(&value["code"].as_str().unwrap_or_default()),
+            "{context}: example {key} code is outside narrowed enum"
+        );
+    }
+    // Missing a required shared Problem field proves allOf[0] ($ref Problem) is enforced.
+    let mut missing_trace_id = examples.values().next().unwrap()["value"].clone();
+    missing_trace_id.as_object_mut().unwrap().remove("traceId");
+    assert_invalid(&validator, &missing_trace_id);
+    // A valid out-of-set Problem passes the shared schema but is rejected by the narrowed enum.
+    assert_valid(problem_validator, out_of_set_example);
+    assert_invalid(&validator, out_of_set_example);
+    validator
+}
+
+fn assert_narrowed_422_response(
+    components: &Value,
+    problem_validator: &JSONSchema,
+    response_422: &Value,
+    expected_example_keys: &[&str],
+    expected_codes: &[&str],
+    out_of_set_example: &Value,
+    context: &str,
+) -> JSONSchema {
+    let content = &response_422["content"]["application/problem+json"];
+    let examples = content["examples"].as_object().unwrap();
+    assert_eq!(
+        examples.keys().map(String::as_str).collect::<Vec<_>>(),
+        expected_example_keys,
+        "{context}"
+    );
+    assert!(
+        content["schema"]["allOf"][1]["properties"]
+            .get("refusalCode")
+            .is_none(),
+        "{context}: refusalCode is not constrained on the 422 response schema"
+    );
+    assert_narrowed_problem_schema(
+        components,
+        problem_validator,
+        response_422,
+        expected_codes,
+        out_of_set_example,
+        context,
+    )
+}
+
+#[test]
+fn immediate_action_422_response_schema_narrows_to_applicable_wire_codes() {
+    use crate::problem::ProblemCode;
+
+    let registry = compile_scripted_immediate_action(json!([
+        {"code": "blank-email", "label": "A non-empty email address is required."},
+        {"code": "attachment.digest-mismatch", "label": "Declared refusal sharing a wire code spelling."}
+    ]));
+    let openapi = generated_openapi(&registry);
+    let problem_validator = inline_validator(&openapi["components"]["schemas"]["Problem"]);
+
+    // Full and caller-filtered documents emit identical narrowed 422 responses.
+    let action = registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "update-contact-email")
+        .unwrap();
+    let route = registry
+        .actions()
+        .routes
+        .iter()
+        .find(|route| route.id == "actions.update-contact-email.invoke")
+        .unwrap();
+    let filtered = super::openapi_action_operation(
+        route,
+        action,
+        registry.entities(),
+        super::OpenApiAccessProfiles::Selected("directory-editor"),
+    );
+
+    let mut arbitrary_refusal = super::problem_example("422", "action.refused", "Any refusal.");
+    arbitrary_refusal["refusalCode"] = json!("any-declared-code");
+    let digest_mismatch = simple_problem_example(ProblemCode::AttachmentDigestMismatch);
+
+    for (case, operation) in [
+        (
+            "full",
+            &openapi["paths"]["/v1/actions/update-contact-email"]["post"],
+        ),
+        ("selected", &filtered),
+    ] {
+        let validator = assert_narrowed_422_response(
+            &openapi["components"],
+            &problem_validator,
+            &operation["responses"]["422"],
+            &[
+                "action.refused/attachment.digest-mismatch",
+                "action.refused/blank-email",
+            ],
+            &["action.refused"],
+            &digest_mismatch,
+            case,
+        );
+        assert_valid(&validator, &arbitrary_refusal);
+        assert_invalid(
+            &validator,
+            &super::problem_example("422", "action.refused", "Missing code."),
+        );
+        let response_statuses = operation["responses"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            response_statuses,
+            BTreeSet::from([
+                "200", "400", "401", "403", "404", "409", "410", "412", "415", "422", "500", "503",
+                "504",
+            ]),
+            "{case}: documented scripted invoke statuses"
+        );
+        for (status, expected) in [
+            (400u16, BASE_400),
+            (401, &[ProblemCode::AuthenticationRefused][..]),
+            (403, BASE_403),
+            (404, &[ProblemCode::ResourceNotFound][..]),
+            (409, BASE_409),
+            (410, &[ProblemCode::IdempotencyExpired][..]),
+            (412, PRECONDITION_ONLY_412),
+            (415, &[ProblemCode::UnsupportedMediaType][..]),
+            (500, &[ProblemCode::ActionHandlerFailed][..]),
+            (503, BASE_503),
+            (504, &[ProblemCode::RequestTimeout][..]),
+        ] {
+            assert_problem_examples_match_codes(
+                &openapi["components"],
+                &problem_validator,
+                &operation["responses"][&status.to_string()],
+                status,
+                expected,
+                case,
+            );
+        }
+    }
+
+    // Scripted immediate Action without declared refusals omits 422.
+    let without_refusals = generated_openapi(&compile_scripted_immediate_action(json!([])));
+    assert!(
+        without_refusals["paths"]["/v1/actions/update-contact-email"]["post"]["responses"]
+            .get("422")
+            .is_none()
+    );
+
+    // Synthetic mixed action (handler refusals + attachments): verifies no
+    // example-key collision when a refusalCode matches a wire code spelling,
+    // narrows code.enum to both wire codes, and preserves 409 slot-write-once.
+    let mut mixed_action = action.clone();
+    mixed_action.attachments.insert(
+        "evidence".to_owned(),
+        crate::model::CompiledActionAttachment {
+            effect_id: "contact-email".to_owned(),
+            entity_id: "contact".to_owned(),
+            slot_id: "evidence".to_owned(),
+            maximum_bytes: 4096,
+            content_types: vec!["application/pdf".to_owned()],
+        },
+    );
+    let mixed_responses = super::action_operation_responses(
+        route,
+        &mixed_action,
+        super::ImmediateActionProblemCapabilities::default(),
+    );
+    let mut attachment_required = simple_problem_example(ProblemCode::AttachmentRequired);
+    attachment_required["fieldPath"] = json!("/attachments/evidence");
+    assert_narrowed_422_response(
+        &openapi["components"],
+        &problem_validator,
+        &mixed_responses["422"],
+        &[
+            "action.refused/attachment.digest-mismatch",
+            "action.refused/blank-email",
+            "attachment.digest-mismatch",
+        ],
+        &["action.refused", "attachment.digest-mismatch"],
+        &attachment_required,
+        "mixed",
+    );
+    let mixed_examples = &mixed_responses["422"]["content"]["application/problem+json"]["examples"];
+    assert_eq!(
+        mixed_examples["action.refused/attachment.digest-mismatch"]["value"]["code"],
+        "action.refused"
+    );
+    assert_eq!(
+        mixed_examples["action.refused/attachment.digest-mismatch"]["value"]["refusalCode"],
+        "attachment.digest-mismatch"
+    );
+    assert_eq!(
+        mixed_examples["attachment.digest-mismatch"]["value"]["code"],
+        "attachment.digest-mismatch"
+    );
+    assert!(mixed_examples["attachment.digest-mismatch"]["value"]
+        .get("refusalCode")
+        .is_none());
+    assert_problem_examples_match_codes(
+        &openapi["components"],
+        &problem_validator,
+        &mixed_responses["409"],
+        409,
+        &[
+            ProblemCode::AttachmentSlotWriteOnce,
+            ProblemCode::IdempotencyConflict,
+            ProblemCode::MutationConflict,
+        ],
+        "mixed 409",
+    );
+    assert_problem_examples_match_codes(
+        &openapi["components"],
+        &problem_validator,
+        &mixed_responses["413"],
+        413,
+        &[ProblemCode::AttachmentTooLarge],
+        "mixed 413",
+    );
+    assert_problem_examples_match_codes(
+        &openapi["components"],
+        &problem_validator,
+        &mixed_responses["415"],
+        415,
+        &[
+            ProblemCode::AttachmentContentType,
+            ProblemCode::UnsupportedMediaType,
+        ],
+        "mixed 415",
+    );
+
+    // A handler with no declared refusals beside an attachment narrows 422 to
+    // the attachment wire code alone.
+    mixed_action.handler.as_mut().unwrap().refusals.clear();
+    let attachment_only_responses = super::action_operation_responses(
+        route,
+        &mixed_action,
+        super::ImmediateActionProblemCapabilities::default(),
+    );
+    let attachment_only_validator = assert_narrowed_422_response(
+        &openapi["components"],
+        &problem_validator,
+        &attachment_only_responses["422"],
+        &["attachment.digest-mismatch"],
+        &["attachment.digest-mismatch"],
+        &attachment_required,
+        "empty-refusals-with-attachment",
+    );
+    assert_invalid(&attachment_only_validator, &arbitrary_refusal);
+}
+
+fn assert_problem_examples_match_codes(
+    components: &Value,
+    problem_validator: &JSONSchema,
+    response: &Value,
+    status: u16,
+    expected_codes: &[crate::problem::ProblemCode],
+    context: &str,
+) {
+    let expected_keys = expected_codes
+        .iter()
+        .map(|code| code.code())
+        .collect::<BTreeSet<_>>();
+    let expected_wire_codes = expected_keys.iter().copied().collect::<Vec<_>>();
+    let out_of_set = out_of_set_problem_example(status, &expected_wire_codes);
+    assert_narrowed_problem_schema(
+        components,
+        problem_validator,
+        response,
+        &expected_wire_codes,
+        &out_of_set,
+        &format!("{context}: status {status}"),
+    );
+    let content = &response["content"]["application/problem+json"];
+    let examples = content["examples"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{context}: missing examples for status {status}"));
+    let actual_keys = examples.keys().map(String::as_str).collect::<BTreeSet<_>>();
+    assert_eq!(
+        actual_keys, expected_keys,
+        "{context}: status {status} examples"
+    );
+    for code in expected_codes {
+        let body = &examples[code.code()]["value"];
+        assert_eq!(body["status"], status, "{context}: {}", code.code());
+        assert_eq!(body["code"], code.code(), "{context}: {}", code.code());
+        assert_eq!(body["title"], code.title(), "{context}: {}", code.code());
+        assert_eq!(
+            body["detail"],
+            code.description(),
+            "{context}: {}",
+            code.code()
+        );
+        assert_eq!(body["type"], code.type_uri(), "{context}: {}", code.code());
+    }
+}
+
+#[test]
+fn immediate_action_400_and_503_examples_cover_middleware_and_handler_outcomes() {
+    use crate::model::ActionRouteKind;
+    use crate::problem::ProblemCode;
+
+    let expected_400 = [
+        ProblemCode::AccessProfileAmbiguous,
+        ProblemCode::RequestActingForInvalid,
+        ProblemCode::RequestActingForNotApplicable,
+        ProblemCode::RequestInvalid,
+    ];
+
+    for (fixture, registry, action_id, profile_id, invoke_403, expected_kinds) in [
+        (
+            "minimal",
+            compiled_registry(),
+            "update-contact-email",
+            "directory-editor",
+            BASE_403,
+            vec![
+                ActionRouteKind::Invoke,
+                ActionRouteKind::Availability,
+                ActionRouteKind::TargetConditions,
+            ],
+        ),
+        (
+            "facility",
+            compiled_facility_registry(),
+            "register-facility",
+            "facility-registrar",
+            &[
+                ProblemCode::ProfileNotAuthorized,
+                ProblemCode::WriteOutsideBoundary,
+            ][..],
+            vec![ActionRouteKind::Invoke, ActionRouteKind::Availability],
+        ),
+    ] {
+        let openapi = generated_openapi(&registry);
+        let problem_validator = inline_validator(&openapi["components"]["schemas"]["Problem"]);
+        let action = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == action_id)
+            .unwrap();
+        let routes = registry
+            .actions()
+            .routes
+            .iter()
+            .filter(|route| route.action_id == action_id)
+            .collect::<Vec<_>>();
+        for kind in expected_kinds {
+            let route = routes
+                .iter()
+                .copied()
+                .find(|route| route.kind == kind)
+                .unwrap_or_else(|| panic!("{fixture}: missing route kind {kind:?}"));
+            let filtered = super::openapi_action_operation(
+                route,
+                action,
+                registry.entities(),
+                super::OpenApiAccessProfiles::Selected(profile_id),
+            );
+            let expected_403 = if kind == ActionRouteKind::Invoke {
+                invoke_403
+            } else {
+                BASE_403
+            };
+            for (view, operation) in [
+                ("full", &openapi["paths"][&route.path]["post"]),
+                ("selected", &filtered),
+            ] {
+                let context = format!("{fixture} {kind:?} ({view})");
+                for (status, expected) in [
+                    (400u16, &expected_400[..]),
+                    (401, &[ProblemCode::AuthenticationRefused][..]),
+                    (403, expected_403),
+                    (404, &[ProblemCode::ResourceNotFound][..]),
+                    (415, &[ProblemCode::UnsupportedMediaType][..]),
+                    (503, BASE_503),
+                    (504, &[ProblemCode::RequestTimeout][..]),
+                ] {
+                    let response = &operation["responses"][&status.to_string()];
+                    assert_eq!(
+                        response["description"], "Problem response",
+                        "{context}: {status}"
+                    );
+                    assert!(
+                        response["headers"]["traceparent"].is_object(),
+                        "{context}: {status} traceparent header"
+                    );
+                    assert_eq!(
+                        response["headers"]["Cache-Control"]["schema"]["const"], "no-store",
+                        "{context}: {status} Cache-Control header"
+                    );
+                    assert_eq!(
+                        response["headers"].get("WWW-Authenticate").is_some(),
+                        status == 401,
+                        "{context}: {status} WWW-Authenticate header"
+                    );
+                    assert_problem_examples_match_codes(
+                        &openapi["components"],
+                        &problem_validator,
+                        response,
+                        status,
+                        expected,
+                        &context,
+                    );
+                }
+                if kind == ActionRouteKind::Invoke {
+                    for (status, expected) in [
+                        (409u16, BASE_409),
+                        (410, &[ProblemCode::IdempotencyExpired][..]),
+                        (412, PRECONDITION_ONLY_412),
+                    ] {
+                        assert_problem_examples_match_codes(
+                            &openapi["components"],
+                            &problem_validator,
+                            &operation["responses"][&status.to_string()],
+                            status,
+                            expected,
+                            &context,
+                        );
+                    }
+                } else {
+                    for status in ["409", "410", "412"] {
+                        assert!(
+                            operation["responses"].get(status).is_none(),
+                            "{context}: non-invoke routes omit {status}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn compile_availability_access_reason_registry(
+    module_profile_id: &str,
+    module_grant: Value,
+    action_target_boundaries: Value,
+    commit_guards: Option<Value>,
+) -> CompiledRegistry {
+    let mut source = minimal_project_source();
+    if let Some(guards) = commit_guards {
+        source["actions"]["update-contact-email"]["commitGuards"] = guards;
+    }
+    source["accessProfiles"]["reason-editor"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["registry:directory:write"],
+        "requiredPurposes": ["directory-administration"],
+        "permissions": {
+            "actions": [{
+                "action": "update-contact-email",
+                "operations": ["invoke"],
+                "targets": [{
+                    "recordType": "contact",
+                    "rowBoundaries": action_target_boundaries
+                }],
+                "results": ["contact-email"]
+            }]
+        }
+    });
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let module = crate::contract::parse_module_yaml(
+        &serde_json::to_vec(&json!({
+            "apiVersion": "id.registrystack.org/formats/breg/module/v1",
+            "kind": "BRegModule",
+            "id": "contact-reason-read",
+            "version": "1",
+            "extendRecordTypes": {
+                "contact": {
+                    "accessProfiles": {
+                        module_profile_id: module_grant
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    compile_project(&project, &[module], CompileProfile::Authoring).unwrap()
+}
+
+#[test]
+fn availability_400_documents_access_reason_required_only_when_reachable() {
+    use crate::model::ActionRouteKind;
+    use crate::problem::ProblemCode;
+
+    let base_400 = [
+        ProblemCode::AccessProfileAmbiguous,
+        ProblemCode::RequestActingForInvalid,
+        ProblemCode::RequestActingForNotApplicable,
+        ProblemCode::RequestInvalid,
+    ];
+    let with_reason_400 = [
+        ProblemCode::AccessProfileAmbiguous,
+        ProblemCode::RequestAccessReasonRequired,
+        ProblemCode::RequestActingForInvalid,
+        ProblemCode::RequestActingForNotApplicable,
+        ProblemCode::RequestInvalid,
+    ];
+    let get_grant = |principal_claim: &str, readable_fields: Value| {
+        json!({
+            "principalClaim": principal_claim,
+            "requiredScopes": ["registry:directory:write"],
+            "requiredPurposes": ["directory-administration"],
+            "requireAccessReason": true,
+            "operations": ["get"],
+            "readableFields": readable_fields,
+            "rowBoundaries": "unrestricted"
+        })
+    };
+    let jurisdiction_boundary =
+        json!([{"field": "jurisdiction", "claim": "jurisdiction", "operator": "equals"}]);
+
+    // Positive: admitted profile has a compatible GET grant on the reference-input
+    // target with requireAccessReason and reads every observed boundary field.
+    let reachable = compile_availability_access_reason_registry(
+        "reason-editor",
+        get_grant("registry_principal", json!(["jurisdiction"])),
+        jurisdiction_boundary.clone(),
+        None,
+    );
+    let openapi = generated_openapi(&reachable);
+    let problem_validator = inline_validator(&openapi["components"]["schemas"]["Problem"]);
+    let action = reachable
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "update-contact-email")
+        .unwrap();
+    for kind in [
+        ActionRouteKind::Availability,
+        ActionRouteKind::Invoke,
+        ActionRouteKind::TargetConditions,
+    ] {
+        let route = reachable
+            .actions()
+            .routes
+            .iter()
+            .find(|route| route.action_id == "update-contact-email" && route.kind == kind)
+            .unwrap();
+        let full_expected: &[ProblemCode] = if kind == ActionRouteKind::Availability {
+            &with_reason_400
+        } else {
+            &base_400
+        };
+        assert_problem_examples_match_codes(
+            &openapi["components"],
+            &problem_validator,
+            &openapi["paths"][&route.path]["post"]["responses"]["400"],
+            400,
+            full_expected,
+            &format!("reachable {kind:?} full"),
+        );
+        for (profile, expected) in [
+            ("reason-editor", full_expected),
+            ("directory-editor", &base_400[..]),
+        ] {
+            let filtered = super::openapi_action_operation(
+                route,
+                action,
+                reachable.entities(),
+                super::OpenApiAccessProfiles::Selected(profile),
+            );
+            assert_problem_examples_match_codes(
+                &openapi["components"],
+                &problem_validator,
+                &filtered["responses"]["400"],
+                400,
+                expected,
+                &format!("reachable {kind:?} selected {profile}"),
+            );
+        }
+    }
+
+    // Positive: canonical id boundary is not a readable field and does not block observe_target.
+    let canonical_id_boundary = compile_availability_access_reason_registry(
+        "reason-editor",
+        get_grant("registry_principal", json!(["name"])),
+        json!([{"field": "id", "claim": "contact_id", "operator": "equals"}]),
+        None,
+    );
+    let canonical_openapi = generated_openapi(&canonical_id_boundary);
+    assert_problem_examples_match_codes(
+        &canonical_openapi["components"],
+        &problem_validator,
+        &canonical_openapi["paths"]["/v1/actions/update-contact-email/availability"]["post"]
+            ["responses"]["400"],
+        400,
+        &with_reason_400,
+        "canonical-id boundary full",
+    );
+
+    // Positive vs negative on non-revision commit guard field readability.
+    let email_guard = Some(json!({
+        "targets": [{"input": "contact", "field": "email", "equals": "old@example.gov"}]
+    }));
+    let readable_guard = compile_availability_access_reason_registry(
+        "reason-editor",
+        get_grant("registry_principal", json!(["jurisdiction", "email"])),
+        jurisdiction_boundary.clone(),
+        email_guard.clone(),
+    );
+    let readable_guard_openapi = generated_openapi(&readable_guard);
+    assert_problem_examples_match_codes(
+        &readable_guard_openapi["components"],
+        &problem_validator,
+        &readable_guard_openapi["paths"]["/v1/actions/update-contact-email/availability"]["post"]
+            ["responses"]["400"],
+        400,
+        &with_reason_400,
+        "readable guard field full",
+    );
+
+    // Negative cases where observe_target cannot reach bind_access_attribution:
+    for (case, registry) in [
+        (
+            "list grant without get",
+            compile_availability_access_reason_registry(
+                "reason-editor",
+                json!({
+                    "principalClaim": "registry_principal",
+                    "requiredScopes": ["registry:directory:write"],
+                    "requiredPurposes": ["directory-administration"],
+                    "requireAccessReason": true,
+                    "operations": ["list"],
+                    "readableFields": ["jurisdiction"],
+                    "rowBoundaries": "unrestricted"
+                }),
+                jurisdiction_boundary.clone(),
+                None,
+            ),
+        ),
+        (
+            "row boundary field undisclosed on get grant",
+            compile_availability_access_reason_registry(
+                "reason-editor",
+                get_grant("registry_principal", json!(["name"])),
+                jurisdiction_boundary.clone(),
+                None,
+            ),
+        ),
+        (
+            "guard field undisclosed on get grant",
+            compile_availability_access_reason_registry(
+                "reason-editor",
+                get_grant("registry_principal", json!(["jurisdiction"])),
+                jurisdiction_boundary.clone(),
+                email_guard,
+            ),
+        ),
+        (
+            "unadmitted profile carries reason requirement",
+            compile_availability_access_reason_registry(
+                "unadmitted-reader",
+                get_grant("registry_principal", json!(["jurisdiction"])),
+                jurisdiction_boundary.clone(),
+                None,
+            ),
+        ),
+        (
+            "incompatible principalClaim between action and get grant",
+            compile_availability_access_reason_registry(
+                "reason-editor",
+                get_grant("sub", json!(["jurisdiction"])),
+                jurisdiction_boundary,
+                None,
+            ),
+        ),
+    ] {
+        let doc = generated_openapi(&registry);
+        let action = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == "update-contact-email")
+            .unwrap();
+        let route = registry
+            .actions()
+            .routes
+            .iter()
+            .find(|route| {
+                route.action_id == "update-contact-email"
+                    && route.kind == ActionRouteKind::Availability
+            })
+            .unwrap();
+        assert_problem_examples_match_codes(
+            &doc["components"],
+            &problem_validator,
+            &doc["paths"][&route.path]["post"]["responses"]["400"],
+            400,
+            &base_400,
+            &format!("{case} full"),
+        );
+        let filtered = super::openapi_action_operation(
+            route,
+            action,
+            registry.entities(),
+            super::OpenApiAccessProfiles::Selected("reason-editor"),
+        );
+        assert_problem_examples_match_codes(
+            &doc["components"],
+            &problem_validator,
+            &filtered["responses"]["400"],
+            400,
+            &base_400,
+            &format!("{case} selected reason-editor"),
+        );
+    }
+}
+
+const BASE_400: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::AccessProfileAmbiguous,
+    crate::problem::ProblemCode::RequestActingForInvalid,
+    crate::problem::ProblemCode::RequestActingForNotApplicable,
+    crate::problem::ProblemCode::RequestInvalid,
+];
+const BASE_403: &[crate::problem::ProblemCode] =
+    &[crate::problem::ProblemCode::ProfileNotAuthorized];
+const WITH_ACTING_FOR_403: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActingForNotHeld,
+    crate::problem::ProblemCode::ProfileNotAuthorized,
+];
+const BASE_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::IdempotencyConflict,
+    crate::problem::ProblemCode::MutationConflict,
+];
+const WITH_ACTING_FOR_CREATE_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActingForTargetOutsideParty,
+    crate::problem::ProblemCode::IdempotencyConflict,
+    crate::problem::ProblemCode::MutationConflict,
+];
+const WITH_ACTING_FOR_PATCH_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActingForTargetOutsideParty,
+    crate::problem::ProblemCode::ActingForTransferRefused,
+    crate::problem::ProblemCode::IdempotencyConflict,
+    crate::problem::ProblemCode::MutationConflict,
+];
+const WITH_VALIDITY_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::IdempotencyConflict,
+    crate::problem::ProblemCode::MembershipValidityOverlap,
+    crate::problem::ProblemCode::MutationConflict,
+];
+const WITH_ACTING_FOR_CREATE_VALIDITY_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActingForTargetOutsideParty,
+    crate::problem::ProblemCode::IdempotencyConflict,
+    crate::problem::ProblemCode::MembershipValidityOverlap,
+    crate::problem::ProblemCode::MutationConflict,
+];
+const WITH_ACTING_FOR_PATCH_VALIDITY_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActingForTargetOutsideParty,
+    crate::problem::ProblemCode::ActingForTransferRefused,
+    crate::problem::ProblemCode::IdempotencyConflict,
+    crate::problem::ProblemCode::MembershipValidityOverlap,
+    crate::problem::ProblemCode::MutationConflict,
+];
+const PRECONDITION_ONLY_412: &[crate::problem::ProblemCode] =
+    &[crate::problem::ProblemCode::PreconditionFailed];
+const WITH_GUARD_412: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActionGuardFailed,
+    crate::problem::ProblemCode::PreconditionFailed,
+];
+const BASE_503: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ServiceUnavailable,
+    crate::problem::ProblemCode::SourceUnavailable,
+];
+const WITH_ENCRYPTION_503: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::RuntimeFieldEncryptionUnavailable,
+    crate::problem::ProblemCode::ServiceUnavailable,
+    crate::problem::ProblemCode::SourceUnavailable,
+];
+const WITH_ACCESS_REASON_400: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::AccessProfileAmbiguous,
+    crate::problem::ProblemCode::RequestAccessReasonRequired,
+    crate::problem::ProblemCode::RequestActingForInvalid,
+    crate::problem::ProblemCode::RequestActingForNotApplicable,
+    crate::problem::ProblemCode::RequestInvalid,
+];
+
+type SelectedCodes<'a> = (&'a str, &'a [crate::problem::ProblemCode]);
+type RouteExpectation<'a> = (
+    &'a str,
+    crate::model::ActionRouteKind,
+    u16,
+    &'a [crate::problem::ProblemCode],
+    &'a [SelectedCodes<'a>],
+    &'a str,
+);
+type ContactGetGrant<'a> = (&'a str, &'a str, &'a [&'a str], bool);
+
+fn compile_contact_action_source(source: &Value, modules: &[Value]) -> CompiledRegistry {
+    let project = parse_project_json(&serde_json::to_vec(source).unwrap()).unwrap();
+    let parsed_modules = modules
+        .iter()
+        .map(|module| {
+            crate::contract::parse_module_yaml(&serde_json::to_vec(module).unwrap()).unwrap()
+        })
+        .collect::<Vec<_>>();
+    compile_project(&project, &parsed_modules, CompileProfile::Authoring).unwrap()
+}
+
+fn compiled_action<'a>(
+    registry: &'a CompiledRegistry,
+    action_id: &str,
+    context: &str,
+) -> &'a crate::model::CompiledAction {
+    registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == action_id)
+        .unwrap_or_else(|| panic!("{context}: missing action {action_id}"))
+}
+
+fn openapi_and_problem_validator(registry: &CompiledRegistry) -> (Value, JSONSchema) {
+    let openapi = generated_openapi(registry);
+    let validator = inline_validator(&openapi["components"]["schemas"]["Problem"]);
+    (openapi, validator)
+}
+
+fn for_each_action_view<T: Copy>(
+    registry: &CompiledRegistry,
+    openapi: &Value,
+    route_key: (&str, crate::model::ActionRouteKind),
+    full: T,
+    selected: &[(&str, T)],
+    context: &str,
+    mut check: impl FnMut(&Value, T, &str),
+) {
+    let (action_id, kind) = route_key;
+    let action = compiled_action(registry, action_id, context);
+    let route = registry
+        .actions()
+        .routes
+        .iter()
+        .find(|route| route.action_id == action_id && route.kind == kind)
+        .unwrap_or_else(|| panic!("{context}: missing {kind:?} route for {action_id}"));
+    check(
+        &openapi["paths"][&route.path]["post"],
+        full,
+        &format!("{context} {kind:?} full"),
+    );
+    for &(profile_id, expected) in selected {
+        let filtered = super::openapi_action_operation(
+            route,
+            action,
+            registry.entities(),
+            super::OpenApiAccessProfiles::Selected(profile_id),
+        );
+        check(
+            &filtered,
+            expected,
+            &format!("{context} {kind:?} selected {profile_id}"),
+        );
+    }
+}
+
+fn assert_route_in_openapi(
+    registry: &CompiledRegistry,
+    openapi: &Value,
+    validator: &JSONSchema,
+    check: RouteExpectation<'_>,
+) {
+    let (action_id, kind, status, full, selected, context) = check;
+    let status_key = status.to_string();
+    for_each_action_view(
+        registry,
+        openapi,
+        (action_id, kind),
+        full,
+        selected,
+        context,
+        |operation, expected, ctx| {
+            assert_problem_examples_match_codes(
+                &openapi["components"],
+                validator,
+                &operation["responses"][&status_key],
+                status,
+                expected,
+                ctx,
+            );
+        },
+    );
+}
+
+fn assert_action_routes(registry: &CompiledRegistry, checks: &[RouteExpectation<'_>]) -> Value {
+    let (openapi, validator) = openapi_and_problem_validator(registry);
+    for &check in checks {
+        assert_route_in_openapi(registry, &openapi, &validator, check);
+    }
+    openapi
+}
+
+fn assert_editor_503(
+    registry: &CompiledRegistry,
+    routes: &[(
+        &str,
+        crate::model::ActionRouteKind,
+        &[crate::problem::ProblemCode],
+        &str,
+    )],
+) -> Value {
+    let (openapi, validator) = openapi_and_problem_validator(registry);
+    for &(action_id, kind, expected, context) in routes {
+        assert_route_in_openapi(
+            registry,
+            &openapi,
+            &validator,
+            (
+                action_id,
+                kind,
+                503,
+                expected,
+                &[("directory-editor", expected)],
+                context,
+            ),
+        );
+    }
+    openapi
+}
+
+fn jurisdiction_row_boundary() -> Value {
+    json!([{"field": "jurisdiction", "claim": "jurisdiction", "operator": "equals"}])
+}
+
+fn email_commit_guard() -> Value {
+    json!({"targets": [{"input": "contact", "field": "email", "equals": "old@example.gov"}]})
+}
+
+fn encrypted_contact_source() -> Value {
+    let mut source = minimal_project_source();
+    source["recordTypes"]["contact"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "secret-note", "apiName": "secretNote", "type": "string",
+            "maximumLength": 64, "required": false, "classification": "restricted", "encrypted": true
+        }));
+    source
+}
+
+fn add_create_contact_action(source: &mut Value, extra_input: Option<Value>) {
+    let mut inputs = vec![
+        json!({"id": "name", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 160, "classification": "internal"}),
+        json!({"id": "email", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 254, "classification": "internal"}),
+        json!({"id": "jurisdiction", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 40, "classification": "internal"}),
+    ];
+    let mut set = json!({
+        "name": {"fromInput": "name"},
+        "email": {"fromInput": "email"},
+        "jurisdiction": {"fromInput": "jurisdiction"}
+    });
+    if let Some(input) = extra_input {
+        let id = input["id"].as_str().unwrap().to_owned();
+        set[id.as_str()] = json!({"fromInput": id});
+        inputs.push(input);
+    }
+    source["actions"]["create-contact"] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": inputs,
+        "plan": {"type": "fixed", "effects": [{
+            "id": "created", "target": {"recordType": "contact"}, "operation": "create", "set": set
+        }]}
+    });
+    source["accessProfiles"]["directory-editor"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "action": "create-contact", "operations": ["invoke"],
+            "targets": [{"recordType": "contact", "rowBoundaries": "unrestricted"}],
+            "results": ["created"]
+        }));
+}
+
+fn contact_observer_registry(
+    contact_encrypted: bool,
+    directory_editor_gets_contact: bool,
+    observer_grant: Option<ContactGetGrant<'_>>,
+    action_target_boundaries: Value,
+    commit_guards: Option<Value>,
+) -> CompiledRegistry {
+    let mut source = if contact_encrypted {
+        encrypted_contact_source()
+    } else {
+        minimal_project_source()
+    };
+    if !directory_editor_gets_contact {
+        source["accessProfiles"]["directory-editor"]["permissions"]["records"][0]["operations"] =
+            json!(["create", "list", "patch"]);
+    }
+    if let Some(guards) = commit_guards {
+        source["actions"]["update-contact-email"]["commitGuards"] = guards;
+    }
+    source["accessProfiles"]["observer"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["registry:directory:write"],
+        "requiredPurposes": ["directory-administration"],
+        "permissions": {"actions": [{
+            "action": "update-contact-email", "operations": ["invoke"],
+            "targets": [{"recordType": "contact", "rowBoundaries": action_target_boundaries}],
+            "results": ["contact-email"]
+        }]}
+    });
+    let modules = observer_grant
+        .map(
+            |(profile_id, principal_claim, readable_fields, require_access_reason)| {
+                let grant = json!({
+                    "principalClaim": principal_claim,
+                    "requiredScopes": ["registry:directory:write"],
+                    "requiredPurposes": ["directory-administration"],
+                    "requireAccessReason": require_access_reason,
+                    "operations": ["get"],
+                    "readableFields": readable_fields,
+                    "rowBoundaries": "unrestricted"
+                });
+                vec![json!({
+                    "apiVersion": "id.registrystack.org/formats/breg/module/v1",
+                    "kind": "BRegModule",
+                    "id": "contact-observer-read",
+                    "version": "1",
+                    "extendRecordTypes": {"contact": {"accessProfiles": {profile_id: grant}}}
+                })]
+            },
+        )
+        .unwrap_or_default();
+    compile_contact_action_source(&source, &modules)
+}
+
+#[test]
+fn immediate_action_412_documents_guard_failed_only_for_observable_field_guards() {
+    use crate::model::ActionRouteKind::Invoke;
+
+    let grant = |profile: &'static str, claim: &'static str, fields: &'static [&'static str]| {
+        Some((profile, claim, fields, false))
+    };
+    let (base, with_guard) = (PRECONDITION_ONLY_412, WITH_GUARD_412);
+    let both_base = &[("observer", base), ("directory-editor", base)];
+
+    // Positive + caller-filtered split: observer can read guard + boundary fields,
+    // while directory-editor has no GET grant so its filtered doc falls back to 412 precondition.failed.
+    let split = contact_observer_registry(
+        false,
+        false,
+        grant("observer", "registry_principal", &["jurisdiction", "email"]),
+        jurisdiction_row_boundary(),
+        Some(email_commit_guard()),
+    );
+    let split_openapi = assert_action_routes(
+        &split,
+        &[(
+            "update-contact-email",
+            Invoke,
+            412,
+            with_guard,
+            &[("observer", with_guard), ("directory-editor", base)],
+            "observable field guard split",
+        )],
+    );
+    for path in [
+        "/v1/actions/update-contact-email/availability",
+        "/v1/actions/update-contact-email/target-conditions",
+    ] {
+        assert!(
+            split_openapi["paths"][path]["post"]["responses"]
+                .get("412")
+                .is_none(),
+            "{path} never emits 412"
+        );
+    }
+
+    // Positive: canonical id boundary is not a readable field and does not block observation.
+    let canonical_id_boundary = contact_observer_registry(
+        false,
+        false,
+        grant("observer", "registry_principal", &["email"]),
+        json!([{"field": "id", "claim": "contact_id", "operator": "equals"}]),
+        Some(email_commit_guard()),
+    );
+    assert_action_routes(
+        &canonical_id_boundary,
+        &[(
+            "update-contact-email",
+            Invoke,
+            412,
+            with_guard,
+            &[("observer", with_guard)],
+            "canonical id boundary guard",
+        )],
+    );
+
+    // Negatives: revision-only guard or unobservable target falls back to generic 412.
+    let email_guard = email_commit_guard();
+    let rev_guard = json!({"targets": [{"input": "contact", "revision": "unchanged"}]});
+    for (case, editor_gets, observer_grant, guards) in [
+        (
+            "revisionUnchanged guard only",
+            true,
+            grant("observer", "registry_principal", &["jurisdiction", "email"]),
+            &rev_guard,
+        ),
+        ("no GET grant on target", false, None, &email_guard),
+        (
+            "guard field undisclosed on GET grant",
+            false,
+            grant("observer", "registry_principal", &["jurisdiction"]),
+            &email_guard,
+        ),
+        (
+            "row boundary field undisclosed on GET grant",
+            false,
+            grant("observer", "registry_principal", &["email"]),
+            &email_guard,
+        ),
+        (
+            "incompatible principalClaim on GET grant",
+            false,
+            grant("observer", "sub", &["jurisdiction", "email"]),
+            &email_guard,
+        ),
+        (
+            "only unadmitted profile holds GET grant",
+            false,
+            grant(
+                "unadmitted-reader",
+                "registry_principal",
+                &["jurisdiction", "email"],
+            ),
+            &email_guard,
+        ),
+    ] {
+        let reg = contact_observer_registry(
+            false,
+            editor_gets,
+            observer_grant,
+            jurisdiction_row_boundary(),
+            Some(guards.clone()),
+        );
+        assert_action_routes(
+            &reg,
+            &[("update-contact-email", Invoke, 412, base, both_base, case)],
+        );
+    }
+
+    // Negative: two reference inputs where only the unguarded target is observable.
+    let mut two_target = minimal_project_source();
+    two_target["recordTypes"]["audit-target"] = json!({
+        "route": "audit-targets", "primaryDataset": "directory", "mutationMode": "mutable",
+        "fields": [{"id": "status", "type": "string", "required": true, "maximumLength": 32, "classification": "internal"}]
+    });
+    two_target["actions"]["update-contact-email"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "audit", "type": "reference", "target": "audit-target",
+            "required": true, "classification": "internal"
+        }));
+    two_target["actions"]["update-contact-email"]["commitGuards"] = json!({
+        "targets": [{"input": "audit", "field": "status", "equals": "open"}]
+    });
+    two_target["accessProfiles"]["directory-editor"]["permissions"]["actions"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"recordType": "audit-target", "rowBoundaries": "unrestricted"}));
+    assert_action_routes(
+        &compile_contact_action_source(&two_target, &[]),
+        &[(
+            "update-contact-email",
+            Invoke,
+            412,
+            base,
+            &[("directory-editor", base)],
+            "guarded target unobservable while sibling target observable",
+        )],
+    );
+}
+
+fn timer_contact_source(
+    predicate_field: &str,
+    patch_clears_at: bool,
+    create_sets_at: bool,
+) -> Value {
+    let mut source = encrypted_contact_source();
+    source["recordTypes"]["contact"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id": "activates-at", "type": "timestamp", "required": false, "classification": "internal"}),
+            json!({"id": "processed", "type": "boolean", "required": false, "classification": "internal"}),
+        ]);
+    source["recordTypes"]["contact"]["timers"] = json!([{
+        "id": "activate", "at": "activates-at",
+        "when": {"type": "fields", "equals": {predicate_field: "ready"}},
+        "invoke": "activate-contact", "input": {"contact": {"fromRecordId": true}}
+    }]);
+    source["timerGrants"] = json!([{"recordType": "contact", "timer": "activate"}]);
+    source["actions"]["activate-contact"] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": [{"id": "contact", "type": "reference", "target": "contact", "required": true, "classification": "internal"}],
+        "plan": {"type": "fixed", "effects": [{
+            "id": "mark-processed", "target": {"fromInput": "contact"},
+            "operation": "patch", "set": {"processed": {"value": true}}
+        }]}
+    });
+    if patch_clears_at {
+        source["actions"]["update-contact-email"]["plan"]["effects"][0]["clear"] =
+            json!(["activates-at"]);
+    }
+    add_create_contact_action(
+        &mut source,
+        create_sets_at.then(|| {
+            json!({"id": "activates-at", "type": "timestamp", "required": false, "classification": "internal"})
+        }),
+    );
+    source
+}
+
+#[test]
+fn immediate_action_503_documents_field_encryption_only_when_reachable() {
+    use crate::model::ActionRouteKind::{Availability, Invoke, TargetConditions};
+
+    let (base, enc) = (BASE_503, WITH_ENCRYPTION_503);
+    let both_base = &[("observer", base), ("directory-editor", base)];
+    let grant = |profile: &'static str, claim: &'static str, fields: &'static [&'static str]| {
+        Some((profile, claim, fields, false))
+    };
+
+    // Availability positive + caller-filtered split + shared access-reason traversal:
+    // contact has an encrypted field (`secret-note`), not even in observer's readableFields;
+    // update-contact-email writes only plaintext `email` so Invoke omits encryption 503.
+    let avail_split = contact_observer_registry(
+        true,
+        false,
+        Some(("observer", "registry_principal", &["jurisdiction"], true)),
+        jurisdiction_row_boundary(),
+        None,
+    );
+    assert_action_routes(
+        &avail_split,
+        &[
+            (
+                "update-contact-email",
+                Availability,
+                503,
+                enc,
+                &[("observer", enc), ("directory-editor", base)],
+                "availability encrypted target split",
+            ),
+            (
+                "update-contact-email",
+                Availability,
+                400,
+                WITH_ACCESS_REASON_400,
+                &[("observer", WITH_ACCESS_REASON_400)],
+                "availability shared access-reason and encryption traversal",
+            ),
+            (
+                "update-contact-email",
+                Invoke,
+                503,
+                base,
+                both_base,
+                "invoke writing plaintext only on entity with unrelated encrypted field",
+            ),
+            (
+                "update-contact-email",
+                TargetConditions,
+                503,
+                base,
+                both_base,
+                "target-conditions never uses field encryption",
+            ),
+        ],
+    );
+
+    // Availability negatives when encrypted target is unreachable by observe_target.
+    for (case, observer_grant, guards) in [
+        ("availability encrypted target without GET", None, None),
+        (
+            "availability encrypted target with undisclosed row boundary",
+            grant("observer", "registry_principal", &["name"]),
+            None,
+        ),
+        (
+            "availability encrypted target with undisclosed guard field",
+            grant("observer", "registry_principal", &["jurisdiction"]),
+            Some(email_commit_guard()),
+        ),
+        (
+            "availability encrypted target with incompatible principalClaim",
+            grant("observer", "sub", &["jurisdiction"]),
+            None,
+        ),
+        (
+            "availability encrypted target with unadmitted GET profile",
+            grant("unadmitted-reader", "registry_principal", &["jurisdiction"]),
+            None,
+        ),
+    ] {
+        let reg = contact_observer_registry(
+            true,
+            false,
+            observer_grant,
+            jurisdiction_row_boundary(),
+            guards,
+        );
+        assert_action_routes(
+            &reg,
+            &[(
+                "update-contact-email",
+                Availability,
+                503,
+                base,
+                both_base,
+                case,
+            )],
+        );
+    }
+
+    // Invoke positives and negatives: Patch (set and clear) and Create (with and without encrypted field).
+    let secret_input = || {
+        json!({
+            "id": "secret-note", "type": "string", "maximumLength": 64,
+            "required": false, "classification": "restricted"
+        })
+    };
+
+    let mut patch_set = encrypted_contact_source();
+    patch_set["actions"]["update-contact-email"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(secret_input());
+    patch_set["actions"]["update-contact-email"]["plan"]["effects"][0]["set"]["secret-note"] =
+        json!({"fromInput": "secret-note"});
+
+    let mut patch_clear = encrypted_contact_source();
+    patch_clear["actions"]["update-contact-email"]["plan"]["effects"][0]["clear"] =
+        json!(["secret-note"]);
+
+    let mut create_with_secret = encrypted_contact_source();
+    add_create_contact_action(&mut create_with_secret, Some(secret_input()));
+
+    let mut create_without_secret = encrypted_contact_source();
+    add_create_contact_action(&mut create_without_secret, None);
+
+    assert_editor_503(
+        &compile_contact_action_source(&patch_set, &[]),
+        &[
+            (
+                "update-contact-email",
+                Invoke,
+                enc,
+                "patch setting encrypted field",
+            ),
+            (
+                "update-contact-email",
+                TargetConditions,
+                base,
+                "patch setting encrypted field target-conditions",
+            ),
+        ],
+    );
+    for (source, action, expected, case) in [
+        (
+            patch_clear,
+            "update-contact-email",
+            enc,
+            "patch clearing encrypted field",
+        ),
+        (
+            create_with_secret,
+            "create-contact",
+            enc,
+            "create writing encrypted field",
+        ),
+        (
+            create_without_secret,
+            "create-contact",
+            base,
+            "create omitting optional encrypted field",
+        ),
+    ] {
+        assert_editor_503(
+            &compile_contact_action_source(&source, &[]),
+            &[(action, Invoke, expected, case)],
+        );
+    }
+
+    // Read-only reference input to an encrypted entity: Availability (with GET)
+    // documents 503 encryption, while Invoke (creating only an unencrypted entity) omits it.
+    let mut readonly_ref = encrypted_contact_source();
+    readonly_ref["recordTypes"]["note"] = json!({
+        "route": "notes", "primaryDataset": "directory", "mutationMode": "mutable",
+        "fields": [
+            {"id": "contact", "type": "reference", "target": "contact", "required": true, "classification": "internal"},
+            {"id": "body", "type": "string", "required": true, "maximumLength": 64, "classification": "internal"}
+        ]
+    });
+    readonly_ref["actions"]["add-note"] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": [
+            {"id": "contact", "type": "reference", "target": "contact", "required": true, "classification": "internal"},
+            {"id": "body", "type": "string", "required": true, "maximumLength": 64, "classification": "internal"}
+        ],
+        "plan": {"type": "fixed", "effects": [{
+            "id": "created-note", "target": {"recordType": "note"}, "operation": "create",
+            "set": {"contact": {"fromInput": "contact"}, "body": {"fromInput": "body"}}
+        }]}
+    });
+    readonly_ref["accessProfiles"]["directory-editor"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "action": "add-note", "operations": ["invoke"],
+            "targets": [
+                {"recordType": "contact", "rowBoundaries": "unrestricted"},
+                {"recordType": "note", "rowBoundaries": "unrestricted"}
+            ],
+            "results": ["created-note"]
+        }));
+    assert_editor_503(
+        &compile_contact_action_source(&readonly_ref, &[]),
+        &[
+            (
+                "add-note",
+                Availability,
+                enc,
+                "read-only reference to encrypted target availability",
+            ),
+            (
+                "add-note",
+                Invoke,
+                base,
+                "read-only reference to encrypted target invoke",
+            ),
+        ],
+    );
+
+    // Scripted handler writing encrypted field preserves 422 refusal examples and documents 503 encryption.
+    let mut scripted = encrypted_contact_source();
+    scripted["actionPlans"] = json!({"update-plan": {
+        "runtime": "rhai", "source": "plans/update.rhai", "entrypoint": "plan",
+        "abi": "registry.action-plan/v1", "capabilities": []
+    }});
+    scripted["actions"]["update-contact-email"]["plan"] = json!({
+        "type": "scripted", "actionPlan": "update-plan", "inputs": ["contact", "email"],
+        "refusals": [{"code": "reserved-email", "label": "That email is reserved."}],
+        "writes": [{
+            "id": "contact-email", "target": {"fromInput": "contact"},
+            "operation": "patch", "fields": ["email", "secret-note"]
+        }]
+    });
+    let scripted_project = parse_project_json(&serde_json::to_vec(&scripted).unwrap()).unwrap();
+    let scripted_registry = compile_project_with_assets(
+        &scripted_project,
+        &[],
+        &[ModuleAssetSource {
+            module: None,
+            path: "plans/update.rhai".into(),
+            bytes: br#"fn plan(ctx) { #{effects: []} }"#.to_vec(),
+        }],
+        CompileProfile::Authoring,
+    )
+    .unwrap();
+    let scripted_openapi = assert_editor_503(
+        &scripted_registry,
+        &[(
+            "update-contact-email",
+            Invoke,
+            enc,
+            "scripted handler writing encrypted field",
+        )],
+    );
+    assert!(
+        scripted_openapi["paths"]["/v1/actions/update-contact-email"]["post"]["responses"]["422"]
+            ["content"]["application/problem+json"]["examples"]
+            .get("action.refused/reserved-email")
+            .is_some()
+    );
+
+    // Timer predicate paths: encrypted timer predicate materialization during stage_record_timers.
+    // row_to_current keeps all fields (including null) in the row map, materialize_timer_predicate_fields
+    // requires field_encryption whenever timer.at is set (even for a null predicate member), and
+    // Availability is only emitted for immediate actions with reference inputs.
+    for (case, predicate_field, patch_clears_at, create_sets_at, patch_503, create_503) in [
+        (
+            "encrypted timer predicate",
+            "secret-note",
+            false,
+            true,
+            enc,
+            enc,
+        ),
+        ("skipped timer.at", "secret-note", true, false, base, base),
+        ("plaintext timer predicate", "name", false, true, base, base),
+    ] {
+        let reg = compile_contact_action_source(
+            &timer_contact_source(predicate_field, patch_clears_at, create_sets_at),
+            &[],
+        );
+        assert_editor_503(
+            &reg,
+            &[
+                ("update-contact-email", Invoke, patch_503, case),
+                ("update-contact-email", TargetConditions, base, case),
+                ("create-contact", Invoke, create_503, case),
+            ],
+        );
+    }
+}
+
+type ActingForExpectation<'a> = (
+    &'a [crate::problem::ProblemCode],
+    &'a [crate::problem::ProblemCode],
+);
+type SelectedActingFor<'a> = (&'a str, ActingForExpectation<'a>);
+type ActingForCheck<'a> = (
+    &'a str,
+    &'a [crate::model::ActionRouteKind],
+    ActingForExpectation<'a>,
+    &'a [SelectedActingFor<'a>],
+    &'a [crate::problem::ProblemCode],
+);
+
+fn organisation_stewardship_source() -> Value {
+    registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../../products/breg/examples/organisation-stewardship/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value()
+}
+
+fn permission_acting_for(
+    registry: &CompiledRegistry,
+    action_id: &str,
+    profile_id: &str,
+) -> Option<crate::access::ActingForExplanation> {
+    let permission = compiled_action(registry, action_id, "permission_acting_for")
+        .permissions
+        .iter()
+        .find(|permission| permission.profile_id == profile_id)
+        .unwrap_or_else(|| panic!("missing permission {profile_id} on {action_id}"));
+    crate::acting_for::explain_grant(
+        registry.entities(),
+        permission
+            .entity_target_locks()
+            .map(|t| (t.entity_id.as_str(), t.membership_boundaries.as_slice())),
+    )
+}
+
+fn assert_acting_for_headers(operation: &Value, expected: bool, context: &str) {
+    const HEADER: &str = "Registry-Acting-For";
+    let uuid_schema = json!({"type": "string", "format": "uuid"});
+    let check_uuid = |entry: &Value, site: &str| {
+        assert_eq!(
+            entry["required"], false,
+            "{context}: {HEADER} {site} optional"
+        );
+        assert_eq!(
+            entry["schema"], uuid_schema,
+            "{context}: {HEADER} {site} schema"
+        );
+    };
+    let request_headers = operation["parameters"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{context}: missing parameters"))
+        .iter()
+        .filter(|param| param["in"] == "header" && param["name"] == HEADER)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        request_headers.len(),
+        usize::from(expected),
+        "{context}: {HEADER} param count"
+    );
+    if let Some(&header) = request_headers.first() {
+        check_uuid(header, "request");
+    }
+    let mut saw_2xx = false;
+    for (status, response) in operation["responses"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{context}: missing responses"))
+    {
+        let echo = response["headers"].get(HEADER);
+        let is_2xx = status.starts_with('2');
+        saw_2xx |= is_2xx;
+        if is_2xx && expected {
+            let header = echo.unwrap_or_else(|| panic!("{context}: missing {HEADER} on {status}"));
+            check_uuid(header, status);
+        } else {
+            assert!(echo.is_none(), "{context}: unexpected {HEADER} on {status}");
+        }
+    }
+    assert!(saw_2xx, "{context}: expected a 2xx response");
+}
+
+fn assert_acting_for_routes(
+    registry: &CompiledRegistry,
+    case: &str,
+    checks: &[ActingForCheck<'_>],
+) {
+    use crate::problem::ProblemCode::{
+        ActingForNotHeld, AuthenticationRefused, IdempotencyExpired, RequestTimeout,
+        ResourceNotFound, UnsupportedMediaType,
+    };
+
+    let (openapi, validator) = openapi_and_problem_validator(registry);
+    for &(action_id, kinds, full, selected, invoke_412) in checks {
+        let context = format!("{case} {action_id}");
+        for &kind in kinds {
+            for_each_action_view(
+                registry,
+                &openapi,
+                (action_id, kind),
+                full,
+                selected,
+                &context,
+                |op, (expected_403, expected_409), ctx| {
+                    assert_acting_for_headers(op, expected_403.contains(&ActingForNotHeld), ctx);
+                    let responses = &op["responses"];
+                    let check = |status: u16, expected: &[crate::problem::ProblemCode]| {
+                        assert_problem_examples_match_codes(
+                            &openapi["components"],
+                            &validator,
+                            &responses[&status.to_string()],
+                            status,
+                            expected,
+                            ctx,
+                        );
+                    };
+                    for (status, expected) in [
+                        (400, BASE_400),
+                        (401, &[AuthenticationRefused][..]),
+                        (403, expected_403),
+                        (404, &[ResourceNotFound][..]),
+                        (415, &[UnsupportedMediaType][..]),
+                        (503, BASE_503),
+                        (504, &[RequestTimeout][..]),
+                    ] {
+                        check(status, expected);
+                    }
+                    if kind == crate::model::ActionRouteKind::Invoke {
+                        check(409, expected_409);
+                        check(410, &[IdempotencyExpired]);
+                        check(412, invoke_412);
+                    } else {
+                        for status in ["409", "410", "412"] {
+                            assert!(responses.get(status).is_none(), "{ctx}: omits {status}");
+                        }
+                    }
+                },
+            );
+        }
+    }
+}
+
+fn membership_target(record_type: &str, field: &str, membership: &str) -> Value {
+    json!({"recordType": record_type, "rowBoundaries": [{"field": field, "membership": membership}]})
+}
+
+fn grant_facility_action(source: &mut Value, profile_id: &str, action_id: &str, targets: Value) {
+    let grant = json!({
+        "action": action_id, "operations": ["invoke"], "results": ["facility"], "targets": targets
+    });
+    if let Some(actions) = source["accessProfiles"]
+        .get_mut(profile_id)
+        .and_then(|profile| profile["permissions"]["actions"].as_array_mut())
+    {
+        actions.push(grant);
+    } else {
+        source["accessProfiles"][profile_id] = json!({
+            "principalClaim": "registry_principal",
+            "requiredScopes": ["registry:organisations:steward"],
+            "requiredPurposes": ["organisation-administration"],
+            "permissions": {"actions": [grant]}
+        });
+    }
+}
+
+fn add_facility_relabel_action(
+    source: &mut Value,
+    action_id: &str,
+    extra_reference_target: Option<&str>,
+) {
+    let mut inputs = vec![
+        json!({"id": "facility", "apiName": "facilityId", "type": "reference", "target": "facility", "required": true, "classification": "internal"}),
+        json!({"id": "label", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 160, "classification": "internal"}),
+    ];
+    if let Some(target) = extra_reference_target {
+        inputs.push(json!({"id": target, "apiName": format!("{target}Id"), "type": "reference", "target": target, "required": true, "classification": "internal"}));
+    }
+    source["actions"][action_id] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": inputs,
+        "plan": {"type": "fixed", "effects": [{
+            "id": "facility", "target": {"fromInput": "facility"},
+            "operation": "patch", "set": {"label": {"fromInput": "label"}}
+        }]}
+    });
+}
+
+#[test]
+fn immediate_action_acting_for_headers_and_403_follow_usable_permissions() {
+    use crate::model::ActionRouteKind::{Availability, Invoke, TargetConditions};
+    use crate::problem::ProblemCode::{
+        ActingForNotHeld, ProfileNotAuthorized, WriteOutsideBoundary,
+    };
+
+    let all = &[Invoke, TargetConditions, Availability];
+    let inv_avail = &[Invoke, Availability];
+    let write_outside_403: &[_] = &[ProfileNotAuthorized, WriteOutsideBoundary];
+    let acting_for_and_write_outside_403: &[_] =
+        &[ActingForNotHeld, ProfileNotAuthorized, WriteOutsideBoundary];
+    let (registrar, steward) = ("registrar", "organisation-steward");
+
+    // Part 1: authored organisation-stewardship covers usable single-profile
+    // actions plus no-membership controls (including conditional write.outside-boundary).
+    let authored = compile_contact_action_source(&organisation_stewardship_source(), &[]);
+    for (action_id, profile_id, usable) in [
+        ("appoint-member", steward, Some(true)),
+        ("remove-member", steward, Some(true)),
+        ("name-steward", registrar, None),
+        ("end-stewardship", registrar, None),
+        ("rename-organisation", registrar, None),
+        ("register-facility", registrar, None),
+    ] {
+        assert_eq!(
+            permission_acting_for(&authored, action_id, profile_id).map(|g| g.usable),
+            usable,
+            "{action_id} {profile_id}"
+        );
+    }
+
+    assert_acting_for_routes(
+        &authored,
+        "authored",
+        &[
+            (
+                "rename-organisation",
+                all,
+                (BASE_403, BASE_409),
+                &[(registrar, (BASE_403, BASE_409))],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "register-facility",
+                &[Invoke],
+                (write_outside_403, BASE_409),
+                &[(registrar, (write_outside_403, BASE_409))],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "register-facility",
+                &[Availability],
+                (BASE_403, BASE_409),
+                &[(registrar, (BASE_403, BASE_409))],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "name-steward",
+                &[Invoke],
+                (write_outside_403, BASE_409),
+                &[(registrar, (write_outside_403, BASE_409))],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "name-steward",
+                &[Availability],
+                (BASE_403, BASE_409),
+                &[(registrar, (BASE_403, BASE_409))],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "end-stewardship",
+                inv_avail,
+                (BASE_403, BASE_409),
+                &[(registrar, (BASE_403, BASE_409))],
+                WITH_GUARD_412,
+            ),
+            (
+                "appoint-member",
+                inv_avail,
+                (WITH_ACTING_FOR_403, WITH_ACTING_FOR_CREATE_409),
+                &[(steward, (WITH_ACTING_FOR_403, WITH_ACTING_FOR_CREATE_409))],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "remove-member",
+                inv_avail,
+                (WITH_ACTING_FOR_403, WITH_ACTING_FOR_PATCH_409),
+                &[(steward, (WITH_ACTING_FOR_403, WITH_ACTING_FOR_PATCH_409))],
+                WITH_GUARD_412,
+            ),
+        ],
+    );
+
+    // Part 2: multi-profile split across Invoke, TargetConditions, and Availability
+    // (including Availability without a target GET grant, per availability.rs:95-125),
+    // plus combined acting-for.not-held and write.outside-boundary on Invoke.
+    let mut split_source = organisation_stewardship_source();
+    add_facility_relabel_action(&mut split_source, "relabel-facility", None);
+    for (profile_id, action_id, targets) in [
+        (
+            registrar,
+            "relabel-facility",
+            json!([{"recordType": "facility", "rowBoundaries": jurisdiction_row_boundary()}]),
+        ),
+        (
+            steward,
+            "relabel-facility",
+            json!([membership_target("facility", "organization", "stewardship")]),
+        ),
+        (
+            steward,
+            "register-facility",
+            json!([
+                {
+                    "recordType": "facility",
+                    "rowBoundaries": [
+                        {"field": "jurisdiction", "claim": "jurisdiction", "operator": "equals"},
+                        {"field": "organization", "membership": "stewardship"}
+                    ]
+                },
+                membership_target("organization", "id", "stewardship")
+            ]),
+        ),
+    ] {
+        grant_facility_action(&mut split_source, profile_id, action_id, targets);
+    }
+    let split = compile_contact_action_source(&split_source, &[]);
+    for (action_id, profile_id, usable) in [
+        ("relabel-facility", steward, Some(true)),
+        ("relabel-facility", registrar, None),
+        ("register-facility", steward, Some(true)),
+    ] {
+        assert_eq!(
+            permission_acting_for(&split, action_id, profile_id).map(|g| g.usable),
+            usable,
+            "{action_id} {profile_id}"
+        );
+    }
+
+    assert_acting_for_routes(
+        &split,
+        "split",
+        &[
+            (
+                "relabel-facility",
+                all,
+                (WITH_ACTING_FOR_403, WITH_ACTING_FOR_PATCH_409),
+                &[
+                    (steward, (WITH_ACTING_FOR_403, WITH_ACTING_FOR_PATCH_409)),
+                    (registrar, (BASE_403, BASE_409)),
+                ],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "register-facility",
+                &[Invoke],
+                (acting_for_and_write_outside_403, WITH_ACTING_FOR_CREATE_409),
+                &[
+                    (
+                        steward,
+                        (acting_for_and_write_outside_403, WITH_ACTING_FOR_CREATE_409),
+                    ),
+                    (registrar, (write_outside_403, BASE_409)),
+                ],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "register-facility",
+                &[Availability],
+                (WITH_ACTING_FOR_403, WITH_ACTING_FOR_CREATE_409),
+                &[
+                    (steward, (WITH_ACTING_FOR_403, WITH_ACTING_FOR_CREATE_409)),
+                    (registrar, (BASE_403, BASE_409)),
+                ],
+                PRECONDITION_ONLY_412,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn immediate_action_unusable_membership_omits_acting_for_headers_and_403() {
+    use crate::model::ActionRouteKind::{Availability, Invoke, TargetConditions};
+
+    let all = &[Invoke, TargetConditions, Availability];
+    let (partial, dual, steward) = (
+        "partial-steward",
+        "dual-key-steward",
+        "organisation-steward",
+    );
+    let mut source = organisation_stewardship_source();
+    source["recordTypes"]["region"] = json!({
+        "route": "regions", "primaryDataset": "organisations", "mutationMode": "mutable",
+        "fields": [{"id": "name", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 80, "classification": "internal"}]
+    });
+    source["recordTypes"]["region-stewardship"] = json!({
+        "route": "region-stewardships", "primaryDataset": "organisations",
+        "mutationMode": "mutable", "classification": "restricted",
+        "membership": {"key": "region", "principal": "principal", "active": "active", "profiles": [dual]},
+        "fields": [
+            {"id": "region", "type": "reference", "target": "region", "required": true, "classification": "internal"},
+            {"id": "principal", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 80, "classification": "restricted"},
+            {"id": "active", "type": "boolean", "required": true, "classification": "internal"}
+        ]
+    });
+    source["recordTypes"]["stewardship"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!(partial), json!(dual)]);
+
+    let facility_stewardship = membership_target("facility", "organization", "stewardship");
+    for (profile_id, action_id, extra_target, second_target) in [
+        (
+            partial,
+            "partial-relabel-facility",
+            "organization",
+            json!({"recordType": "organization", "rowBoundaries": "unrestricted"}),
+        ),
+        (
+            dual,
+            "dual-key-relabel-facility",
+            "region",
+            membership_target("region", "id", "region-stewardship"),
+        ),
+    ] {
+        add_facility_relabel_action(&mut source, action_id, Some(extra_target));
+        grant_facility_action(
+            &mut source,
+            profile_id,
+            action_id,
+            json!([facility_stewardship.clone(), second_target]),
+        );
+    }
+
+    // Unusable grants alone must omit Registry-Acting-For headers and 403 acting-for.not-held
+    // in both Full and Selected documents across all three immediate Action route kinds.
+    let unusable_only = compile_contact_action_source(&source, &[]);
+    for (action_id, profile_id, unbounded, keys) in [
+        (
+            "partial-relabel-facility",
+            partial,
+            &["organization"][..],
+            &["organization"][..],
+        ),
+        (
+            "dual-key-relabel-facility",
+            dual,
+            &[][..],
+            &["organization", "region"][..],
+        ),
+    ] {
+        let grant = permission_acting_for(&unusable_only, action_id, profile_id)
+            .unwrap_or_else(|| panic!("{profile_id} carries a membership explanation"));
+        assert!(!grant.usable, "{profile_id}");
+        assert_eq!(grant.unbounded_targets, unbounded, "{profile_id}");
+        assert_eq!(grant.key_record_types, keys, "{profile_id}");
+    }
+
+    assert_acting_for_routes(
+        &unusable_only,
+        "unusable",
+        &[
+            (
+                "partial-relabel-facility",
+                all,
+                (BASE_403, BASE_409),
+                &[(partial, (BASE_403, BASE_409))],
+                PRECONDITION_ONLY_412,
+            ),
+            (
+                "dual-key-relabel-facility",
+                all,
+                (BASE_403, BASE_409),
+                &[(dual, (BASE_403, BASE_409))],
+                PRECONDITION_ONLY_412,
+            ),
+        ],
+    );
+
+    // Adding a usable permission beside the unusable one advertises acting-for in Full
+    // and Selected(usable), while Selected(unusable) still omits headers and 403 acting-for.not-held.
+    grant_facility_action(
+        &mut source,
+        steward,
+        "partial-relabel-facility",
+        json!([
+            facility_stewardship,
+            membership_target("organization", "id", "stewardship")
+        ]),
+    );
+    let mixed = compile_contact_action_source(&source, &[]);
+    assert!(
+        permission_acting_for(&mixed, "partial-relabel-facility", steward)
+            .is_some_and(|grant| grant.usable)
+    );
+    assert_acting_for_routes(
+        &mixed,
+        "mixed",
+        &[(
+            "partial-relabel-facility",
+            all,
+            (WITH_ACTING_FOR_403, WITH_ACTING_FOR_PATCH_409),
+            &[
+                (steward, (WITH_ACTING_FOR_403, WITH_ACTING_FOR_PATCH_409)),
+                (partial, (BASE_403, BASE_409)),
+            ],
+            PRECONDITION_ONLY_412,
+        )],
+    );
+}
+
+#[test]
+fn immediate_action_409_gates_validity_overlap_and_handler_targets() {
+    use crate::model::ActionRouteKind::{Availability, Invoke, TargetConditions};
+
+    let (registrar, steward) = ("registrar", "organisation-steward");
+    let mut source = organisation_stewardship_source();
+    let timestamp_field = |id: &str| json!({"id": id, "type": "timestamp", "required": false, "classification": "internal"});
+    source["recordTypes"]["membership"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            timestamp_field("valid-from"),
+            timestamp_field("valid-until"),
+        ]);
+    source["recordTypes"]["membership"]["membership"]["validity"] =
+        json!({"from": "valid-from", "until": "valid-until"});
+    source["recordTypes"]["stewardship"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(timestamp_field("valid-from"));
+    source["recordTypes"]["stewardship"]["membership"]["validity"] = json!({"from": "valid-from"});
+
+    // Read-only reference to validity-bearing membership while only creating facility.
+    let mut note_action = source["actions"]["register-facility"].clone();
+    note_action["inputs"].as_array_mut().unwrap().push(json!({
+        "id": "membership", "apiName": "membershipId", "type": "reference",
+        "target": "membership", "required": true, "classification": "internal"
+    }));
+    source["actions"]["note-facility-for-member"] = note_action;
+    grant_facility_action(
+        &mut source,
+        registrar,
+        "note-facility-for-member",
+        json!([
+            {"recordType": "membership", "rowBoundaries": "unrestricted"},
+            {"recordType": "organization", "rowBoundaries": jurisdiction_row_boundary()},
+            {"recordType": "facility", "rowBoundaries": jurisdiction_row_boundary()}
+        ]),
+    );
+
+    // Scripted handlers: Create/Patch on facility (no validity) and membership (with validity).
+    source["actionPlans"] = json!({"handler-plan": {
+        "runtime": "rhai", "source": "plans/handler.rhai", "entrypoint": "plan",
+        "abi": "registry.action-plan/v1", "capabilities": []
+    }});
+    add_facility_relabel_action(&mut source, "scripted-patch-facility", None);
+    let mut scripted_membership_create = source["actions"]["appoint-member"].clone();
+    scripted_membership_create["inputs"][1]["classification"] = json!("internal");
+    let organization_jurisdiction =
+        json!({"recordType": "organization", "rowBoundaries": jurisdiction_row_boundary()});
+    let facility_jurisdiction =
+        json!({"recordType": "facility", "rowBoundaries": jurisdiction_row_boundary()});
+    let membership_unrestricted =
+        json!({"recordType": "membership", "rowBoundaries": "unrestricted"});
+    let organization_stewardship = membership_target("organization", "id", "stewardship");
+    let facility_stewardship = membership_target("facility", "organization", "stewardship");
+    let membership_stewardship = membership_target("membership", "organization", "stewardship");
+
+    for (id, base, inputs, write, result, steward_targets, registrar_targets) in [
+        (
+            "scripted-create-facility",
+            source["actions"]["register-facility"].clone(),
+            json!(["organization", "label", "jurisdiction"]),
+            json!({"id": "facility", "target": {"recordType": "facility"}, "operation": "create", "fields": ["organization", "label", "jurisdiction"]}),
+            "facility",
+            json!([
+                facility_stewardship.clone(),
+                organization_stewardship.clone()
+            ]),
+            json!([
+                facility_jurisdiction.clone(),
+                organization_jurisdiction.clone()
+            ]),
+        ),
+        (
+            "scripted-patch-facility",
+            source["actions"]["scripted-patch-facility"].clone(),
+            json!(["facility", "label"]),
+            json!({"id": "facility", "target": {"fromInput": "facility"}, "operation": "patch", "fields": ["label"]}),
+            "facility",
+            json!([facility_stewardship]),
+            json!([facility_jurisdiction]),
+        ),
+        (
+            "scripted-create-membership",
+            scripted_membership_create,
+            json!(["organization", "principal"]),
+            json!({"id": "membership", "target": {"recordType": "membership"}, "operation": "create", "fields": ["organization", "principal", "active"]}),
+            "membership",
+            json!([membership_stewardship.clone(), organization_stewardship]),
+            json!([membership_unrestricted.clone(), organization_jurisdiction]),
+        ),
+        (
+            "scripted-patch-membership",
+            source["actions"]["remove-member"].clone(),
+            json!(["membership"]),
+            json!({"id": "membership", "target": {"fromInput": "membership"}, "operation": "patch", "fields": ["active"]}),
+            "membership",
+            json!([membership_stewardship]),
+            json!([membership_unrestricted]),
+        ),
+    ] {
+        let mut action = base;
+        action.as_object_mut().unwrap().remove("commitGuards");
+        action["execution"] = json!({"mode": "immediate"});
+        action["plan"] = json!({
+            "type": "scripted", "actionPlan": "handler-plan",
+            "inputs": inputs, "writes": [write]
+        });
+        source["actions"][id] = action;
+        for (profile, targets) in [(steward, steward_targets), (registrar, registrar_targets)] {
+            source["accessProfiles"][profile]["permissions"]["actions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "action": id, "operations": ["invoke"], "results": [result], "targets": targets
+                }));
+        }
+    }
+
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let registry = compile_project_with_assets(
+        &project,
+        &[],
+        &[ModuleAssetSource {
+            module: None,
+            path: "plans/handler.rhai".into(),
+            bytes: br#"fn plan(ctx) { #{effects: []} }"#.to_vec(),
+        }],
+        CompileProfile::Authoring,
+    )
+    .unwrap();
+
+    let (openapi, validator) = openapi_and_problem_validator(&registry);
+    let invoke_checks: &[(&str, &[crate::problem::ProblemCode], &[SelectedCodes<'_>])] = &[
+        (
+            "appoint-member",
+            WITH_ACTING_FOR_CREATE_VALIDITY_409,
+            &[
+                (steward, WITH_ACTING_FOR_CREATE_VALIDITY_409),
+                (registrar, BASE_409),
+            ],
+        ),
+        (
+            "remove-member",
+            WITH_ACTING_FOR_PATCH_VALIDITY_409,
+            &[
+                (steward, WITH_ACTING_FOR_PATCH_VALIDITY_409),
+                (registrar, BASE_409),
+            ],
+        ),
+        (
+            "name-steward",
+            WITH_VALIDITY_409,
+            &[(registrar, WITH_VALIDITY_409)],
+        ),
+        (
+            "end-stewardship",
+            WITH_VALIDITY_409,
+            &[(registrar, WITH_VALIDITY_409)],
+        ),
+        ("register-facility", BASE_409, &[(registrar, BASE_409)]),
+        ("rename-organisation", BASE_409, &[(registrar, BASE_409)]),
+        (
+            "note-facility-for-member",
+            BASE_409,
+            &[(registrar, BASE_409)],
+        ),
+        (
+            "scripted-create-facility",
+            WITH_ACTING_FOR_CREATE_409,
+            &[(steward, WITH_ACTING_FOR_CREATE_409), (registrar, BASE_409)],
+        ),
+        (
+            "scripted-patch-facility",
+            WITH_ACTING_FOR_PATCH_409,
+            &[(steward, WITH_ACTING_FOR_PATCH_409), (registrar, BASE_409)],
+        ),
+        (
+            "scripted-create-membership",
+            WITH_ACTING_FOR_CREATE_VALIDITY_409,
+            &[
+                (steward, WITH_ACTING_FOR_CREATE_VALIDITY_409),
+                (registrar, WITH_VALIDITY_409),
+            ],
+        ),
+        (
+            "scripted-patch-membership",
+            WITH_ACTING_FOR_PATCH_VALIDITY_409,
+            &[
+                (steward, WITH_ACTING_FOR_PATCH_VALIDITY_409),
+                (registrar, WITH_VALIDITY_409),
+            ],
+        ),
+    ];
+    for &(action_id, full, selected) in invoke_checks {
+        assert_route_in_openapi(
+            &registry,
+            &openapi,
+            &validator,
+            (action_id, Invoke, 409, full, selected, action_id),
+        );
+    }
+
+    for (action_id, kind) in [
+        ("appoint-member", Availability),
+        ("remove-member", Availability),
+        ("scripted-patch-facility", TargetConditions),
+        ("scripted-patch-facility", Availability),
+        ("scripted-patch-membership", TargetConditions),
+        ("scripted-patch-membership", Availability),
+    ] {
+        let route = registry
+            .actions()
+            .routes
+            .iter()
+            .find(|route| route.action_id == action_id && route.kind == kind)
+            .unwrap_or_else(|| panic!("missing {kind:?} route for {action_id}"));
+        assert!(
+            openapi["paths"][&route.path]["post"]["responses"]
+                .get("409")
+                .is_none(),
+            "{action_id} {kind:?} omits 409"
         );
     }
 }

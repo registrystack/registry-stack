@@ -270,7 +270,21 @@ only the correlated result;
 ## Plans and Evidence
 
 A [Plan](../../reference/glossary/#action-plan) is fixed, like `deactivate-facility`'s, or computed
-by a Rhai script. `correct-address` names its Action Plan and bounds what it may write:
+by a Rhai script. For fixed Plans, `bregctl check` applies these two checks to both immediate Actions and Proposals.
+
+- If you see `breg.action.effect-target-required`, add `required: true` to the reference input named by the patch's `target.fromInput`.
+  It identifies the Record to patch. A `set` assignment can still read an optional input into an optional field.
+- If you see `breg.action.input-structured-nullable`, change the `schema` of the `structured` input to reject top-level JSON `null`.
+  For example, replace `type: [object, "null"]` with `type: object`.
+  If `set` copies the input to a field, keep their schemas identical.
+  Leave the input optional if callers can omit it. To empty an optional field, list it under `clear` in the patch.
+
+{/* Evidence: crates/registry-breg/src/immediate_actions.rs (compile_target, validate_field_type_bounds, compatible_field_types);
+    crates/registry-breg/tests/immediate_action_compiler.rs (fixed_patch_target_from_an_optional_input_is_refused_at_compile,
+    proposal_patch_target_from_an_optional_input_is_refused_at_compile,
+    structured_input_schema_accepting_null_is_refused_at_compile, structured_input_schema_without_null_still_compiles) */}
+
+The `correct-address` Action names its scripted Plan and bounds what it may write:
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
     plan:

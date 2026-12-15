@@ -293,24 +293,95 @@ test('pagination bounds distinct cursors and rejects a repeated cursor', async (
   await assert.rejects(allPages(async () => ({ items: [], nextCursor: 'repeat' })), /repeated/iu)
 })
 
-test('listQuery accepts an empty requiredFilters list without throwing', () => {
+test('listQuery enforces requiredFilters alternatives, minimumLength scalar counts, and cursor continuation', () => {
   const baseProfile = {
     maximumPageSize: 50,
     allowCount: true,
-    selectable: ['id', 'status'],
-    filterable: { status: ['equals' as const] },
+    selectable: ['id', 'code', 'status'],
+    filterable: { code: ['equals' as const, 'in' as const], status: ['equals' as const, 'in' as const] },
     sortable: {},
+  }
+  const absentRequired: ListRules = {
+    accessProfileParameter: false,
+    profiles: { default: baseProfile },
   }
   const emptyRequired: ListRules = {
     accessProfileParameter: false,
     profiles: { default: { ...baseProfile, requiredFilters: [] } },
   }
+  assert.deepEqual(listQuery(absentRequired, {}), {})
   assert.deepEqual(listQuery(emptyRequired, {}), {})
 
-  const withRequired: ListRules = {
+  const unbounded: ListRules = {
     accessProfileParameter: false,
-    profiles: { default: { ...baseProfile, requiredFilters: [['status']] } },
+    profiles: { default: { ...baseProfile, requiredFilters: [{ fields: ['status'] }] } },
   }
-  assert.throws(() => listQuery(withRequired, {}), TypeError)
-  assert.deepEqual(listQuery(withRequired, { where: { status: 'active' } }), { $filter: "status eq 'active'" })
+  assert.throws(() => listQuery(unbounded, {}), {
+    name: 'TypeError',
+    message: 'Profile `default` lists only with an equality filter on `status`',
+  })
+  assert.throws(() => listQuery(unbounded, { where: { status: ['active'] } }), TypeError)
+  assert.deepEqual(listQuery(unbounded, { where: { status: '' } }), { $filter: "status eq ''" })
+  assert.deepEqual(listQuery(unbounded, { where: { status: 'active' } }), { $filter: "status eq 'active'" })
+
+  const bounded: ListRules = {
+    accessProfileParameter: false,
+    paginationParameters: { size: 'limit', cursor: 'cursor' },
+    profiles: {
+      default: {
+        ...baseProfile,
+        requiredFilters: [
+          { fields: ['code', 'status'], minimumLength: 4 },
+          { fields: ['code'], minimumLength: 1 },
+        ],
+      },
+    },
+  }
+  const boundedMessage = 'Profile `default` lists only with an equality filter on `code` and `status` (at least 4 characters), or on `code` (at least 1 character)'
+  assert.throws(() => listQuery(bounded, {}), { name: 'TypeError', message: boundedMessage })
+  assert.throws(() => listQuery(bounded, { where: { code: '' } }), { name: 'TypeError', message: boundedMessage })
+  assert.deepEqual(listQuery(bounded, { where: { code: 'x' } }), { $filter: "code eq 'x'" })
+  assert.deepEqual(listQuery(bounded, {}, 'opaque-cursor'), { cursor: 'opaque-cursor' })
+
+  const multiField: ListRules = {
+    accessProfileParameter: false,
+    paginationParameters: { size: 'limit', cursor: 'cursor' },
+    profiles: {
+      default: {
+        ...baseProfile,
+        requiredFilters: [
+          { fields: ['code', 'status'], minimumLength: 4 },
+        ],
+      },
+    },
+  }
+  const secretShort = "O'B"
+  const multiMessage = 'Profile `default` lists only with an equality filter on `code` and `status` (at least 4 characters)'
+  for (const where of [
+    undefined,
+    { code: 'ABCD' },
+    { code: ['ABCD'], status: 'active' },
+    { code: 'ABC', status: 'active' },
+    { code: 'ABCD', status: 'abc' },
+    { code: '😀😀😀', status: 'active' },
+    { code: secretShort, status: 'active' },
+  ]) {
+    assert.throws(() => listQuery(multiField, { where }), (error: unknown) => {
+      assert.ok(error instanceof TypeError)
+      assert.equal(error.message, multiMessage)
+      assert.ok(!error.message.includes(secretShort))
+      assert.ok(!error.message.includes('😀'))
+      return true
+    })
+  }
+  assert.deepEqual(listQuery(multiField, { where: { code: 'ABCD', status: 'abcd' } }), {
+    $filter: "code eq 'ABCD' and status eq 'abcd'",
+  })
+  assert.deepEqual(listQuery(multiField, { where: { code: '😀😀😀😀', status: 'active' } }), {
+    $filter: "code eq '😀😀😀😀' and status eq 'active'",
+  })
+  assert.deepEqual(listQuery(multiField, { where: { code: "O'Br", status: 'active' } }), {
+    $filter: "code eq 'O''Br' and status eq 'active'",
+  })
+  assert.deepEqual(listQuery(multiField, {}, 'next-cursor'), { cursor: 'next-cursor' })
 })

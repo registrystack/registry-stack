@@ -114,11 +114,13 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
       const label = query.get('name')
       const directory = ctx.asService.directory
       try {
-        if (query.has('code') || label === null) {
+        if (query.has('code') || label === null || label === 'Ce') {
           // Use the fixed wire operation for these fixture probes so BReg checks the filters.
           const queryOptions = query.has('code')
             ? { accessProfile: 'reader' as const, $filter: "code eq 'visitor-canary'" }
-            : { accessProfile: 'reader' as const }
+            : label === 'Ce'
+              ? { accessProfile: 'reader' as const, $filter: "label eq 'Ce'" }
+              : { accessProfile: 'reader' as const }
           const answer = await directory.call('records.item.list', { query: queryOptions, accept: 'application/json' })
           return Response.json(answer.data)
         }

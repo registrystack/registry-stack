@@ -1,14 +1,32 @@
 # Durable webhook acceptance example
 
-This receiver uses the Python standard library, the public
+This example accepts **Record webhooks only** (`receiver.py` and
+`refresh_hints.py`). It uses the Python standard library, the public
 [BReg webhook contract](https://docs.registrystack.org/operate/breg-webhooks/), and
 `registry_client.breg.verify_hook_delivery` from the `registry-stack-client`
 package. That function authenticates the Standard Webhooks headers
 (`webhook-id`, `webhook-timestamp`, `webhook-signature`), freshness window, and
-canonical hook envelope with the shared Rust verifier. The receiver then checks
-the expected registry, instance, event, schema, and field contract, and commits
-exact event content and the delivery metadata to its own SQLite inbox before
-returning `204`. Storage failure returns `503` for retry.
+canonical hook envelope with the shared Rust verifier. After signature and
+envelope verification, this example enforces a Record-only contract: it requires
+the expected registry, instance, Record `dataschema` prefix
+(`urn:breg:event-schema:<registry-id>:<record-type>:<event-id>:sha256:`),
+Record `subject` (`recordReference` and `recordRevision`), and Record `data`
+(`recordType`, `recordId`, `revision`, `trigger`, `packageRevision`, and
+`values`). `receiver.py` checks `trigger: created` and commits exact event
+content and the delivery metadata to its own SQLite inbox before returning
+`204`. Storage failure returns `503` for retry.
+
+Proposal lifecycle webhooks are outside this example's scope and are refused
+with HTTP `400`. A Proposal event uses `type: proposal.<transition>`, the shared
+`dataschema` `https://id.registrystack.org/contracts/breg/proposal-event/v1`, a
+Proposal `subject` (`proposalReference` and `proposalRevision`), and value-free
+Proposal `data` fields with no `recordType`, `recordId`, or `values`.
+`registry_client.breg.verify_hook_delivery` verifies the signature and canonical
+envelope for both Record and Proposal deliveries, while this example's contract
+checks cover Record webhooks only. To inspect a configured Proposal hook's wire
+shape offline, run `bregctl hook sample PROJECT --event HOOK_ID` and follow the
+Proposal lifecycle hook sample in the
+[BReg webhook guide](https://docs.registrystack.org/operate/breg-webhooks/).
 
 Install a `registry-stack-client` release whose `breg` namespace provides
 `verify_hook_delivery`. Set the registry, instance, Record type, event ID and
@@ -61,10 +79,11 @@ authentication/time/source refusals and storage recovery.
 
 ## Forward a change to an external refresh plan
 
-`refresh_hints.py` is an optional bridge for a receiving BReg deployment with a
-managed external refresh plan. It uses the same signature verifier and checks
-the exact compiled event schema, source registry and instance, event ID,
-trigger, and projected field names before opening an outbound connection.
+`refresh_hints.py` is an optional Record-only bridge for a receiving BReg
+deployment with a managed external refresh plan. It uses the same signature
+verifier and checks the exact compiled Record event schema, source registry and
+instance, event ID, trigger (`created`, `patched`, or `tombstoned`), and
+projected field names before opening an outbound connection.
 Use one listener per reviewed event contract. Approve the event's subject
 scope and selector disclosure at the source, and authorize the bridge's own
 service client on the receiving plan and projection.

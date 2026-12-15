@@ -3,6 +3,7 @@
 //! Revision-fenced durable Proposal transitions over one frozen neutral plan.
 use super::*;
 use crate::acting_for::{check_party_scope, PartyScope};
+use crate::action_handler::{ActionHandlerDiagnostic, ActionHandlerError};
 mod additions;
 mod asks;
 mod forms;
@@ -2052,7 +2053,7 @@ impl MutationTransaction {
                             .input
                             .as_ref()
                             .ok_or(MutationError::PreconditionFailed)?;
-                        proposal_prepare::validate_inputs(action, values)?;
+                        proposal_prepare::validate_inputs(registry, action, values)?;
                         let CompiledActionExecution::Proposal { proposal: policy } =
                             &action.execution
                         else {
@@ -2084,7 +2085,7 @@ impl MutationTransaction {
                         )
                         .map_err(|diagnostic| {
                             diagnostic.log_failure(action, "submit");
-                            MutationError::ActionHandlerFailure(diagnostic.kind)
+                            submit_handler_error(action, &diagnostic)
                         })?;
                         let effects = match candidate {
                             crate::action_handler::ActionHandlerOutcome::Effects(effects) => {
@@ -3116,7 +3117,7 @@ impl MutationTransaction {
         action: &CompiledAction,
         document: &ProposalDocument,
         authority: &ProposalAuthority,
-        resolved: &proposal_prepare::ResolvedProposalTargets,
+        resolved: &proposal_prepare::ResolvedProposalTargets<'_>,
         input: &Map<String, Value>,
         trusted_now: time::OffsetDateTime,
     ) -> Result<
@@ -5889,6 +5890,19 @@ fn transition_context(actor: &str) -> Result<TrustedTransitionContext, MutationE
             .map_err(workflow_error)?,
     ))
 }
+
+fn submit_handler_error(
+    action: &CompiledAction,
+    diagnostic: &ActionHandlerDiagnostic,
+) -> MutationError {
+    if let (ActionHandlerError::Input, Some(id)) = (diagnostic.kind, diagnostic.field.as_deref()) {
+        if let Some(input) = action.inputs.iter().find(|input| input.id == id) {
+            return MutationError::InvalidRequestAt(RequestLocation::action_input(&input.api_name));
+        }
+    }
+    MutationError::ActionHandlerFailure(diagnostic.kind)
+}
+
 fn workflow_error(error: crate::proposal_workflow::WorkflowError) -> MutationError {
     match error {
         crate::proposal_workflow::WorkflowError::Rejected => MutationError::ProposalRejected,
@@ -6615,6 +6629,33 @@ mod input_write_tests {
     fn input(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
     }
+
+    #[test]
+    fn submit_locates_only_input_errors_with_a_declared_id() {
+        let action = action();
+        let failure = |kind, field: Option<&str>| {
+            let diagnostic = ActionHandlerDiagnostic {
+                field: field.map(str::to_owned),
+                ..ActionHandlerDiagnostic::from(kind)
+            };
+            submit_handler_error(&action, &diagnostic)
+        };
+        assert!(matches!(
+            failure(ActionHandlerError::Input, Some("licence-number")),
+            MutationError::InvalidRequestAt(location) if location.as_str() == "/input/licenceNumber"
+        ));
+        for field in [None, Some("licenceNumber"), Some("unknown")] {
+            assert!(matches!(
+                failure(ActionHandlerError::Input, field),
+                MutationError::ActionHandlerFailure(ActionHandlerError::Input)
+            ));
+        }
+        assert!(matches!(
+            failure(ActionHandlerError::Result, Some("licence-number")),
+            MutationError::ActionHandlerFailure(ActionHandlerError::Result)
+        ));
+    }
+
     #[test]
     fn fixed_inputs_distinguish_absent_and_null_and_name_the_api_name() {
         let action = action();

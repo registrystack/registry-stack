@@ -32,7 +32,7 @@ use crate::*;
 pub(crate) const APPLICATION_JSON: &str = "application/json";
 const ANY_MEDIA_TYPE: &str = "*/*";
 const PROBLEM_MEDIA_TYPE: &str = "application/problem+json";
-const MAXIMUM_PROBLEM_BYTES: usize = 4 * 1024;
+const MAXIMUM_PROBLEM_BYTES: usize = 8 * 1024;
 const MAXIMUM_LOCATION_BYTES: usize = 2_048;
 /// The response header naming the engine release that served a response.
 const BREG_ENGINE_VERSION_HEADER: &str = "registry-engine-version";
@@ -3723,5 +3723,104 @@ mod query_field_paths {
         for path in ["$top", "$skiptoken", "top", "after", "unknownCanary"] {
             assert!(breg_problem_path(path).is_none(), "{path}");
         }
+    }
+}
+
+#[cfg(test)]
+mod problem_budget_tests {
+    use super::*;
+    use axum::{
+        http::{header::CACHE_CONTROL, HeaderMap, StatusCode},
+        routing::get,
+        Router,
+    };
+
+    const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    fn padded_filter_required_problem(target_bytes: usize) -> Result<Vec<u8>, String> {
+        let mut bytes = serde_json::to_vec(&serde_json::json!({
+            "type": BRegProblemCode::QueryFilterRequired.type_uri(),
+            "title": BRegProblemCode::QueryFilterRequired.title(),
+            "status": BRegProblemCode::QueryFilterRequired.status(),
+            "detail": BRegProblemCode::QueryFilterRequired.detail(),
+            "code": BRegProblemCode::QueryFilterRequired.code(),
+            "traceId": TRACE_ID,
+            "requiredFilters": [
+                {"fields": ["familyName", "nationalId"], "minimumLength": 4},
+                {"fields": ["homeJurisdiction"]}
+            ],
+        }))
+        .expect("compact query.filter-required Problem serializes");
+        if target_bytes < bytes.len() {
+            return Err(format!(
+                "target size {target_bytes} is smaller than compact problem ({} bytes)",
+                bytes.len()
+            ));
+        }
+        bytes.resize(target_bytes, b' ');
+        Ok(bytes)
+    }
+
+    async fn serve_problem(body: Vec<u8>) -> BaseRegistryClientError {
+        let app = Router::new().route(
+            "/v1/records/people",
+            get(move || {
+                let body = body.clone();
+                async move {
+                    let mut headers = HeaderMap::new();
+                    headers.insert(CONTENT_TYPE, PROBLEM_MEDIA_TYPE.parse().unwrap());
+                    headers.insert(CACHE_CONTROL, "no-store".parse().unwrap());
+                    headers.insert("traceparent", TRACEPARENT.parse().unwrap());
+                    (StatusCode::BAD_REQUEST, headers, body)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client =
+            BaseRegistryClient::new(BaseRegistryClientConfig::new_without_peer_policy(url))
+                .unwrap();
+        let error = client
+            .list_records("people", &BRegListRequest::default())
+            .await
+            .expect_err("400 query.filter-required is returned as an error");
+        task.abort();
+        error
+    }
+
+    #[tokio::test]
+    async fn client_accepts_largest_valid_8_kib_problem_and_refuses_larger_transport_body() {
+        assert!(
+            padded_filter_required_problem(100).is_err(),
+            "target smaller than compact Problem must fail cleanly"
+        );
+
+        let admitted = padded_filter_required_problem(8 * 1024).expect("8 KiB problem builds");
+        assert_eq!(admitted.len(), 8 * 1024);
+        let error = serve_problem(admitted).await;
+        assert!(
+            matches!(
+                error,
+                BaseRegistryClientError::Problem {
+                    status: 400,
+                    code: BRegProblemCode::QueryFilterRequired,
+                    ..
+                }
+            ),
+            "expected 400 query.filter-required Problem, got {error:?}"
+        );
+
+        let oversized =
+            padded_filter_required_problem(8 * 1024 + 1).expect("8 KiB + 1 problem builds");
+        assert_eq!(oversized.len(), 8 * 1024 + 1);
+        let transport_error = serve_problem(oversized).await;
+        assert_eq!(
+            transport_error,
+            BaseRegistryClientError::Transport {
+                kind: TransportKind::ResponseTooLarge,
+            }
+        );
     }
 }

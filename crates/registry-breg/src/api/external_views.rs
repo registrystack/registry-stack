@@ -70,8 +70,7 @@ pub(crate) enum ExternalViewError {
     ProjectionUnavailable(String),
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ExternalSourceChange {
     pub(crate) projection: String,
     pub(crate) selector: String,
@@ -159,22 +158,74 @@ pub(super) fn routes(registry: &CompiledRegistry) -> Router<Arc<HttpService>> {
     app
 }
 
-fn decode_refresh_body<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
-    serde_json::from_value(parse_json_strict(bytes).ok()?).ok()
+#[derive(Debug, Eq, PartialEq)]
+enum SourceChangeRequestError {
+    ContentType,
+    Query,
+    Body(Option<RequestLocation>),
 }
 
-async fn refresh_body<T: serde::de::DeserializeOwned>(
-    request: axum::extract::Request,
-) -> Option<T> {
-    if !single_content_type(request.headers(), "application/json")
-        || request.uri().query().is_some()
+impl SourceChangeRequestError {
+    fn response(self) -> Response {
+        let location = match self {
+            Self::ContentType => crate::problem_location::CONTENT_TYPE_HEADER,
+            Self::Query => crate::problem_location::QUERY_CONTAINER,
+            Self::Body(location) => return body_refusal(location),
+        };
+        let code = ProblemCode::RequestInvalid;
+        crate::correlation::problem_response_with_field_path(
+            StatusCode::BAD_REQUEST,
+            code.title(),
+            code.description(),
+            code.code(),
+            location,
+        )
+    }
+}
+
+/// Parse a source-change notification body, naming `/projection` or `/selector`
+/// when one of those fixed members is absent or not a string. Duplicate keys,
+/// unparseable JSON, non-object bodies, and unknown top-level members stay
+/// unlocated.
+fn decode_source_change_body(
+    bytes: &[u8],
+) -> Result<ExternalSourceChange, Option<RequestLocation>> {
+    let Value::Object(mut object) = parse_json_strict(bytes).map_err(|_| None)? else {
+        return Err(None);
+    };
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "projection" | "selector"))
     {
-        return None;
+        return Err(None);
+    }
+    let projection = match object.remove("projection") {
+        Some(Value::String(projection)) => projection,
+        _ => return Err(Some(RequestLocation::external_source_change_projection())),
+    };
+    let selector = match object.remove("selector") {
+        Some(Value::String(selector)) => selector,
+        _ => return Err(Some(RequestLocation::external_source_change_selector())),
+    };
+    Ok(ExternalSourceChange {
+        projection,
+        selector,
+    })
+}
+
+async fn read_source_change_request(
+    request: axum::extract::Request,
+) -> Result<ExternalSourceChange, SourceChangeRequestError> {
+    if !single_content_type(request.headers(), "application/json") {
+        return Err(SourceChangeRequestError::ContentType);
+    }
+    if request.uri().query().is_some() {
+        return Err(SourceChangeRequestError::Query);
     }
     let bytes = to_bytes(request.into_body(), MAX_REFRESH_BODY_BYTES)
         .await
-        .ok()?;
-    decode_refresh_body(&bytes)
+        .map_err(|_| SourceChangeRequestError::Body(None))?;
+    decode_source_change_body(&bytes).map_err(SourceChangeRequestError::Body)
 }
 
 enum RootContextError {
@@ -441,8 +492,9 @@ async fn admit_source_change(
             .unwrap_or(FailedCheck::AccessProfile);
         return concealed(check);
     }
-    let Some(change) = refresh_body::<ExternalSourceChange>(request).await else {
-        return invalid_request();
+    let change = match read_source_change_request(request).await {
+        Ok(change) => change,
+        Err(error) => return error.response(),
     };
     match plan.notifiers.get(&change.projection).map(permits) {
         Some(Ok(())) => {}
@@ -458,7 +510,7 @@ async fn admit_source_change(
         return concealed(FailedCheck::Visibility);
     }
     if !registry_adapter_core::projection_token_valid(&change.selector) {
-        return invalid_request();
+        return invalid_request_at(&RequestLocation::external_source_change_selector());
     }
     admission_response(
         backend
@@ -1003,5 +1055,208 @@ mod tests {
             members,
             ["code", "detail", "status", "title", "type"].into()
         );
+    }
+
+    #[test]
+    fn source_change_body_decoder_locates_fixed_members_and_keeps_others_unlocated() {
+        assert_eq!(
+            decode_source_change_body(br#"{"projection":"subjects","selector":"first"}"#),
+            Ok(ExternalSourceChange {
+                projection: "subjects".to_owned(),
+                selector: "first".to_owned(),
+            })
+        );
+        for missing_or_wrong_projection in [
+            br#"{}"#.as_slice(),
+            br#"{"selector":"first"}"#,
+            br#"{"projection":null,"selector":"first"}"#,
+            br#"{"projection":1,"selector":"first"}"#,
+            br#"{"projection":["subjects"],"selector":"first"}"#,
+        ] {
+            assert_eq!(
+                decode_source_change_body(missing_or_wrong_projection),
+                Err(Some(RequestLocation::external_source_change_projection())),
+                "{}",
+                String::from_utf8_lossy(missing_or_wrong_projection)
+            );
+        }
+        for missing_or_wrong_selector in [
+            br#"{"projection":"subjects"}"#.as_slice(),
+            br#"{"projection":"subjects","selector":null}"#,
+            br#"{"projection":"subjects","selector":true}"#,
+            br#"{"projection":"subjects","selector":["first"]}"#,
+        ] {
+            assert_eq!(
+                decode_source_change_body(missing_or_wrong_selector),
+                Err(Some(RequestLocation::external_source_change_selector())),
+                "{}",
+                String::from_utf8_lossy(missing_or_wrong_selector)
+            );
+        }
+        for unlocated in [
+            b"".as_slice(),
+            b"{malformed",
+            b"[]",
+            br#""subjects""#,
+            b"null",
+            b"42",
+            br#"{"projection":"a","projection":"b","selector":"first"}"#,
+            br#"{"projection":"subjects","selector":"a","selector":"b"}"#,
+            br#"{"projection":"subjects","selector":"first","extra":"x"}"#,
+            br#"{"extra":"x"}"#,
+        ] {
+            assert_eq!(
+                decode_source_change_body(unlocated),
+                Err(None),
+                "{}",
+                String::from_utf8_lossy(unlocated)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn source_change_request_reader_enforces_headers_query_and_size_limit() {
+        let valid_body = r#"{"projection":"subjects","selector":"first"}"#;
+        let build = |uri: &str, content_types: &[&str], payload: String| {
+            let mut builder = axum::http::Request::builder().uri(uri);
+            for &content_type in content_types {
+                builder = builder.header(CONTENT_TYPE, content_type);
+            }
+            builder.body(Body::from(payload)).unwrap()
+        };
+
+        assert_eq!(
+            read_source_change_request(build(
+                "/v1/external-refresh-plans/plan/source-changes",
+                &["application/json"],
+                valid_body.to_owned(),
+            ))
+            .await,
+            Ok(ExternalSourceChange {
+                projection: "subjects".to_owned(),
+                selector: "first".to_owned(),
+            })
+        );
+
+        let exact_limit = format!(
+            r#"{{"projection":"subjects","selector":"first"{}}}"#,
+            " ".repeat(MAX_REFRESH_BODY_BYTES - valid_body.len())
+        );
+        assert_eq!(exact_limit.len(), MAX_REFRESH_BODY_BYTES);
+        assert!(read_source_change_request(build(
+            "/v1/external-refresh-plans/plan/source-changes",
+            &["application/json"],
+            exact_limit,
+        ))
+        .await
+        .is_ok());
+
+        let oversized = format!(
+            r#"{{"projection":"subjects","selector":"first"{}}}"#,
+            " ".repeat(MAX_REFRESH_BODY_BYTES - valid_body.len() + 1)
+        );
+        assert_eq!(oversized.len(), MAX_REFRESH_BODY_BYTES + 1);
+
+        let cases = [
+            (
+                "missing content type",
+                build(
+                    "/v1/external-refresh-plans/plan/source-changes",
+                    &[],
+                    valid_body.to_owned(),
+                ),
+                SourceChangeRequestError::ContentType,
+                Some("Content-Type"),
+            ),
+            (
+                "wrong content type",
+                build(
+                    "/v1/external-refresh-plans/plan/source-changes",
+                    &["text/plain"],
+                    valid_body.to_owned(),
+                ),
+                SourceChangeRequestError::ContentType,
+                Some("Content-Type"),
+            ),
+            (
+                "duplicate content type",
+                build(
+                    "/v1/external-refresh-plans/plan/source-changes",
+                    &["application/json", "application/json"],
+                    valid_body.to_owned(),
+                ),
+                SourceChangeRequestError::ContentType,
+                Some("Content-Type"),
+            ),
+            (
+                "empty query present",
+                build(
+                    "/v1/external-refresh-plans/plan/source-changes?",
+                    &["application/json"],
+                    valid_body.to_owned(),
+                ),
+                SourceChangeRequestError::Query,
+                Some("query"),
+            ),
+            (
+                "query parameter present",
+                build(
+                    "/v1/external-refresh-plans/plan/source-changes?extra=1",
+                    &["application/json"],
+                    valid_body.to_owned(),
+                ),
+                SourceChangeRequestError::Query,
+                Some("query"),
+            ),
+            (
+                "oversized body",
+                build(
+                    "/v1/external-refresh-plans/plan/source-changes",
+                    &["application/json"],
+                    oversized,
+                ),
+                SourceChangeRequestError::Body(None),
+                None,
+            ),
+            (
+                "missing projection",
+                build(
+                    "/v1/external-refresh-plans/plan/source-changes",
+                    &["application/json"],
+                    r#"{"selector":"first"}"#.to_owned(),
+                ),
+                SourceChangeRequestError::Body(Some(
+                    RequestLocation::external_source_change_projection(),
+                )),
+                Some("/projection"),
+            ),
+            (
+                "missing selector",
+                build(
+                    "/v1/external-refresh-plans/plan/source-changes",
+                    &["application/json"],
+                    r#"{"projection":"subjects"}"#.to_owned(),
+                ),
+                SourceChangeRequestError::Body(Some(
+                    RequestLocation::external_source_change_selector(),
+                )),
+                Some("/selector"),
+            ),
+        ];
+
+        for (label, request, expected_error, expected_field_path) in cases {
+            let error = read_source_change_request(request).await.unwrap_err();
+            assert_eq!(error, expected_error, "{label}");
+            let response = error.response();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{label}");
+            let problem = body(response).await;
+            assert_eq!(problem["code"], "request.invalid", "{label}");
+            assert_eq!(problem["detail"], "The request is invalid.", "{label}");
+            assert_eq!(
+                problem.get("fieldPath"),
+                expected_field_path.map(Value::from).as_ref(),
+                "{label}"
+            );
+        }
     }
 }

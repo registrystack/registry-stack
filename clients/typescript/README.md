@@ -822,10 +822,22 @@ if (page.nextCursor !== null) {
   either the service default or an explicit `accessProfile`. The explicit
   profile takes precedence. The client checks filters against the resolved profile.
 - A profile with `requiredFilters` lists only when `where` holds an equality
-  filter on every property of one alternative. An `in` list does not count.
-- When the call names its profile, the types enforce these rules. The client checks
-  the resolved profile before it sends anything. A refusal is a `TypeError` naming the property and profile,
-  never a filter value.
+  filter on every property of one alternative (`{ fields, minimumLength? }`).
+  An empty or absent `requiredFilters` list requires no filter, and an `in`
+  list does not count. When an alternative sets `minimumLength` (1 to 1024),
+  each equality value in `fields` must hold at least that many Unicode scalar
+  characters before quoting or escaping. From 0.60, the generator accepts only
+  `{ fields, minimumLength? }` alternatives and refuses the pre-0.60
+  array-of-arrays shape. When upgrading an application with `requiredFilters`
+  to 0.60, regenerate its client from the 0.60 BReg project using
+  [Generate a service](#generate-a-service), then run your application's
+  type-check and tests. For repository maintenance of committed examples, see
+  [Generate, build, and test](#generate-build-and-test).
+- When the call names its profile, TypeScript enforces the profile's allowed
+  options and required filter field presence, not `minimumLength`. The client
+  checks the resolved profile's rules, including `minimumLength`, at run time
+  before sending anything. A refusal is a `TypeError` naming the property and
+  profile, never a filter value.
 - The answer is `{ items, nextCursor }`, plus `count` when the answer carries
   it. A null cursor ends the list. With `cursor`, keep the same access profile.
   If the first page used the default, omit `accessProfile` again. If it named

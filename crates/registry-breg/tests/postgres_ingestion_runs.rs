@@ -5318,6 +5318,76 @@ async fn submit_reports_the_location_of_an_invalid_prefix_digest() {
     assert_eq!(problem["code"], "request.invalid");
     assert_eq!(problem["fieldPath"], "/prefixDigest");
     assert!(!problem.to_string().contains("unfinished"));
+
+    // Ingestion writes reject caller Idempotency-Key headers with the fixed
+    // header location and without echoing the value or mutating run state.
+    let before_runs = stored_run_count(&harness).await;
+    let before_audit = harness.database.audit_entries().len();
+    let cancel_path = format!("/v1/records/widgets/ingestion-runs/{run}/cancel");
+    let create_body = serde_json::to_vec(&harness.run_body("create", &plan)).expect("request JSON");
+    let submit_body = serde_json::to_vec(&chunk_body(&plan, 0)).expect("request JSON");
+    let key_cases = [
+        (
+            "create run",
+            "/v1/records/widgets/ingestion-runs",
+            "unexpected-create-key-canary",
+            Some(create_body),
+        ),
+        (
+            "submit chunk",
+            path.as_str(),
+            "unexpected-chunk-key-canary",
+            Some(submit_body),
+        ),
+        (
+            "cancel run",
+            cancel_path.as_str(),
+            "unexpected-cancel-key-canary",
+            None,
+        ),
+    ];
+    for (label, uri, canary, body) in key_cases {
+        let mut headers = vec![("idempotency-key", canary)];
+        let bytes = match body {
+            Some(bytes) => {
+                headers.push(("content-type", "application/json"));
+                bytes
+            }
+            None => Vec::new(),
+        };
+        let response = send(
+            &harness.app,
+            Method::POST,
+            uri,
+            Some(claims.clone()),
+            &headers,
+            bytes,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{label}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "request.invalid", "{label}");
+        assert_eq!(problem["detail"], "The request is invalid.", "{label}");
+        assert_eq!(problem["fieldPath"], "Idempotency-Key", "{label}");
+        assert!(
+            !problem.to_string().contains(canary),
+            "{label}: problem echoed header value"
+        );
+    }
+    let audit_entries = harness.database.audit_entries();
+    let audit_text =
+        serde_json::to_string(&audit_entries[before_audit..]).expect("audit serializes");
+    for canary in [
+        "unexpected-create-key-canary",
+        "unexpected-chunk-key-canary",
+        "unexpected-cancel-key-canary",
+    ] {
+        assert!(!audit_text.contains(canary), "audit echoed header value");
+    }
+    assert_eq!(stored_run_count(&harness).await, before_runs);
+    let state = harness.read_run(&claims, &run).await;
+    assert_eq!(state["status"], "open");
+    assert_eq!(state["nextChunkIndex"], 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

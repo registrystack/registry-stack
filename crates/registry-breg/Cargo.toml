@@ -26,6 +26,10 @@ required-features = ["wasm"]
 name = "oidc-runtime-config-probe"
 required-features = ["runtime"]
 
+[[example]]
+name = "hook-envelope-schema"
+required-features = ["schema"]
+
 [[test]]
 name = "postgres_kernel"
 path = "tests/postgres_kernel.rs"

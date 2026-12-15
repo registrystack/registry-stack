@@ -16,16 +16,17 @@ use axum::http::{HeaderValue, Request, StatusCode};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::Algorithm;
 use registry_breg::api::{
-    authenticated_router, HeldReadResponse, HttpService, ReadRuntimeIdentity, ReadServiceError,
-    ReadinessProbe, RecordReadRequest, RecordReadService, ServiceFuture, VerifiedClaimValue,
-    VerifiedRequestClaims,
+    authenticated_router, router, ActingForPartiesPage, ActingForPartiesPageInfo,
+    ActingForPartiesRequest, ActingForParty, ActingForPartySource, HeldReadResponse, HttpService,
+    ReadRuntimeIdentity, ReadServiceError, ReadinessProbe, RecordReadRequest, RecordReadService,
+    ServiceFuture, VerifiedClaimValue, VerifiedRequestClaims,
 };
 use registry_breg::auth::{
     AuthenticationConfigError, AuthenticationError, AuthenticatorIssuer, AuthorityClaimConfig,
     RegistryAuthenticator,
 };
 use registry_breg::cursor::CursorCodec;
-use registry_breg::postgres::{ConnectionConfig, PoolBounds};
+use registry_breg::postgres::{ConnectionConfig, PoolBounds, RuntimePool};
 use registry_breg::problem::ProblemCode;
 use registry_breg::review_store::{
     ReviewAuthorityClient, ReviewAuthorityRegistry, ReviewCompletionReceiver,
@@ -344,6 +345,31 @@ accessProfiles:
             - {field: tenant, claim: tenant_claim, operator: equals}
 "#;
 
+fn project_with_membership(base: &str, profiles: &[&str]) -> String {
+    assert!(
+        !profiles.is_empty(),
+        "membership helper requires at least one profile"
+    );
+    let membership = r#"recordTypes:
+  membership:
+    primaryDataset: test-dataset
+    route: memberships
+    mutationMode: mutable
+    membership:
+      key: party
+      principal: principal
+      active: active
+      profiles: [__PROFILES__]
+    fields:
+      - {id: party, type: reference, target: case, required: true, classification: internal}
+      - {id: principal, type: string, maximumLength: 80, required: true, classification: restricted}
+      - {id: active, type: boolean, required: true, classification: internal}"#
+        .replace("__PROFILES__", &profiles.join(", "));
+    let source = base.replace("recordTypes:", &membership);
+    assert_ne!(source, base, "base project must declare recordTypes");
+    source
+}
+
 #[derive(Default)]
 struct RecordingReadService {
     calls: AtomicUsize,
@@ -379,6 +405,22 @@ impl RecordReadService for RecordingReadService {
     ) -> ServiceFuture<'_, Result<HeldReadResponse, ReadServiceError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(held(json!({"items": []}))) })
+    }
+
+    fn list_acting_for_parties(
+        &self,
+        _request: ActingForPartiesRequest,
+    ) -> ServiceFuture<'_, Result<ActingForPartiesPage, ReadServiceError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(ActingForPartiesPage {
+                parties: Vec::new(),
+                page_info: ActingForPartiesPageInfo {
+                    has_more: false,
+                    next_cursor: None,
+                },
+            })
+        })
     }
 
     fn lookup(
@@ -606,8 +648,17 @@ async fn a_token_without_a_kind_authenticates_as_unspecified() {
     assert_eq!(harness.records.calls.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
-async fn review_completion_authentication_refusals_use_the_registered_problem() {
+const REVIEW_COMPLETION_EVENT_ID: &str = "00000000-0000-4000-8000-000000000001";
+const REVIEW_COMPLETION_REQUEST_ID: &str = "00000000-0000-4000-8000-000000000002";
+const REVIEW_COMPLETION_RESULT_ID: &str = "00000000-0000-4000-8000-000000000003";
+const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
+
+struct ReviewCompletionHarness {
+    app: axum::Router,
+    pool: RuntimePool,
+}
+
+fn review_completion_harness() -> ReviewCompletionHarness {
     let project = parse_project_yaml(PROJECT.as_bytes()).expect("project parses");
     let registry = Arc::new(
         compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles"),
@@ -654,13 +705,6 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
         ))
         .expect("review client builds")
     };
-    let keys = |current, previous: Option<u8>| {
-        DeliveryKeys::new(
-            DeliveryKey::new(&[current; 32]).unwrap(),
-            previous.map(|byte| DeliveryKey::new(&[byte; 32]).unwrap()),
-        )
-        .unwrap()
-    };
     let make_authority = |id: &str, recipient: &str, key| {
         Arc::new(
             ReviewAuthorityClient::new(
@@ -683,11 +727,19 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
         ReviewAuthorityRegistry::new(BTreeMap::from([
             (
                 "casework-a".to_owned(),
-                make_authority("casework-a", "registry-a", keys(1, Some(2))),
+                make_authority(
+                    "casework-a",
+                    "registry-a",
+                    ReviewCompletionHarness::keys(1, Some(2)),
+                ),
             ),
             (
                 "casework-b".to_owned(),
-                make_authority("casework-b", "registry-b", keys(3, None)),
+                make_authority(
+                    "casework-b",
+                    "registry-b",
+                    ReviewCompletionHarness::keys(3, None),
+                ),
             ),
         ]))
         .expect("review authority registry is valid"),
@@ -704,14 +756,26 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
         .with_review_completions(receiver),
     );
     let app = authenticated_router(service, authenticator);
+    ReviewCompletionHarness { app, pool }
+}
 
-    let event = "00000000-0000-4000-8000-000000000001";
-    let request = |recipient: Option<&str>,
-                   id,
-                   offset: i64,
-                   signing_keys: Option<DeliveryKeys>,
-                   content_type,
-                   body: Vec<u8>| {
+impl ReviewCompletionHarness {
+    fn keys(current: u8, previous: Option<u8>) -> DeliveryKeys {
+        DeliveryKeys::new(
+            DeliveryKey::new(&[current; 32]).unwrap(),
+            previous.map(|byte| DeliveryKey::new(&[byte; 32]).unwrap()),
+        )
+        .unwrap()
+    }
+
+    fn request(
+        recipient: Option<&str>,
+        id: &str,
+        offset: i64,
+        signing_keys: Option<DeliveryKeys>,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Request<Body> {
         let timestamp = chrono::Utc::now().timestamp().checked_add(offset).unwrap() as u64;
         let mut builder = Request::builder()
             .method("POST")
@@ -729,26 +793,120 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
             );
         }
         builder.body(Body::from(body)).unwrap()
-    };
-    let body = || {
-        serde_json::to_vec(&json!({
+    }
+
+    fn valid_body_value() -> Value {
+        json!({
             "type": "review.completed",
-            "eventId": event,
-            "requestId": "00000000-0000-4000-8000-000000000002",
-            "resultId": "00000000-0000-4000-8000-000000000003",
+            "eventId": REVIEW_COMPLETION_EVENT_ID,
+            "requestId": REVIEW_COMPLETION_REQUEST_ID,
+            "resultId": REVIEW_COMPLETION_RESULT_ID,
             "completedAt": chrono::Utc::now(),
-        }))
-        .unwrap()
-    };
-    let valid = |offset, key| {
-        request(
+        })
+    }
+
+    fn valid_body() -> Vec<u8> {
+        serde_json::to_vec(&Self::valid_body_value()).unwrap()
+    }
+
+    fn valid_request(offset: i64, key: DeliveryKeys) -> Request<Body> {
+        Self::request(
             Some("registry-a"),
-            event,
+            REVIEW_COMPLETION_EVENT_ID,
             offset,
             Some(key),
             "application/json",
-            body(),
+            Self::valid_body(),
         )
+    }
+
+    fn signed_body(id: &str, body: Vec<u8>) -> Request<Body> {
+        Self::request(
+            Some("registry-a"),
+            id,
+            0,
+            Some(Self::keys(1, None)),
+            "application/json",
+            body,
+        )
+    }
+
+    async fn send(&self, request: Request<Body>) -> axum::response::Response {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn assert_auth_refusal(&self, request: Request<Body>, expected_check: &str, label: &str) {
+        use registry_platform_authcommon::RefusalNote;
+        let code = ProblemCode::AuthenticationRefused;
+        let response = self.send(request).await;
+        assert_eq!(
+            response
+                .extensions()
+                .get::<RefusalNote>()
+                .map(|note| note.check.as_str()),
+            Some(expected_check),
+            "{label}: refusal check"
+        );
+        assert_eq!(response.status().as_u16(), code.status(), "{label}: status");
+        assert_eq!(
+            response.headers()["www-authenticate"],
+            r#"Registry-Signature scheme="standard-webhooks", version="v1""#,
+            "{label}: www-authenticate"
+        );
+        let problem = body_json(response).await;
+        assert_review_completion_problem(&problem, code, None, &[], label);
+    }
+
+    async fn assert_invalid_body(
+        &self,
+        label: &str,
+        webhook_id: &str,
+        body: Vec<u8>,
+        field_path: Option<&str>,
+        forbidden: &[&str],
+    ) {
+        let code = ProblemCode::RequestInvalid;
+        let response = self.send(Self::signed_body(webhook_id, body)).await;
+        assert_eq!(response.status().as_u16(), code.status(), "{label}: status");
+        let problem = body_json(response).await;
+        assert_review_completion_problem(&problem, code, field_path, forbidden, label);
+    }
+}
+
+fn assert_review_completion_problem(
+    problem: &Value,
+    code: ProblemCode,
+    field_path: Option<&str>,
+    forbidden: &[&str],
+    label: &str,
+) {
+    assert_eq!(problem["code"], code.code(), "{label}: code");
+    assert_eq!(problem["type"], code.type_uri(), "{label}: type");
+    assert_eq!(problem["title"], code.title(), "{label}: title");
+    assert_eq!(problem["status"], code.status(), "{label}: status field");
+    assert_eq!(problem["detail"], code.description(), "{label}: detail");
+    let expected_field_path = field_path.map(|path| Value::String(path.to_owned()));
+    assert_eq!(
+        problem.get("fieldPath"),
+        expected_field_path.as_ref(),
+        "{label}: fieldPath"
+    );
+    let rendered = problem.to_string();
+    assert!(!rendered.contains("canary"), "{label}: leaked canary");
+    for value in forbidden {
+        assert!(!rendered.contains(value), "{label}: leaked submitted value");
+    }
+}
+
+#[tokio::test]
+async fn review_completion_authentication_refusals_use_the_registered_problem() {
+    let harness = review_completion_harness();
+    let event = REVIEW_COMPLETION_EVENT_ID;
+    let keys = ReviewCompletionHarness::keys;
+    let body = ReviewCompletionHarness::valid_body;
+    let valid = ReviewCompletionHarness::valid_request;
+    let req = |recipient, id, signing_keys, content_type, payload| {
+        ReviewCompletionHarness::request(recipient, id, 0, signing_keys, content_type, payload)
     };
     let mut duplicate = valid(0, keys(1, None));
     duplicate.headers_mut().append(
@@ -760,25 +918,15 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
         "webhook-timestamp",
         HeaderValue::from_static("malformed-canary"),
     );
-    use registry_platform_authcommon::RefusalNote;
-    let code = ProblemCode::AuthenticationRefused;
     for (request, check) in [
         (
-            request(
-                None,
-                event,
-                0,
-                Some(keys(1, None)),
-                "application/json",
-                body(),
-            ),
+            req(None, event, Some(keys(1, None)), "application/json", body()),
             "delivery-signature",
         ),
         (
-            request(
+            req(
                 Some("wrong-recipient-canary"),
                 event,
-                0,
                 Some(keys(1, None)),
                 "application/json",
                 body(),
@@ -786,18 +934,11 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
             "delivery-signature",
         ),
         (
-            request(
-                Some("registry-a"),
-                event,
-                0,
-                None,
-                "application/json",
-                body(),
-            ),
+            req(Some("registry-a"), event, None, "application/json", body()),
             "delivery-signature",
         ),
         (
-            request(Some("registry-a"), event, 0, None, "text/plain", body()),
+            req(Some("registry-a"), event, None, "text/plain", body()),
             "delivery-signature",
         ),
         (duplicate, "delivery-signature"),
@@ -806,34 +947,14 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
         (valid(-301, keys(1, None)), "delivery-freshness"),
         (malformed, "delivery-freshness"),
     ] {
-        let response = app.clone().oneshot(request).await.unwrap();
-        assert_eq!(
-            response
-                .extensions()
-                .get::<RefusalNote>()
-                .map(|note| note.check.as_str()),
-            Some(check)
-        );
-        assert_eq!(response.status().as_u16(), code.status());
-        assert_eq!(
-            response.headers()["www-authenticate"],
-            r#"Registry-Signature scheme="standard-webhooks", version="v1""#,
-        );
-        let problem = body_json(response).await;
-        assert_eq!(problem["code"], code.code());
-        assert_eq!(problem["type"], code.type_uri());
-        assert_eq!(problem["title"], code.title());
-        assert_eq!(problem["status"], code.status());
-        assert_eq!(problem["detail"], code.description());
-        assert!(!problem.to_string().contains("canary"));
+        harness.assert_auth_refusal(request, check, check).await;
     }
-    assert_eq!(pool.status().size, 0);
+    assert_eq!(harness.pool.status().size, 0);
     for (request, expected) in [
         (
-            request(
+            req(
                 Some("registry-a"),
                 event,
-                0,
                 Some(keys(1, None)),
                 "text/plain",
                 body(),
@@ -841,10 +962,9 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
             415,
         ),
         (
-            request(
+            req(
                 Some("registry-a"),
                 "another-event",
-                0,
                 Some(keys(1, None)),
                 "application/json",
                 body(),
@@ -852,10 +972,9 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
             400,
         ),
         (
-            request(
+            req(
                 Some("registry-a"),
                 event,
-                0,
                 Some(keys(1, None)),
                 "application/json",
                 vec![b'a'; 2049],
@@ -863,36 +982,296 @@ async fn review_completion_authentication_refusals_use_the_registered_problem() 
             413,
         ),
     ] {
-        assert_eq!(
-            app.clone()
-                .oneshot(request)
-                .await
-                .unwrap()
-                .status()
-                .as_u16(),
-            expected
-        );
+        assert_eq!(harness.send(request).await.status().as_u16(), expected);
     }
     for (key, expected) in [
         (2, StatusCode::SERVICE_UNAVAILABLE),
         (3, StatusCode::UNAUTHORIZED),
     ] {
-        let response = app
-            .clone()
-            .oneshot(valid(0, keys(key, None)))
-            .await
-            .unwrap();
+        let response = harness.send(valid(0, keys(key, None))).await;
         assert_eq!(response.status(), expected);
     }
     // Unix seconds on the wire are compared against the receiver's subsecond clock.
     for (offset, previous) in [(-299, None), (300, None), (0, Some(2))] {
-        let response = app
-            .clone()
-            .oneshot(valid(offset, keys(1, previous)))
-            .await
-            .unwrap();
+        let response = harness.send(valid(offset, keys(1, previous))).await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
+}
+
+#[tokio::test]
+async fn review_completion_invalid_body_refusals_locate_fixed_members() {
+    let harness = review_completion_harness();
+    let event = REVIEW_COMPLETION_EVENT_ID;
+    let keys = ReviewCompletionHarness::keys;
+    let empty: &[&str] = &[];
+    fn body_with(edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Vec<u8> {
+        let mut value = ReviewCompletionHarness::valid_body_value();
+        edit(value.as_object_mut().expect("completion body is an object"));
+        serde_json::to_vec(&value).unwrap()
+    }
+    let without = |field: &str| body_with(|obj| assert!(obj.remove(field).is_some()));
+    let with_field = |field: &str, replacement: Value| {
+        body_with(|obj| {
+            obj.insert(field.to_owned(), replacement);
+        })
+    };
+
+    for (field, missing_forbidden, bad_string, wrong_type, wrong_forbidden) in [
+        (
+            "type",
+            &[
+                REVIEW_COMPLETION_EVENT_ID,
+                REVIEW_COMPLETION_REQUEST_ID,
+                REVIEW_COMPLETION_RESULT_ID,
+            ][..],
+            "review.unknown-type-canary",
+            json!(42),
+            empty,
+        ),
+        (
+            "eventId",
+            &[REVIEW_COMPLETION_EVENT_ID][..],
+            "not-a-uuid-event-canary",
+            json!(false),
+            empty,
+        ),
+        (
+            "requestId",
+            &[REVIEW_COMPLETION_REQUEST_ID][..],
+            "not-a-uuid-request-canary",
+            json!(false),
+            empty,
+        ),
+        (
+            "resultId",
+            &[REVIEW_COMPLETION_RESULT_ID][..],
+            "not-a-uuid-result-canary",
+            json!({"nestedKeyCanary": "bad-result-canary"}),
+            &["nestedKeyCanary", "bad-result-canary"][..],
+        ),
+        (
+            "completedAt",
+            empty,
+            "not-a-timestamp-canary",
+            json!(1_700_000_000),
+            empty,
+        ),
+    ] {
+        let path = format!("/{field}");
+        let bad_forbidden = [bad_string];
+        for (kind, body, forbidden) in [
+            ("missing", without(field), missing_forbidden),
+            (
+                "malformed",
+                with_field(field, json!(bad_string)),
+                bad_forbidden.as_slice(),
+            ),
+            ("non-string", with_field(field, wrong_type), wrong_forbidden),
+        ] {
+            harness
+                .assert_invalid_body(
+                    &format!("{kind} {field}"),
+                    event,
+                    body,
+                    Some(&path),
+                    forbidden,
+                )
+                .await;
+        }
+    }
+
+    for (field, webhook_id) in [
+        ("eventId", NIL_UUID),
+        ("requestId", event),
+        ("resultId", event),
+    ] {
+        let path = format!("/{field}");
+        harness
+            .assert_invalid_body(
+                &format!("nil {field}"),
+                webhook_id,
+                with_field(field, json!(NIL_UUID)),
+                Some(&path),
+                &[NIL_UUID],
+            )
+            .await;
+    }
+
+    let now = chrono::Utc::now();
+    let old_completed_at = (now - chrono::Duration::days(8)).to_rfc3339();
+    let future_completed_at = (now + chrono::Duration::minutes(10)).to_rfc3339();
+    let old_forbidden = [old_completed_at.as_str()];
+    let future_forbidden = [future_completed_at.as_str()];
+    let valid = ReviewCompletionHarness::valid_body_value();
+    let positional = json!([
+        valid["type"],
+        valid["eventId"],
+        valid["requestId"],
+        valid["resultId"],
+        valid["completedAt"],
+    ]);
+    let duplicate_key_body = format!(
+        r#"{{"type":"review.completed","type":"duplicate-type-canary","eventId":"{event}","requestId":"{REVIEW_COMPLETION_REQUEST_ID}","resultId":"{REVIEW_COMPLETION_RESULT_ID}","completedAt":"{}"}}"#,
+        now.to_rfc3339(),
+    )
+    .into_bytes();
+
+    for (label, body, field_path, forbidden) in [
+        (
+            "completedAt older than recovery window",
+            with_field("completedAt", json!(old_completed_at)),
+            Some("/completedAt"),
+            old_forbidden.as_slice(),
+        ),
+        (
+            "completedAt beyond future skew window",
+            with_field("completedAt", json!(future_completed_at)),
+            Some("/completedAt"),
+            future_forbidden.as_slice(),
+        ),
+        (
+            "malformed json syntax",
+            br#"{"type":"review.completed","eventId":"malformed-json-canary"#.to_vec(),
+            None,
+            &["malformed-json-canary"][..],
+        ),
+        (
+            "non-object array root",
+            br#"["array-root-canary"]"#.to_vec(),
+            None,
+            &["array-root-canary"][..],
+        ),
+        (
+            "complete positional array root",
+            serde_json::to_vec(&positional).unwrap(),
+            None,
+            &[
+                event,
+                REVIEW_COMPLETION_REQUEST_ID,
+                REVIEW_COMPLETION_RESULT_ID,
+            ][..],
+        ),
+        (
+            "non-object scalar root",
+            br#""scalar-root-canary""#.to_vec(),
+            None,
+            &["scalar-root-canary"][..],
+        ),
+        ("empty body", Vec::new(), None, empty),
+        (
+            "unknown top-level member",
+            with_field("unknownMemberCanary", json!("unknown-value-canary")),
+            None,
+            &["unknownMemberCanary", "unknown-value-canary"][..],
+        ),
+        (
+            "duplicate key",
+            duplicate_key_body,
+            None,
+            &["duplicate-type-canary"][..],
+        ),
+    ] {
+        harness
+            .assert_invalid_body(label, event, body, field_path, forbidden)
+            .await;
+    }
+
+    for (label, webhook_id) in [
+        (
+            "webhook-id differs from eventId",
+            "mismatched-webhook-id-canary",
+        ),
+        (
+            "distinct uuid webhook-id differs from eventId",
+            "00000000-0000-4000-8000-000000000099",
+        ),
+    ] {
+        harness
+            .assert_invalid_body(
+                label,
+                webhook_id,
+                ReviewCompletionHarness::valid_body(),
+                None,
+                &[webhook_id, event],
+            )
+            .await;
+    }
+    assert_eq!(harness.pool.status().size, 0);
+
+    // Authentication precedence and 413/415/401 controls hold when the body
+    // carries a single fixed member fault.
+    let faulty_body = with_field("type", json!("review.precedence-type-canary"));
+    let req = |offset, key, content_type, body| {
+        ReviewCompletionHarness::request(Some("registry-a"), event, offset, key, content_type, body)
+    };
+    for (label, offset, key, content_type, expected_check) in [
+        (
+            "missing signature precedes 415 and 400",
+            0,
+            None,
+            "text/plain",
+            "delivery-signature",
+        ),
+        (
+            "wrong signing key precedes 400",
+            0,
+            Some(keys(4, None)),
+            "application/json",
+            "delivery-signature",
+        ),
+        (
+            "stale timestamp precedes 400",
+            -301,
+            Some(keys(1, None)),
+            "application/json",
+            "delivery-freshness",
+        ),
+    ] {
+        harness
+            .assert_auth_refusal(
+                req(offset, key, content_type, faulty_body.clone()),
+                expected_check,
+                label,
+            )
+            .await;
+    }
+
+    let media_type_code = ProblemCode::UnsupportedMediaType;
+    let wrong_media = harness
+        .send(req(0, Some(keys(1, None)), "text/plain", faulty_body))
+        .await;
+    assert_eq!(wrong_media.status().as_u16(), media_type_code.status());
+    let problem = body_json(wrong_media).await;
+    assert_review_completion_problem(
+        &problem,
+        media_type_code,
+        None,
+        empty,
+        "wrong content type precedes 400",
+    );
+
+    let oversized = harness
+        .send(req(
+            0,
+            Some(keys(1, None)),
+            "application/json",
+            vec![b'a'; 2049],
+        ))
+        .await;
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let oversized_bytes = to_bytes(oversized.into_body(), 1024)
+        .await
+        .expect("413 body reads");
+    assert!(oversized_bytes.is_empty());
+
+    assert_eq!(harness.pool.status().size, 0);
+
+    // The same values in an object reach the unavailable database.
+    let request = ReviewCompletionHarness::signed_body(event, serde_json::to_vec(&valid).unwrap());
+    assert_eq!(
+        harness.send(request).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
 }
 
 /// A token from `agent-client` that carries no kind, granting what the
@@ -1181,23 +1560,7 @@ fn delegated_task_claims(now: u64) -> Value {
 
 #[tokio::test]
 async fn openapi_lists_parties_for_non_delegated_service_and_agent_principals() {
-    let mut source = CONTEXTUAL_PROJECT.replace(
-        "recordTypes:",
-        r#"recordTypes:
-  membership:
-    primaryDataset: test-dataset
-    route: memberships
-    mutationMode: mutable
-    membership:
-      key: party
-      principal: principal
-      active: active
-      profiles: [service, delegated-agent]
-    fields:
-      - {id: party, type: reference, target: case, required: true, classification: internal}
-      - {id: principal, type: string, maximumLength: 80, required: true, classification: restricted}
-      - {id: active, type: boolean, required: true, classification: internal}"#,
-    );
+    let mut source = project_with_membership(CONTEXTUAL_PROJECT, &["service", "delegated-agent"]);
     source.push_str(
         r#"
   service:
@@ -1241,17 +1604,56 @@ async fn openapi_lists_parties_for_non_delegated_service_and_agent_principals() 
         assert_eq!(response.status(), StatusCode::OK, "{caller}");
         let document = body_json(response).await;
         let path = document["paths"].get("/v1/acting-for/parties");
+        let schema = document["components"]["schemas"].get("BRegActingForPartiesPageV1");
         if let Some(path) = path {
             assert_eq!(path["get"]["operationId"], "acting-for.parties.list");
+            assert_eq!(
+                path["get"]["responses"]["200"]["content"]["application/json"]["schema"],
+                json!({"$ref": "#/components/schemas/BRegActingForPartiesPageV1"}),
+                "{caller}"
+            );
+            let schema = schema.unwrap_or_else(|| {
+                panic!("advertised parties path must declare BRegActingForPartiesPageV1 ({caller})")
+            });
+            let mut required = schema["required"]
+                .as_array()
+                .expect("BRegActingForPartiesPageV1.required is an array")
+                .iter()
+                .map(|value| value.as_str().expect("required field name is a string"))
+                .collect::<Vec<_>>();
+            required.sort_unstable();
+            assert_eq!(
+                required,
+                ["pageInfo", "parties", "register"],
+                "{caller}: {schema}"
+            );
+            assert_eq!(
+                schema["properties"]["register"]["type"], "string",
+                "{caller}: {schema}"
+            );
+            for (location, properties) in [
+                (
+                    "party item",
+                    &schema["properties"]["parties"]["items"]["properties"],
+                ),
+                (
+                    "party source",
+                    &schema["properties"]["parties"]["items"]["properties"]["sources"]["items"]
+                        ["properties"],
+                ),
+                ("pageInfo", &schema["properties"]["pageInfo"]["properties"]),
+            ] {
+                let properties = properties.as_object().unwrap_or_else(|| {
+                    panic!("{location} properties must be an object ({caller}): {schema}")
+                });
+                assert!(
+                    !properties.contains_key("register"),
+                    "register is top-level only, not on {location} ({caller}): {schema}"
+                );
+            }
             advertised_to.push(caller);
         }
-        assert_eq!(
-            document["components"]["schemas"]
-                .get("BRegActingForPartiesPageV1")
-                .is_some(),
-            path.is_some(),
-            "{caller}"
-        );
+        assert_eq!(schema.is_some(), path.is_some(), "{caller}");
     }
     assert_eq!(advertised_to, ["service", "agent"]);
 }
@@ -3884,7 +4286,17 @@ impl TwoIssuers {
     /// The two entries under the ids `first_id` and `partner_id`, given to
     /// the authenticator in id order, as the runtime file lists them.
     async fn with_ids(first_id: &str, partner_id: &str) -> Self {
-        let project = parse_project_yaml(PROJECT.as_bytes()).expect("project parses");
+        Self::with_source_and_profiles(PROJECT, first_id, partner_id, None, None).await
+    }
+
+    async fn with_source_and_profiles(
+        source: &str,
+        first_id: &str,
+        partner_id: &str,
+        first_profiles: Option<&[&str]>,
+        partner_profiles: Option<&[&str]>,
+    ) -> Self {
+        let project = parse_project_yaml(source.as_bytes()).expect("project parses");
         let registry = Arc::new(
             compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles"),
         );
@@ -3894,13 +4306,22 @@ impl TwoIssuers {
         let mut partner_verifier =
             oidc_verifier_config(partner.issuer(), vec![PARTNER_AUDIENCE.to_owned()]);
         partner_verifier.allowed_typ = access_token_typ_set("at+jwt");
+        let mut first_entry =
+            AuthenticatorIssuer::new(first_id, verifier_config(&first), key_source(&first));
+        if let Some(profiles) = first_profiles {
+            first_entry =
+                first_entry.with_access_profiles(profiles.iter().copied().map(str::to_owned));
+        }
+        let mut partner_entry =
+            AuthenticatorIssuer::new(partner_id, partner_verifier, key_source(&partner));
+        if let Some(profiles) = partner_profiles {
+            partner_entry =
+                partner_entry.with_access_profiles(profiles.iter().copied().map(str::to_owned));
+        }
         let authenticator = RegistryAuthenticator::with_issuers(
             &registry,
             {
-                let mut entries = vec![
-                    AuthenticatorIssuer::new(first_id, verifier_config(&first), key_source(&first)),
-                    AuthenticatorIssuer::new(partner_id, partner_verifier, key_source(&partner)),
-                ];
+                let mut entries = vec![first_entry, partner_entry];
                 if partner_id < first_id {
                     entries.reverse();
                 }
@@ -3925,9 +4346,9 @@ impl TwoIssuers {
         }
     }
 
-    async fn read(&self, token: &str) -> axum::response::Response {
+    async fn get(&self, uri: &str, token: &str) -> axum::response::Response {
         let request = Request::builder()
-            .uri(CASE_READ)
+            .uri(uri)
             .header(AUTHORIZATION, bearer(token))
             .body(Body::empty())
             .expect("request");
@@ -3936,6 +4357,10 @@ impl TwoIssuers {
             .oneshot(request)
             .await
             .expect("router responds")
+    }
+
+    async fn read(&self, token: &str) -> axum::response::Response {
+        self.get(CASE_READ, token).await
     }
 
     fn reads(&self) -> usize {
@@ -4036,6 +4461,314 @@ async fn with_two_issuer_entries_each_caller_carries_its_own_issuer_into_the_req
         );
         assert_ne!(harness.first.issuer(), harness.partner.issuer());
     }
+}
+
+#[tokio::test]
+async fn compiled_openapi_describes_the_empty_parties_page_without_membership_sources() {
+    let harness = Harness::new().await;
+    assert!(harness
+        .registry
+        .entities()
+        .values()
+        .all(|entity| entity.membership.is_none()));
+
+    let path = "/v1/acting-for/parties";
+    let response = harness
+        .send(path, &[bearer(&harness.valid_token())], None)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(response).await,
+        json!({
+            "register": AUDIENCE,
+            "parties": [],
+            "pageInfo": {"hasMore": false, "nextCursor": null},
+        })
+    );
+
+    // The compiled contract lists mounted routes. GET /openapi.json filters by caller.
+    let document: Value = serde_json::from_slice(
+        &harness
+            .registry
+            .artifacts()
+            .get("generated/openapi.json")
+            .expect("compiled OpenAPI artifact")
+            .bytes,
+    )
+    .expect("compiled OpenAPI parses");
+    let operation = &document["paths"][path]["get"];
+    assert_eq!(operation["operationId"], "acting-for.parties.list");
+    assert_eq!(operation["security"], json!([{"bearerAuth": []}]));
+    assert_eq!(
+        operation["responses"]["200"]["content"]["application/json"]["schema"],
+        json!({"$ref": "#/components/schemas/BRegActingForPartiesPageV1"})
+    );
+    let page = &document["components"]["schemas"]["BRegActingForPartiesPageV1"];
+    assert_eq!(page["required"], json!(["register", "parties", "pageInfo"]));
+    assert_eq!(page["properties"]["register"]["type"], "string");
+    assert_eq!(page["properties"]["parties"]["type"], "array");
+    let info = &page["properties"]["pageInfo"];
+    assert_eq!(info["required"], json!(["hasMore", "nextCursor"]));
+    assert_eq!(info["properties"]["hasMore"]["type"], "boolean");
+    assert_eq!(
+        info["properties"]["nextCursor"]["type"],
+        json!(["string", "null"])
+    );
+}
+
+/// `GET /v1/acting-for/parties` names the audience of the issuer rule that
+/// accepted the bearer token, even on an empty page and regardless of the
+/// issuer entries' ids or order.
+#[tokio::test]
+async fn parties_list_names_the_register_the_bearer_was_accepted_for() {
+    let source = project_with_membership(PROJECT, &["public", "caseworker"]);
+    for (first_id, partner_id) in [("first", "partner"), ("zeta", "alpha")] {
+        let harness = TwoIssuers::with_source_and_profiles(
+            &source,
+            first_id,
+            partner_id,
+            Some(&["public"]),
+            Some(&["caseworker"]),
+        )
+        .await;
+
+        let mut registers = Vec::new();
+        for (label, token, expected_register) in [
+            ("first", first_token(&harness, AUDIENCE, "JWT"), AUDIENCE),
+            (
+                "partner",
+                partner_token(&harness, PARTNER_AUDIENCE, "at+jwt"),
+                PARTNER_AUDIENCE,
+            ),
+        ] {
+            let response = harness.get("/v1/acting-for/parties", &token).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{label} ({first_id}, {partner_id})"
+            );
+            let body = body_json(response).await;
+            assert_eq!(
+                body,
+                json!({
+                    "register": expected_register,
+                    "parties": [],
+                    "pageInfo": {"hasMore": false, "nextCursor": null},
+                }),
+                "{label} ({first_id}, {partner_id}): {body}"
+            );
+            registers.push(body["register"].clone());
+        }
+        assert_ne!(registers[0], registers[1]);
+
+        // Cross-audience bearers are refused by the real verifier before
+        // `list_acting_for_parties` runs.
+        for token in [
+            first_token(&harness, PARTNER_AUDIENCE, "JWT"),
+            partner_token(&harness, AUDIENCE, "at+jwt"),
+        ] {
+            let response = harness.get("/v1/acting-for/parties", &token).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(body_json(response).await["code"], "authentication.refused");
+        }
+        assert_eq!(
+            harness.reads(),
+            2,
+            "only the two accepted bearers reach the parties service ({first_id}, {partner_id})"
+        );
+    }
+}
+
+/// Populated and paginated `GET /v1/acting-for/parties` responses carry
+/// top-level `register` from the verifying issuer rule only (never on party
+/// items or `pageInfo`), and requests with bare injected
+/// `VerifiedRequestClaims` fail closed without reaching the read service.
+#[tokio::test]
+async fn parties_list_names_register_on_populated_pages_and_refuses_bare_claims() {
+    struct PopulatedPartiesService {
+        calls: AtomicUsize,
+        party: uuid::Uuid,
+    }
+
+    impl RecordReadService for PopulatedPartiesService {
+        fn get(
+            &self,
+            _request: RecordReadRequest,
+        ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list(
+            &self,
+            _request: RecordReadRequest,
+        ) -> ServiceFuture<'_, Result<HeldReadResponse, ReadServiceError>> {
+            Box::pin(async { Ok(held(json!({"items": []}))) })
+        }
+
+        fn list_acting_for_parties(
+            &self,
+            _request: ActingForPartiesRequest,
+        ) -> ServiceFuture<'_, Result<ActingForPartiesPage, ReadServiceError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let party = self.party;
+            Box::pin(async move {
+                Ok(ActingForPartiesPage {
+                    parties: vec![ActingForParty {
+                        party,
+                        record_type: "case".to_owned(),
+                        sources: vec![ActingForPartySource {
+                            record_type: "membership".to_owned(),
+                            profiles: vec!["public".to_owned()],
+                            valid_from: None,
+                            valid_until: None,
+                        }],
+                    }],
+                    page_info: ActingForPartiesPageInfo {
+                        has_more: true,
+                        next_cursor: Some("opaque-next-cursor".to_owned()),
+                    },
+                })
+            })
+        }
+
+        fn lookup(
+            &self,
+            _request: RecordReadRequest,
+        ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    let source = project_with_membership(PROJECT, &["public", "caseworker"]);
+    let project = parse_project_yaml(source.as_bytes()).expect("project parses");
+    let registry = Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles"),
+    );
+    let first = MockIdp::start().await;
+    let partner = MockIdp::start().await;
+    partner.rotate_key();
+    let mut partner_verifier =
+        oidc_verifier_config(partner.issuer(), vec![PARTNER_AUDIENCE.to_owned()]);
+    partner_verifier.allowed_typ = access_token_typ_set("at+jwt");
+    let authenticator = Arc::new(
+        RegistryAuthenticator::with_issuers(
+            &registry,
+            vec![
+                AuthenticatorIssuer::new("first", verifier_config(&first), key_source(&first))
+                    .with_access_profiles(["public".to_owned()]),
+                AuthenticatorIssuer::new("partner", partner_verifier, key_source(&partner))
+                    .with_access_profiles(["caseworker".to_owned()]),
+            ],
+            authority_claims(),
+        )
+        .expect("two issuer entries build one authenticator"),
+    );
+    let party = uuid::Uuid::parse_str("00000000-0000-4000-8000-0000000000aa").unwrap();
+    let records = Arc::new(PopulatedPartiesService {
+        calls: AtomicUsize::new(0),
+        party,
+    });
+    let service = Arc::new(HttpService::new(
+        Arc::clone(&registry),
+        read_identity(),
+        records.clone(),
+        Arc::new(Ready),
+        cursor_codec(),
+    ));
+    let auth_app = authenticated_router(Arc::clone(&service), authenticator);
+
+    for (label, token, expected_register) in [
+        (
+            "first",
+            issued_token(
+                &first.issuer(),
+                AUDIENCE,
+                "JWT",
+                fixtures::ED25519_PRIVATE_JWK,
+                FIRST_KID,
+            ),
+            AUDIENCE,
+        ),
+        (
+            "partner",
+            issued_token(
+                &partner.issuer(),
+                PARTNER_AUDIENCE,
+                "at+jwt",
+                fixtures::ED25519_ROTATED_PRIVATE_JWK,
+                PARTNER_KID,
+            ),
+            PARTNER_AUDIENCE,
+        ),
+    ] {
+        let request = Request::builder()
+            .uri("/v1/acting-for/parties?limit=1")
+            .header(AUTHORIZATION, bearer(&token))
+            .body(Body::empty())
+            .expect("request");
+        let response = auth_app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("router responds");
+        assert_eq!(response.status(), StatusCode::OK, "{label}");
+        let body = body_json(response).await;
+        assert_eq!(
+            body,
+            json!({
+                "register": expected_register,
+                "parties": [{
+                    "party": party.to_string(),
+                    "recordType": "case",
+                    "sources": [{
+                        "recordType": "membership",
+                        "profiles": ["public"]
+                    }]
+                }],
+                "pageInfo": {
+                    "hasMore": true,
+                    "nextCursor": "opaque-next-cursor"
+                }
+            }),
+            "{label}: {body}"
+        );
+    }
+    assert_eq!(records.calls.load(Ordering::SeqCst), 2);
+
+    // Bare injected VerifiedRequestClaims must fail closed on both the
+    // authenticated router (stripped by middleware) and the low-level router
+    // (missing VerifiedBearer).
+    let injected = VerifiedRequestClaims::authenticated(
+        "registry_principal",
+        PRINCIPAL,
+        BTreeSet::from(["registry.read".to_owned()]),
+        Some(PURPOSE.to_owned()),
+        BTreeMap::new(),
+    )
+    .expect("low-level claims");
+    let unauthenticated_app = router(Arc::clone(&service));
+    for (label, app) in [
+        ("authenticated_router", auth_app),
+        ("low_level_router", unauthenticated_app),
+    ] {
+        let mut request = Request::builder()
+            .uri("/v1/acting-for/parties")
+            .body(Body::empty())
+            .expect("request");
+        request.extensions_mut().insert(injected.clone());
+        let response = app.oneshot(request).await.expect("router responds");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{label}");
+        assert_eq!(
+            body_json(response).await["code"],
+            "authentication.refused",
+            "{label}"
+        );
+    }
+    assert_eq!(
+        records.calls.load(Ordering::SeqCst),
+        2,
+        "bare claims must never reach list_acting_for_parties"
+    );
 }
 
 /// Two issuers with one id would leave one of them checked under the

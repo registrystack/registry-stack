@@ -80,7 +80,7 @@ enum ProblemChange {
     KnownExtraMember,
     LongTitle,
     LongDetail,
-    HugeBody,
+    BodyBytes(usize),
 }
 
 async fn handler(State(state): State<TestState>, request: Request<Body>) -> Response<Body> {
@@ -393,7 +393,6 @@ fn unknown_problem(status: u16, change: Option<ProblemChange>) -> Response<Body>
         }
         Some(ProblemChange::LongTitle) => document["title"] = json!("x".repeat(129)),
         Some(ProblemChange::LongDetail) => document["detail"] = json!("x".repeat(257)),
-        Some(ProblemChange::HugeBody) => document["detail"] = json!("x".repeat(5000)),
         _ => {}
     }
     let mut body = serde_json::to_string(&document).unwrap();
@@ -402,6 +401,15 @@ fn unknown_problem(status: u16, change: Option<ProblemChange>) -> Response<Body>
     }
     if matches!(change, Some(ProblemChange::DuplicateExtension)) {
         body.insert_str(1, "\"future\":{\"flag\":true,\"flag\":false},");
+    }
+    if let Some(ProblemChange::BodyBytes(target_bytes)) = change {
+        assert!(
+            target_bytes >= body.len(),
+            "target Problem size {target_bytes} is smaller than compact payload ({} bytes)",
+            body.len()
+        );
+        body.push_str(&" ".repeat(target_bytes - body.len()));
+        assert_eq!(body.len(), target_bytes);
     }
     let mut response = response(
         StatusCode::from_u16(status).unwrap(),
@@ -967,10 +975,47 @@ async fn unknown_problem_fallback_preserves_envelope_and_known_code_validation()
     let rendered = format!("{error:?}: {error}");
     assert!(!rendered.contains("Future refusal"));
     assert!(!rendered.contains("canary future detail"));
+    // Keep the generic client response ceiling strictly above the 8 KiB Problem
+    // limit so the boundary checks exercise MAXIMUM_PROBLEM_BYTES itself.
     let (client, _) = test_client(
-        Mode::UnknownProblem(422, Some(ProblemChange::HugeBody)),
+        Mode::UnknownProblem(422, Some(ProblemChange::BodyBytes(8 * 1024))),
         None,
-        8192,
+        16 * 1024,
+    )
+    .await;
+    let error = client
+        .health()
+        .await
+        .expect_err("8 KiB unknown Problem remains an HTTP error");
+    assert!(matches!(
+        error,
+        BaseRegistryClientError::UnrecognizedProblem { status: 422, .. }
+    ));
+    assert_eq!(error.kind(), "problem");
+    assert_eq!(error.problem_code(), None);
+    assert_eq!(error.problem_code_str(), Some("future.refused"));
+    assert_eq!(
+        error.problem_type(),
+        Some("https://id.registrystack.org/problems/registry-breg/future/refused")
+    );
+    assert_eq!(error.trace_id().unwrap().as_str(), TRACE_ID);
+    assert!(error.field_path().is_none());
+    assert!(error.refusal_code().is_none());
+    assert!(error.reason_code().is_none());
+    let rendered = format!("{error:?} {error}");
+    for value in [
+        "future.refused",
+        "Future refusal",
+        "canary future detail",
+        "https://",
+    ] {
+        assert!(!rendered.contains(value));
+    }
+
+    let (client, _) = test_client(
+        Mode::UnknownProblem(422, Some(ProblemChange::BodyBytes(8 * 1024 + 1))),
+        None,
+        16 * 1024,
     )
     .await;
     assert!(matches!(

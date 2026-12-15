@@ -553,8 +553,8 @@ fn temporal_marker(entity: &CompiledEntity) -> Option<Value> {
 /// exclusive end or the inclusive last day.
 fn rendered_temporal(entity: &CompiledEntity, temporal: &CompiledQueryTemporalBinding) -> Value {
     json!({
-        "startProperty": api_field_name(entity, &temporal.start_field).unwrap_or(temporal.start_field.as_str()),
-        "endProperty": api_field_name(entity, &temporal.end_field).unwrap_or(temporal.end_field.as_str()),
+        "startProperty": entity.api_field_name(&temporal.start_field).unwrap_or(temporal.start_field.as_str()),
+        "endProperty": entity.api_field_name(&temporal.end_field).unwrap_or(temporal.end_field.as_str()),
         "valueKind": match temporal.value_kind {
             CompiledQueryTemporalValueKind::Date => "date",
             CompiledQueryTemporalValueKind::Timestamp => "timestamp",
@@ -1427,28 +1427,30 @@ pub(crate) fn openapi_action_operation(
             "Idempotency key bound to the action route, selected profile, package revision, normalized action input, preconditions, and granted result contract.",
         ));
     }
-    let action_uses_membership = match access_profiles {
-        OpenApiAccessProfiles::All => action.permissions.iter().any(|permission| {
-            permission
-                .entity_target_locks()
-                .any(|target| !target.membership_boundaries.is_empty())
-        }),
-        OpenApiAccessProfiles::Selected(profile) => action
-            .permissions
-            .iter()
-            .filter(|permission| permission.profile_id == profile)
-            .any(|permission| {
+    let capabilities =
+        immediate_action_problem_capabilities(route, action, entities, access_profiles);
+    let append_acting_for = if action.execution.is_proposal() {
+        match access_profiles {
+            OpenApiAccessProfiles::All => action.permissions.iter().any(|permission| {
                 permission
                     .entity_target_locks()
                     .any(|target| !target.membership_boundaries.is_empty())
             }),
+            OpenApiAccessProfiles::Selected(profile) => action
+                .permissions
+                .iter()
+                .filter(|permission| permission.profile_id == profile)
+                .any(|permission| {
+                    permission
+                        .entity_target_locks()
+                        .any(|target| !target.membership_boundaries.is_empty())
+                }),
+        }
+    } else {
+        capabilities.may_use_acting_for
     };
-    let mut responses = action_operation_responses(
-        route,
-        action,
-        invoke_may_refuse_write(route, action, entities, access_profiles),
-    );
-    if action_uses_membership {
+    let mut responses = action_operation_responses(route, action, capabilities);
+    if append_acting_for {
         append_acting_for_headers(&mut parameters, &mut responses);
     }
     operation.insert("parameters".to_owned(), Value::Array(parameters));
@@ -2217,6 +2219,26 @@ fn bearer_security() -> Value {
     json!([{"bearerAuth": []}])
 }
 
+fn route_admits_any_profile(
+    route: &CompiledActionRoute,
+    access_profiles: OpenApiAccessProfiles<'_>,
+    mut predicate: impl FnMut(&str) -> bool,
+) -> bool {
+    match access_profiles {
+        OpenApiAccessProfiles::All => route
+            .access_profiles
+            .iter()
+            .any(|profile_id| predicate(profile_id)),
+        OpenApiAccessProfiles::Selected(profile_id) => {
+            route
+                .access_profiles
+                .iter()
+                .any(|profile| profile == profile_id)
+                && predicate(profile_id)
+        }
+    }
+}
+
 /// Whether an immediate Action invoke by a profile the document describes may
 /// be refused as outside what the profile may write.
 fn invoke_may_refuse_write(
@@ -2228,19 +2250,9 @@ fn invoke_may_refuse_write(
     if route.kind != ActionRouteKind::Invoke || action.execution.is_proposal() {
         return false;
     }
-    match access_profiles {
-        OpenApiAccessProfiles::All => route
-            .access_profiles
-            .iter()
-            .any(|profile_id| action_may_refuse_write(action, entities, profile_id)),
-        OpenApiAccessProfiles::Selected(profile_id) => {
-            route
-                .access_profiles
-                .iter()
-                .any(|profile| profile == profile_id)
-                && action_may_refuse_write(action, entities, profile_id)
-        }
-    }
+    route_admits_any_profile(route, access_profiles, |profile_id| {
+        action_may_refuse_write(action, entities, profile_id)
+    })
 }
 
 fn action_may_refuse_write(
@@ -2328,10 +2340,336 @@ pub(crate) fn action_may_refuse_disclosure_write(
     })
 }
 
+#[derive(Clone, Copy, Default)]
+struct ImmediateActionProblemCapabilities {
+    may_refuse_write: bool,
+    may_use_acting_for: bool,
+    may_transfer_acting_for: bool,
+    may_overlap_membership_validity: bool,
+    may_require_access_reason: bool,
+    may_fail_guard: bool,
+    may_fail_field_encryption: bool,
+}
+
+fn immediate_action_problem_capabilities(
+    route: &CompiledActionRoute,
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    access_profiles: OpenApiAccessProfiles<'_>,
+) -> ImmediateActionProblemCapabilities {
+    if action.execution.is_proposal() || !route_admits_any_profile(route, access_profiles, |_| true)
+    {
+        return ImmediateActionProblemCapabilities::default();
+    }
+    let may_refuse_write = invoke_may_refuse_write(route, action, entities, access_profiles);
+    let may_use_acting_for =
+        immediate_action_may_use_acting_for(route, action, entities, access_profiles);
+    let may_transfer_acting_for = route.kind == ActionRouteKind::Invoke
+        && may_use_acting_for
+        && action
+            .effects
+            .iter()
+            .any(|effect| effect.operation == Operation::Patch);
+    let may_overlap_membership_validity = route.kind == ActionRouteKind::Invoke
+        && action.effects.iter().any(|effect| {
+            matches!(effect.operation, Operation::Create | Operation::Patch)
+                && entities
+                    .get(&effect.target.entity_id)
+                    .is_some_and(|entity| {
+                        entity
+                            .membership
+                            .as_ref()
+                            .is_some_and(|membership| membership.validity.is_some())
+                    })
+        });
+    let may_require_access_reason = route.kind == ActionRouteKind::Availability
+        && any_observable_action_target(
+            route,
+            action,
+            entities,
+            access_profiles,
+            |_, _, get_profile| get_profile.require_access_reason,
+        );
+    let may_fail_guard = route.kind == ActionRouteKind::Invoke
+        && any_observable_action_target(route, action, entities, access_profiles, |input, _, _| {
+            action
+                .requires
+                .iter()
+                .any(|guard| guard.input == input.id && !guard.revision_unchanged)
+        });
+    let may_fail_field_encryption = match route.kind {
+        ActionRouteKind::Availability => any_observable_action_target(
+            route,
+            action,
+            entities,
+            access_profiles,
+            |_, entity, _| {
+                entity
+                    .fields
+                    .values()
+                    .any(|field| field.encryption.is_some())
+            },
+        ),
+        ActionRouteKind::Invoke => {
+            invoke_may_use_field_encryption(route, action, entities, access_profiles)
+        }
+        ActionRouteKind::TargetConditions => false,
+    };
+    ImmediateActionProblemCapabilities {
+        may_refuse_write,
+        may_use_acting_for,
+        may_transfer_acting_for,
+        may_overlap_membership_validity,
+        may_require_access_reason,
+        may_fail_guard,
+        may_fail_field_encryption,
+    }
+}
+
+/// Whether an immediate Action route described by the document admits at least
+/// one permission whose target locks support `Registry-Acting-For`.
+fn immediate_action_may_use_acting_for(
+    route: &CompiledActionRoute,
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    access_profiles: OpenApiAccessProfiles<'_>,
+) -> bool {
+    if action.execution.is_proposal() {
+        return false;
+    }
+    route_admits_any_profile(route, access_profiles, |profile_id| {
+        action
+            .permissions
+            .iter()
+            .filter(|permission| {
+                permission.profile_id == profile_id
+                    && permission.operations.contains(&route.operation)
+            })
+            .any(|permission| {
+                crate::acting_for::explain_grant(
+                    entities,
+                    permission.entity_target_locks().map(|target| {
+                        (
+                            target.entity_id.as_str(),
+                            target.membership_boundaries.as_slice(),
+                        )
+                    }),
+                )
+                .is_some_and(|grant| grant.usable)
+            })
+    })
+}
+
+/// Whether a profile described by the document can reach `observe_target` for
+/// a reference input whose `(input, entity, get_profile)` satisfies `predicate`.
+fn any_observable_action_target(
+    route: &CompiledActionRoute,
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    access_profiles: OpenApiAccessProfiles<'_>,
+    mut predicate: impl FnMut(
+        &crate::model::CompiledActionInput,
+        &CompiledEntity,
+        &crate::contract::AccessProfileSource,
+    ) -> bool,
+) -> bool {
+    if action.execution.is_proposal() {
+        return false;
+    }
+    route_admits_any_profile(route, access_profiles, |profile_id| {
+        profile_has_observable_action_target(action, entities, profile_id, &mut predicate)
+    })
+}
+
+fn profile_has_observable_action_target(
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    profile_id: &str,
+    predicate: &mut impl FnMut(
+        &crate::model::CompiledActionInput,
+        &CompiledEntity,
+        &crate::contract::AccessProfileSource,
+    ) -> bool,
+) -> bool {
+    let Some(grant) = action.permissions.iter().find(|grant| {
+        grant.profile_id == profile_id && grant.operations.contains(&Operation::Invoke)
+    }) else {
+        return false;
+    };
+    action.inputs.iter().any(|input| {
+        let FieldTypeSource::Reference { target, .. } = &input.field_type else {
+            return false;
+        };
+        let Some(entity) = entities.get(target) else {
+            return false;
+        };
+        let Some(target_lock) = grant
+            .entity_target_locks()
+            .find(|lock| lock.entity_id == *target)
+        else {
+            return false;
+        };
+        let Some(get_profile) = entity.access_profiles.get(profile_id) else {
+            return false;
+        };
+        if !get_profile.operations.contains(&Operation::Get)
+            || !action_grant_and_get_profile_compatible(grant, get_profile)
+        {
+            return false;
+        }
+        let observable = action
+            .requires
+            .iter()
+            .filter(|guard| guard.input == input.id && !guard.revision_unchanged)
+            .map(|guard| guard.field.as_str())
+            .chain(
+                target_lock
+                    .row_boundaries
+                    .iter()
+                    .filter(|boundary| boundary.field != entity.canonical_id.id)
+                    .map(|boundary| boundary.field.as_str()),
+            )
+            .chain(
+                target_lock
+                    .membership_boundaries
+                    .iter()
+                    .filter(|boundary| boundary.field != entity.canonical_id.id)
+                    .map(|boundary| boundary.field.as_str()),
+            )
+            .all(|field| get_profile.readable_fields.contains(field));
+        observable && predicate(input, entity, get_profile)
+    })
+}
+
+/// Whether an immediate Action invoke can write an encrypted field or stage a
+/// Record timer whose predicate materializes an encrypted field.
+fn invoke_may_use_field_encryption(
+    route: &CompiledActionRoute,
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    access_profiles: OpenApiAccessProfiles<'_>,
+) -> bool {
+    if route.kind != ActionRouteKind::Invoke
+        || action.execution.is_proposal()
+        || !route_admits_any_profile(route, access_profiles, |_| true)
+    {
+        return false;
+    }
+    action
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect.operation, Operation::Create | Operation::Patch))
+        .any(|effect| {
+            let Some(entity) = entities.get(&effect.target.entity_id) else {
+                return false;
+            };
+            let writes_encrypted_field = effect.mutations.iter().any(|mutation| {
+                let field_id = match mutation {
+                    CompiledPlanMutation::Set { field, .. }
+                    | CompiledPlanMutation::Clear { field } => field,
+                };
+                entity
+                    .fields
+                    .get(field_id)
+                    .is_some_and(|field| field.encryption.is_some())
+            });
+            writes_encrypted_field || effect_may_stage_encrypted_timer(action, effect, entity)
+        })
+}
+
+fn effect_may_stage_encrypted_timer(
+    action: &CompiledAction,
+    effect: &CompiledPlanEffect,
+    entity: &CompiledEntity,
+) -> bool {
+    entity.timers.values().any(|timer| {
+        let encrypted_predicate = timer.predicate_fields.iter().any(|field_id| {
+            entity
+                .fields
+                .get(field_id)
+                .is_some_and(|field| field.encryption.is_some())
+        });
+        if !encrypted_predicate {
+            return false;
+        }
+        match effect.operation {
+            Operation::Create => effect.mutations.iter().any(|mutation| match mutation {
+                CompiledPlanMutation::Set { field, value } if field == &timer.at => {
+                    action.handler.is_some()
+                        || !matches!(value, CompiledPlanValue::Literal { value } if value.is_null())
+                }
+                _ => false,
+            }),
+            Operation::Patch => action.handler.is_some()
+                || !action
+                    .effects
+                    .iter()
+                    .filter(|other| {
+                        other.operation == Operation::Patch && other.target == effect.target
+                    })
+                    .flat_map(|other| other.mutations.iter())
+                    .any(|mutation| match mutation {
+                        CompiledPlanMutation::Clear { field } if field == &timer.at => true,
+                        CompiledPlanMutation::Set { field, value } if field == &timer.at => {
+                            matches!(value, CompiledPlanValue::Literal { value } if value.is_null())
+                        }
+                        _ => false,
+                    }),
+            _ => false,
+        }
+    })
+}
+
+/// Whether a single verified request can satisfy both the Action invoke grant
+/// and the target Record type's GET profile under the same profile id.
+fn action_grant_and_get_profile_compatible(
+    grant: &crate::model::CompiledActionPermission,
+    get_profile: &crate::contract::AccessProfileSource,
+) -> bool {
+    if grant.principal_claim.as_deref() != Some(get_profile.principal_claim.as_str()) {
+        return false;
+    }
+    if grant.task_grant.is_some() != get_profile.task_grant.is_some() {
+        return false;
+    }
+    if let (Some(action_grant), Some(get_grant)) = (&grant.task_grant, &get_profile.task_grant) {
+        if action_grant.source_issuer != get_grant.source_issuer {
+            return false;
+        }
+    }
+    if grant.task_grant.is_none()
+        && get_profile.actor_kind == Some(crate::contract::ActorKindSource::Agent)
+    {
+        return false;
+    }
+    if let (Some(action_actor), Some(get_actor)) = (grant.actor_kind, get_profile.actor_kind) {
+        if action_actor != get_actor {
+            return false;
+        }
+    }
+    if !grant.required_purposes.is_empty()
+        && !get_profile.required_purposes.is_empty()
+        && grant
+            .required_purposes
+            .is_disjoint(&get_profile.required_purposes)
+    {
+        return false;
+    }
+    if !grant.requester_clients.is_empty()
+        && !get_profile.requester_clients.is_empty()
+        && grant
+            .requester_clients
+            .is_disjoint(&get_profile.requester_clients)
+    {
+        return false;
+    }
+    true
+}
+
 fn action_operation_responses(
     route: &CompiledActionRoute,
     action: &CompiledAction,
-    may_refuse_write: bool,
+    capabilities: ImmediateActionProblemCapabilities,
 ) -> Value {
     let (success_status, success) = if route.operation == Operation::Start {
         (
@@ -2375,7 +2713,7 @@ fn action_operation_responses(
         return document["responses"].take();
     }
 
-    for (status, problems) in action_problem_responses(route.kind, action, may_refuse_write) {
+    for (status, problems) in action_problem_responses(route.kind, action, capabilities) {
         let mut examples = problems
             .iter()
             .map(|problem| {
@@ -2385,20 +2723,30 @@ fn action_operation_responses(
                 )
             })
             .collect::<Map<_, _>>();
+        let mut codes = problems
+            .iter()
+            .map(|problem| problem.code)
+            .collect::<BTreeSet<_>>();
         if status == "422" {
-            examples.extend(
-                action
-                    .handler
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|handler| &handler.refusals)
-                    .map(|(code, label)| {
-                        let mut example = problem_example(status, "action.refused", label);
-                        example["refusalCode"] = json!(code);
-                        (code.clone(), json!({"value": example}))
-                    }),
-            );
+            if let Some(handler) = action
+                .handler
+                .as_ref()
+                .filter(|handler| !handler.refusals.is_empty())
+            {
+                let action_refused = crate::problem::ProblemCode::ActionRefused.code();
+                codes.insert(action_refused);
+                examples.extend(handler.refusals.iter().map(|(code, label)| {
+                    let mut example = problem_example(status, action_refused, label);
+                    example["refusalCode"] = json!(code);
+                    (
+                        format!("{action_refused}/{code}"),
+                        json!({"value": example}),
+                    )
+                }));
+            }
         }
+        let codes = codes.into_iter().collect::<Vec<_>>();
+        let schema = problem_code_schema(&codes);
         let mut response = json!({
             "description": "Problem response",
             "headers": {
@@ -2407,7 +2755,7 @@ fn action_operation_responses(
             },
             "content": {
                 "application/problem+json": {
-                    "schema": {"$ref": "#/components/schemas/Problem"},
+                    "schema": schema,
                     "examples": examples
                 }
             }
@@ -2423,147 +2771,138 @@ fn action_operation_responses(
 fn action_problem_responses(
     kind: ActionRouteKind,
     action: &CompiledAction,
-    may_refuse_write: bool,
+    capabilities: ImmediateActionProblemCapabilities,
 ) -> BTreeMap<&'static str, Vec<ProblemExample>> {
+    use crate::problem::ProblemCode;
+
     let mut responses = BTreeMap::from([
         (
             "400",
             vec![
-                ProblemExample {
-                    code: "request.invalid",
-                    detail: "The request is invalid.",
-                },
+                ProblemExample::from_code(ProblemCode::RequestInvalid),
                 ACCESS_PROFILE_AMBIGUOUS,
+                ProblemExample::from_code(ProblemCode::RequestActingForInvalid),
+                ProblemExample::from_code(ProblemCode::RequestActingForNotApplicable),
             ],
         ),
         ("401", vec![AUTHENTICATION_REFUSAL_EXAMPLE]),
         ("403", vec![PROFILE_NOT_AUTHORIZED]),
         (
             "404",
-            vec![ProblemExample {
-                code: "resource.not-found",
-                detail: "The requested resource was not found.",
-            }],
+            vec![ProblemExample::from_code(ProblemCode::ResourceNotFound)],
         ),
         (
             "415",
-            vec![ProblemExample {
-                code: "unsupported.media-type",
-                detail: "The request media type is not supported.",
-            }],
+            vec![ProblemExample::from_code(ProblemCode::UnsupportedMediaType)],
         ),
         (
             "503",
-            vec![ProblemExample {
-                code: "service.unavailable",
-                detail: "The Registry mutation service is unavailable.",
-            }],
+            vec![
+                ProblemExample::from_code(ProblemCode::ServiceUnavailable),
+                ProblemExample::from_code(ProblemCode::SourceUnavailable),
+            ],
         ),
         (
             "504",
-            vec![ProblemExample {
-                code: "request.timeout",
-                detail: "The request timed out.",
-            }],
+            vec![ProblemExample::from_code(ProblemCode::RequestTimeout)],
         ),
     ]);
-    if kind == ActionRouteKind::Availability
-        || (kind == ActionRouteKind::Invoke && !action.execution.is_proposal())
-    {
-        responses.entry("503").or_default().push(ProblemExample {
-            code: "runtime.field-encryption.unavailable",
-            detail: "The Registry field-encryption service is unavailable.",
-        });
+    if kind == ActionRouteKind::Availability && capabilities.may_require_access_reason {
+        responses
+            .entry("400")
+            .or_default()
+            .push(ProblemExample::from_code(
+                ProblemCode::RequestAccessReasonRequired,
+            ));
+    }
+    if capabilities.may_fail_field_encryption {
+        responses
+            .entry("503")
+            .or_default()
+            .push(ProblemExample::from_code(
+                ProblemCode::RuntimeFieldEncryptionUnavailable,
+            ));
     }
     if kind == ActionRouteKind::Invoke {
         if !action.execution.is_proposal() {
             if !action.evidence.is_empty() || !action.commit_evidence.is_empty() {
-                responses.entry("503").or_default().push(ProblemExample {
-                    code: "action.evidence-failed",
-                    detail: "The declared Evidence dependency could not be accepted.",
-                });
+                responses
+                    .entry("503")
+                    .or_default()
+                    .push(ProblemExample::from_code(ProblemCode::ActionEvidenceFailed));
             }
             if let Some(handler) = &action.handler {
                 responses.insert(
                     "500",
-                    vec![ProblemExample {
-                        code: "action.handler-failed",
-                        detail: "The action handler could not produce an accepted result.",
-                    }],
+                    vec![ProblemExample::from_code(ProblemCode::ActionHandlerFailed)],
                 );
                 if !handler.refusals.is_empty() {
                     responses.insert("422", Vec::new());
                 }
             }
         }
-        responses.insert(
-            "409",
-            vec![
-                ProblemExample {
-                    code: "mutation.conflict",
-                    detail: "The mutation conflicts with current state.",
-                },
-                ProblemExample {
-                    code: "idempotency.key-reused",
-                    detail: "The idempotency key is bound to another request.",
-                },
-            ],
-        );
-        if !action.execution.is_proposal() {
-            for code in [
-                crate::problem::ProblemCode::ActingForTargetOutsideParty,
-                crate::problem::ProblemCode::ActingForTransferRefused,
-            ] {
-                responses.entry("409").or_default().push(ProblemExample {
-                    code: code.code(),
-                    detail: code.description(),
-                });
+        let mut conflict_problems = vec![
+            ProblemExample::from_code(ProblemCode::MutationConflict),
+            ProblemExample::from_code(ProblemCode::IdempotencyConflict),
+        ];
+        if capabilities.may_use_acting_for {
+            conflict_problems.push(ProblemExample::from_code(
+                ProblemCode::ActingForTargetOutsideParty,
+            ));
+            if capabilities.may_transfer_acting_for {
+                conflict_problems.push(ProblemExample::from_code(
+                    ProblemCode::ActingForTransferRefused,
+                ));
             }
         }
+        if capabilities.may_overlap_membership_validity {
+            conflict_problems.push(ProblemExample::from_code(
+                ProblemCode::MembershipValidityOverlap,
+            ));
+        }
+        if !action.execution.is_proposal() && !action.attachments.is_empty() {
+            conflict_problems.push(ProblemExample::from_code(
+                ProblemCode::AttachmentSlotWriteOnce,
+            ));
+        }
+        responses.insert("409", conflict_problems);
         responses.insert(
             "410",
-            vec![ProblemExample {
-                code: "idempotency.expired",
-                detail: "The held response of the idempotency key expired; the key stays spent.",
-            }],
+            vec![ProblemExample::from_code(ProblemCode::IdempotencyExpired)],
         );
-        let mut precondition_problems = vec![ProblemExample {
-            code: "precondition.failed",
-            detail: "The mutation precondition failed.",
-        }];
-        if !action.execution.is_proposal() {
-            precondition_problems.insert(
-                0,
-                ProblemExample {
-                    code: "action.guard-failed",
-                    detail: "The action guard was not satisfied.",
-                },
-            );
+        let mut precondition_problems =
+            vec![ProblemExample::from_code(ProblemCode::PreconditionFailed)];
+        if capabilities.may_fail_guard {
+            precondition_problems
+                .insert(0, ProblemExample::from_code(ProblemCode::ActionGuardFailed));
         }
         responses.insert("412", precondition_problems);
         if !action.execution.is_proposal() && !action.attachments.is_empty() {
             responses.insert(
                 "413",
-                vec![ProblemExample {
-                    code: "attachment.too-large",
-                    detail: "The file is larger than the attachment slot accepts.",
-                }],
+                vec![ProblemExample::from_code(ProblemCode::AttachmentTooLarge)],
             );
-            responses.entry("415").or_default().push(ProblemExample {
-                code: "attachment.content-type",
-                detail: "The file media type is not one the attachment slot accepts.",
-            });
-            responses.entry("422").or_default().push(ProblemExample {
-                code: "attachment.digest-mismatch",
-                detail: "The file content does not match its declared SHA-256 digest.",
-            });
-            responses.entry("409").or_default().push(ProblemExample {
-                code: "attachment.slot-write-once",
-                detail: "The record attachment slot already holds a file and is write-once.",
-            });
+            responses
+                .entry("415")
+                .or_default()
+                .push(ProblemExample::from_code(
+                    ProblemCode::AttachmentContentType,
+                ));
+            responses
+                .entry("422")
+                .or_default()
+                .push(ProblemExample::from_code(
+                    ProblemCode::AttachmentDigestMismatch,
+                ));
         }
     }
-    if may_refuse_write {
+    if capabilities.may_use_acting_for {
+        responses
+            .entry("403")
+            .or_default()
+            .push(ProblemExample::from_code(ProblemCode::ActingForNotHeld));
+    }
+    if capabilities.may_refuse_write {
         responses
             .entry("403")
             .or_default()
@@ -2798,8 +3137,8 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
         .iter()
         .any(|action| action.execution.is_proposal());
     for route in &routes.routes {
-        // An import grant is exercised only through the ingestion-run
-        // surface, which the static document does not describe.
+        // An import grant is exercised only through the ingestion-run surface,
+        // appended by `ingestion_artifacts::append_static_openapi`.
         if route.operation == Operation::Import {
             continue;
         }
@@ -2947,6 +3286,43 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
             openapi_access_log_response_schema(),
         );
     }
+    let has_record_schemas = routes.routes.iter().any(|route| {
+        !matches!(
+            route.operation,
+            Operation::Invoke | Operation::Start | Operation::Import | Operation::Reference
+        ) && schemas.contains_key(&response_entity_for_route(route, entities).id)
+    });
+    let has_registry_metadata = routes.routes.iter().any(|route| {
+        !matches!(
+            route.operation,
+            Operation::Invoke | Operation::Start | Operation::Import | Operation::Reference
+        ) && response_entity_for_route(route, entities)
+            .primary_dataset
+            .is_some()
+    }) || !actions.routes.is_empty()
+        || actions.actions.iter().any(|action| {
+            matches!(
+                &action.execution,
+                crate::model::CompiledActionExecution::Proposal { proposal }
+                    if !proposal.permissions.is_empty()
+            )
+        })
+        || statistical_datasets.values().any(|dataset| {
+            dataset.access_profiles.keys().any(|profile| {
+                !crate::statistical_artifacts::statistical_dataset_operations(dataset, profile)
+                    .is_empty()
+            })
+        });
+    append_probe_openapi(&mut paths, &mut component_schemas);
+    append_discovery_openapi(
+        &mut paths,
+        &mut component_schemas,
+        has_record_schemas,
+        has_registry_metadata,
+    );
+    append_gis_metadata_openapi(&mut paths, &mut component_schemas);
+    let gis_collections = compiled_gis_collection_targets(entities, routes, query);
+    append_gis_collection_openapi(&mut paths, &mut component_schemas, &gis_collections);
     append_review_completion_openapi(&mut paths, &mut component_schemas);
     if entities.values().any(|entity| entity.membership.is_some()) {
         append_acting_for_parties_openapi(&mut paths, &mut component_schemas);
@@ -2957,6 +3333,12 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
         statistical_datasets,
         statistical_datasets,
         false,
+    );
+    crate::ingestion_artifacts::append_static_openapi(
+        entities,
+        routes,
+        &mut paths,
+        &mut component_schemas,
     );
     Ok(json!({
         "openapi": "3.1.0",
@@ -3298,6 +3680,2022 @@ pub(crate) fn openapi_access_log_response_schema() -> Value {
             "nextCursor": {"type": ["string", "null"], "format": "uuid"}
         }
     })
+}
+
+fn health_status_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status"],
+        "properties": {
+            "status": {"type": "string", "const": "alive"}
+        }
+    })
+}
+
+fn ready_status_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "posture", "developmentSettings"],
+        "properties": {
+            "status": {"type": "string", "const": "ready"},
+            "posture": {
+                "type": "string",
+                "enum": [
+                    registry_platform_config::Posture::Development.as_str(),
+                    registry_platform_config::Posture::Production.as_str()
+                ]
+            },
+            "developmentSettings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["code"],
+                    "properties": {
+                        "code": {"type": "string"},
+                        "pointer": {"type": "string"}
+                    }
+                }
+            }
+        }
+    })
+}
+
+pub(crate) fn append_probe_openapi(
+    paths: &mut Map<String, Value>,
+    schemas: &mut Map<String, Value>,
+) {
+    let not_ready = crate::problem::ProblemCode::RuntimeNotReady;
+    debug_assert_eq!(not_ready.status(), 503);
+    let trace_parameter = || {
+        vec![header_parameter(
+            "traceparent",
+            false,
+            traceparent_schema(),
+            "Optional W3C trace context. Responses carry Registry trace context for the request.",
+        )]
+    };
+    let probe_headers = |trace_description: &str| {
+        json!({
+            "traceparent": traceparent_header(trace_description),
+            "Cache-Control": {
+                "description": "Probe responses must not be stored.",
+                "schema": {"const": "no-store"}
+            }
+        })
+    };
+    let not_ready_examples = Map::from_iter([(
+        not_ready.code().to_owned(),
+        json!({
+            "value": problem_example("503", not_ready.code(), not_ready.description())
+        }),
+    )]);
+
+    schemas.insert("HealthStatus".to_owned(), health_status_schema());
+    schemas.insert("ReadyStatus".to_owned(), ready_status_schema());
+
+    paths.insert(
+        "/health".to_owned(),
+        json!({
+            "get": {
+                "operationId": "getHealth",
+                "summary": "Report process liveness",
+                "description": "Report process liveness without credentials or registry data access.",
+                "security": [],
+                "parameters": trace_parameter(),
+                "responses": {
+                    "200": {
+                        "description": "Process is alive.",
+                        "headers": probe_headers("Trace context for this response."),
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/HealthStatus"},
+                                "examples": {
+                                    "alive": {"value": {"status": "alive"}}
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "head": {
+                "operationId": "headHealth",
+                "summary": "Probe process liveness without a response body",
+                "description": "Probe process liveness without credentials or a response body.",
+                "security": [],
+                "parameters": trace_parameter(),
+                "responses": {
+                    "200": {
+                        "description": "Process is alive. The response body is empty.",
+                        "headers": probe_headers("Trace context for this response.")
+                    }
+                }
+            }
+        }),
+    );
+
+    paths.insert(
+        "/ready".to_owned(),
+        json!({
+            "get": {
+                "operationId": "getReady",
+                "summary": "Report runtime readiness",
+                "description": "Report runtime readiness, declared posture, and any development settings without credentials.",
+                "security": [],
+                "parameters": trace_parameter(),
+                "responses": {
+                    "200": {
+                        "description": "Runtime is ready.",
+                        "headers": probe_headers("Trace context for this response."),
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/ReadyStatus"},
+                                "examples": {
+                                    "ready": {
+                                        "value": {
+                                            "status": "ready",
+                                            "posture": registry_platform_config::Posture::Production.as_str(),
+                                            "developmentSettings": []
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Runtime is not ready.",
+                        "headers": probe_headers("Trace context for this problem response."),
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "allOf": [
+                                        {"$ref": "#/components/schemas/Problem"},
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "code": {"enum": [not_ready.code()]}
+                                            }
+                                        }
+                                    ]
+                                },
+                                "examples": not_ready_examples
+                            }
+                        }
+                    }
+                }
+            },
+            "head": {
+                "operationId": "headReady",
+                "summary": "Probe runtime readiness without a response body",
+                "description": "Probe runtime readiness without credentials or a response body.",
+                "security": [],
+                "parameters": trace_parameter(),
+                "responses": {
+                    "200": {
+                        "description": "Runtime is ready. The response body is empty.",
+                        "headers": probe_headers("Trace context for this response.")
+                    },
+                    "503": {
+                        "description": "Runtime is not ready. The response body is empty.",
+                        "headers": probe_headers("Trace context for this problem response.")
+                    }
+                }
+            }
+        }),
+    );
+}
+
+fn openapi_document_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["openapi", "info", "servers", "paths", "components"],
+        "properties": {
+            "openapi": {"type": "string", "const": "3.1.0"},
+            "info": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["title", "version"],
+                "properties": {
+                    "title": {"type": "string", "minLength": 1},
+                    "version": {"type": "string", "minLength": 1}
+                }
+            },
+            "servers": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["url"],
+                    "properties": {
+                        "url": {"type": "string", "minLength": 1}
+                    }
+                }
+            },
+            "paths": {
+                "type": "object",
+                "additionalProperties": {"type": "object"}
+            },
+            "components": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["securitySchemes", "schemas"],
+                "properties": {
+                    "securitySchemes": {
+                        "type": "object",
+                        "additionalProperties": {"type": "object"}
+                    },
+                    "schemas": {
+                        "type": "object",
+                        "additionalProperties": {"type": "object"}
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn record_type_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "$schema",
+            "$id",
+            "type",
+            "additionalProperties",
+            "properties",
+            "required",
+            "x-registry-mutationMode"
+        ],
+        "properties": {
+            "$schema": {
+                "type": "string",
+                "const": "https://json-schema.org/draft/2020-12/schema"
+            },
+            "$id": {
+                "type": "string",
+                "pattern": "^urn:breg:record-type:[a-z][a-z0-9_-]{0,63}$"
+            },
+            "type": {"type": "string", "const": "object"},
+            "additionalProperties": {"type": "boolean", "const": false},
+            "properties": {
+                "type": "object",
+                "additionalProperties": {"type": "object"}
+            },
+            "required": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1}
+            },
+            "x-registry-mutationMode": {
+                "type": "string",
+                "enum": ["mutable", "create-only"]
+            },
+            "x-registry-mutationPolicy": {
+                "type": "object",
+                "additionalProperties": {"type": "string", "const": "proposal-required"}
+            },
+            "x-registry-temporal": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "startProperty",
+                    "endProperty",
+                    "valueKind",
+                    "semantics",
+                    "route",
+                    "nonOverlapScopeProperties"
+                ],
+                "properties": {
+                    "startProperty": {"type": "string", "minLength": 1},
+                    "endProperty": {"type": "string", "minLength": 1},
+                    "valueKind": {"type": "string", "enum": ["date", "timestamp"]},
+                    "semantics": {
+                        "type": "string",
+                        "enum": [
+                            "start-inclusive-end-exclusive",
+                            "start-inclusive-last-day-inclusive"
+                        ]
+                    },
+                    "route": {"type": "string", "minLength": 1},
+                    "nonOverlapScopeProperties": {
+                        "type": "array",
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "string", "minLength": 1}
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn problem_code_schema(codes: &[&str]) -> Value {
+    debug_assert!(!codes.is_empty());
+    json!({
+        "allOf": [
+            {"$ref": "#/components/schemas/Problem"},
+            {
+                "type": "object",
+                "properties": {
+                    "code": {"enum": codes}
+                }
+            }
+        ]
+    })
+}
+
+fn narrowed_problem_response(
+    description: &str,
+    codes: &[crate::problem::ProblemCode],
+    bearer_challenge: bool,
+) -> Value {
+    debug_assert!(!codes.is_empty());
+    let status = codes[0].status();
+    debug_assert!(codes.iter().all(|code| code.status() == status));
+    let status_text = status.to_string();
+    let code_values: Vec<&str> = codes.iter().map(|code| code.code()).collect();
+    let examples = codes
+        .iter()
+        .map(|code| {
+            (
+                code.code().to_owned(),
+                json!({
+                    "value": problem_example(&status_text, code.code(), code.description())
+                }),
+            )
+        })
+        .collect::<Map<_, _>>();
+    let mut headers = Map::from_iter([
+        (
+            "traceparent".to_owned(),
+            traceparent_header("Trace context for this problem response."),
+        ),
+        ("Cache-Control".to_owned(), no_store_header()),
+    ]);
+    if bearer_challenge {
+        headers.insert("WWW-Authenticate".to_owned(), bearer_challenge_header());
+    }
+    json!({
+        "description": description,
+        "headers": headers,
+        "content": {
+            "application/problem+json": {
+                "schema": problem_code_schema(&code_values),
+                "examples": examples
+            }
+        }
+    })
+}
+
+fn narrowed_authentication_refused_response() -> Value {
+    narrowed_problem_response(
+        "Authentication is required.",
+        &[AUTHENTICATION_REFUSAL_PROBLEM_CODE],
+        true,
+    )
+}
+
+fn registry_engine_version_header() -> Value {
+    json!({
+        "description": "Engine release version that served this response (same value printed by breg --version). Omitted on concealed 404 and other error responses.",
+        "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9.+-]+$"
+        }
+    })
+}
+
+fn sha256_digest_schema() -> Value {
+    json!({"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"})
+}
+
+fn non_empty_string_schema() -> Value {
+    json!({"type": "string", "minLength": 1})
+}
+
+fn string_list_schema(min_items: Option<u64>) -> Value {
+    let mut schema = json!({"type": "array", "items": non_empty_string_schema()});
+    if let Some(min) = min_items {
+        schema["minItems"] = json!(min);
+    }
+    schema
+}
+
+fn display_source_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "label": {"type": "string"},
+            "description": {"type": "string"},
+            "titleField": {"type": "string"}
+        }
+    })
+}
+
+fn presentation_source_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "label": {"type": "string"},
+            "description": {"type": "string"}
+        }
+    })
+}
+
+fn registry_metadata_record_type_schema() -> Value {
+    let non_empty_string = non_empty_string_schema();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "id",
+            "datasetIdentifier",
+            "route",
+            "operations",
+            "readableFields",
+            "schema",
+            "apiName",
+            "revision",
+            "display"
+        ],
+        "properties": {
+            "id": non_empty_string,
+            "datasetIdentifier": non_empty_string,
+            "route": non_empty_string,
+            "operations": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["operation", "accessProfile", "accessProfiles"],
+                    "properties": {
+                        "operation": non_empty_string,
+                        "accessProfile": non_empty_string,
+                        "accessProfiles": string_list_schema(Some(1))
+                    }
+                }
+            },
+            "readableFields": string_list_schema(None),
+            "schema": {
+                "type": "string",
+                "pattern": "^/v1/schemas/[a-z][a-z0-9_-]{0,63}$"
+            },
+            "apiName": non_empty_string,
+            "revision": sha256_digest_schema(),
+            "display": display_source_schema(),
+            "mutationPolicy": {
+                "type": "object",
+                "additionalProperties": {"type": "string", "const": "proposal-required"}
+            },
+            "eventRecord": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["descriptorVersion", "label", "subjects", "sources", "recordedTime"],
+                "properties": {
+                    "descriptorVersion": {"type": "integer", "minimum": 1},
+                    "label": {"type": "string"},
+                    "subjects": {"type": "array", "items": {"type": "object"}},
+                    "sources": {"type": "array", "items": {"type": "object"}},
+                    "recordedTime": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["source"],
+                        "properties": {
+                            "source": non_empty_string
+                        }
+                    },
+                    "summary": {"type": "object"},
+                    "occurredAt": {"type": "object"},
+                    "effective": {"type": "object"},
+                    "correction": {"type": "object"},
+                    "sourceEventId": {"type": "object"}
+                }
+            }
+        }
+    })
+}
+
+fn registry_metadata_operation_schema() -> Value {
+    let non_empty_string = non_empty_string_schema();
+    let string_list = string_list_schema(None);
+    let operation_field = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "id",
+            "apiName",
+            "label",
+            "schema",
+            "required",
+            "nullable",
+            "readOnly",
+            "removable"
+        ],
+        "properties": {
+            "id": non_empty_string,
+            "apiName": non_empty_string,
+            "label": {"type": "string"},
+            "schema": {"type": "object"},
+            "required": {"type": "boolean"},
+            "nullable": {"type": "boolean"},
+            "readOnly": {"type": "boolean"},
+            "removable": {"type": "boolean"},
+            "mayBeWithheld": {"type": "boolean", "const": true},
+            "storageValidation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "pattern"],
+                "properties": {
+                    "kind": {"type": "string", "const": "postgresql-are"},
+                    "pattern": {"type": "string"}
+                }
+            },
+            "reference": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["manualEntry", "operations"],
+                "properties": {
+                    "manualEntry": {"type": "boolean"},
+                    "operations": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["operationId", "accessProfile", "labelFields"],
+                            "properties": {
+                                "operationId": non_empty_string,
+                                "accessProfile": non_empty_string,
+                                "labelFields": string_list
+                            }
+                        }
+                    },
+                    "targetRecordType": non_empty_string,
+                    "name": non_empty_string,
+                    "cardinality": {
+                        "type": "string",
+                        "enum": ["one", "optional-one", "many"]
+                    },
+                    "inverseName": non_empty_string
+                }
+            },
+            "codeLabels": {
+                "type": "object",
+                "additionalProperties": {"type": "string"}
+            }
+        }
+    });
+    let operation_request = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fieldNames", "queryParameters"],
+        "properties": {
+            "fieldNames": {"type": "string", "const": "api"},
+            "queryParameters": string_list,
+            "body": non_empty_string,
+            "contentType": non_empty_string,
+            "schema": {"type": "object"},
+            "idempotencyKeyRequired": {"type": "boolean"},
+            "ifMatchRequired": {"type": "boolean"},
+            "mutationSemantics": non_empty_string,
+            "patchPathPrefix": non_empty_string,
+            "patchOperations": string_list,
+            "removeSemantics": non_empty_string,
+            "maximumItems": {"type": "integer", "minimum": 1},
+            "maximumBodyBytes": {"type": "integer", "minimum": 1},
+            "allowCreate": {"type": "boolean"},
+            "allowPatch": {"type": "boolean"}
+        }
+    });
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "id",
+            "method",
+            "path",
+            "operation",
+            "sourceRecordType",
+            "responseRecordType",
+            "accessProfile",
+            "accessProfiles",
+            "requiredCapabilities",
+            "recordTypeLabel",
+            "identifier",
+            "titleFields",
+            "fields",
+            "readableFields",
+            "createWritableFields",
+            "patchWritableFields",
+            "selectors",
+            "query",
+            "request"
+        ],
+        "properties": {
+            "id": non_empty_string,
+            "method": {"type": "string", "enum": ["DELETE", "GET", "PATCH", "POST"]},
+            "path": non_empty_string,
+            "operation": non_empty_string,
+            "sourceRecordType": non_empty_string,
+            "responseRecordType": non_empty_string,
+            "accessProfile": non_empty_string,
+            "accessProfiles": string_list_schema(Some(1)),
+            "requiredCapabilities": string_list,
+            "recordTypeLabel": {"type": "string"},
+            "identifier": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["apiName", "location"],
+                "properties": {
+                    "apiName": {"type": "string", "const": "id"},
+                    "location": {"type": "string", "const": "envelope"}
+                }
+            },
+            "titleFields": string_list,
+            "fields": {"type": "array", "items": operation_field},
+            "readableFields": string_list,
+            "createWritableFields": string_list,
+            "patchWritableFields": string_list,
+            "selectors": {"type": "array", "items": {"type": "object"}},
+            "query": {"type": ["object", "null"]},
+            "request": operation_request,
+            "readPath": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "label"],
+                "properties": {
+                    "id": non_empty_string,
+                    "label": {"type": "string"}
+                }
+            },
+            "disclosure": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "withhold"],
+                    "properties": {
+                        "id": non_empty_string,
+                        "withhold": {
+                            "type": "string",
+                            "enum": ["record", "history", "fields"]
+                        },
+                        "fields": string_list
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn registry_metadata_action_schema() -> Value {
+    let non_empty_string = non_empty_string_schema();
+    let string_list = string_list_schema(None);
+    let action_route = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "method",
+            "path",
+            "operationId",
+            "requiresIdempotencyKey",
+            "inputSchema",
+            "responseSchema"
+        ],
+        "properties": {
+            "method": {"type": "string", "const": "POST"},
+            "path": non_empty_string,
+            "operationId": non_empty_string,
+            "requiresIdempotencyKey": {"type": "boolean"},
+            "inputSchema": non_empty_string,
+            "responseSchema": non_empty_string
+        }
+    });
+    let nullable_action_route = json!({"oneOf": [{"type": "null"}, action_route]});
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "id",
+            "apiName",
+            "revision",
+            "display",
+            "execution",
+            "inputMode",
+            "maximumInputStringBytes",
+            "inputs",
+            "referenceInputs",
+            "requiredConditionKeys",
+            "resultEffects",
+            "access",
+            "routes",
+            "bounds"
+        ],
+        "properties": {
+            "id": non_empty_string,
+            "apiName": non_empty_string,
+            "revision": sha256_digest_schema(),
+            "display": display_source_schema(),
+            "execution": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["mode"],
+                "properties": {
+                    "mode": {"type": "string", "enum": ["immediate", "proposal"]},
+                    "review": {"type": "string", "enum": ["none", "required"]},
+                    "application": {"type": "string", "enum": ["manual", "automatic"]}
+                }
+            },
+            "route": non_empty_string,
+            "conditionRoute": {"type": ["string", "null"], "minLength": 1},
+            "inputMode": {"type": "string", "enum": ["fixed", "handler"]},
+            "maximumInputStringBytes": {"type": ["integer", "null"], "minimum": 1},
+            "inputs": {"type": "array", "items": {"type": "object"}},
+            "referenceInputs": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["input", "apiName", "targetRecordType"],
+                    "properties": {
+                        "input": non_empty_string,
+                        "apiName": non_empty_string,
+                        "targetRecordType": non_empty_string
+                    }
+                }
+            },
+            "requiredConditionKeys": string_list,
+            "resultEffects": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["effect", "recordType", "operation"],
+                    "properties": {
+                        "effect": non_empty_string,
+                        "recordType": non_empty_string,
+                        "operation": non_empty_string
+                    }
+                }
+            },
+            "access": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["selectedProfile"],
+                "properties": {
+                    "selectedProfile": non_empty_string
+                }
+            },
+            "accessProfiles": string_list_schema(Some(1)),
+            "routes": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "invoke": action_route,
+                    "start": action_route,
+                    "targetConditions": nullable_action_route,
+                    "availability": nullable_action_route
+                }
+            },
+            "bounds": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "maximumTargets",
+                    "maximumFieldMutations",
+                    "maximumSnapshotBytes"
+                ],
+                "properties": {
+                    "maximumTargets": {"type": "integer", "minimum": 1},
+                    "maximumFieldMutations": {"type": "integer", "minimum": 1},
+                    "maximumSnapshotBytes": {"type": "integer", "minimum": 1}
+                }
+            },
+            "attachments": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "required", "contentTypes", "maximumBytes"],
+                    "properties": {
+                        "id": non_empty_string,
+                        "required": {"type": "boolean"},
+                        "contentTypes": string_list,
+                        "maximumBytes": {"type": "integer", "minimum": 1}
+                    }
+                }
+            },
+            "subject": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["input"],
+                "properties": {
+                    "input": non_empty_string
+                }
+            },
+            "writableInputs": string_list,
+            "messages": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["maximumCount", "maximumTextBytes"],
+                "properties": {
+                    "maximumCount": {"type": "integer", "minimum": 1},
+                    "maximumTextBytes": {"type": "integer", "const": 2000}
+                }
+            },
+            "additionalForms": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["inputs"],
+                    "properties": {
+                        "inputs": {"type": "array", "items": {"type": "object"}}
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn registry_metadata_proposals_schema() -> Value {
+    let non_empty_string = non_empty_string_schema();
+    let string_list = string_list_schema(None);
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "path", "accessProfiles", "get", "actions"],
+        "properties": {
+            "method": {"type": "string", "const": "GET"},
+            "path": {"type": "string", "const": "/v1/proposals"},
+            "accessProfiles": string_list,
+            "get": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["method", "path", "accessProfiles"],
+                "properties": {
+                    "method": {"type": "string", "const": "GET"},
+                    "path": {"type": "string", "const": "/v1/proposals/{proposal_id}"},
+                    "accessProfiles": string_list
+                }
+            },
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "actionId",
+                        "accessProfile",
+                        "operations",
+                        "readableInputs",
+                        "writableInputs",
+                        "readableContextFields"
+                    ],
+                    "properties": {
+                        "actionId": non_empty_string,
+                        "accessProfile": non_empty_string,
+                        "party": {"type": "string", "enum": ["owner", "subject"]},
+                        "operations": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                                "type": "string",
+                                "enum": [
+                                    "answer",
+                                    "get",
+                                    "list",
+                                    "edit",
+                                    "add",
+                                    "submit",
+                                    "revise",
+                                    "cancel",
+                                    "apply",
+                                    "rebase",
+                                    "retry",
+                                    "get-review-status",
+                                    "get-review-context",
+                                    "get-task-grant-context",
+                                    "get-application-actor",
+                                    "message"
+                                ]
+                            }
+                        },
+                        "readableInputs": string_list,
+                        "writableInputs": string_list,
+                        "readableContextFields": string_list
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn registry_metadata_statistical_dataset_schema() -> Value {
+    let non_empty_string = non_empty_string_schema();
+    let presentation = presentation_source_schema();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "id",
+            "unit",
+            "periodKind",
+            "granularity",
+            "firstPeriod",
+            "dimensions",
+            "measures",
+            "definitionDigest",
+            "operations"
+        ],
+        "properties": {
+            "id": non_empty_string,
+            "unit": non_empty_string,
+            "periodKind": {"type": "string", "enum": ["flow", "stock"]},
+            "granularity": {"type": "string", "enum": ["day", "month", "quarter", "year"]},
+            "firstPeriod": non_empty_string,
+            "dimensions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["field", "vocabulary", "codes"],
+                    "properties": {
+                        "field": non_empty_string,
+                        "vocabulary": non_empty_string,
+                        "codes": string_list_schema(Some(1))
+                    }
+                }
+            },
+            "measures": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "type"],
+                    "properties": {
+                        "id": non_empty_string,
+                        "type": {
+                            "type": "string",
+                            "enum": [
+                                "count",
+                                "distinct-count",
+                                "sum",
+                                "mean",
+                                "ratio",
+                                "percentile"
+                            ]
+                        },
+                        "field": non_empty_string,
+                        "numerator": non_empty_string,
+                        "denominator": non_empty_string,
+                        "scale": {"type": "integer", "minimum": 0, "maximum": 38},
+                        "percentile": {"type": "integer", "minimum": 1, "maximum": 99},
+                        "display": presentation
+                    }
+                }
+            },
+            "definitionDigest": sha256_digest_schema(),
+            "operations": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "string",
+                    "enum": [
+                        "read-live",
+                        "read-exact",
+                        "list-releases",
+                        "read-released-series",
+                        "read-latest-release",
+                        "read-release-version",
+                        "publish-release",
+                        "withdraw-release"
+                    ]
+                }
+            },
+            "display": presentation
+        }
+    })
+}
+
+fn registry_metadata_schema() -> Value {
+    let non_empty_string = non_empty_string_schema();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "id",
+            "version",
+            "revision",
+            "metadataVersion",
+            "recordTypes",
+            "operations"
+        ],
+        "properties": {
+            "id": non_empty_string,
+            "version": non_empty_string,
+            "revision": sha256_digest_schema(),
+            "metadataVersion": {"type": "string", "const": "2"},
+            "recordTypes": {"type": "array", "items": registry_metadata_record_type_schema()},
+            "operations": {"type": "array", "items": registry_metadata_operation_schema()},
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "items": registry_metadata_action_schema()
+            },
+            "proposals": registry_metadata_proposals_schema(),
+            "statisticalDatasets": {
+                "type": "array",
+                "minItems": 1,
+                "items": registry_metadata_statistical_dataset_schema()
+            }
+        }
+    })
+}
+
+pub(crate) fn append_discovery_openapi(
+    paths: &mut Map<String, Value>,
+    schemas: &mut Map<String, Value>,
+    include_record_schema: bool,
+    include_registry_metadata: bool,
+) {
+    use crate::problem::ProblemCode;
+
+    let trace_param = || {
+        header_parameter(
+            "traceparent",
+            false,
+            traceparent_schema(),
+            "Optional W3C trace context. Responses carry Registry trace context for the request.",
+        )
+    };
+    let access_profile_param = |description: &str| {
+        query_parameter(
+            "accessProfile",
+            false,
+            false,
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": crate::query::MAX_IDENTIFIER_BYTES,
+                "pattern": "^[a-z_][a-z0-9_.-]*$"
+            }),
+            description,
+        )
+    };
+    let acting_for_400 = || {
+        narrowed_problem_response(
+            "Registry-Acting-For is malformed or not applicable to discovery routes.",
+            &[
+                ProblemCode::RequestActingForInvalid,
+                ProblemCode::RequestActingForNotApplicable,
+            ],
+            false,
+        )
+    };
+    let auth_403 = || {
+        narrowed_problem_response(
+            "Bearer token admission check failed (for example, client or task-grant restrictions). Authenticated callers with no visible surfaces receive a concealed 404.",
+            &[ProblemCode::ProfileNotAuthorized],
+            false,
+        )
+    };
+
+    schemas.insert("OpenApiDocument".to_owned(), openapi_document_schema());
+    paths.insert(
+        "/openapi.json".to_owned(),
+        json!({
+            "get": {
+                "operationId": "getOpenApiDocument",
+                "summary": "Read caller-filtered OpenAPI document",
+                "description": "Return the OpenAPI 3.1 document filtered to routes and fields visible to the caller, or a concealed 404 when no surface is visible.",
+                "security": bearer_security(),
+                "parameters": [
+                    trace_param(),
+                    access_profile_param(
+                        "Optional compiled access profile identifier to narrow discovery. Unknown, unauthorized, or malformed query options return a concealed 404 resource.not-found."
+                    )
+                ],
+                "responses": {
+                    "200": success_response(
+                        "Caller-filtered OpenAPI 3.1 document.",
+                        StatusResponseHeaders::NoStore,
+                        json!({"$ref": "#/components/schemas/OpenApiDocument"}),
+                    ),
+                    "400": acting_for_400(),
+                    "401": narrowed_authentication_refused_response(),
+                    "403": auth_403(),
+                    "404": narrowed_problem_response(
+                        "No surface is visible to the caller, the selected accessProfile is unknown or not admitted, or the query string is not accepted.",
+                        &[ProblemCode::ResourceNotFound],
+                        false,
+                    ),
+                    "503": narrowed_problem_response(
+                        "Authentication key material or OpenAPI assembly is unavailable.",
+                        &[ProblemCode::ServiceUnavailable, ProblemCode::SourceUnavailable],
+                        false,
+                    )
+                }
+            }
+        }),
+    );
+
+    if include_registry_metadata {
+        schemas.insert("RegistryMetadata".to_owned(), registry_metadata_schema());
+        let mut metadata_ok = success_response(
+            "Caller-filtered registry metadata v2 document.",
+            StatusResponseHeaders::NoStore,
+            json!({"$ref": "#/components/schemas/RegistryMetadata"}),
+        );
+        metadata_ok["headers"]["Registry-Engine-Version"] = registry_engine_version_header();
+        paths.insert(
+            "/v1/registry".to_owned(),
+            json!({
+                "get": {
+                    "operationId": "getRegistryMetadata",
+                    "summary": "Read caller-filtered registry metadata",
+                    "description": "Return the caller-filtered registry metadata v2 document for visible record types, operations, actions, proposals, and statistical datasets, or a concealed 404 when no metadata surface is visible.",
+                    "security": bearer_security(),
+                    "parameters": [
+                        trace_param(),
+                        access_profile_param(
+                            "Optional compiled access profile identifier to narrow metadata discovery. Unknown, unauthorized, or malformed query options return a concealed 404 resource.not-found."
+                        )
+                    ],
+                    "responses": {
+                        "200": metadata_ok,
+                        "400": acting_for_400(),
+                        "401": narrowed_authentication_refused_response(),
+                        "403": auth_403(),
+                        "404": narrowed_problem_response(
+                            "No metadata surface is visible to the caller, the selected accessProfile is unknown or not admitted, or the query string is not accepted.",
+                            &[ProblemCode::ResourceNotFound],
+                            false,
+                        ),
+                        "503": narrowed_problem_response(
+                            "Authentication key material is unavailable.",
+                            &[ProblemCode::ServiceUnavailable],
+                            false,
+                        )
+                    }
+                }
+            }),
+        );
+    }
+
+    if include_record_schema {
+        schemas.insert("RecordTypeSchema".to_owned(), record_type_schema());
+        paths.insert(
+            "/v1/schemas/{record_type_id}".to_owned(),
+            json!({
+                "get": {
+                    "operationId": "getRecordTypeSchema",
+                    "summary": "Read caller-filtered record type schema",
+                    "description": "Return the JSON Schema 2020-12 document for one visible record type filtered to the caller's readable fields, or a concealed 404 when the record type is hidden or absent.",
+                    "security": bearer_security(),
+                    "parameters": [
+                        path_parameter(
+                            "record_type_id",
+                            json!({
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64,
+                                "pattern": "^[a-z][a-z0-9_-]*$"
+                            }),
+                            "Compiled record type identifier."
+                        ),
+                        trace_param(),
+                        access_profile_param(
+                            "Optional compiled access profile identifier to narrow readable fields. Unknown, unauthorized, or malformed query options return a concealed 404 resource.not-found."
+                        )
+                    ],
+                    "responses": {
+                        "200": success_response(
+                            "Caller-filtered JSON Schema 2020-12 document for the record type.",
+                            StatusResponseHeaders::NoStore,
+                            json!({"$ref": "#/components/schemas/RecordTypeSchema"}),
+                        ),
+                        "400": acting_for_400(),
+                        "401": narrowed_authentication_refused_response(),
+                        "403": auth_403(),
+                        "404": narrowed_problem_response(
+                            "The record type is hidden or absent, no surface is visible to the caller, or the query string is not accepted.",
+                            &[ProblemCode::ResourceNotFound],
+                            false,
+                        ),
+                        "503": narrowed_problem_response(
+                            "Authentication key material is unavailable.",
+                            &[ProblemCode::ServiceUnavailable],
+                            false,
+                        )
+                    }
+                }
+            }),
+        );
+    }
+}
+
+const GIS_SERVICE_DESC_MEDIA_TYPE: &str = "application/vnd.oai.openapi+json;version=3.0";
+pub(crate) const MAX_GIS_LIMIT: u32 = 10_000;
+
+pub(crate) struct GisCollectionOpenApiTarget<'a> {
+    pub(crate) id: String,
+    pub(crate) operation: &'a CompiledQueryOperation,
+    pub(crate) entity: &'a CompiledEntity,
+    pub(crate) readable_fields: BTreeSet<String>,
+}
+
+fn gis_collection_id_schema(collection_ids: Option<&[String]>) -> Value {
+    let mut schema = json!({
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 129,
+        "pattern": "^[a-z][a-z0-9_-]{0,63}\\.[a-z][a-z0-9_-]{0,63}$"
+    });
+    if let Some(ids) = collection_ids {
+        schema["enum"] = json!(ids);
+    }
+    schema
+}
+
+fn gis_trace_param() -> Value {
+    header_parameter(
+        "traceparent",
+        false,
+        traceparent_schema(),
+        "Optional W3C trace context. Responses carry Registry trace context for the request.",
+    )
+}
+
+fn gis_format_param(description: &str) -> Value {
+    query_parameter(
+        "f",
+        false,
+        false,
+        json!({"type": "string", "enum": ["json"]}),
+        description,
+    )
+}
+
+fn gis_access_attribution_header_schema() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 684,
+        "pattern": "^[A-Za-z0-9_-]+$"
+    })
+}
+
+fn gis_ok_headers() -> Value {
+    json!({
+        "traceparent": traceparent_header("Trace context for this response."),
+        "Cache-Control": no_store_header(),
+        "Vary": {
+            "description": "Responses vary by authorization and accept headers.",
+            "schema": {"type": "string", "const": "authorization, accept"}
+        }
+    })
+}
+
+fn gis_auth_403(description: &str) -> Value {
+    narrowed_problem_response(
+        description,
+        &[crate::problem::ProblemCode::ProfileNotAuthorized],
+        false,
+    )
+}
+
+fn gis_unavailable_503(include_field_encryption: bool) -> Value {
+    use crate::problem::ProblemCode;
+
+    if include_field_encryption {
+        narrowed_problem_response(
+            "Authentication key material, listener.publicOrigin, backing storage, or field-encryption key material is unavailable.",
+            &[
+                ProblemCode::RuntimeFieldEncryptionUnavailable,
+                ProblemCode::ServiceUnavailable,
+                ProblemCode::SourceUnavailable,
+            ],
+            false,
+        )
+    } else {
+        narrowed_problem_response(
+            "Authentication key material is unavailable or listener.publicOrigin is not configured.",
+            &[ProblemCode::ServiceUnavailable, ProblemCode::SourceUnavailable],
+            false,
+        )
+    }
+}
+
+fn gis_link_schema(rel_schema: Value, type_schema: Value) -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rel", "type", "href"],
+        "properties": {
+            "rel": rel_schema,
+            "type": type_schema,
+            "href": {"type": "string", "format": "uri", "minLength": 1}
+        }
+    })
+}
+
+fn gis_landing_document_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "description", "links", "registry"],
+        "properties": {
+            "title": non_empty_string_schema(),
+            "description": non_empty_string_schema(),
+            "links": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": gis_link_schema(
+                    json!({"type": "string", "enum": ["self", "data", "conformance", "service-desc"]}),
+                    json!({"type": "string", "enum": ["application/json", GIS_SERVICE_DESC_MEDIA_TYPE]}),
+                )
+            },
+            "registry": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["profile", "collections"],
+                "properties": {
+                    "profile": {
+                        "type": "string",
+                        "enum": [
+                            "breg-gis-bounded-crs84-point-bbox-v1",
+                            "breg-gis-bounded-crs84-geometry-bbox-v1"
+                        ]
+                    },
+                    "collections": {"type": "integer", "minimum": 0}
+                }
+            }
+        }
+    })
+}
+
+fn gis_service_description_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["openapi", "info", "servers", "paths", "components"],
+        "properties": {
+            "openapi": {"type": "string", "const": "3.0.0"},
+            "info": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["title", "version"],
+                "properties": {
+                    "title": non_empty_string_schema(),
+                    "version": non_empty_string_schema()
+                }
+            },
+            "servers": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["url"],
+                    "properties": {
+                        "url": {"type": "string", "format": "uri", "minLength": 1}
+                    }
+                }
+            },
+            "paths": {
+                "type": "object",
+                "additionalProperties": {"type": "object"}
+            },
+            "components": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["securitySchemes", "schemas"],
+                "properties": {
+                    "securitySchemes": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["bearerAuth"],
+                        "properties": {
+                            "bearerAuth": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["type", "scheme", "bearerFormat"],
+                                "properties": {
+                                    "type": {"type": "string", "const": "http"},
+                                    "scheme": {"type": "string", "const": "bearer"},
+                                    "bearerFormat": {"type": "string", "const": "JWT"}
+                                }
+                            }
+                        }
+                    },
+                    "schemas": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["FeatureCollection", "Feature"],
+                        "properties": {
+                            "FeatureCollection": {"type": "object"},
+                            "Feature": {"type": "object"}
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn gis_conformance_document_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["conformsTo"],
+        "properties": {
+            "conformsTo": {
+                "type": "array",
+                "maxItems": 0,
+                "items": non_empty_string_schema()
+            }
+        }
+    })
+}
+
+fn gis_collection_schema() -> Value {
+    let identifier = json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    });
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "itemType", "links", "registry"],
+        "properties": {
+            "id": gis_collection_id_schema(None),
+            "title": non_empty_string_schema(),
+            "itemType": {"type": "string", "const": "feature"},
+            "links": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": gis_link_schema(
+                    json!({"type": "string", "enum": ["self", "items"]}),
+                    json!({"type": "string", "enum": ["application/json", "application/geo+json"]}),
+                )
+            },
+            "registry": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "entity",
+                    "accessProfile",
+                    "geometryField",
+                    "pageLimitMaximum",
+                    "profile",
+                    "fields"
+                ],
+                "properties": {
+                    "entity": identifier.clone(),
+                    "accessProfile": identifier.clone(),
+                    "geometryField": identifier,
+                    "pageLimitMaximum": {"type": "integer", "minimum": 1},
+                    "profile": {
+                        "type": "string",
+                        "enum": [
+                            "bounded-crs84-point-bbox",
+                            "bounded-crs84-polygon-bbox"
+                        ]
+                    },
+                    "fields": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "type"],
+                            "properties": {
+                                "name": non_empty_string_schema(),
+                                "type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "boolean",
+                                        "string",
+                                        "integer",
+                                        "number",
+                                        "date",
+                                        "dateTime",
+                                        "geometry",
+                                        "array",
+                                        "object"
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn gis_collections_document_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["links", "collections"],
+        "properties": {
+            "links": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": gis_link_schema(
+                    json!({"type": "string", "const": "self"}),
+                    json!({"type": "string", "const": "application/json"}),
+                )
+            },
+            "collections": {
+                "type": "array",
+                "items": gis_collection_schema()
+            }
+        }
+    })
+}
+
+pub(crate) fn append_gis_metadata_openapi(
+    paths: &mut Map<String, Value>,
+    schemas: &mut Map<String, Value>,
+) {
+    use crate::problem::ProblemCode;
+
+    let bad_request_400 = || {
+        narrowed_problem_response(
+            "Query string is not accepted or Registry-Acting-For is malformed or not applicable to GIS routes.",
+            &[
+                ProblemCode::QueryInvalid,
+                ProblemCode::RequestActingForInvalid,
+                ProblemCode::RequestActingForNotApplicable,
+            ],
+            false,
+        )
+    };
+    let gis_metadata_get = |operation_id: &str,
+                            summary: &str,
+                            description: &str,
+                            ok_description: &str,
+                            media_type: &str,
+                            schema_name: &str| {
+        json!({
+            "get": {
+                "operationId": operation_id,
+                "summary": summary,
+                "description": description,
+                "security": bearer_security(),
+                "parameters": [
+                    gis_trace_param(),
+                    gis_format_param(
+                        "Optional representation parameter. Only f=json is accepted; any other value or query parameter returns 400 query.invalid."
+                    ),
+                ],
+                "responses": {
+                    "200": {
+                        "description": ok_description,
+                        "headers": gis_ok_headers(),
+                        "content": {
+                            media_type: {
+                                "schema": {"$ref": format!("#/components/schemas/{schema_name}")}
+                            }
+                        }
+                    },
+                    "400": bad_request_400(),
+                    "401": narrowed_authentication_refused_response(),
+                    "403": gis_auth_403(
+                        "Bearer token admission check failed (for example, client or task-grant restrictions)."
+                    ),
+                    "503": gis_unavailable_503(false),
+                }
+            }
+        })
+    };
+
+    schemas.insert(
+        "GisLandingDocument".to_owned(),
+        gis_landing_document_schema(),
+    );
+    schemas.insert(
+        "GisServiceDescription".to_owned(),
+        gis_service_description_schema(),
+    );
+    schemas.insert(
+        "GisConformanceDocument".to_owned(),
+        gis_conformance_document_schema(),
+    );
+    schemas.insert(
+        "GisCollectionsDocument".to_owned(),
+        gis_collections_document_schema(),
+    );
+
+    paths.insert(
+        "/v1/gis".to_owned(),
+        gis_metadata_get(
+            "getGisLanding",
+            "Read GIS adapter landing document",
+            "Return the bounded GIS adapter landing document and links filtered to collections visible to the caller, or 503 source.unavailable when listener.publicOrigin is unset.",
+            "Bounded GIS adapter landing document.",
+            "application/json",
+            "GisLandingDocument",
+        ),
+    );
+    paths.insert(
+        "/v1/gis/api".to_owned(),
+        gis_metadata_get(
+            "getGisServiceDescription",
+            "Read GIS adapter OpenAPI 3.0 service description",
+            "Return the caller-filtered OpenAPI 3.0 service description for visible GIS collection item routes, or 503 source.unavailable when listener.publicOrigin is unset.",
+            "Caller-filtered OpenAPI 3.0 GIS service description.",
+            GIS_SERVICE_DESC_MEDIA_TYPE,
+            "GisServiceDescription",
+        ),
+    );
+    paths.insert(
+        "/v1/gis/conformance".to_owned(),
+        gis_metadata_get(
+            "getGisConformance",
+            "Read GIS adapter conformance declaration",
+            "Return an empty conformsTo array because the bounded GIS adapter makes no OGC API Features conformance claim, or 503 source.unavailable when listener.publicOrigin is unset.",
+            "Bounded GIS adapter conformance declaration.",
+            "application/json",
+            "GisConformanceDocument",
+        ),
+    );
+    paths.insert(
+        "/v1/gis/collections".to_owned(),
+        gis_metadata_get(
+            "listGisCollections",
+            "List visible GIS collections",
+            "Return GIS collection metadata for direct spatial list operations visible to the caller, or 503 source.unavailable when listener.publicOrigin is unset.",
+            "Caller-filtered GIS collection inventory.",
+            "application/json",
+            "GisCollectionsDocument",
+        ),
+    );
+}
+
+fn compiled_gis_collection_targets<'a>(
+    entities: &'a BTreeMap<String, CompiledEntity>,
+    routes: &CompiledRouteInventory,
+    query: &'a CompiledQueryInventory,
+) -> Vec<GisCollectionOpenApiTarget<'a>> {
+    let mut targets = Vec::new();
+    for operation in &query.operations {
+        // `gis_collection_id()` already requires `CompiledQueryKind::List`,
+        // `read_path.is_none()`, and `spatial.bbox.is_some()`.
+        let Some(id) = operation.gis_collection_id() else {
+            continue;
+        };
+        let Some(bbox) = operation.spatial.as_ref().and_then(|s| s.bbox.as_ref()) else {
+            continue;
+        };
+        let has_list_route = routes.routes.iter().any(|route| {
+            route.id == operation.route_id
+                && route.operation == Operation::List
+                && route.query_kind == Some(CompiledQueryKind::List)
+        });
+        if !has_list_route {
+            continue;
+        }
+        let Some(entity) = entities.get(&operation.entity_id) else {
+            continue;
+        };
+        let Some(profile) = entity.access_profiles.get(&operation.profile_id) else {
+            continue;
+        };
+        let readable_fields: BTreeSet<String> = profile.readable_fields.iter().cloned().collect();
+        // The compiler populates `spatial.bbox.geometry_field` directly from
+        // `entity.geojson.geometry_field` (`SpatialBboxPermissionSource` has no
+        // separate field selector), so bbox filtering and GeoJSON `Feature.geometry`
+        // always target the same CRS84 field.
+        let Some(geojson) = entity.geojson.as_ref() else {
+            continue;
+        };
+        if bbox.geometry_field != geojson.geometry_field
+            || !readable_fields.contains(&geojson.geometry_field)
+            || !entity
+                .fields
+                .get(&geojson.geometry_field)
+                .is_some_and(|field| field.field_type.is_crs84_geometry())
+        {
+            continue;
+        }
+        targets.push(GisCollectionOpenApiTarget {
+            id,
+            operation,
+            entity,
+            readable_fields,
+        });
+    }
+    targets
+}
+
+fn gis_feature_collection_schema(targets: &[&GisCollectionOpenApiTarget<'_>]) -> Option<Value> {
+    let mut feature_schemas = Vec::new();
+    for target in targets {
+        let geometry_field = &target.entity.geojson.as_ref()?.geometry_field;
+        let projected: BTreeSet<String> = target
+            .operation
+            .projection_fields
+            .iter()
+            .filter(|field_id| target.readable_fields.contains(field_id.as_str()))
+            .cloned()
+            .collect();
+        let feature = geojson_feature_schema(
+            target.entity,
+            geometry_field,
+            &projected,
+            "Authorized readable fields use their API names. The primary CRS84 geometry appears only in geometry (or null when absent). Registry record metadata is in the registry foreign member.",
+        )?;
+        if !feature_schemas.contains(&feature) {
+            feature_schemas.push(feature);
+        }
+    }
+    let feature_items = match feature_schemas.len() {
+        0 => return None,
+        1 => feature_schemas.remove(0),
+        _ => json!({"anyOf": feature_schemas}),
+    };
+    Some(json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "features", "numberReturned", "registry"],
+        "properties": {
+            "type": {"const": "FeatureCollection"},
+            "features": {"type": "array", "items": feature_items},
+            "numberReturned": {"type": "integer", "minimum": 0},
+            "registry": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pageInfo"],
+                "properties": {
+                    "pageInfo": page_info_schema()
+                }
+            },
+            "links": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": gis_link_schema(
+                    json!({"type": "string", "const": "next"}),
+                    json!({"type": "string", "const": "application/geo+json"}),
+                )
+            }
+        },
+        "description": "Authorized GIS FeatureCollection page. Follow links[rel=next] or registry.pageInfo.nextCursor with cursor only (or cursor and f=json); links is omitted on the final page."
+    }))
+}
+
+pub(crate) fn append_gis_collection_openapi(
+    paths: &mut Map<String, Value>,
+    schemas: &mut Map<String, Value>,
+    targets: &[GisCollectionOpenApiTarget<'_>],
+) {
+    use crate::problem::ProblemCode;
+
+    if targets.is_empty() {
+        return;
+    }
+
+    let mut sorted_targets: Vec<&GisCollectionOpenApiTarget<'_>> = targets.iter().collect();
+    sorted_targets.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut collection_ids: Vec<String> = sorted_targets
+        .iter()
+        .map(|target| target.id.clone())
+        .collect();
+    collection_ids.dedup();
+
+    let Some(feature_collection_schema) = gis_feature_collection_schema(&sorted_targets) else {
+        return;
+    };
+
+    let requires_access_reason = |target: &&GisCollectionOpenApiTarget<'_>| {
+        target
+            .entity
+            .access_profiles
+            .get(&target.operation.profile_id)
+            .is_some_and(|profile| profile.require_access_reason)
+    };
+    let any_requires_access_reason = sorted_targets.iter().any(requires_access_reason);
+    let all_require_access_reason = sorted_targets.iter().all(requires_access_reason);
+    let any_has_trusted_intermediaries = sorted_targets.iter().any(|target| {
+        target
+            .entity
+            .access_log
+            .as_ref()
+            .is_some_and(|log| !log.trusted_intermediaries.is_empty())
+    });
+    let required_filters_example = sorted_targets
+        .iter()
+        .find(|target| !target.operation.required_filters.is_empty())
+        .map(|target| target.operation.projected_required_filters(target.entity));
+    let any_encrypted_readable_field = sorted_targets.iter().any(|target| {
+        let projected: BTreeSet<&str> = target
+            .operation
+            .projection_fields
+            .iter()
+            .map(String::as_str)
+            .collect();
+        target.entity.stored_fields.iter().any(|field| {
+            field.logical.encryption.is_some()
+                && target.readable_fields.contains(&field.logical.id)
+                && projected.contains(field.logical.id.as_str())
+        })
+    });
+
+    schemas.insert("GisCollectionDocument".to_owned(), gis_collection_schema());
+    schemas.insert("GisFeatureCollection".to_owned(), feature_collection_schema);
+
+    let collection_param = || {
+        path_parameter(
+            "collection",
+            gis_collection_id_schema(Some(&collection_ids)),
+            "Compiled GIS collection identifier in entity.accessProfile form.",
+        )
+    };
+
+    paths.insert(
+        "/v1/gis/collections/{collection}".to_owned(),
+        json!({
+            "get": {
+                "operationId": "getGisCollection",
+                "summary": "Read GIS collection metadata",
+                "description": "Return GIS collection metadata for one authorized direct spatial list collection, 403 profile.not-authorized when the collection's access profile refuses the caller, 404 resource.not-found for an unknown or non-GIS collection, or 503 source.unavailable when listener.publicOrigin is unset.",
+                "security": bearer_security(),
+                "parameters": [
+                    collection_param(),
+                    gis_trace_param(),
+                    gis_format_param(
+                        "Optional representation parameter. Only f=json is accepted; any other value or query parameter returns 400 query.invalid."
+                    ),
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Authorized GIS collection metadata document.",
+                        "headers": gis_ok_headers(),
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/GisCollectionDocument"}
+                            }
+                        }
+                    },
+                    "400": narrowed_problem_response(
+                        "Query string is not accepted or Registry-Acting-For is malformed or not applicable to GIS routes.",
+                        &[
+                            ProblemCode::QueryInvalid,
+                            ProblemCode::RequestActingForInvalid,
+                            ProblemCode::RequestActingForNotApplicable,
+                        ],
+                        false,
+                    ),
+                    "401": narrowed_authentication_refused_response(),
+                    "403": gis_auth_403(
+                        "Bearer token admission check failed or the collection's access profile does not admit the caller."
+                    ),
+                    "404": narrowed_problem_response(
+                        "The GIS collection identifier is unknown or not configured for direct spatial list access.",
+                        &[ProblemCode::ResourceNotFound],
+                        false,
+                    ),
+                    "503": gis_unavailable_503(false),
+                }
+            }
+        }),
+    );
+
+    let mut items_parameters = vec![collection_param(), gis_trace_param()];
+    if any_requires_access_reason {
+        items_parameters.push(header_parameter(
+            "Registry-Access-Reason",
+            all_require_access_reason,
+            gis_access_attribution_header_schema(),
+            "Access reason as unpadded base64url UTF-8. Required when the selected collection's access profile sets requireAccessReason; missing or malformed values return 400 request.access-reason-required.",
+        ));
+    }
+    if any_has_trusted_intermediaries {
+        items_parameters.push(header_parameter(
+            "Registry-Access-Requester",
+            false,
+            gis_access_attribution_header_schema(),
+            "Forwarded access requester as unpadded base64url UTF-8, accepted only with Registry-Access-Purpose from configured trusted intermediaries; untrusted or malformed headers return a concealed 404 resource.not-found.",
+        ));
+        items_parameters.push(header_parameter(
+            "Registry-Access-Purpose",
+            false,
+            gis_access_attribution_header_schema(),
+            "Forwarded access purpose as unpadded base64url UTF-8, accepted only with Registry-Access-Requester from configured trusted intermediaries; untrusted or malformed headers return a concealed 404 resource.not-found.",
+        ));
+    }
+    items_parameters.extend([
+        gis_format_param(
+            "Optional representation parameter. Only f=json is accepted; may combine with cursor or initial query parameters.",
+        ),
+        query_parameter(
+            "bbox",
+            false,
+            false,
+            json!({
+                "type": "string",
+                "maxLength": crate::query::MAX_BBOX_PARAMETER_BYTES,
+                "example": "100.4,13.6,100.6,13.8"
+            }),
+            "Optional inclusive west,south,east,north CRS84 bounding box within the collection's maximum longitude and latitude spans ([-180,180] x [-90,90], west <= east, south <= north). Mutually exclusive with cursor.",
+        ),
+        query_parameter(
+            "limit",
+            false,
+            false,
+            json!({"type": "integer", "minimum": 1, "maximum": MAX_GIS_LIMIT}),
+            "Optional page size from 1 to 10000; values above the collection's pageLimitMaximum are clamped to that maximum, which is also the default when omitted. Mutually exclusive with cursor.",
+        ),
+        query_parameter(
+            "cursor",
+            false,
+            false,
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": crate::query::MAX_CURSOR_TOKEN_BYTES
+            }),
+            "Optional opaque continuation cursor from registry.pageInfo.nextCursor or links[rel=next]. Mutually exclusive with bbox and limit; may combine with f=json.",
+        ),
+    ]);
+
+    let mut items_400_codes = vec![ProblemCode::QueryCursorInvalid];
+    if required_filters_example.is_some() {
+        items_400_codes.push(ProblemCode::QueryFilterRequired);
+    }
+    items_400_codes.push(ProblemCode::QueryInvalid);
+    if any_requires_access_reason {
+        items_400_codes.push(ProblemCode::RequestAccessReasonRequired);
+    }
+    items_400_codes.extend([
+        ProblemCode::RequestActingForInvalid,
+        ProblemCode::RequestActingForNotApplicable,
+    ]);
+    let mut items_400 = narrowed_problem_response(
+        "Query parameters, cursor, access reason, or Registry-Acting-For header were refused.",
+        &items_400_codes,
+        false,
+    );
+    if let Some(required_filters) = required_filters_example {
+        items_400["content"]["application/problem+json"]["examples"]["query.filter-required"]
+            ["value"]["requiredFilters"] = json!(required_filters);
+    }
+
+    paths.insert(
+        "/v1/gis/collections/{collection}/items".to_owned(),
+        json!({
+            "get": {
+                "operationId": "listGisCollectionItems",
+                "summary": "List GIS collection features",
+                "description": "Return one authorized GeoJSON FeatureCollection page for a direct spatial list collection. Supports optional f=json, bbox, limit (1 to 10000, clamped to the collection's pageLimitMaximum), and cursor (mutually exclusive with bbox and limit). Returns 503 source.unavailable when listener.publicOrigin is unset.",
+                "security": bearer_security(),
+                "parameters": items_parameters,
+                "responses": {
+                    "200": {
+                        "description": "Authorized GeoJSON FeatureCollection page.",
+                        "headers": gis_ok_headers(),
+                        "content": {
+                            "application/geo+json": {
+                                "schema": {"$ref": "#/components/schemas/GisFeatureCollection"}
+                            }
+                        }
+                    },
+                    "400": items_400,
+                    "401": narrowed_authentication_refused_response(),
+                    "403": gis_auth_403(
+                        "Bearer token admission check failed or the collection's access profile does not admit the caller."
+                    ),
+                    "404": narrowed_problem_response(
+                        "The GIS collection identifier is unknown or not configured for direct spatial list access, or forwarded access attribution headers were refused.",
+                        &[ProblemCode::ResourceNotFound],
+                        false,
+                    ),
+                    "503": gis_unavailable_503(any_encrypted_readable_field),
+                }
+            }
+        }),
+    );
 }
 
 pub(crate) fn append_review_completion_openapi(
@@ -3653,8 +6051,9 @@ pub(crate) fn append_acting_for_parties_openapi(
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["parties", "pageInfo"],
+            "required": ["register", "parties", "pageInfo"],
             "properties": {
+                "register": {"type": "string"},
                 "parties": {
                     "type": "array",
                     "items": {
@@ -3926,7 +6325,11 @@ fn read_query_parameters(
             "bbox",
             false,
             false,
-            json!({"type": "string", "maxLength": 256, "example": "100.4,13.6,100.6,13.8"}),
+            json!({
+                "type": "string",
+                "maxLength": crate::query::MAX_BBOX_PARAMETER_BYTES,
+                "example": "100.4,13.6,100.6,13.8"
+            }),
             "Inclusive west,south,east,north CRS84 bounds within the selected profile's maximum spans. Finite decimal or exponent coordinates only; zero spans are valid. No crossing, 3D, alternate CRS or temporal queries. ANDed with $filter. Continuations carry only cursor and routing/profile context.",
         ));
     }
@@ -4685,6 +7088,17 @@ fn single_response_schema(
     })
 }
 
+fn page_info_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nextCursor"],
+        "properties": {
+            "nextCursor": {"type": ["string", "null"], "maxLength": crate::query::MAX_CURSOR_TOKEN_BYTES}
+        }
+    })
+}
+
 fn collection_response_schema(
     spec: OpenApiOperationSpec<'_>,
     member_schema: Value,
@@ -4699,17 +7113,7 @@ fn collection_response_schema(
             "items".to_owned(),
             json!({"type": "array", "items": member_schema}),
         ),
-        (
-            "pageInfo".to_owned(),
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["nextCursor"],
-                "properties": {
-                    "nextCursor": {"type": ["string", "null"], "maxLength": crate::query::MAX_CURSOR_TOKEN_BYTES}
-                }
-            }),
-        ),
+        ("pageInfo".to_owned(), page_info_schema()),
         ("meta".to_owned(), response_meta_schema(spec)),
     ]);
     properties.append(&mut extensions);
@@ -4802,21 +7206,16 @@ fn geojson_profiles<'a>(spec: OpenApiOperationSpec<'a>) -> Vec<&'a str> {
         .collect()
 }
 
-fn geojson_response_schema(spec: OpenApiOperationSpec<'_>) -> Option<Value> {
-    let profiles = geojson_profiles(spec);
-    if profiles.is_empty() {
-        return None;
-    }
-    let entity = spec.response_entity;
-    let binding = entity.geojson.as_ref()?;
-    let geometry = entity.fields.get(&binding.geometry_field)?;
-    let fields: BTreeSet<_> = profiles
-        .iter()
-        .flat_map(|profile| selectable_fields_for_profile(spec, profile))
-        .collect();
+fn geojson_feature_schema(
+    entity: &CompiledEntity,
+    geometry_field: &str,
+    fields: &BTreeSet<String>,
+    description: &str,
+) -> Option<Value> {
+    let geometry = entity.fields.get(geometry_field)?;
     let mut properties = Map::new();
     for field in &entity.stored_fields {
-        if fields.contains(&field.logical.id) && field.logical.id != binding.geometry_field {
+        if fields.contains(&field.logical.id) && field.logical.id != geometry_field {
             properties.insert(
                 field.logical.api_name.clone(),
                 stored_field_value_schema(
@@ -4827,16 +7226,14 @@ fn geojson_response_schema(spec: OpenApiOperationSpec<'_>) -> Option<Value> {
         }
     }
     for field in entity.derived_fields.values() {
-        if fields.contains(&field.logical.id) {
+        if fields.contains(&field.logical.id) && field.logical.id != geometry_field {
             properties.insert(
                 field.logical.api_name.clone(),
-                json!({
-                    "anyOf": [field_schema(&field.logical.field_type), {"type": "null"}]
-                }),
+                field_value_schema(&field.logical.field_type, true),
             );
         }
     }
-    let feature = json!({
+    Some(json!({
         "type": "object",
         "additionalProperties": false,
         "required": ["type", "id", "geometry", "properties", "registry"],
@@ -4852,8 +7249,27 @@ fn geojson_response_schema(spec: OpenApiOperationSpec<'_>) -> Option<Value> {
                 "properties": {"revision": {"type": "integer", "format": "int64", "minimum": 1}}
             }
         },
-        "description": "Selected logical fields use their API names. The primary Point appears only as geometry. Omitting it from $select returns null geometry. Registry record metadata is in the registry foreign member."
-    });
+        "description": description
+    }))
+}
+
+fn geojson_response_schema(spec: OpenApiOperationSpec<'_>) -> Option<Value> {
+    let profiles = geojson_profiles(spec);
+    if profiles.is_empty() {
+        return None;
+    }
+    let entity = spec.response_entity;
+    let binding = entity.geojson.as_ref()?;
+    let fields: BTreeSet<_> = profiles
+        .iter()
+        .flat_map(|profile| selectable_fields_for_profile(spec, profile))
+        .collect();
+    let feature = geojson_feature_schema(
+        entity,
+        &binding.geometry_field,
+        &fields,
+        "Selected logical fields use their API names. The primary Point appears only as geometry. Omitting it from $select returns null geometry. Registry record metadata is in the registry foreign member.",
+    )?;
     if spec.route.operation == Operation::Get {
         return Some(feature);
     }
@@ -4886,13 +7302,19 @@ fn geojson_selection_examples(spec: OpenApiOperationSpec<'_>, profiles: &[&str])
         .geojson
         .as_ref()
         .expect("GeoJSON profiles have a binding");
-    let geometry = api_field_name(spec.response_entity, &binding.geometry_field)
+    let geometry = spec
+        .response_entity
+        .api_field_name(&binding.geometry_field)
         .expect("compiled GeoJSON binding has an API field");
     let attributes: BTreeSet<_> = profiles
         .iter()
         .flat_map(|profile| selectable_fields_for_profile(spec, profile))
         .filter(|field| field != &binding.geometry_field)
-        .filter_map(|field| api_field_name(spec.response_entity, &field).map(str::to_owned))
+        .filter_map(|field| {
+            spec.response_entity
+                .api_field_name(&field)
+                .map(str::to_owned)
+        })
         .collect();
     let attributes: Vec<_> = attributes.into_iter().take(2).collect();
     let mut with_geometry = attributes.clone();
@@ -5127,13 +7549,20 @@ struct ProblemExample {
     detail: &'static str,
 }
 
-const AUTHENTICATION_REFUSAL_EXAMPLE: ProblemExample = {
-    let code = crate::problem::ProblemCode::AuthenticationRefused;
-    ProblemExample {
-        code: code.code(),
-        detail: code.description(),
+impl ProblemExample {
+    const fn from_code(code: crate::problem::ProblemCode) -> Self {
+        Self {
+            code: code.code(),
+            detail: code.description(),
+        }
     }
-};
+}
+
+const AUTHENTICATION_REFUSAL_PROBLEM_CODE: crate::problem::ProblemCode =
+    crate::problem::ProblemCode::AuthenticationRefused;
+
+const AUTHENTICATION_REFUSAL_EXAMPLE: ProblemExample =
+    ProblemExample::from_code(AUTHENTICATION_REFUSAL_PROBLEM_CODE);
 
 const ACCESS_PROFILE_AMBIGUOUS: ProblemExample = ProblemExample {
     code: crate::problem::ProblemCode::AccessProfileAmbiguous.code(),
@@ -5190,14 +7619,17 @@ fn operation_may_refuse_write(spec: OpenApiOperationSpec<'_>) -> bool {
 }
 
 /// The search criteria a list by a profile the document describes must carry,
-/// as the API field names the refusal names: those of the first such profile
-/// whose grant requires any. `None` when no described profile's grant does,
-/// so the list is never refused for want of search criteria.
-fn example_required_filters(spec: OpenApiOperationSpec<'_>) -> Option<Vec<Vec<String>>> {
+/// projected as `{fields, minimumLength?}` using API field names: those of the
+/// first such profile whose grant requires any. `None` when no described
+/// profile's grant does, so the list is never refused for want of search
+/// criteria.
+fn example_required_filters(
+    spec: OpenApiOperationSpec<'_>,
+) -> Option<Vec<crate::model::RequiredFilterAlternative>> {
     query_profiles_for_route(spec.route, spec.query, spec.access_profiles)
         .iter()
         .find(|operation| !operation.required_filters.is_empty())
-        .map(|operation| operation.required_filter_api_names(spec.response_entity))
+        .map(|operation| operation.projected_required_filters(spec.response_entity))
 }
 
 fn problem_responses(
@@ -5348,6 +7780,33 @@ fn problem_responses(
     responses
 }
 
+fn required_filters_problem_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": crate::compiler::MAXIMUM_REQUIRED_FILTER_ALTERNATIVES,
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fields"],
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": crate::query::MAX_FILTER_PREDICATES,
+                    "uniqueItems": true,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 64}
+                },
+                "minimumLength": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": crate::contract::MAX_REQUIRED_FILTER_MINIMUM_LENGTH
+                }
+            }
+        }
+    })
+}
+
 fn problem_schema() -> Value {
     let write_outside_boundary = crate::problem::ProblemCode::WriteOutsideBoundary;
     let problem_identities = crate::problem::ProblemCode::DOCUMENTED
@@ -5388,18 +7847,7 @@ fn problem_schema() -> Value {
             "field": {"type": "string", "minLength": 1, "maxLength": 128},
             "atField": {"type": "string", "minLength": 1, "maxLength": 128},
             "notAfterField": {"type": "string", "minLength": 1, "maxLength": 128},
-            "requiredFilters": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": crate::compiler::MAXIMUM_REQUIRED_FILTER_ALTERNATIVES,
-                "items": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": crate::query::MAX_FILTER_PREDICATES,
-                    "uniqueItems": true,
-                    "items": {"type": "string", "minLength": 1, "maxLength": 64}
-                }
-            },
+            "requiredFilters": required_filters_problem_schema(),
             "accessProfiles": {
                 "type": "array",
                 "minItems": 2,
@@ -5427,7 +7875,9 @@ fn problem_schema() -> Value {
                         "if":{"properties":{"code":{"const":"attachment.verification-pending"}}},
                         "then":{"properties":{"status":{"const":409}}},
                         "else":{"properties":{"status":{"const":422}}}
-                    }]
+                    }],
+                    // The enclosing Problem schema owns all other members.
+                    "additionalProperties": true
                 }
             },
             {
@@ -5442,7 +7892,9 @@ fn problem_schema() -> Value {
                         "status": {"const": write_outside_boundary.status()},
                         "detail": {"const": write_outside_boundary.description()},
                         "code": {"const": write_outside_boundary.code()}
-                    }
+                    },
+                    // The enclosing Problem schema owns all other members.
+                    "additionalProperties": true
                 }
             },
             {
@@ -5497,6 +7949,17 @@ fn problem_schema() -> Value {
             {
                 "if": {"properties": {"code": {"not": {"const": "access-profile.ambiguous"}}}},
                 "then": {"not": {"required": ["accessProfiles"]}}
+            },
+            {
+                "if": {"properties": {"code": {"const": "query.filter-required"}}},
+                "then": {
+                    "required": ["requiredFilters"],
+                    "properties": {"status": {"const": 400}}
+                }
+            },
+            {
+                "if": {"properties": {"code": {"not": {"const": "query.filter-required"}}}},
+                "then": {"not": {"required": ["requiredFilters"]}}
             },
             {
                 "if": {"properties": {"code": {"const": "action.evidence-failed"}}},
@@ -5702,20 +8165,20 @@ fn render_query_profile(
         "selectableProperties": api_field_names(entity, &selectable_fields),
         "filterableProperties": operation.filter_fields.iter().map(|field| {
             json!({
-                "property": api_field_name(entity, &field.field).unwrap_or(field.field.as_str()),
+                "property": entity.api_field_name(&field.field).unwrap_or(field.field.as_str()),
                 "operators": field.operators.iter().map(|operator| query_filter_operator_name(*operator)).collect::<Vec<_>>()
             })
         }).collect::<Vec<_>>(),
         "sortableProperties": operation.sort_fields.iter().map(|field| {
             json!({
-                "property": api_field_name(entity, &field.field).unwrap_or(field.field.as_str()),
+                "property": entity.api_field_name(&field.field).unwrap_or(field.field.as_str()),
                 "directions": field.directions.iter().map(|direction| match direction {
                     crate::model::CompiledQuerySortDirection::Asc => "asc",
                 }).collect::<Vec<_>>()
             })
         }).collect::<Vec<_>>(),
         "selectorProperties": api_field_names(entity, &operation.selector_fields),
-        "requiredFilters": operation.required_filter_api_names(entity),
+        "requiredFilters": operation.projected_required_filters(entity),
         "temporal": operation.temporal.as_ref().map(|temporal| rendered_temporal(entity, temporal))
     });
     if let Some(bbox) = operation
@@ -5724,7 +8187,7 @@ fn render_query_profile(
         .and_then(|spatial| spatial.bbox.as_ref())
     {
         rendered["spatialQueries"] = json!({"bbox": {
-            "geometryProperty": api_field_name(entity, &bbox.geometry_field).unwrap_or(&bbox.geometry_field),
+            "geometryProperty": entity.api_field_name(&bbox.geometry_field).unwrap_or(&bbox.geometry_field),
             "maximumLongitudeSpanDegrees": bbox.maximum_longitude_span_degrees,
             "maximumLatitudeSpanDegrees": bbox.maximum_latitude_span_degrees,
             "coordinateReferenceSystem": "CRS84",
@@ -5780,25 +8243,8 @@ fn api_field_names<'a>(
 ) -> Vec<String> {
     fields
         .into_iter()
-        .filter_map(|field| api_field_name(entity, field).map(str::to_owned))
+        .filter_map(|field| entity.api_field_name(field).map(str::to_owned))
         .collect()
-}
-
-fn api_field_name<'a>(entity: &'a CompiledEntity, field_id: &str) -> Option<&'a str> {
-    entity
-        .stored_fields
-        .iter()
-        .find(|field| field.logical.id == field_id)
-        .map(|field| field.logical.api_name.as_str())
-        .or_else(|| {
-            entity
-                .derived_fields
-                .get(field_id)
-                .map(|field| field.logical.api_name.as_str())
-        })
-        .or_else(|| {
-            (entity.canonical_id.id == field_id).then_some(entity.canonical_id.api_name.as_str())
-        })
 }
 
 fn max_page_size(
@@ -5932,9 +8378,32 @@ fn canonicalization_error() -> Diagnostic {
 mod problem_contract_tests {
     use super::*;
 
+    fn problem_branch_for_code<'a>(schema: &'a Value, code: &str) -> &'a Value {
+        let mut matches = schema["allOf"]
+            .as_array()
+            .expect("Problem schema has allOf branches")
+            .iter()
+            .filter(|branch| {
+                let code_matcher = &branch["if"]["properties"]["code"];
+                code_matcher["const"] == code
+                    || code_matcher["enum"]
+                        .as_array()
+                        .is_some_and(|codes| codes.iter().any(|item| item == code))
+            });
+        let branch = matches
+            .next()
+            .unwrap_or_else(|| panic!("missing Problem allOf branch for {code}"));
+        assert!(
+            matches.next().is_none(),
+            "expected unique Problem allOf branch for {code}"
+        );
+        branch
+    }
+
     #[test]
     fn required_attachment_problem_contract_names_a_slot() {
         let schema = problem_schema();
+        assert_eq!(schema["additionalProperties"], json!(false));
         let validator = jsonschema::JSONSchema::options()
             .with_draft(jsonschema::Draft::Draft202012)
             .compile(&schema)
@@ -5944,6 +8413,13 @@ mod problem_contract_tests {
             crate::problem::ProblemCode::AttachmentVerificationPending,
             crate::problem::ProblemCode::AttachmentVerificationRejected,
         ] {
+            let branch = problem_branch_for_code(&schema, code.code());
+            assert_eq!(
+                branch["then"]["additionalProperties"],
+                json!(true),
+                "{} branch must explicitly allow enclosing Problem fields",
+                code.code()
+            );
             let mut body =
                 problem_example(&code.status().to_string(), code.code(), code.description());
             assert!(
@@ -5952,6 +8428,14 @@ mod problem_contract_tests {
             );
             body["fieldPath"] = json!("/attachments/support");
             assert!(validator.is_valid(&body));
+            let wrong_status = if code.status() == 409 { 422 } else { 409 };
+            let mut bad_status = body.clone();
+            bad_status["status"] = json!(wrong_status);
+            assert!(
+                !validator.is_valid(&bad_status),
+                "{} must reject status {wrong_status}",
+                code.code()
+            );
             for invalid in [
                 "/input/support",
                 "/attachments",
@@ -5962,11 +8446,85 @@ mod problem_contract_tests {
                 assert!(!validator.is_valid(&body), "{invalid}");
             }
             body["fieldPath"] = json!("/attachments/support");
-            body["recordType"] = json!("private-record");
-            assert!(
-                !validator.is_valid(&body),
-                "a slot problem permits no record metadata"
-            );
+            for (extra_key, extra_value, reason) in [
+                (
+                    "recordType",
+                    json!("private-record"),
+                    "a slot problem permits no record metadata",
+                ),
+                (
+                    "failedCheck",
+                    json!("attachment-slot"),
+                    "a slot problem permits no unrelated Problem fields",
+                ),
+                (
+                    "unexpected",
+                    json!(true),
+                    "a slot problem permits no unknown fields",
+                ),
+            ] {
+                let mut rejected = body.clone();
+                rejected[extra_key] = extra_value;
+                assert!(!validator.is_valid(&rejected), "{}: {reason}", code.code());
+            }
+        }
+    }
+
+    #[test]
+    fn write_outside_boundary_problem_contract_keeps_boundary_fields_closed() {
+        let schema = problem_schema();
+        assert_eq!(schema["additionalProperties"], json!(false));
+        let code = crate::problem::ProblemCode::WriteOutsideBoundary;
+        let branch = problem_branch_for_code(&schema, code.code());
+        assert_eq!(
+            branch["then"]["additionalProperties"],
+            json!(true),
+            "{} branch must explicitly allow enclosing Problem fields",
+            code.code()
+        );
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        let body = problem_example(&code.status().to_string(), code.code(), code.description());
+        assert!(
+            validator.is_valid(&body),
+            "valid inherited Problem fields must pass"
+        );
+        let mut with_failed_check = body.clone();
+        with_failed_check["failedCheck"] = json!("row-boundary");
+        assert!(
+            validator.is_valid(&with_failed_check),
+            "optional failedCheck must pass on {}",
+            code.code()
+        );
+        let mut bad_status = body.clone();
+        bad_status["status"] = json!(400);
+        assert!(
+            !validator.is_valid(&bad_status),
+            "{} must reject wrong status",
+            code.code()
+        );
+        for (extra_key, extra_value, reason) in [
+            (
+                "fieldPath",
+                json!("/attachments/support"),
+                "write.outside-boundary permits no unrelated fieldPath",
+            ),
+            (
+                "recordType",
+                json!("private-record"),
+                "write.outside-boundary permits no unrelated record metadata",
+            ),
+            (
+                "unexpected",
+                json!(true),
+                "write.outside-boundary permits no unknown fields",
+            ),
+        ] {
+            let mut rejected = body.clone();
+            rejected[extra_key] = extra_value;
+            assert!(!validator.is_valid(&rejected), "{reason}");
         }
     }
 
@@ -6420,5 +8978,1879 @@ mod attachment_tests {
         value["value"].as_object_mut().unwrap().remove("uploadedBy");
         value["value"]["legacyRecordProjection"] = json!(true);
         assert!(!validator.is_valid(&value));
+    }
+}
+
+#[cfg(test)]
+mod static_ingestion_openapi_tests {
+    use super::*;
+    use crate::ingestion_artifacts::test_support::{
+        assert_closed_schema_refs, assert_ingestion_routes, chunk_item_one_of,
+        compile_entry_project, has_reason_problem, ingestion_operations, profile_spec,
+        reason_header, static_openapi,
+    };
+
+    fn schema_props<'a>(document: &'a Value, schema_id: &str) -> BTreeSet<&'a str> {
+        document["components"]["schemas"][schema_id]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn static_openapi_emits_batch_ingestion_runs_with_multi_profile_union_and_security() {
+        let registry = compile_entry_project(
+            Some((4, 8192)),
+            &[("label", true), ("note", false), ("extra", false)],
+            [
+                (
+                    "creator-a",
+                    profile_spec(
+                        true,
+                        &["create", "get", "batch"],
+                        &["label"],
+                        &["label"],
+                        false,
+                    ),
+                ),
+                (
+                    "creator-b",
+                    profile_spec(false, &["create", "batch"], &[], &["label", "note"], true),
+                ),
+                (
+                    "patcher",
+                    profile_spec(
+                        false,
+                        &["patch", "get", "batch"],
+                        &["label", "note", "extra"],
+                        &["extra"],
+                        false,
+                    ),
+                ),
+                (
+                    "reader",
+                    profile_spec(false, &["get", "list"], &["label"], &[], false),
+                ),
+            ],
+        );
+        let document = static_openapi(&registry);
+
+        assert_ingestion_routes(
+            &document,
+            "entries",
+            "entry",
+            &["creator-a", "creator-b", "patcher"],
+        );
+        for (_, _, op) in ingestion_operations(&document) {
+            // Mixed profiles: header accepted on all 6 ops with required=false, 400 documents refusal.
+            assert_eq!(reason_header(op), Some(("header", false)));
+            assert!(has_reason_problem(op));
+        }
+
+        let submit =
+            &document["paths"]["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+        assert_eq!(
+            (
+                &submit["x-registry-maximumItems"],
+                &submit["x-registry-maximumBytes"]
+            ),
+            (&json!(4), &json!(8192))
+        );
+        let one_of = chunk_item_one_of(submit);
+        assert_eq!(one_of.len(), 2);
+        assert_eq!(one_of[0]["properties"]["operation"]["const"], "create");
+        assert_eq!(
+            one_of[0]["properties"]["data"]["$ref"],
+            "#/components/schemas/entry-batch-input"
+        );
+        assert_eq!(one_of[1]["properties"]["operation"]["const"], "patch");
+        assert_eq!(
+            &one_of[1]["properties"]["patch"],
+            &document["paths"]["/v1/records/entries/{record_id}"]["patch"]["requestBody"]
+                ["content"]["application/json-patch+json"]["schema"]
+        );
+        assert_eq!(
+            schema_props(&document, "entry-batch-input"),
+            BTreeSet::from(["label", "note"])
+        );
+        let schemas = document["components"]["schemas"].as_object().unwrap();
+        assert!(
+            schemas.contains_key("IngestionRun") && schemas.contains_key("IngestionChunkReceipt")
+        );
+        assert_closed_schema_refs(&document);
+    }
+
+    #[test]
+    fn static_openapi_emits_batch_reason_and_patch_only_shapes() {
+        for (all_require_reason, patch_only) in [(true, false), (false, false), (false, true)] {
+            let ops: &[&str] = if patch_only {
+                &["patch", "get", "batch"]
+            } else {
+                &["create", "get", "batch"]
+            };
+            let registry = compile_entry_project(
+                Some((3, 4096)),
+                &[("label", true)],
+                [
+                    (
+                        "alpha",
+                        profile_spec(true, ops, &["label"], &["label"], all_require_reason),
+                    ),
+                    (
+                        "beta",
+                        profile_spec(false, ops, &["label"], &["label"], all_require_reason),
+                    ),
+                ],
+            );
+            let document = static_openapi(&registry);
+
+            assert_ingestion_routes(&document, "entries", "entry", &["alpha", "beta"]);
+            for (_, _, op) in ingestion_operations(&document) {
+                let is_chunk = op["x-registry-operation"] == "ingestionSubmitChunk";
+                assert_eq!(
+                    reason_header(op),
+                    (all_require_reason || is_chunk).then_some(("header", all_require_reason))
+                );
+                assert_eq!(has_reason_problem(op), all_require_reason);
+            }
+
+            let submit =
+                &document["paths"]["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+            let one_of = chunk_item_one_of(submit);
+            assert_eq!(one_of.len(), 1);
+            assert_eq!(
+                one_of[0]["properties"]["operation"]["const"],
+                if patch_only { "patch" } else { "create" }
+            );
+            assert_closed_schema_refs(&document);
+        }
+    }
+
+    #[test]
+    fn static_openapi_emits_import_only_ingestion_runs_without_standalone_import_operation() {
+        let registry = compile_entry_project(
+            Some((5, 8192)),
+            &[("label", true), ("note", false), ("unused", false)],
+            [
+                (
+                    "loader-a",
+                    profile_spec(true, &["import"], &[], &["label"], false),
+                ),
+                (
+                    "loader-b",
+                    profile_spec(false, &["import"], &[], &["label", "note"], false),
+                ),
+                (
+                    "reader",
+                    profile_spec(false, &["get"], &["label"], &[], false),
+                ),
+            ],
+        );
+        let document = static_openapi(&registry);
+
+        assert!(document["paths"].get("/v1/records/entries:batch").is_none());
+        let all_op_ids: BTreeSet<&str> = document["paths"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|m| m.as_object().unwrap().values())
+            .filter_map(|op| op["operationId"].as_str())
+            .collect();
+        assert!(
+            !all_op_ids.contains("records.entry.import")
+                && !all_op_ids.contains("records.entry.batch")
+        );
+
+        assert_ingestion_routes(&document, "entries", "entry", &["loader-a", "loader-b"]);
+        for (_, _, op) in ingestion_operations(&document) {
+            assert_eq!(reason_header(op), None);
+            assert!(!has_reason_problem(op));
+        }
+
+        let submit =
+            &document["paths"]["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+        assert_eq!(
+            (
+                &submit["x-registry-maximumItems"],
+                &submit["x-registry-maximumBytes"]
+            ),
+            (&json!(5), &json!(8192))
+        );
+        let one_of = chunk_item_one_of(submit);
+        assert_eq!(one_of.len(), 1);
+        assert_eq!(one_of[0]["properties"]["operation"]["const"], "create");
+        assert_eq!(
+            one_of[0]["properties"]["data"]["$ref"],
+            "#/components/schemas/entry-import-input"
+        );
+        assert_eq!(
+            schema_props(&document, "entry-import-input"),
+            BTreeSet::from(["label", "note"])
+        );
+        let schemas = document["components"]["schemas"].as_object().unwrap();
+        assert!(
+            schemas.contains_key("IngestionRun") && schemas.contains_key("IngestionChunkReceipt")
+        );
+        assert_closed_schema_refs(&document);
+    }
+
+    #[test]
+    fn static_openapi_omits_ingestion_runs_when_no_applicable_grants_exist() {
+        for batch in [None, Some((3, 4096))] {
+            let registry = compile_entry_project(
+                batch,
+                &[("label", true)],
+                [(
+                    "editor",
+                    profile_spec(
+                        true,
+                        &["create", "get", "list"],
+                        &["label"],
+                        &["label"],
+                        false,
+                    ),
+                )],
+            );
+            let document = static_openapi(&registry);
+
+            assert!(ingestion_operations(&document).is_empty());
+            let schemas = document["components"]["schemas"].as_object().unwrap();
+            for absent in [
+                "IngestionRun",
+                "IngestionChunkReceipt",
+                "entry-batch-input",
+                "entry-import-input",
+            ] {
+                assert!(!schemas.contains_key(absent), "unexpected schema {absent}");
+            }
+            assert_closed_schema_refs(&document);
+        }
+    }
+}
+
+#[cfg(test)]
+fn compile_openapi_response_schema(
+    document: &Value,
+    path: &str,
+    method: &str,
+    status: &str,
+    media_type: &str,
+) -> jsonschema::JSONSchema {
+    let schema =
+        &document["paths"][path][method]["responses"][status]["content"][media_type]["schema"];
+    jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/response",
+            "$defs": {"response": schema},
+            "components": document["components"].clone(),
+        }))
+        .unwrap_or_else(|error| {
+            panic!("response schema for {method} {path} {status} compiles: {error}")
+        })
+}
+
+#[cfg(test)]
+fn compile_problem_schema(document: &Value) -> jsonschema::JSONSchema {
+    jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&document["components"]["schemas"]["Problem"])
+        .expect("Problem schema compiles")
+}
+
+#[cfg(test)]
+fn assert_unique_operation_ids(document: &Value) {
+    let mut all_operation_ids = BTreeSet::new();
+    for item in document["paths"].as_object().unwrap().values() {
+        for operation in item.as_object().unwrap().values() {
+            let id = operation["operationId"]
+                .as_str()
+                .expect("operationId is a string");
+            assert!(
+                all_operation_ids.insert(id.to_owned()),
+                "duplicate operationId {id}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+fn assert_no_store_and_traceparent_headers(response: &Value) {
+    assert_eq!(
+        response["headers"]["Cache-Control"]["schema"]["const"],
+        "no-store"
+    );
+    assert!(response["headers"].get("traceparent").is_some());
+}
+
+#[cfg(test)]
+fn compile_reader_entry_registry() -> crate::CompiledRegistry {
+    use crate::ingestion_artifacts::test_support::{compile_entry_project, profile_spec};
+
+    compile_entry_project(
+        None,
+        &[("label", true), ("hidden-secret", false)],
+        [(
+            "reader",
+            profile_spec(true, &["get", "list"], &["label"], &[], false),
+        )],
+    )
+}
+
+#[cfg(test)]
+mod probe_openapi_tests {
+    use super::*;
+    use crate::ingestion_artifacts::test_support::{assert_closed_schema_refs, static_openapi};
+    use registry_platform_config::{
+        DeclaredPosture, DevelopmentSetting, FoundSetting, Posture, PostureReport, PostureSource,
+        SettingOrigin,
+    };
+
+    #[test]
+    fn static_openapi_emits_public_health_and_readiness_probes_for_get_and_head() {
+        let registry = compile_reader_entry_registry();
+        let document = static_openapi(&registry);
+        assert_closed_schema_refs(&document);
+        assert_unique_operation_ids(&document);
+
+        let mut probe_summaries = BTreeSet::new();
+        for (path, method, expected_statuses, has_body) in [
+            ("/health", "get", vec!["200"], true),
+            ("/health", "head", vec!["200"], false),
+            ("/ready", "get", vec!["200", "503"], true),
+            ("/ready", "head", vec!["200", "503"], false),
+        ] {
+            let operation = &document["paths"][path][method];
+            assert!(operation.is_object(), "missing {method} {path}");
+            assert_eq!(operation["security"], json!([]), "{method} {path}");
+            assert!(
+                operation.get("x-registry-accessProfile").is_none()
+                    && operation.get("x-registry-accessProfiles").is_none(),
+                "probe {method} {path} must not declare access profiles"
+            );
+            let summary = operation["summary"]
+                .as_str()
+                .expect("probe operation has summary");
+            assert!(!summary.is_empty());
+            assert!(
+                probe_summaries.insert(summary.to_owned()),
+                "duplicate probe summary {summary}"
+            );
+
+            let responses = operation["responses"].as_object().unwrap();
+            let actual_statuses: Vec<&str> = responses.keys().map(String::as_str).collect();
+            assert_eq!(actual_statuses, expected_statuses, "{method} {path}");
+            for status in expected_statuses {
+                let response = &responses[status];
+                assert_no_store_and_traceparent_headers(response);
+                assert_eq!(
+                    response.get("content").is_some(),
+                    has_body,
+                    "{method} {path} {status} content presence"
+                );
+            }
+        }
+
+        let health_validator =
+            compile_openapi_response_schema(&document, "/health", "get", "200", "application/json");
+        let health_example = &document["paths"]["/health"]["get"]["responses"]["200"]["content"]
+            ["application/json"]["examples"]["alive"]["value"];
+        assert!(health_validator.is_valid(health_example));
+        assert!(health_validator.is_valid(&json!({"status": "alive"})));
+        assert!(!health_validator.is_valid(&json!({"status": "ok"})));
+        assert!(!health_validator.is_valid(&json!({"status": "alive", "extra": true})));
+
+        let ready_validator =
+            compile_openapi_response_schema(&document, "/ready", "get", "200", "application/json");
+        let ready_example = &document["paths"]["/ready"]["get"]["responses"]["200"]["content"]
+            ["application/json"]["examples"]["ready"]["value"];
+        assert!(ready_validator.is_valid(ready_example));
+
+        let production_posture = PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Default,
+        });
+        let mut production_ready = production_posture.ready_member();
+        production_ready.insert("status".to_owned(), json!("ready"));
+        assert!(ready_validator.is_valid(&Value::Object(production_ready)));
+
+        static SETTING_WITH_POINTER: DevelopmentSetting = DevelopmentSetting {
+            code: "breg.posture.example-a",
+            key: "exampleA",
+            summary: "example setting with pointer",
+            production: "remove it in production",
+        };
+        static SETTING_WITHOUT_POINTER: DevelopmentSetting = DevelopmentSetting {
+            code: "breg.posture.example-b",
+            key: "exampleB",
+            summary: "example setting without pointer",
+            production: "remove it in production",
+        };
+        let mut dev_posture = PostureReport::new(DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        });
+        dev_posture.record(FoundSetting {
+            setting: &SETTING_WITH_POINTER,
+            pointer: Some("/server/exampleA".to_owned()),
+            position: None,
+            origin: SettingOrigin::RuntimeFile,
+        });
+        dev_posture.record(FoundSetting {
+            setting: &SETTING_WITHOUT_POINTER,
+            pointer: None,
+            position: None,
+            origin: SettingOrigin::Combination,
+        });
+        let mut dev_ready = dev_posture.ready_member();
+        dev_ready.insert("status".to_owned(), json!("ready"));
+        assert!(ready_validator.is_valid(&Value::Object(dev_ready)));
+
+        let mut dev_base = ready_example.clone();
+        dev_base["posture"] = json!("development");
+        for (base, key, value) in [
+            (ready_example, "posture", json!("staging")),
+            (ready_example, "extra", json!(1)),
+            (&dev_base, "developmentSettings", json!([{}])),
+            (
+                &dev_base,
+                "developmentSettings",
+                json!([{"code": "x", "extra": 1}]),
+            ),
+            (ready_example, "status", json!("alive")),
+        ] {
+            let mut invalid = base.clone();
+            invalid[key] = value;
+            assert!(
+                !ready_validator.is_valid(&invalid),
+                "ReadyStatus unexpectedly accepted {invalid}"
+            );
+        }
+
+        let not_ready_validator = compile_openapi_response_schema(
+            &document,
+            "/ready",
+            "get",
+            "503",
+            "application/problem+json",
+        );
+        let problem_validator = compile_problem_schema(&document);
+        let not_ready_examples = document["paths"]["/ready"]["get"]["responses"]["503"]["content"]
+            ["application/problem+json"]["examples"]
+            .as_object()
+            .expect("503 examples object");
+        assert_eq!(
+            not_ready_examples
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["runtime.not-ready"]
+        );
+        let not_ready_example = &not_ready_examples["runtime.not-ready"]["value"];
+        assert!(problem_validator.is_valid(not_ready_example));
+        assert!(not_ready_validator.is_valid(not_ready_example));
+        let mut wrong_status = not_ready_example.clone();
+        wrong_status["status"] = json!(500);
+        assert!(!problem_validator.is_valid(&wrong_status));
+        assert!(!not_ready_validator.is_valid(&wrong_status));
+        let mut wrong_type = not_ready_example.clone();
+        wrong_type["type"] = json!(crate::problem::ProblemCode::ServiceUnavailable.type_uri());
+        assert!(!problem_validator.is_valid(&wrong_type));
+        assert!(!not_ready_validator.is_valid(&wrong_type));
+        assert!(!not_ready_validator.is_valid(&problem_example(
+            "503",
+            "service.unavailable",
+            crate::problem::ProblemCode::ServiceUnavailable.description(),
+        )));
+    }
+}
+
+#[cfg(test)]
+mod discovery_openapi_tests {
+    use super::*;
+    use crate::ingestion_artifacts::test_support::{
+        assert_closed_schema_refs, compile_entry_project, profile_spec, static_openapi,
+    };
+
+    fn contains_key(value: &Value, needle: &str) -> bool {
+        match value {
+            Value::Object(map) => {
+                map.contains_key(needle) || map.values().any(|child| contains_key(child, needle))
+            }
+            Value::Array(items) => items.iter().any(|child| contains_key(child, needle)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn static_openapi_emits_discovery_routes() {
+        let registry = compile_reader_entry_registry();
+        let document = static_openapi(&registry);
+        assert_closed_schema_refs(&document);
+        assert_unique_operation_ids(&document);
+
+        let problem_validator = compile_problem_schema(&document);
+
+        let mut summaries = BTreeSet::new();
+        for (path, expected_schema_name, expected_param_names, expected_503_codes) in [
+            (
+                "/openapi.json",
+                "OpenApiDocument",
+                vec![("header", "traceparent"), ("query", "accessProfile")],
+                vec!["service.unavailable", "source.unavailable"],
+            ),
+            (
+                "/v1/registry",
+                "RegistryMetadata",
+                vec![("header", "traceparent"), ("query", "accessProfile")],
+                vec!["service.unavailable"],
+            ),
+            (
+                "/v1/schemas/{record_type_id}",
+                "RecordTypeSchema",
+                vec![
+                    ("path", "record_type_id"),
+                    ("header", "traceparent"),
+                    ("query", "accessProfile"),
+                ],
+                vec!["service.unavailable"],
+            ),
+        ] {
+            let item = document["paths"][path]
+                .as_object()
+                .unwrap_or_else(|| panic!("missing discovery path {path}"));
+            assert_eq!(
+                item.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec!["get"],
+                "{path} serves GET only"
+            );
+            let op = &item["get"];
+            assert_eq!(op["security"], json!([{"bearerAuth": []}]), "{path}");
+            assert!(
+                op.get("x-registry-accessProfile").is_none()
+                    && op.get("x-registry-accessProfiles").is_none(),
+                "{path} must not invent a single access profile"
+            );
+            let summary = op["summary"].as_str().expect("discovery operation summary");
+            assert!(!summary.is_empty());
+            assert!(summaries.insert(summary.to_owned()), "duplicate summary");
+
+            let params = op["parameters"].as_array().expect("parameters array");
+            let actual_params: Vec<(&str, &str)> = params
+                .iter()
+                .map(|param| {
+                    (
+                        param["in"].as_str().expect("param in"),
+                        param["name"].as_str().expect("param name"),
+                    )
+                })
+                .collect();
+            assert_eq!(actual_params, expected_param_names, "{path} parameters");
+
+            let access_profile = params
+                .iter()
+                .find(|param| param["name"] == "accessProfile")
+                .expect("accessProfile query parameter");
+            assert_eq!(access_profile["required"], false);
+            assert_eq!(access_profile["explode"], false);
+            assert_eq!(
+                access_profile["schema"],
+                json!({
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": crate::query::MAX_IDENTIFIER_BYTES,
+                    "pattern": "^[a-z_][a-z0-9_.-]*$"
+                })
+            );
+            if path == "/v1/schemas/{record_type_id}" {
+                let record_type_id = params
+                    .iter()
+                    .find(|param| param["name"] == "record_type_id")
+                    .expect("record_type_id path parameter");
+                assert_eq!(record_type_id["required"], true);
+                assert!(record_type_id["schema"].get("enum").is_none());
+                assert_eq!(
+                    record_type_id["schema"],
+                    json!({
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[a-z][a-z0-9_-]*$"
+                    })
+                );
+            }
+
+            let responses = op["responses"].as_object().expect("responses object");
+            assert_eq!(
+                responses.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec!["200", "400", "401", "403", "404", "503"],
+                "{path} status codes"
+            );
+            assert_eq!(
+                responses["200"]["content"]["application/json"]["schema"]["$ref"],
+                format!("#/components/schemas/{expected_schema_name}")
+            );
+            assert_no_store_and_traceparent_headers(&responses["200"]);
+            if path == "/v1/registry" {
+                assert_eq!(
+                    responses["200"]["headers"]["Registry-Engine-Version"]["schema"],
+                    json!({
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[A-Za-z0-9.+-]+$"
+                    })
+                );
+            } else {
+                assert!(responses["200"]["headers"]
+                    .get("Registry-Engine-Version")
+                    .is_none());
+            }
+            assert_eq!(
+                responses["401"]["headers"]["WWW-Authenticate"]["schema"]["const"],
+                "Bearer"
+            );
+
+            for (status, expected_codes) in [
+                (
+                    "400",
+                    vec![
+                        "request.acting-for-invalid",
+                        "request.acting-for-not-applicable",
+                    ],
+                ),
+                ("401", vec!["authentication.refused"]),
+                ("403", vec!["profile.not-authorized"]),
+                ("404", vec!["resource.not-found"]),
+                ("503", expected_503_codes),
+            ] {
+                let response = &responses[status];
+                assert_no_store_and_traceparent_headers(response);
+                assert!(
+                    response["headers"].get("Registry-Engine-Version").is_none(),
+                    "{path} {status} must not advertise Registry-Engine-Version"
+                );
+                let validator = compile_openapi_response_schema(
+                    &document,
+                    path,
+                    "get",
+                    status,
+                    "application/problem+json",
+                );
+                let examples = response["content"]["application/problem+json"]["examples"]
+                    .as_object()
+                    .expect("problem examples");
+                assert_eq!(
+                    examples.keys().map(String::as_str).collect::<Vec<_>>(),
+                    expected_codes,
+                    "{path} {status} examples"
+                );
+                for example in examples.values() {
+                    let body = &example["value"];
+                    assert!(problem_validator.is_valid(body), "{path} {status} {body}");
+                    assert!(validator.is_valid(body), "{path} {status} {body}");
+                }
+            }
+
+            let bad_400 = compile_openapi_response_schema(
+                &document,
+                path,
+                "get",
+                "400",
+                "application/problem+json",
+            );
+            assert!(!bad_400.is_valid(&problem_example(
+                "400",
+                "query.invalid",
+                crate::problem::ProblemCode::QueryInvalid.description(),
+            )));
+            assert!(!bad_400.is_valid(&problem_example(
+                "400",
+                "access-profile.ambiguous",
+                crate::problem::ProblemCode::AccessProfileAmbiguous.description(),
+            )));
+
+            let schema = &document["components"]["schemas"][expected_schema_name];
+            assert!(
+                !contains_key(schema, "$ref"),
+                "{expected_schema_name} must avoid recursive or external $ref"
+            );
+            let rendered_schema = schema.to_string();
+            for hidden in ["entry", "entries", "hidden-secret", "hiddenSecret", "label"] {
+                if expected_schema_name == "RegistryMetadata" && hidden == "label" {
+                    continue;
+                }
+                assert!(
+                    !rendered_schema.contains(hidden),
+                    "{expected_schema_name} must not leak {hidden}"
+                );
+            }
+        }
+
+        let openapi_validator = compile_openapi_response_schema(
+            &document,
+            "/openapi.json",
+            "get",
+            "200",
+            "application/json",
+        );
+        let mut served_doc = document.clone();
+        served_doc["servers"] = json!([{"url": "/"}]);
+        assert!(openapi_validator.is_valid(&served_doc));
+        assert!(
+            !openapi_validator.is_valid(&document),
+            "OpenApiDocument unexpectedly accepted document without servers"
+        );
+        for (key, value) in [
+            ("openapi", json!("3.0.0")),
+            ("servers", json!([])),
+            ("components", json!({"schemas": {}})),
+            ("extra", json!(true)),
+        ] {
+            let mut invalid = served_doc.clone();
+            invalid[key] = value;
+            assert!(
+                !openapi_validator.is_valid(&invalid),
+                "OpenApiDocument unexpectedly accepted mutated {key}: {invalid}"
+            );
+        }
+
+        let record_schema_validator = compile_openapi_response_schema(
+            &document,
+            "/v1/schemas/{record_type_id}",
+            "get",
+            "200",
+            "application/json",
+        );
+        let compiled_entity_schema: Value = serde_json::from_slice(
+            &registry
+                .artifacts()
+                .get("generated/schemas/entry.schema.json")
+                .expect("entry schema")
+                .bytes,
+        )
+        .expect("entry schema JSON");
+        assert!(record_schema_validator.is_valid(&compiled_entity_schema));
+        let mut with_optional = compiled_entity_schema.clone();
+        with_optional["x-registry-mutationPolicy"] = json!({"patch": "proposal-required"});
+        with_optional["x-registry-temporal"] = json!({
+            "startProperty": "validFrom",
+            "endProperty": "validTo",
+            "valueKind": "date",
+            "semantics": "start-inclusive-end-exclusive",
+            "route": "entries",
+            "nonOverlapScopeProperties": [["label"]]
+        });
+        assert!(record_schema_validator.is_valid(&with_optional));
+        for (key, value) in [
+            ("$schema", json!("https://json-schema.org/draft-07/schema#")),
+            ("$id", json!("urn:other:entry")),
+            ("additionalProperties", json!(true)),
+            ("x-registry-mutationMode", json!("invalid")),
+            ("extra", json!(1)),
+        ] {
+            let mut invalid = compiled_entity_schema.clone();
+            invalid[key] = value;
+            assert!(
+                !record_schema_validator.is_valid(&invalid),
+                "RecordTypeSchema unexpectedly accepted mutated {key}: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_metadata_schema_matches_emitted_builders_and_rejects_mutations() {
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .expect("minimal example parses");
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("minimal example compiles");
+        let document = static_openapi(&registry);
+        let validator = compile_openapi_response_schema(
+            &document,
+            "/v1/registry",
+            "get",
+            "200",
+            "application/json",
+        );
+
+        let minimal = json!({
+            "id": registry.registry_id(),
+            "version": registry.version(),
+            "revision": registry.revision(),
+            "metadataVersion": "2",
+            "recordTypes": [],
+            "operations": []
+        });
+        assert!(
+            validator.is_valid(&minimal),
+            "RegistryMetadata must allow empty recordTypes and operations"
+        );
+
+        let mut built_actions = Vec::new();
+        for action in &registry.actions().actions {
+            let profile = action_profile_ids(action)
+                .into_iter()
+                .next()
+                .expect("compiled action has a profile");
+            let mut entry = public_action_metadata_entry(action, Some(&profile));
+            entry["accessProfiles"] = json!([profile]);
+            built_actions.push(entry);
+            if action.execution.is_proposal() {
+                // Mirror the GET-only Proposal action projection without routes or accessProfiles.
+                let mut get_only = public_action_metadata_entry(action, Some(&profile));
+                get_only["routes"] = json!({});
+                get_only["requiredConditionKeys"] = json!([]);
+                get_only["writableInputs"] = json!([]);
+                get_only.as_object_mut().unwrap().remove("route");
+                get_only.as_object_mut().unwrap().remove("conditionRoute");
+                built_actions.push(get_only);
+            }
+        }
+        let populated = json!({
+            "id": registry.registry_id(),
+            "version": registry.version(),
+            "revision": registry.revision(),
+            "metadataVersion": "2",
+            "recordTypes": [],
+            "operations": [],
+            "actions": built_actions,
+            "proposals": {
+                "method": "GET",
+                "path": "/v1/proposals",
+                "accessProfiles": [],
+                "get": {
+                    "method": "GET",
+                    "path": "/v1/proposals/{proposal_id}",
+                    "accessProfiles": []
+                },
+                "actions": [{
+                    "actionId": "register-contact",
+                    "accessProfile": "contact-writer",
+                    "party": "owner",
+                    "operations": ["get"],
+                    "readableInputs": [],
+                    "writableInputs": [],
+                    "readableContextFields": []
+                }]
+            },
+            "statisticalDatasets": [{
+                "id": "counts",
+                "unit": "contact",
+                "periodKind": "flow",
+                "granularity": "month",
+                "firstPeriod": "2025-01",
+                "dimensions": [{"field": "kind", "vocabulary": "boolean", "codes": ["true", "false", "_T"]}],
+                "measures": [{"id": "count", "type": "count"}],
+                "definitionDigest": registry.revision(),
+                "operations": ["list-releases", "read-latest-release", "read-release-version", "read-released-series"]
+            }]
+        });
+        assert!(
+            validator.is_valid(&populated),
+            "RegistryMetadata rejected builder-derived metadata: {populated}"
+        );
+
+        for (key, value) in [
+            ("metadataVersion", json!("1")),
+            ("revision", json!("not-a-digest")),
+            ("actions", json!([])),
+            ("statisticalDatasets", json!([])),
+            ("extra", json!(true)),
+        ] {
+            let mut invalid = populated.clone();
+            invalid[key] = value;
+            assert!(
+                !validator.is_valid(&invalid),
+                "RegistryMetadata unexpectedly accepted mutated {key}: {invalid}"
+            );
+        }
+        let mut dry_run_stats = populated.clone();
+        dry_run_stats["statisticalDatasets"][0]["operations"] = json!(["dry-run-release"]);
+        assert!(
+            !validator.is_valid(&dry_run_stats),
+            "RegistryMetadata must reject dry-run-release in statisticalDatasets.operations"
+        );
+        let mut empty_proposal_actions = populated.clone();
+        empty_proposal_actions["proposals"]["actions"] = json!([]);
+        assert!(!validator.is_valid(&empty_proposal_actions));
+        let mut bad_action_bounds = populated.clone();
+        bad_action_bounds["actions"][0]["bounds"]["maximumTargets"] = json!(0);
+        assert!(!validator.is_valid(&bad_action_bounds));
+        let mut bad_action_mode = populated.clone();
+        bad_action_mode["actions"][0]["execution"]["mode"] = json!("unknown");
+        assert!(!validator.is_valid(&bad_action_mode));
+        let mut missing_operations = minimal.clone();
+        missing_operations
+            .as_object_mut()
+            .unwrap()
+            .remove("operations");
+        assert!(!validator.is_valid(&missing_operations));
+    }
+
+    #[test]
+    fn static_openapi_omits_record_schema_and_registry_metadata_for_import_only_project() {
+        let registry = compile_entry_project(
+            Some((5, 8192)),
+            &[("label", true)],
+            [(
+                "loader",
+                profile_spec(true, &["import"], &[], &["label"], false),
+            )],
+        );
+        let document = static_openapi(&registry);
+        assert_closed_schema_refs(&document);
+        assert!(document["paths"]["/openapi.json"]["get"].is_object());
+        assert!(document["components"]["schemas"]["OpenApiDocument"].is_object());
+        assert!(document["paths"].get("/v1/registry").is_none());
+        assert!(document["components"]["schemas"]
+            .get("RegistryMetadata")
+            .is_none());
+        assert!(document["paths"]
+            .get("/v1/schemas/{record_type_id}")
+            .is_none());
+        assert!(document["components"]["schemas"]
+            .get("RecordTypeSchema")
+            .is_none());
+        for path in [
+            "/v1/gis",
+            "/v1/gis/api",
+            "/v1/gis/conformance",
+            "/v1/gis/collections",
+        ] {
+            assert!(
+                document["paths"][path]["get"].is_object(),
+                "import-only OpenAPI includes unconditional GIS metadata route {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_openapi_emits_registry_metadata_without_record_schema_for_action_only_project() {
+        let yaml = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: action-only-discovery
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://action-only.example.test
+  timezone: UTC
+datasets:
+  ds: {}
+recordTypes:
+  entry:
+    primaryDataset: ds
+    route: entries
+    mutationMode: mutable
+    fields:
+      - {id: label, type: string, maximumLength: 64, required: true, classification: internal}
+actions:
+  create-entry:
+    execution: {mode: immediate}
+    inputs:
+      - {id: label, type: string, maximumLength: 64, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: created
+          target:
+            recordType: entry
+          operation: create
+          set:
+            label: {fromInput: label}
+accessProfiles:
+  creator:
+    principalClaim: registry_principal
+    requiredScopes: [actions.write]
+    permissions:
+      actions:
+        - action: create-entry
+          operations: [invoke]
+          targets:
+            - recordType: entry
+              rowBoundaries: unrestricted
+          results: [created]
+"#;
+        let project = crate::contract::parse_project_yaml(yaml.as_bytes()).expect("parses");
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("compiles");
+        let document = static_openapi(&registry);
+        assert_closed_schema_refs(&document);
+        assert!(document["paths"]["/openapi.json"]["get"].is_object());
+        assert!(document["paths"]["/v1/registry"]["get"].is_object());
+        assert!(document["components"]["schemas"]["RegistryMetadata"].is_object());
+        assert!(document["paths"]
+            .get("/v1/schemas/{record_type_id}")
+            .is_none());
+        assert!(document["components"]["schemas"]
+            .get("RecordTypeSchema")
+            .is_none());
+        for path in [
+            "/v1/gis",
+            "/v1/gis/api",
+            "/v1/gis/conformance",
+            "/v1/gis/collections",
+        ] {
+            assert!(
+                document["paths"][path]["get"].is_object(),
+                "action-only OpenAPI includes unconditional GIS metadata route {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_openapi_emits_unconditional_gis_metadata_routes() {
+        let registry = compile_reader_entry_registry();
+        let document = static_openapi(&registry);
+        assert_closed_schema_refs(&document);
+        assert_unique_operation_ids(&document);
+
+        assert!(
+            document["paths"]
+                .get("/v1/gis/collections/{collection}")
+                .is_none(),
+            "per-collection route is not part of unconditional GIS metadata"
+        );
+        assert!(
+            document["paths"]
+                .get("/v1/gis/collections/{collection}/items")
+                .is_none(),
+            "per-collection items route is not part of unconditional GIS metadata"
+        );
+
+        let problem_validator = compile_problem_schema(&document);
+        let mut summaries = BTreeSet::new();
+
+        for (path, expected_schema_name, expected_media_type) in [
+            ("/v1/gis", "GisLandingDocument", "application/json"),
+            (
+                "/v1/gis/api",
+                "GisServiceDescription",
+                "application/vnd.oai.openapi+json;version=3.0",
+            ),
+            (
+                "/v1/gis/conformance",
+                "GisConformanceDocument",
+                "application/json",
+            ),
+            (
+                "/v1/gis/collections",
+                "GisCollectionsDocument",
+                "application/json",
+            ),
+        ] {
+            let item = document["paths"][path]
+                .as_object()
+                .unwrap_or_else(|| panic!("missing GIS metadata path {path}"));
+            assert_eq!(
+                item.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec!["get"],
+                "{path} serves GET only"
+            );
+            let op = &item["get"];
+            assert_eq!(op["security"], json!([{"bearerAuth": []}]), "{path}");
+            assert!(
+                op.get("x-registry-accessProfile").is_none()
+                    && op.get("x-registry-accessProfiles").is_none(),
+                "{path} must not invent an access profile"
+            );
+            let summary = op["summary"].as_str().expect("GIS operation summary");
+            assert!(!summary.is_empty());
+            assert!(summaries.insert(summary.to_owned()), "duplicate summary");
+
+            let params = op["parameters"].as_array().expect("parameters array");
+            let actual_params: Vec<(&str, &str)> = params
+                .iter()
+                .map(|param| {
+                    (
+                        param["in"].as_str().expect("param in"),
+                        param["name"].as_str().expect("param name"),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                actual_params,
+                vec![("header", "traceparent"), ("query", "f")],
+                "{path} parameters"
+            );
+            let format_param = params
+                .iter()
+                .find(|param| param["name"] == "f")
+                .expect("f query parameter");
+            assert_eq!(format_param["required"], false);
+            assert_eq!(format_param["explode"], false);
+            assert_eq!(
+                format_param["schema"],
+                json!({"type": "string", "enum": ["json"]})
+            );
+
+            let responses = op["responses"].as_object().expect("responses object");
+            assert_eq!(
+                responses.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec!["200", "400", "401", "403", "503"],
+                "{path} status codes"
+            );
+            let ok_content = responses["200"]["content"]
+                .as_object()
+                .expect("200 content object");
+            assert_eq!(
+                ok_content.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec![expected_media_type],
+                "{path} 200 media types"
+            );
+            assert_eq!(
+                ok_content[expected_media_type]["schema"]["$ref"],
+                format!("#/components/schemas/{expected_schema_name}")
+            );
+            assert_no_store_and_traceparent_headers(&responses["200"]);
+            assert_eq!(
+                responses["200"]["headers"]["Vary"]["schema"],
+                json!({"type": "string", "const": "authorization, accept"})
+            );
+            assert!(responses["200"]["headers"]
+                .get("Registry-Engine-Version")
+                .is_none());
+            assert_eq!(
+                responses["401"]["headers"]["WWW-Authenticate"]["schema"]["const"],
+                "Bearer"
+            );
+
+            for (status, expected_codes) in [
+                (
+                    "400",
+                    vec![
+                        "query.invalid",
+                        "request.acting-for-invalid",
+                        "request.acting-for-not-applicable",
+                    ],
+                ),
+                ("401", vec!["authentication.refused"]),
+                ("403", vec!["profile.not-authorized"]),
+                ("503", vec!["service.unavailable", "source.unavailable"]),
+            ] {
+                let response = &responses[status];
+                assert_no_store_and_traceparent_headers(response);
+                assert!(response["headers"].get("Vary").is_none());
+                let validator = compile_openapi_response_schema(
+                    &document,
+                    path,
+                    "get",
+                    status,
+                    "application/problem+json",
+                );
+                let examples = response["content"]["application/problem+json"]["examples"]
+                    .as_object()
+                    .expect("problem examples");
+                assert_eq!(
+                    examples.keys().map(String::as_str).collect::<Vec<_>>(),
+                    expected_codes,
+                    "{path} {status} examples"
+                );
+                for example in examples.values() {
+                    let body = &example["value"];
+                    assert!(problem_validator.is_valid(body), "{path} {status} {body}");
+                    assert!(validator.is_valid(body), "{path} {status} {body}");
+                }
+            }
+
+            let bad_400 = compile_openapi_response_schema(
+                &document,
+                path,
+                "get",
+                "400",
+                "application/problem+json",
+            );
+            assert!(!bad_400.is_valid(&problem_example(
+                "400",
+                "access-profile.ambiguous",
+                crate::problem::ProblemCode::AccessProfileAmbiguous.description(),
+            )));
+
+            let schema = &document["components"]["schemas"][expected_schema_name];
+            assert!(
+                !contains_key(schema, "$ref"),
+                "{expected_schema_name} must avoid recursive or external $ref"
+            );
+            let rendered_schema = schema.to_string();
+            for hidden in ["entry", "entries", "hidden-secret", "hiddenSecret", "label"] {
+                assert!(
+                    !rendered_schema.contains(hidden),
+                    "{expected_schema_name} must not leak {hidden}"
+                );
+            }
+        }
+
+        let landing_validator =
+            compile_openapi_response_schema(&document, "/v1/gis", "get", "200", "application/json");
+        let valid_landing = json!({
+            "title": "example-registry",
+            "description": "Bounded Registry GIS adapter for authorized CRS84 Point bbox reads.",
+            "links": [
+                {"rel": "self", "type": "application/json", "href": "https://registry.example.test/v1/gis"},
+                {"rel": "data", "type": "application/json", "href": "https://registry.example.test/v1/gis/collections"},
+                {"rel": "conformance", "type": "application/json", "href": "https://registry.example.test/v1/gis/conformance"},
+                {"rel": "service-desc", "type": "application/vnd.oai.openapi+json;version=3.0", "href": "https://registry.example.test/v1/gis/api"}
+            ],
+            "registry": {
+                "profile": "breg-gis-bounded-crs84-point-bbox-v1",
+                "collections": 0
+            }
+        });
+        assert!(landing_validator.is_valid(&valid_landing));
+        let mut polygon_landing = valid_landing.clone();
+        polygon_landing["registry"]["profile"] = json!("breg-gis-bounded-crs84-geometry-bbox-v1");
+        polygon_landing["registry"]["collections"] = json!(2);
+        assert!(landing_validator.is_valid(&polygon_landing));
+        for (key, value) in [("links", json!([])), ("extra", json!(true))] {
+            let mut invalid = valid_landing.clone();
+            invalid[key] = value;
+            assert!(!landing_validator.is_valid(&invalid), "landing {key}");
+        }
+        let mut bad_profile = valid_landing.clone();
+        bad_profile["registry"]["profile"] = json!("unknown-profile");
+        assert!(!landing_validator.is_valid(&bad_profile));
+
+        let api_validator = compile_openapi_response_schema(
+            &document,
+            "/v1/gis/api",
+            "get",
+            "200",
+            "application/vnd.oai.openapi+json;version=3.0",
+        );
+        let valid_api = json!({
+            "openapi": "3.0.0",
+            "info": {"title": "example-registry GIS adapter", "version": "1"},
+            "servers": [{"url": "https://registry.example.test"}],
+            "paths": {},
+            "components": {
+                "securitySchemes": {
+                    "bearerAuth": {
+                        "type": "http",
+                        "scheme": "bearer",
+                        "bearerFormat": "JWT"
+                    }
+                },
+                "schemas": {
+                    "FeatureCollection": {"type": "object"},
+                    "Feature": {"type": "object"}
+                }
+            }
+        });
+        assert!(api_validator.is_valid(&valid_api));
+        for (key, value) in [
+            ("openapi", json!("3.1.0")),
+            ("servers", json!([])),
+            ("extra", json!(true)),
+        ] {
+            let mut invalid = valid_api.clone();
+            invalid[key] = value;
+            assert!(!api_validator.is_valid(&invalid), "gis api {key}");
+        }
+        let mut missing_scheme = valid_api.clone();
+        missing_scheme["components"]["securitySchemes"] = json!({});
+        assert!(!api_validator.is_valid(&missing_scheme));
+
+        let conformance_validator = compile_openapi_response_schema(
+            &document,
+            "/v1/gis/conformance",
+            "get",
+            "200",
+            "application/json",
+        );
+        assert!(conformance_validator.is_valid(&json!({"conformsTo": []})));
+        assert!(!conformance_validator.is_valid(&json!({"conformsTo": ["http://example.test/c"]})));
+        assert!(!conformance_validator.is_valid(&json!({"conformsTo": [], "extra": true})));
+
+        let collections_validator = compile_openapi_response_schema(
+            &document,
+            "/v1/gis/collections",
+            "get",
+            "200",
+            "application/json",
+        );
+        let empty_collections = json!({
+            "links": [
+                {"rel": "self", "type": "application/json", "href": "https://registry.example.test/v1/gis/collections"}
+            ],
+            "collections": []
+        });
+        assert!(collections_validator.is_valid(&empty_collections));
+        let populated_collections = json!({
+            "links": [
+                {"rel": "self", "type": "application/json", "href": "https://registry.example.test/v1/gis/collections"}
+            ],
+            "collections": [{
+                "id": "parcel.reader",
+                "title": "parcel.reader",
+                "itemType": "feature",
+                "links": [
+                    {"rel": "self", "type": "application/json", "href": "https://registry.example.test/v1/gis/collections/parcel.reader"},
+                    {"rel": "items", "type": "application/geo+json", "href": "https://registry.example.test/v1/gis/collections/parcel.reader/items"}
+                ],
+                "registry": {
+                    "entity": "parcel",
+                    "accessProfile": "reader",
+                    "geometryField": "boundary",
+                    "pageLimitMaximum": 100,
+                    "profile": "bounded-crs84-polygon-bbox",
+                    "fields": [
+                        {"name": "code", "type": "string"},
+                        {"name": "active", "type": "boolean"},
+                        {"name": "count", "type": "integer"},
+                        {"name": "area", "type": "number"},
+                        {"name": "recordedOn", "type": "date"},
+                        {"name": "updatedAt", "type": "dateTime"},
+                        {"name": "secondaryShape", "type": "geometry"},
+                        {"name": "tags", "type": "array"},
+                        {"name": "attributes", "type": "object"}
+                    ]
+                }
+            }]
+        });
+        assert!(collections_validator.is_valid(&populated_collections));
+        let mut bad_collection_id = populated_collections.clone();
+        bad_collection_id["collections"][0]["id"] = json!("missing-dot");
+        assert!(!collections_validator.is_valid(&bad_collection_id));
+        let mut bad_field_type = populated_collections.clone();
+        bad_field_type["collections"][0]["registry"]["fields"][0]["type"] = json!("binary");
+        assert!(!collections_validator.is_valid(&bad_field_type));
+        let mut zero_page_limit = populated_collections.clone();
+        zero_page_limit["collections"][0]["registry"]["pageLimitMaximum"] = json!(0);
+        assert!(!collections_validator.is_valid(&zero_page_limit));
+    }
+
+    fn compile_yaml_openapi(yaml: &str) -> Value {
+        let project = crate::contract::parse_project_yaml(yaml.as_bytes()).expect("parses");
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .expect("compiles");
+        let document = static_openapi(&registry);
+        assert_closed_schema_refs(&document);
+        assert_unique_operation_ids(&document);
+        document
+    }
+
+    fn parameter_signatures(op: &Value) -> Vec<(&str, &str, bool)> {
+        op["parameters"]
+            .as_array()
+            .expect("parameters array")
+            .iter()
+            .map(|param| {
+                (
+                    param["in"].as_str().expect("param in"),
+                    param["name"].as_str().expect("param name"),
+                    param["required"].as_bool().expect("param required"),
+                )
+            })
+            .collect()
+    }
+
+    fn assert_narrowed_problem_responses(
+        document: &Value,
+        path: &str,
+        status_codes: &[(&str, &[&str])],
+        problem_validator: &jsonschema::JSONSchema,
+    ) {
+        let responses = document["paths"][path]["get"]["responses"]
+            .as_object()
+            .expect("responses object");
+        for (status, expected_codes) in status_codes {
+            let response = &responses[*status];
+            assert_no_store_and_traceparent_headers(response);
+            assert!(response["headers"].get("Vary").is_none());
+            let validator = compile_openapi_response_schema(
+                document,
+                path,
+                "get",
+                status,
+                "application/problem+json",
+            );
+            let examples = response["content"]["application/problem+json"]["examples"]
+                .as_object()
+                .expect("problem examples");
+            assert_eq!(
+                examples.keys().map(String::as_str).collect::<Vec<_>>(),
+                *expected_codes,
+                "{path} {status} examples"
+            );
+            for example in examples.values() {
+                let body = &example["value"];
+                assert!(problem_validator.is_valid(body), "{path} {status} {body}");
+                assert!(validator.is_valid(body), "{path} {status} {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn static_openapi_emits_per_collection_gis_routes_for_applicable_spatial_collections() {
+        let document = compile_yaml_openapi(
+            r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: gis-spatial-openapi, version: "1", defaultLanguage: en, canonicalBaseIri: https://gis-spatial.example.test, timezone: UTC}
+datasets: {ds: {}}
+recordTypes:
+  point-record:
+    primaryDataset: ds
+    route: point-records
+    mutationMode: create-only
+    geojson: {geometryField: location}
+    fields:
+      - {id: code, type: string, maximumLength: 32, classification: public, required: true}
+      - {id: label, type: string, maximumLength: 80, classification: public}
+      - {id: hidden-note, type: string, maximumLength: 80, classification: internal}
+      - {id: location, type: crs84-point, precision: 6, classification: public}
+  polygon-record:
+    primaryDataset: ds
+    route: polygon-records
+    mutationMode: create-only
+    geojson: {geometryField: boundary}
+    fields:
+      - {id: code, type: string, maximumLength: 32, classification: public, required: true}
+      - {id: boundary, type: crs84-polygon, precision: 6, maximumPositions: 1000, classification: public}
+accessProfiles:
+  point-reader:
+    default: true
+    principalClaim: principal
+    requiredScopes: [gis.point.read]
+    permissions:
+      records:
+        - recordType: point-record
+          rowBoundaries: unrestricted
+          operations: [get, list]
+          readableFields: [code, label, location]
+          spatialQueries: {bbox: {maximumLongitudeSpanDegrees: 2, maximumLatitudeSpanDegrees: 2}}
+  get-only:
+    principalClaim: principal
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - {recordType: point-record, rowBoundaries: unrestricted, operations: [get], readableFields: [code, location]}
+  no-bbox:
+    principalClaim: principal
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - {recordType: point-record, rowBoundaries: unrestricted, operations: [get, list], readableFields: [code, location]}
+  polygon-reader:
+    principalClaim: principal
+    requiredScopes: [gis.polygon.read]
+    permissions:
+      records:
+        - recordType: polygon-record
+          rowBoundaries: unrestricted
+          operations: [get, list]
+          readableFields: [code, boundary]
+          spatialQueries: {bbox: {maximumLongitudeSpanDegrees: 2, maximumLatitudeSpanDegrees: 2}}
+"#,
+        );
+        assert_eq!(document["openapi"], "3.1.0");
+
+        let problem_validator = compile_problem_schema(&document);
+        let expected_ids = json!(["point-record.point-reader", "polygon-record.polygon-reader"]);
+        let routes = [
+            (
+                "/v1/gis/collections/{collection}",
+                "getGisCollection",
+                "application/json",
+                "GisCollectionDocument",
+                &[
+                    ("path", "collection", true),
+                    ("header", "traceparent", false),
+                    ("query", "f", false),
+                ][..],
+                &[
+                    "query.invalid",
+                    "request.acting-for-invalid",
+                    "request.acting-for-not-applicable",
+                ][..],
+            ),
+            (
+                "/v1/gis/collections/{collection}/items",
+                "listGisCollectionItems",
+                "application/geo+json",
+                "GisFeatureCollection",
+                &[
+                    ("path", "collection", true),
+                    ("header", "traceparent", false),
+                    ("query", "f", false),
+                    ("query", "bbox", false),
+                    ("query", "limit", false),
+                    ("query", "cursor", false),
+                ][..],
+                &[
+                    "query.cursor-invalid",
+                    "query.invalid",
+                    "request.acting-for-invalid",
+                    "request.acting-for-not-applicable",
+                ][..],
+            ),
+        ];
+
+        for (
+            path,
+            expected_op_id,
+            expected_media_type,
+            expected_schema_name,
+            expected_params,
+            expected_400_codes,
+        ) in routes
+        {
+            let item = document["paths"][path]
+                .as_object()
+                .unwrap_or_else(|| panic!("missing per-collection GIS path {path}"));
+            assert_eq!(
+                item.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec!["get"],
+                "{path} serves GET only"
+            );
+            let op = &item["get"];
+            assert_eq!(op["operationId"], expected_op_id);
+            assert_eq!(op["security"], json!([{"bearerAuth": []}]), "{path}");
+            assert!(
+                op.get("x-registry-accessProfile").is_none()
+                    && op.get("x-registry-accessProfiles").is_none(),
+                "{path} must not invent an access profile"
+            );
+            assert_eq!(parameter_signatures(op), expected_params, "{path} params");
+
+            let collection_param = op["parameters"]
+                .as_array()
+                .expect("parameters")
+                .iter()
+                .find(|param| param["name"] == "collection")
+                .expect("collection path parameter");
+            assert_eq!(collection_param["schema"]["enum"], expected_ids);
+            assert_eq!(collection_param["schema"]["minLength"], 3);
+            assert_eq!(collection_param["schema"]["maxLength"], 129);
+            assert_eq!(
+                collection_param["schema"]["pattern"],
+                "^[a-z][a-z0-9_-]{0,63}\\.[a-z][a-z0-9_-]{0,63}$"
+            );
+
+            let responses = op["responses"].as_object().expect("responses object");
+            assert_eq!(
+                responses.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec!["200", "400", "401", "403", "404", "503"],
+                "{path} status codes"
+            );
+            let ok_content = responses["200"]["content"]
+                .as_object()
+                .expect("200 content");
+            assert_eq!(
+                ok_content.keys().map(String::as_str).collect::<Vec<_>>(),
+                vec![expected_media_type],
+                "{path} 200 media types"
+            );
+            assert_eq!(
+                ok_content[expected_media_type]["schema"]["$ref"],
+                format!("#/components/schemas/{expected_schema_name}")
+            );
+            assert_no_store_and_traceparent_headers(&responses["200"]);
+            assert_eq!(
+                responses["200"]["headers"]["Vary"]["schema"],
+                json!({"type": "string", "const": "authorization, accept"})
+            );
+            for forbidden_header in ["ETag", "Link", "Registry-Engine-Version"] {
+                assert!(
+                    responses["200"]["headers"].get(forbidden_header).is_none(),
+                    "{path} 200 must omit {forbidden_header}"
+                );
+            }
+            assert_eq!(
+                responses["401"]["headers"]["WWW-Authenticate"]["schema"]["const"],
+                "Bearer"
+            );
+            assert_narrowed_problem_responses(
+                &document,
+                path,
+                &[
+                    ("400", expected_400_codes),
+                    ("401", &["authentication.refused"]),
+                    ("403", &["profile.not-authorized"]),
+                    ("404", &["resource.not-found"]),
+                    ("503", &["service.unavailable", "source.unavailable"]),
+                ],
+                &problem_validator,
+            );
+
+            let schema = &document["components"]["schemas"][expected_schema_name];
+            assert!(
+                !contains_key(schema, "nullable"),
+                "{expected_schema_name} must use OpenAPI 3.1, not OpenAPI 3.0 nullable"
+            );
+            assert!(
+                !contains_key(schema, "$ref"),
+                "{expected_schema_name} must avoid recursive or external $ref"
+            );
+            assert!(
+                !schema.to_string().contains("hiddenNote")
+                    && !schema.to_string().contains("hidden-note"),
+                "{expected_schema_name} must not leak unreadable field"
+            );
+        }
+
+        let items_params = document["paths"]["/v1/gis/collections/{collection}/items"]["get"]
+            ["parameters"]
+            .as_array()
+            .expect("items parameters");
+        let param_by_name = |name: &str| {
+            items_params
+                .iter()
+                .find(|param| param["name"] == name)
+                .unwrap_or_else(|| panic!("missing {name} param"))
+        };
+        assert_eq!(
+            param_by_name("limit")["schema"],
+            json!({"type": "integer", "minimum": 1, "maximum": MAX_GIS_LIMIT})
+        );
+        let cursor_param = param_by_name("cursor");
+        assert_eq!(
+            cursor_param["schema"],
+            json!({"type": "string", "minLength": 1, "maxLength": crate::query::MAX_CURSOR_TOKEN_BYTES})
+        );
+        let cursor_desc = cursor_param["description"]
+            .as_str()
+            .expect("cursor description");
+        assert!(cursor_desc.contains("bbox") && cursor_desc.contains("limit"));
+        let bbox_param = param_by_name("bbox");
+        assert_eq!(bbox_param["schema"]["type"], "string");
+        assert_eq!(
+            bbox_param["schema"]["maxLength"],
+            crate::query::MAX_BBOX_PARAMETER_BYTES
+        );
+
+        let collection_validator = compile_openapi_response_schema(
+            &document,
+            "/v1/gis/collections/{collection}",
+            "get",
+            "200",
+            "application/json",
+        );
+        assert!(collection_validator.is_valid(&json!({
+            "id": "point-record.point-reader",
+            "title": "point-record.point-reader",
+            "itemType": "feature",
+            "links": [
+                {"rel": "self", "type": "application/json", "href": "https://registry.example.test/v1/gis/collections/point-record.point-reader"},
+                {"rel": "items", "type": "application/geo+json", "href": "https://registry.example.test/v1/gis/collections/point-record.point-reader/items"}
+            ],
+            "registry": {
+                "entity": "point-record",
+                "accessProfile": "point-reader",
+                "geometryField": "location",
+                "pageLimitMaximum": 100,
+                "profile": "bounded-crs84-point-bbox",
+                "fields": [{"name": "code", "type": "string"}, {"name": "label", "type": "string"}]
+            }
+        })));
+
+        let items_validator = compile_openapi_response_schema(
+            &document,
+            "/v1/gis/collections/{collection}/items",
+            "get",
+            "200",
+            "application/geo+json",
+        );
+        for valid in [
+            json!({
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "geometry": {"type": "Point", "coordinates": [100.5, 13.7]},
+                    "properties": {"code": "PT-1", "label": "Alpha"},
+                    "registry": {"revision": 1}
+                }],
+                "numberReturned": 1,
+                "registry": {"pageInfo": {"nextCursor": null}}
+            }),
+            json!({
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "id": "00000000-0000-4000-8000-000000000002",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[[100.0, 13.0], [100.5, 13.0], [100.5, 13.5], [100.0, 13.0]]]
+                    },
+                    "properties": {"code": "POLY-1"},
+                    "registry": {"revision": 2}
+                }],
+                "numberReturned": 1,
+                "registry": {"pageInfo": {"nextCursor": "opaque-cursor"}},
+                "links": [{
+                    "rel": "next",
+                    "type": "application/geo+json",
+                    "href": "https://registry.example.test/v1/gis/collections/polygon-record.polygon-reader/items?cursor=opaque-cursor"
+                }]
+            }),
+            json!({
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "id": "00000000-0000-4000-8000-000000000003",
+                    "geometry": null,
+                    "properties": {"code": "PT-NULL"},
+                    "registry": {"revision": 1}
+                }],
+                "numberReturned": 1,
+                "registry": {"pageInfo": {"nextCursor": null}}
+            }),
+        ] {
+            assert!(
+                items_validator.is_valid(&valid),
+                "valid FeatureCollection failed schema: {valid}"
+            );
+        }
+        for invalid in [
+            json!({
+                "type": "FeatureCollection",
+                "features": [],
+                "numberReturned": 0,
+                "registry": {"pageInfo": {"nextCursor": null}, "count": 0}
+            }),
+            json!({
+                "type": "FeatureCollection",
+                "features": [],
+                "numberReturned": 0,
+                "registry": {"pageInfo": {"nextCursor": null}},
+                "links": []
+            }),
+            json!({
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "geometry": null,
+                    "properties": {"code": "PT-1", "hiddenNote": "leak"},
+                    "registry": {"revision": 1}
+                }],
+                "numberReturned": 1,
+                "registry": {"pageInfo": {"nextCursor": null}}
+            }),
+        ] {
+            assert!(
+                !items_validator.is_valid(&invalid),
+                "invalid FeatureCollection must fail schema: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_openapi_gis_items_emits_conditional_attribution_required_filter_and_encryption_contract(
+    ) {
+        let document = compile_yaml_openapi(
+            r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: gis-attributed-openapi, version: "1", defaultLanguage: en, canonicalBaseIri: https://gis-attributed.example.test, timezone: UTC}
+datasets: {ds: {}}
+recordTypes:
+  governed-point:
+    primaryDataset: ds
+    route: governed-points
+    mutationMode: create-only
+    geojson: {geometryField: location}
+    accessLog: {subjectField: owner-ref, retentionDays: 30, trustedIntermediaries: [portal-client]}
+    fields:
+      - {id: owner-ref, type: string, maximumLength: 64, classification: internal, required: true}
+      - {id: code, type: string, maximumLength: 32, classification: public, required: true}
+      - {id: secret-tag, type: string, maximumLength: 64, classification: restricted, encrypted: true}
+      - {id: location, type: crs84-point, precision: 6, classification: public}
+accessProfiles:
+  attributed-reader:
+    principalClaim: principal
+    requiredScopes: [gis.attributed.read]
+    requireAccessReason: true
+    permissions:
+      records:
+        - recordType: governed-point
+          rowBoundaries: unrestricted
+          operations: [get, list]
+          readableFields: [code, secret-tag, location]
+          filterableFields: [code]
+          requiredFilters: [{fields: [code]}]
+          spatialQueries: {bbox: {maximumLongitudeSpanDegrees: 2, maximumLatitudeSpanDegrees: 2}}
+"#,
+        );
+
+        let path = "/v1/gis/collections/{collection}/items";
+        let items = &document["paths"][path]["get"];
+        assert_eq!(
+            parameter_signatures(items),
+            vec![
+                ("path", "collection", true),
+                ("header", "traceparent", false),
+                ("header", "Registry-Access-Reason", true),
+                ("header", "Registry-Access-Requester", false),
+                ("header", "Registry-Access-Purpose", false),
+                ("query", "f", false),
+                ("query", "bbox", false),
+                ("query", "limit", false),
+                ("query", "cursor", false),
+            ]
+        );
+        let params = items["parameters"].as_array().expect("items parameters");
+        for header_name in [
+            "Registry-Access-Reason",
+            "Registry-Access-Requester",
+            "Registry-Access-Purpose",
+        ] {
+            let param = params
+                .iter()
+                .find(|param| param["name"] == header_name)
+                .unwrap_or_else(|| panic!("missing {header_name}"));
+            assert_eq!(param["schema"], gis_access_attribution_header_schema());
+        }
+
+        let problem_validator = compile_problem_schema(&document);
+        assert_narrowed_problem_responses(
+            &document,
+            path,
+            &[
+                (
+                    "400",
+                    &[
+                        "query.cursor-invalid",
+                        "query.filter-required",
+                        "query.invalid",
+                        "request.access-reason-required",
+                        "request.acting-for-invalid",
+                        "request.acting-for-not-applicable",
+                    ],
+                ),
+                (
+                    "503",
+                    &[
+                        "runtime.field-encryption.unavailable",
+                        "service.unavailable",
+                        "source.unavailable",
+                    ],
+                ),
+            ],
+            &problem_validator,
+        );
+        assert_eq!(
+            items["responses"]["400"]["content"]["application/problem+json"]["examples"]
+                ["query.filter-required"]["value"]["requiredFilters"],
+            json!([{"fields": ["code"]}])
+        );
     }
 }

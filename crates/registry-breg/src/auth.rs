@@ -656,7 +656,7 @@ impl RegistryAuthenticator {
     ) -> Result<VerifiedRequestClaims, AuthenticationError> {
         self.authenticate_checked(token)
             .await
-            .map(|(claims, _)| claims)
+            .map(|(verified, _)| verified.claims)
             .map_err(|refusal| refusal.error)
     }
 
@@ -694,12 +694,12 @@ impl RegistryAuthenticator {
     }
 
     /// [`Self::authenticate`], with the check that refused the token. A
-    /// verified token comes with the scope claim of the issuer that verified
-    /// it.
+    /// verified token comes with the audience and scope claim of the issuer
+    /// rule that verified it.
     pub(crate) async fn authenticate_checked(
         &self,
         token: &str,
-    ) -> Result<(VerifiedRequestClaims, &str), Refusal> {
+    ) -> Result<(VerifiedBearer, &str), Refusal> {
         validate_compact_access_token(token).map_err(|_| {
             AuthenticationError::MalformedCredential.because(FailedCheck::CredentialMalformed)
         })?;
@@ -900,7 +900,10 @@ impl RegistryAuthenticator {
         })
         .map(|claims| {
             (
-                claims.with_reachable_profiles(rules.access_profiles.clone()),
+                VerifiedBearer {
+                    claims: claims.with_reachable_profiles(rules.access_profiles.clone()),
+                    audience: rules.audience.clone(),
+                },
                 rules.scope_claim.as_str(),
             )
         })
@@ -969,6 +972,46 @@ impl fmt::Debug for RegistryAuthenticator {
     }
 }
 
+/// One verified HTTP bearer token: its mapped claims paired with the exact
+/// configured audience of the issuer rule that accepted it.
+///
+/// Constructed only inside bearer authentication (`authenticate_checked`),
+/// never from headers, synthetic claims, or fallback configuration.
+#[derive(Clone)]
+pub(crate) struct VerifiedBearer {
+    claims: VerifiedRequestClaims,
+    audience: String,
+}
+
+impl VerifiedBearer {
+    fn with_scope_declaration(
+        mut self,
+        scope_claim: &str,
+        slot: crate::correlation::DeclaredScopeSlot,
+    ) -> Self {
+        self.claims = self.claims.with_scope_declaration(scope_claim, slot);
+        self
+    }
+
+    pub(crate) fn claims(&self) -> &VerifiedRequestClaims {
+        &self.claims
+    }
+
+    pub(crate) fn into_parts(self) -> (VerifiedRequestClaims, String) {
+        (self.claims, self.audience)
+    }
+}
+
+impl fmt::Debug for VerifiedBearer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VerifiedBearer")
+            .field("claims", &self.claims)
+            .field("audience", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Authenticate a presented bearer before any Registry route authorization.
 /// A missing credential and every invalid presented credential fail closed:
 /// the registry serves authenticated callers only. Any caller-supplied
@@ -978,27 +1021,28 @@ pub(crate) async fn authenticate_request(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
+    request.extensions_mut().remove::<VerifiedBearer>();
     request.extensions_mut().remove::<VerifiedRequestClaims>();
     let token = match bearer_token(request.headers()) {
         Ok(token) => token,
         Err(check) => return authentication_refused(RefusalNote::new(check)),
     };
-    let (claims, scope_claim) = match authenticator.authenticate_checked(token).await {
+    let (verified, scope_claim) = match authenticator.authenticate_checked(token).await {
         Ok(verified) => verified,
         Err(refusal) => {
             return refusal.response();
         }
     };
-    let claims = match request
+    let verified = match request
         .extensions()
         .get::<crate::correlation::RequestCorrelation>()
     {
         Some(correlation) => {
-            claims.with_scope_declaration(scope_claim, correlation.declared_scope_slot())
+            verified.with_scope_declaration(scope_claim, correlation.declared_scope_slot())
         }
-        None => claims,
+        None => verified,
     };
-    request.extensions_mut().insert(claims);
+    request.extensions_mut().insert(verified);
     next.run(request).await
 }
 
@@ -1788,5 +1832,24 @@ mod tests {
             Err(FailedCheck::TaskGrantClaims),
             "a clock that cannot bound iat refuses the token"
         );
+    }
+
+    #[test]
+    fn verified_bearer_debug_redacts_audience() {
+        let claims = VerifiedRequestClaims::authenticated(
+            "sub",
+            "principal-canary",
+            BTreeSet::new(),
+            None,
+            BTreeMap::new(),
+        )
+        .expect("claims");
+        let verified = VerifiedBearer {
+            claims,
+            audience: "urn:example:audience-canary".to_owned(),
+        };
+        let rendered = format!("{verified:?}");
+        assert!(!rendered.contains("audience-canary"), "{rendered}");
+        assert!(!rendered.contains("principal-canary"), "{rendered}");
     }
 }

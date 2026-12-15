@@ -23,6 +23,9 @@ mod proposal_required_attachment;
 #[path = "support/proposal_final.rs"]
 mod proposal_final;
 
+#[path = "support/proposal_openapi.rs"]
+mod proposal_openapi;
+
 use registry_breg::api::{VerifiedClaimValue, VerifiedRequestClaims};
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_project_json, ModuleAssetSource};
@@ -413,6 +416,312 @@ async fn required_inputs_are_completed_at_submit_and_supplied_draft_values_stay_
             .problem_code(),
         Some(BRegProblemCode::RequestInvalid)
     );
+    fixture.finish().await;
+}
+
+fn optional_note_source() -> Value {
+    let mut source = registry_source(false);
+    let note = json!({"id":"note","type":"string","required":false,"maximumLength":64,"classification":"internal"});
+    source["recordTypes"]["target"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(note);
+    let action = &mut source["actions"]["correct-name"];
+    action["inputs"].as_array_mut().unwrap().push(json!({
+        "id":"change-note","apiName":"changeNote","type":"string","required":false,
+        "maximumLength":64,"classification":"internal"
+    }));
+    action["plan"]["effects"][0]["set"]["note"] = json!({"fromInput":"change-note"});
+    let permissions = &mut source["accessProfiles"]["clerk"]["permissions"];
+    permissions["records"][0]["readableFields"] = json!(["name", "jurisdiction", "note"]);
+    permissions["records"][0]["writableFields"] = json!(["name", "jurisdiction", "note"]);
+    permissions["proposals"][0]["readableInputs"] = json!(["target", "value", "change-note"]);
+    source
+}
+
+async fn seed_optional_note(fixture: &client_http::ClientFixture) -> String {
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let BRegDirectWrite::Create(create) = metadata
+        .select_direct_write("records.target.create", "clerk")
+        .unwrap()
+    else {
+        panic!("create");
+    };
+    let seed = json!({"name":"Before","jurisdiction":"zone-a","note":"kept"});
+    let record = client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(map(seed)).unwrap(),
+            &key("optional-seed"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(record.data.domain_data["note"], "kept");
+    record.data.record_id
+}
+
+async fn start_optional_mapping(
+    fixture: &client_http::ClientFixture,
+    input: Value,
+) -> registry_breg_client::BRegProposal {
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let action = metadata.select_action("correct-name", "clerk").unwrap();
+    let request = BRegActionInvocationRequest::new(&action, map(input), None).unwrap();
+    client
+        .start_proposal(&action, &request, &key("optional-start"))
+        .await
+        .unwrap()
+        .value
+}
+
+async fn submit_and_apply_optional_mapping(
+    fixture: &client_http::ClientFixture,
+    draft: &registry_breg_client::BRegProposal,
+) {
+    let client = &fixture.http.client;
+    let submit = client
+        .prepare_proposal(draft, "submit", json!({}), &key("optional-submit"))
+        .unwrap();
+    let submitted = client.execute_proposal(&submit).await.unwrap().value;
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
+    let apply = client
+        .prepare_proposal(
+            &submitted,
+            "apply",
+            json!({"submissionVersion":submitted.submission_version(),
+                "effectDigest":submitted.effect_digest().unwrap(),"reason":"Apply correction"}),
+            &key("optional-apply"),
+        )
+        .unwrap();
+    let applied = client.execute_proposal(&apply).await.unwrap().value;
+    assert_eq!(applied.state(), BRegProposalState::Applied);
+}
+
+#[tokio::test]
+async fn submit_and_apply_with_an_omitted_optional_mapping_keeps_the_prior_value() {
+    let fixture = client_http::ClientFixture::start(
+        compile(optional_note_source()),
+        claims("author", "zone-a"),
+    )
+    .await;
+    let client = &fixture.http.client;
+    let id = seed_optional_note(&fixture).await;
+    let draft = start_optional_mapping(&fixture, json!({"target":id,"value":"After"})).await;
+    submit_and_apply_optional_mapping(&fixture, &draft).await;
+    let read = client
+        .get_record(
+            "targets",
+            &id,
+            &registry_breg_client::BRegRecordOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.value.data.domain_data["name"], "After");
+    assert_eq!(read.value.data.domain_data["note"], "kept");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn submit_and_apply_create_with_an_omitted_optional_mapping_leaves_the_field_absent() {
+    let mut source = optional_note_source();
+    let action = &mut source["actions"]["correct-name"];
+    action["inputs"][0] = json!({"id":"jurisdiction","type":"string","required":true,"maximumLength":64,"classification":"internal"});
+    action["commitGuards"] = json!({});
+    let effect = &mut action["plan"]["effects"][0];
+    effect["operation"] = json!("create");
+    effect["target"] = json!({"recordType":"target"});
+    effect["set"]["jurisdiction"] = json!({"fromInput":"jurisdiction"});
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["jurisdiction", "value", "change-note"]);
+    let fixture =
+        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let draft =
+        start_optional_mapping(&fixture, json!({"jurisdiction":"zone-a","value":"Created"})).await;
+    submit_and_apply_optional_mapping(&fixture, &draft).await;
+    let target = &fixture.registry.entities()["target"];
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT record_id::text, \"{}\" FROM registry_data.\"{}\"",
+                target.fields["note"].physical_name, target.physical_table
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, Option<String>>(1), None);
+    let id: String = row.get(0);
+    let read = fixture
+        .http
+        .client
+        .get_record(
+            "targets",
+            &id,
+            &registry_breg_client::BRegRecordOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.value.data.domain_data["name"], "Created");
+    assert_eq!(read.value.data.domain_data.get("note"), Some(&Value::Null));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn submit_with_nothing_to_write_is_refused_at_the_first_optional_input_and_the_draft_stays_editable(
+) {
+    let mut source = optional_note_source();
+    source["recordTypes"]["target"]["fields"][0]["required"] = json!(false);
+    let inputs = source["actions"]["correct-name"]["inputs"]
+        .as_array_mut()
+        .unwrap();
+    inputs[1]["required"] = json!(false);
+    inputs.swap(1, 2);
+    let fixture =
+        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let client = &fixture.http.client;
+    let id = seed_optional_note(&fixture).await;
+    let draft = start_optional_mapping(&fixture, json!({"target":id})).await;
+    let response = proposal_status::raw_command(&fixture, &draft, "submit").await;
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    let problem: Value = response.json().await.unwrap();
+    assert_eq!(problem["code"], "request.invalid");
+    assert_eq!(problem["title"], "Bad Request");
+    assert_eq!(problem["detail"], "The request is invalid.");
+    assert_eq!(problem["fieldPath"], "/input/changeNote");
+    let current = client.read_proposal(&draft).await.unwrap().value;
+    assert_eq!(current.state(), BRegProposalState::Draft);
+    assert_eq!(current.revision(), draft.revision());
+    let edit = client
+        .prepare_proposal(
+            &current,
+            "edit",
+            json!({"input":{"target":id,"changeNote":"Added"}}),
+            &key("empty-edit"),
+        )
+        .unwrap();
+    let edited = client.execute_proposal(&edit).await.unwrap().value;
+    let submit = client
+        .prepare_proposal(&edited, "submit", json!({}), &key("empty-resubmit"))
+        .unwrap();
+    let submitted = client.execute_proposal(&submit).await.unwrap().value;
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn fixed_plan_submit_honours_declared_lengths_across_the_scripted_byte_limit() {
+    let mut source = registry_source(false);
+    source["recordTypes"]["target"]["fields"][0]["maximumLength"] = json!(20_000);
+    source["actions"]["correct-name"]["inputs"][1]["maximumLength"] = json!(20_000);
+    let fixture =
+        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let client = &fixture.http.client;
+    for bytes in [16_384, 16_385] {
+        let value = "a".repeat(bytes);
+        let draft = start(&fixture, &value, &format!("fixed-start-{bytes}")).await;
+        assert_eq!(draft.state(), BRegProposalState::Draft);
+        assert_eq!(draft.input().unwrap()["value"], value);
+        let submit = client
+            .prepare_proposal(
+                &draft,
+                "submit",
+                json!({}),
+                &key(&format!("fixed-submit-{bytes}")),
+            )
+            .unwrap();
+        let submitted = client
+            .execute_proposal(&submit)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("Submit failed for {bytes} bytes within the declared bound: {error}")
+            })
+            .value;
+        assert_eq!(submitted.state(), BRegProposalState::Submitted);
+        assert_eq!(submitted.input().unwrap()["value"], value);
+        assert!(submitted.effect_digest().is_some());
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn scripted_plan_submit_rejects_a_timestamp_over_the_byte_limit() {
+    let mut source = registry_source(false);
+    source["actions"]["correct-name"]["inputs"][1] =
+        json!({"id":"value","type":"timestamp","required":true,"classification":"internal"});
+    source["actionPlans"] = json!({"timestamp-plan": {
+        "runtime":"rhai","source":"plans/timestamp.rhai","entrypoint":"plan","abi":"registry.action-plan/v1"
+    }});
+    source["actions"]["correct-name"]["plan"] = json!({
+        "type":"scripted","actionPlan":"timestamp-plan","inputs":["target","value"],
+        "writes":[{"id":"name","target":{"fromInput":"target"},"operation":"patch","fields":["name"]}]
+    });
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let registry = compile_project_with_assets(
+        &project,
+        &[],
+        &[ModuleAssetSource {
+            module: None,
+            path: "plans/timestamp.rhai".into(),
+            bytes: br#"fn plan(ctx) { #{effects:[#{id:"name",set:#{name:"After"}}]} }"#.to_vec(),
+        }],
+        CompileProfile::Authoring,
+    )
+    .unwrap();
+    let fixture = client_http::ClientFixture::start(registry, claims("author", "zone-a")).await;
+    let client = &fixture.http.client;
+    // Fractional seconds can cross the scripted byte limit while remaining valid RFC 3339.
+    let prefix = "2026-09-08T10:20:30.";
+    let timestamp = |bytes: usize| format!("{prefix}{}Z", "1".repeat(bytes - prefix.len() - 1));
+    let control = start(&fixture, &timestamp(16_384), "timestamp-start").await;
+    let submit = client
+        .prepare_proposal(&control, "submit", json!({}), &key("timestamp-submit"))
+        .unwrap();
+    let submitted = client.execute_proposal(&submit).await.unwrap().value;
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
+
+    // Send Start directly because the typed client checks the limit locally.
+    let value = timestamp(16_385);
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let action = metadata.select_action("correct-name", "clerk").unwrap();
+    let response = reqwest::Client::new()
+        .post(format!("{}{}", fixture.http.base_url, action.invoke_path()))
+        .query(&[("accessProfile", "clerk")])
+        .header("Idempotency-Key", "oversize-timestamp-start")
+        .json(&json!({"input":{"target":control.input().unwrap()["target"],"value":value}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::CREATED);
+    let receipt: registry_breg_client::BRegProposal = response.json().await.unwrap();
+    let get = metadata.select_proposal_get("clerk").unwrap();
+    let draft = client.get_proposal(&get, receipt.id()).await.unwrap().value;
+    assert_eq!(draft.state(), BRegProposalState::Draft);
+    assert_eq!(draft.input().unwrap()["value"], value);
+    let submit = client
+        .prepare_proposal(
+            &draft,
+            "submit",
+            json!({}),
+            &key("oversize-timestamp-submit"),
+        )
+        .unwrap();
+    let error = client.execute_proposal(&submit).await.unwrap_err();
+    assert_eq!(error.problem_code(), Some(BRegProblemCode::RequestInvalid));
+    assert_eq!(
+        error.field_path().map(|path| path.as_str()),
+        Some("/input/value")
+    );
+    let unchanged = client.read_proposal(&draft).await.unwrap().value;
+    assert_eq!(unchanged.state(), BRegProposalState::Draft);
+    assert_eq!(unchanged.revision(), draft.revision());
+    assert_eq!(unchanged.input(), draft.input());
+    assert!(unchanged.link("edit").is_some());
     fixture.finish().await;
 }
 
@@ -2182,6 +2491,12 @@ async fn admitted_apply_outside_the_callers_write_boundary_persists_nothing() {
         ["403"]["content"]["application/problem+json"]["examples"];
     assert!(examples.get("write.outside-boundary").is_some());
     assert!(examples.get("profile.not-authorized").is_some());
+    let static_ops = proposal_openapi::assert_proposal_openapi_security(&openapi);
+    assert!(static_ops.contains(&("post".into(), "/v1/proposals/{proposal_id}/apply".into())));
+    assert_eq!(
+        openapi["paths"]["/v1/review-completions"]["post"]["security"],
+        json!([{"reviewCompletion": []}])
+    );
     let fixture = client_http::ClientFixture::start(registry, caller(&["zone-a", "zone-b"])).await;
     let client = &fixture.http.client;
     let draft = start(&fixture, "zone-b", "boundary-start").await;
@@ -5711,6 +6026,51 @@ async fn command_response_withholds_the_decision_from_a_profile_without_get() {
             .any(|entry| entry["record"]["fieldSetReference"] == "proposal-review-public-reason"),
         "no public reason was served, so none is marked"
     );
+    let filer_openapi: Value = reqwest::get(format!(
+        "{}/openapi.json?accessProfile=filer",
+        fixture.http.base_url
+    ))
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let filer_ops = proposal_openapi::assert_proposal_openapi_security(&filer_openapi);
+    assert_eq!(
+        filer_ops,
+        BTreeSet::from([
+            ("post".into(), "/v1/actions/correct-name/proposals".into()),
+            ("post".into(), "/v1/proposals/{proposal_id}/submit".into()),
+            ("post".into(), "/v1/proposals/{proposal_id}/cancel".into()),
+        ])
+    );
+    assert!(filer_openapi["paths"]
+        .get("/v1/review-completions")
+        .is_none());
+
+    let clerk_openapi: Value = reqwest::get(format!(
+        "{}/openapi.json?accessProfile=clerk",
+        fixture.http.base_url
+    ))
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let clerk_ops = proposal_openapi::assert_proposal_openapi_security(&clerk_openapi);
+    assert!(clerk_ops.contains(&("get".into(), "/v1/proposals/{proposal_id}".into())));
+    assert!(clerk_ops.contains(&(
+        "get".into(),
+        "/v1/proposals/{proposal_id}/attachments/support".into()
+    )));
+    assert!(clerk_ops.len() > filer_ops.len());
+    assert!(clerk_openapi["paths"]
+        .get("/v1/review-completions")
+        .is_none());
     fixture.finish().await;
 }
 
@@ -10607,4 +10967,865 @@ async fn target_title_page_counts_only_returned_titles() {
         first_reads, 1,
         "deferred title generated a lookahead access event"
     );
+}
+
+#[derive(Clone, Copy)]
+struct ProposalPostHeaders<'a> {
+    content_type: Option<&'a str>,
+    idempotency: bool,
+    if_match: Option<&'a str>,
+}
+
+impl<'a> ProposalPostHeaders<'a> {
+    const fn json(if_match: Option<&'a str>) -> Self {
+        Self {
+            content_type: Some("application/json"),
+            idempotency: true,
+            if_match,
+        }
+    }
+}
+
+struct ProposalRefusalExpect<'a> {
+    code: registry_breg::problem::ProblemCode,
+    field_path: Option<&'a str>,
+    operation: Option<&'a str>,
+    canaries: &'a [&'a str],
+    extra_canary: Option<&'a str>,
+}
+
+impl<'a> ProposalRefusalExpect<'a> {
+    const fn new(
+        code: registry_breg::problem::ProblemCode,
+        field_path: Option<&'a str>,
+        operation: Option<&'a str>,
+        canaries: &'a [&'a str],
+        extra_canary: Option<&'a str>,
+    ) -> Self {
+        Self {
+            code,
+            field_path,
+            operation,
+            canaries,
+            extra_canary,
+        }
+    }
+}
+
+struct ProposalLocationCtx<'a> {
+    fixture: &'a client_http::ClientFixture,
+    http: &'a reqwest::Client,
+    invoke_path: String,
+    draft_id: String,
+    submitted_id: String,
+    draft_if_match: String,
+    submitted_if_match: String,
+    effect_digest: String,
+    next_key: usize,
+}
+
+impl ProposalLocationCtx<'_> {
+    fn base_url(&self) -> &str {
+        self.fixture.http.base_url.as_str()
+    }
+
+    fn start_url(&self, base_url: &str, profile: &str) -> String {
+        format!("{base_url}{}?accessProfile={profile}", self.invoke_path)
+    }
+
+    fn proposal_url(&self, base_url: &str, id: &str, op: &str, profile: &str) -> String {
+        format!("{base_url}/v1/proposals/{id}/{op}?accessProfile={profile}")
+    }
+
+    async fn post_raw_with_key(
+        &self,
+        url: &str,
+        content_type: Option<&str>,
+        idempotency_key: Option<&str>,
+        if_match: Option<&str>,
+        body: &str,
+    ) -> (reqwest::StatusCode, reqwest::header::HeaderMap, Value) {
+        let mut request = self.http.post(url);
+        if let Some(content_type) = content_type {
+            request = request.header("content-type", content_type);
+        }
+        if let Some(key) = idempotency_key {
+            request = request.header("idempotency-key", key);
+        }
+        if let Some(if_match) = if_match {
+            request = request.header("if-match", if_match);
+        }
+        let response = request.body(body.to_owned()).send().await.unwrap();
+        let status = response.status();
+        let response_headers = response.headers().clone();
+        let parsed: Value = response.json().await.unwrap();
+        (status, response_headers, parsed)
+    }
+
+    async fn post_raw(
+        &mut self,
+        url: &str,
+        headers: ProposalPostHeaders<'_>,
+        body: &str,
+    ) -> (reqwest::StatusCode, reqwest::header::HeaderMap, Value) {
+        let key = headers.idempotency.then(|| {
+            self.next_key += 1;
+            format!("proposal-loc-{}", self.next_key)
+        });
+        self.post_raw_with_key(
+            url,
+            headers.content_type,
+            key.as_deref(),
+            headers.if_match,
+            body,
+        )
+        .await
+    }
+
+    async fn assert_audited_refusal(
+        &mut self,
+        url: &str,
+        headers: ProposalPostHeaders<'_>,
+        body: &str,
+        expect: &ProposalRefusalExpect<'_>,
+        label: &str,
+    ) {
+        let before = self.fixture.audit_capture.entries().len();
+        let (status, _, problem) = self.post_raw(url, headers, body).await;
+        assert_proposal_problem(status, &problem, expect, label);
+        assert_proposal_refusal_audit(
+            &self.fixture.audit_capture.entries()[before..],
+            expect,
+            label,
+        );
+    }
+}
+
+fn assert_proposal_problem(
+    status: reqwest::StatusCode,
+    problem: &Value,
+    expect: &ProposalRefusalExpect<'_>,
+    label: &str,
+) {
+    assert_eq!(status.as_u16(), expect.code.status(), "{label}: status");
+    assert_eq!(
+        problem["code"].as_str(),
+        Some(expect.code.code()),
+        "{label}: code"
+    );
+    assert_eq!(
+        problem["detail"].as_str(),
+        Some(expect.code.description()),
+        "{label}: detail"
+    );
+    assert_eq!(
+        problem.get("fieldPath"),
+        expect.field_path.map(Value::from).as_ref(),
+        "{label}: fieldPath"
+    );
+    let rendered = problem.to_string();
+    for canary in expect.canaries.iter().copied().chain(expect.extra_canary) {
+        assert!(!rendered.contains(canary), "{label}: problem echoed canary");
+    }
+}
+
+fn assert_proposal_refusal_audit(
+    entries: &[Value],
+    expect: &ProposalRefusalExpect<'_>,
+    label: &str,
+) {
+    assert_eq!(entries.len(), 1, "{label}: refusal audit count");
+    let entry = &entries[0];
+    assert_eq!(entry["phase"], "response", "{label}: audit phase");
+    assert_eq!(entry["record"]["phase"], "refusal", "{label}: record phase");
+    assert_eq!(entry["record"]["method"], "POST", "{label}: audit method");
+    if let Some(op) = expect.operation {
+        assert_eq!(
+            entry["record"]["operationId"],
+            format!("proposals.correct-name.{op}"),
+            "{label}: operationId"
+        );
+        assert_eq!(
+            entry["record"]["actionId"], "correct-name",
+            "{label}: actionId"
+        );
+    }
+    let audit_text = serde_json::to_string(entries).unwrap();
+    for canary in expect.canaries.iter().copied().chain(expect.extra_canary) {
+        assert!(!audit_text.contains(canary), "{label}: audit echoed canary");
+    }
+}
+
+async fn assert_proposal_input_route_locations(ctx: &mut ProposalLocationCtx<'_>) {
+    use registry_breg::problem::ProblemCode;
+    const I: Option<&str> = Some("/input");
+
+    let overlong_value = json!({
+        "input": { "value": format!("overlong-value-canary-{}", "v".repeat(64)) }
+    })
+    .to_string();
+    let missing_input = ("missing input", "{}", I, &[][..]);
+    let shared_cases: &[(&str, &str, Option<&str>, &[&str])] = &[
+        (
+            "input array",
+            r#"{"input":["shape-array-canary"]}"#,
+            I,
+            &["shape-array-canary"],
+        ),
+        (
+            "input string",
+            r#"{"input":"shape-str-canary"}"#,
+            I,
+            &["shape-str-canary"],
+        ),
+        ("input null", r#"{"input":null}"#, I, &[]),
+        (
+            "unknown nested key",
+            r#"{"input":{"unknownNestedKeyCanary":"nested-val-canary"}}"#,
+            I,
+            &["unknownNestedKeyCanary", "nested-val-canary"],
+        ),
+        (
+            "kebab logical id stays at input container",
+            r#"{"input":{"change-note":"kebab-val-canary"}}"#,
+            I,
+            &["change-note", "kebab-val-canary"],
+        ),
+        (
+            "malformed target reference",
+            r#"{"input":{"target":"bad-uuid-canary"}}"#,
+            Some("/input/target"),
+            &["bad-uuid-canary"],
+        ),
+        (
+            "malformed value type",
+            r#"{"input":{"value":["bad-value-canary"]}}"#,
+            Some("/input/value"),
+            &["bad-value-canary"],
+        ),
+        (
+            "overlong value",
+            &overlong_value,
+            Some("/input/value"),
+            &["overlong-value-canary"],
+        ),
+        (
+            "malformed camel apiName",
+            r#"{"input":{"changeNote":42}}"#,
+            Some("/input/changeNote"),
+            &["change-note"],
+        ),
+        ("empty body", "", None, &[]),
+        (
+            "malformed json",
+            "{malformed-root-canary",
+            None,
+            &["malformed-root-canary"],
+        ),
+        (
+            "non-object root",
+            r#"["non-object-root-canary"]"#,
+            None,
+            &["non-object-root-canary"],
+        ),
+        (
+            "extra top-level key",
+            r#"{"input":{},"extraTopKeyCanary":"extra-top-val-canary"}"#,
+            None,
+            &["extraTopKeyCanary", "extra-top-val-canary"],
+        ),
+    ];
+
+    let routes = [
+        ("start", ctx.start_url(ctx.base_url(), "clerk"), None, true),
+        (
+            "edit",
+            ctx.proposal_url(ctx.base_url(), &ctx.draft_id, "edit", "clerk"),
+            Some(ctx.draft_if_match.clone()),
+            true,
+        ),
+        (
+            "rebase",
+            ctx.proposal_url(ctx.base_url(), &ctx.draft_id, "rebase", "clerk"),
+            Some(ctx.draft_if_match.clone()),
+            true,
+        ),
+        (
+            "revise",
+            ctx.proposal_url(ctx.base_url(), &ctx.submitted_id, "revise", "clerk"),
+            Some(ctx.submitted_if_match.clone()),
+            false,
+        ),
+    ];
+    for (op, url, if_match, requires_input) in routes {
+        let headers = ProposalPostHeaders::json(if_match.as_deref());
+        let first = requires_input.then_some(missing_input);
+        for (case, body, field_path, canaries) in
+            first.into_iter().chain(shared_cases.iter().copied())
+        {
+            let expect = ProposalRefusalExpect::new(
+                ProblemCode::RequestInvalid,
+                field_path,
+                Some(op),
+                canaries,
+                None,
+            );
+            ctx.assert_audited_refusal(&url, headers, body, &expect, &format!("{op}: {case}"))
+                .await;
+        }
+    }
+
+    let submit_url = ctx.proposal_url(ctx.base_url(), &ctx.draft_id, "submit", "clerk");
+    let submit_if_match = ctx.draft_if_match.clone();
+    let submit_expect = ProposalRefusalExpect::new(
+        ProblemCode::RequestInvalid,
+        None,
+        Some("submit"),
+        &["extraSubmitKeyCanary", "extra-submit-val-canary"],
+        None,
+    );
+    ctx.assert_audited_refusal(
+        &submit_url,
+        ProposalPostHeaders::json(Some(&submit_if_match)),
+        r#"{"extraSubmitKeyCanary":"extra-submit-val-canary"}"#,
+        &submit_expect,
+        "submit: extra top-level key",
+    )
+    .await;
+}
+
+async fn assert_proposal_apply_locations(ctx: &mut ProposalLocationCtx<'_>) {
+    use registry_breg::problem::ProblemCode;
+    const EMPTY: &[&str] = &[];
+
+    let valid_apply = json!({"submissionVersion": 1, "effectDigest": &ctx.effect_digest});
+    let apply_url = ctx.proposal_url(ctx.base_url(), &ctx.submitted_id, "apply", "clerk");
+    let if_match = ctx.submitted_if_match.clone();
+    let digest = ctx.effect_digest.clone();
+    let headers = ProposalPostHeaders::json(Some(&if_match));
+    let mutate = |key: &str, value: Option<Value>| -> String {
+        let mut body = valid_apply.clone();
+        let object = body.as_object_mut().unwrap();
+        match value {
+            Some(value) => {
+                object.insert(key.to_owned(), value);
+            }
+            None => {
+                object.remove(key);
+            }
+        }
+        body.to_string()
+    };
+
+    let overlong_reason = format!("reason-overlong-canary-{}", "r".repeat(4096));
+    let member_groups = [
+        (
+            "submissionVersion",
+            "/submissionVersion",
+            vec![
+                ("missing", None, EMPTY),
+                ("zero", Some(json!(0)), EMPTY),
+                (
+                    "string",
+                    Some(json!("1-version-canary")),
+                    &["1-version-canary"][..],
+                ),
+                ("null", Some(Value::Null), EMPTY),
+                ("overflow", Some(json!(u64::from(u32::MAX) + 1)), EMPTY),
+                ("negative", Some(json!(-1)), EMPTY),
+            ],
+        ),
+        (
+            "effectDigest",
+            "/effectDigest",
+            vec![
+                ("missing", None, EMPTY),
+                ("numeric", Some(json!(123)), EMPTY),
+                ("null", Some(Value::Null), EMPTY),
+                (
+                    "array",
+                    Some(json!(["digest-array-canary"])),
+                    &["digest-array-canary"][..],
+                ),
+            ],
+        ),
+        (
+            "reason",
+            "/reason",
+            vec![
+                ("non-string", Some(json!(42)), EMPTY),
+                ("null", Some(Value::Null), EMPTY),
+                (
+                    "nul-byte",
+                    Some(json!("bad\0reason-nul-canary")),
+                    &["reason-nul-canary"][..],
+                ),
+                (
+                    "overlong",
+                    Some(json!(overlong_reason)),
+                    &["reason-overlong-canary"][..],
+                ),
+            ],
+        ),
+    ];
+    for (member, field_path, cases) in member_groups {
+        for (case, value, canaries) in cases {
+            let body = mutate(member, value);
+            let expect = ProposalRefusalExpect::new(
+                ProblemCode::RequestInvalid,
+                Some(field_path),
+                Some("apply"),
+                canaries,
+                Some(digest.as_str()),
+            );
+            ctx.assert_audited_refusal(
+                &apply_url,
+                headers,
+                &body,
+                &expect,
+                &format!("apply: {case} {member}"),
+            )
+            .await;
+        }
+    }
+
+    let extra_top = mutate("extraApplyKeyCanary", Some(json!("extra-apply-val-canary")));
+    for (case, body, canaries) in [
+        ("empty body", "", &[][..]),
+        (
+            "malformed json",
+            "{malformed-apply-canary",
+            &["malformed-apply-canary"][..],
+        ),
+        (
+            "non-object root",
+            r#"["non-object-apply-canary"]"#,
+            &["non-object-apply-canary"][..],
+        ),
+        (
+            "extra top-level key",
+            extra_top.as_str(),
+            &["extraApplyKeyCanary", "extra-apply-val-canary"][..],
+        ),
+    ] {
+        let expect = ProposalRefusalExpect::new(
+            ProblemCode::RequestInvalid,
+            None,
+            Some("apply"),
+            canaries,
+            Some(digest.as_str()),
+        );
+        ctx.assert_audited_refusal(
+            &apply_url,
+            headers,
+            body,
+            &expect,
+            &format!("apply: {case}"),
+        )
+        .await;
+    }
+
+    // Apply keeps 412 precondition semantics when effectDigest is a mismatched string.
+    let mismatch_before = ctx.fixture.audit_capture.entries().len();
+    let mismatch_body = mutate("effectDigest", Some(json!("mismatched-digest-canary")));
+    let (status, _, problem) = ctx.post_raw(&apply_url, headers, &mismatch_body).await;
+    let mismatch_expect = ProposalRefusalExpect::new(
+        ProblemCode::PreconditionFailed,
+        None,
+        None,
+        &["mismatched-digest-canary"],
+        None,
+    );
+    assert_proposal_problem(
+        status,
+        &problem,
+        &mismatch_expect,
+        "apply: mismatched string effectDigest",
+    );
+    let mismatch_audit =
+        serde_json::to_string(&ctx.fixture.audit_capture.entries()[mismatch_before..]).unwrap();
+    assert!(
+        !mismatch_audit.contains("mismatched-digest-canary"),
+        "apply: mismatched string effectDigest: audit echoed canary"
+    );
+}
+
+async fn assert_proposal_precedence_and_concealment_controls(ctx: &mut ProposalLocationCtx<'_>) {
+    use registry_breg::problem::ProblemCode;
+
+    fn hdr_expect<'a>(
+        code: ProblemCode,
+        field_path: Option<&'a str>,
+        op: &'a str,
+    ) -> ProposalRefusalExpect<'a> {
+        ProposalRefusalExpect::new(code, field_path, Some(op), &[], None)
+    }
+
+    fn authz_expect<'a>(
+        code: ProblemCode,
+        canaries: &'a [&'a str],
+        extra: Option<&'a str>,
+    ) -> ProposalRefusalExpect<'a> {
+        ProposalRefusalExpect::new(code, None, None, canaries, extra)
+    }
+
+    let other = ctx
+        .fixture
+        .client_for(claims("other-author", "zone-a"))
+        .await;
+    let unknown_id = uuid::Uuid::new_v4().to_string();
+    let draft_if_match = ctx.draft_if_match.clone();
+    let submitted_if_match = ctx.submitted_if_match.clone();
+    let draft_id = ctx.draft_id.clone();
+    let submitted_id = ctx.submitted_id.clone();
+    let base = ctx.base_url().to_owned();
+    let json_hdr = ProposalPostHeaders::json;
+
+    let controls = [
+        (
+            "start wrong media type precedes missing input",
+            ctx.start_url(&base, "clerk"),
+            ProposalPostHeaders {
+                content_type: Some("text/plain"),
+                ..json_hdr(None)
+            },
+            "{}",
+            hdr_expect(ProblemCode::UnsupportedMediaType, None, "start"),
+        ),
+        (
+            "start missing idempotency key precedes missing input",
+            ctx.start_url(&base, "clerk"),
+            ProposalPostHeaders {
+                idempotency: false,
+                ..json_hdr(None)
+            },
+            "{}",
+            hdr_expect(
+                ProblemCode::RequestInvalid,
+                Some("Idempotency-Key"),
+                "start",
+            ),
+        ),
+        (
+            "edit missing if-match precedes missing input",
+            ctx.proposal_url(&base, &draft_id, "edit", "clerk"),
+            json_hdr(None),
+            "{}",
+            hdr_expect(ProblemCode::PreconditionRequired, None, "edit"),
+        ),
+        (
+            "start unauthorized profile conceals missing input",
+            ctx.start_url(&base, "missing-profile-canary"),
+            json_hdr(None),
+            "{}",
+            authz_expect(
+                ProblemCode::ProfileNotAuthorized,
+                &["missing-profile-canary"],
+                None,
+            ),
+        ),
+        (
+            "edit unauthorized profile conceals missing input",
+            ctx.proposal_url(&base, &draft_id, "edit", "missing-profile-canary"),
+            json_hdr(Some(&draft_if_match)),
+            "{}",
+            authz_expect(
+                ProblemCode::ProfileNotAuthorized,
+                &["missing-profile-canary"],
+                Some(draft_id.as_str()),
+            ),
+        ),
+        (
+            "edit unknown proposal conceals missing input",
+            ctx.proposal_url(&base, &unknown_id, "edit", "clerk"),
+            json_hdr(Some(&draft_if_match)),
+            "{}",
+            authz_expect(
+                ProblemCode::ResourceNotFound,
+                &[],
+                Some(unknown_id.as_str()),
+            ),
+        ),
+        (
+            "non-owner edit conceals invalid input",
+            ctx.proposal_url(&other.base_url, &draft_id, "edit", "clerk"),
+            json_hdr(Some(&draft_if_match)),
+            r#"{"input":{"value":"other-edit-canary"}}"#,
+            authz_expect(
+                ProblemCode::ResourceNotFound,
+                &["other-edit-canary"],
+                Some(draft_id.as_str()),
+            ),
+        ),
+        (
+            "non-owner apply conceals invalid apply members",
+            ctx.proposal_url(&other.base_url, &submitted_id, "apply", "clerk"),
+            json_hdr(Some(&submitted_if_match)),
+            r#"{"submissionVersion":0,"effectDigest":123,"reason":"other-apply-canary"}"#,
+            authz_expect(
+                ProblemCode::ResourceNotFound,
+                &["other-apply-canary"],
+                Some(submitted_id.as_str()),
+            ),
+        ),
+    ];
+    for (label, url, headers, body, expected) in controls {
+        ctx.assert_audited_refusal(&url, headers, body, &expected, label)
+            .await;
+    }
+    drop(other);
+
+    // Unauthenticated callers receive 401 before body parsing or location reporting.
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let unauth_url = format!("http://{}", listener.local_addr().unwrap());
+    let unauth_app = registry_breg::api::router(ctx.fixture.service());
+    let unauth_task = tokio::spawn(async move {
+        axum::serve(listener, unauth_app).await.unwrap();
+    });
+    for (label, url, if_match, body, canaries) in [
+        (
+            "unauthenticated start with invalid input",
+            ctx.start_url(&unauth_url, "clerk"),
+            None,
+            r#"{"input":{"value":"unauth-start-canary"}}"#,
+            &["unauth-start-canary"][..],
+        ),
+        (
+            "unauthenticated edit with missing input",
+            ctx.proposal_url(&unauth_url, &draft_id, "edit", "clerk"),
+            Some(draft_if_match.as_str()),
+            "{}",
+            &[][..],
+        ),
+        (
+            "unauthenticated apply with invalid fields",
+            ctx.proposal_url(&unauth_url, &submitted_id, "apply", "clerk"),
+            Some(submitted_if_match.as_str()),
+            r#"{"submissionVersion":0,"effectDigest":123,"reason":"unauth-apply-canary"}"#,
+            &["unauth-apply-canary"][..],
+        ),
+    ] {
+        let (status, headers, problem) = ctx.post_raw(&url, json_hdr(if_match), body).await;
+        assert!(
+            headers
+                .get("www-authenticate")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains("Bearer")),
+            "{label}: missing Bearer challenge"
+        );
+        let expected = authz_expect(ProblemCode::AuthenticationRefused, canaries, None);
+        assert_proposal_problem(status, &problem, &expected, label);
+    }
+    unauth_task.abort();
+}
+
+#[tokio::test]
+async fn proposal_request_refusals_locate_fixed_members_and_preserve_controls() {
+    async fn start_and_submit(
+        fixture: &client_http::ClientFixture,
+        value: &str,
+        prefix: &str,
+    ) -> registry_breg_client::BRegProposal {
+        let draft = start(fixture, value, &format!("{prefix}-start")).await;
+        let submit = fixture
+            .http
+            .client
+            .prepare_proposal(
+                &draft,
+                "submit",
+                json!({}),
+                &key(&format!("{prefix}-submit")),
+            )
+            .unwrap();
+        fixture
+            .http
+            .client
+            .execute_proposal(&submit)
+            .await
+            .unwrap()
+            .value
+    }
+
+    async fn table_count(fixture: &client_http::ClientFixture, table: &str) -> i64 {
+        fixture
+            .database
+            .admin
+            .query_one(
+                &format!("SELECT count(*)::bigint FROM registry_internal.{table}"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    let mut source = registry_source(false);
+    source["actions"]["correct-name"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "change-note",
+            "type": "string",
+            "required": false,
+            "maximumLength": 64,
+            "classification": "internal"
+        }));
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["target", "value", "change-note"]);
+    // Required review keeps submitted proposals in-review so Revise is genuinely eligible.
+    proposal_status::require_review(&mut source);
+
+    let fixture = proposal_status::pending_review_fixture(compile(source)).await;
+    let client = &fixture.http.client;
+    let http = reqwest::Client::new();
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let action = metadata.select_action("correct-name", "clerk").unwrap();
+
+    let draft = start(&fixture, "Draft value", "loc-draft-start").await;
+    let submitted = start_and_submit(&fixture, "Submitted value", "loc-submitted").await;
+    let to_revise = start_and_submit(&fixture, "Keep on revise", "loc-revise").await;
+
+    let draft_before =
+        serde_json::to_value(client.read_proposal(&draft).await.unwrap().value).unwrap();
+    let submitted_before =
+        serde_json::to_value(client.read_proposal(&submitted).await.unwrap().value).unwrap();
+    let proposal_count_before = table_count(&fixture, "registry_proposal_state").await;
+
+    let mut ctx = ProposalLocationCtx {
+        fixture: &fixture,
+        http: &http,
+        invoke_path: action.invoke_path().to_owned(),
+        draft_id: draft.id().to_owned(),
+        submitted_id: submitted.id().to_owned(),
+        draft_if_match: draft_before["links"]["edit"]["ifMatch"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        submitted_if_match: submitted_before["links"]["apply"]["ifMatch"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        effect_digest: submitted.effect_digest().unwrap().to_owned(),
+        next_key: 0,
+    };
+
+    assert_proposal_input_route_locations(&mut ctx).await;
+    assert_proposal_apply_locations(&mut ctx).await;
+    assert_proposal_precedence_and_concealment_controls(&mut ctx).await;
+
+    // Refused requests leave existing Proposals, draft counts, and applications untouched.
+    assert_eq!(
+        serde_json::to_value(client.read_proposal(&draft).await.unwrap().value).unwrap(),
+        draft_before
+    );
+    assert_eq!(
+        serde_json::to_value(client.read_proposal(&submitted).await.unwrap().value).unwrap(),
+        submitted_before
+    );
+    assert_eq!(
+        table_count(&fixture, "registry_proposal_state").await,
+        proposal_count_before
+    );
+    assert_eq!(
+        table_count(&fixture, "registry_proposal_applications").await,
+        0
+    );
+
+    // Revise omission semantics remain intact: {} reopens the draft and keeps prior inputs.
+    let to_revise_before = client.read_proposal(&to_revise).await.unwrap().value;
+    assert_eq!(to_revise_before.state(), BRegProposalState::Submitted);
+    assert_eq!(
+        to_revise_before.status(),
+        Some(registry_breg_client::BRegProposalStatus::InReview)
+    );
+    assert_eq!(to_revise_before.submission_version(), 1);
+    assert!(
+        to_revise_before
+            .input()
+            .is_some_and(|input| !input.is_empty()),
+        "submitted proposal must hold inputs before testing revise omission"
+    );
+    let revise_link = to_revise_before
+        .link("revise")
+        .expect("clerk holds revise link");
+    let revise_availability = revise_link
+        .availability()
+        .expect("revise link carries availability");
+    assert!(
+        revise_availability.available,
+        "in-review submission must be revise-eligible before testing revise omission"
+    );
+    assert_eq!(
+        revise_availability.observed_revision,
+        to_revise_before.revision()
+    );
+    assert_eq!(revise_availability.reason, None);
+    assert_eq!(revise_availability.recovery, None);
+    let to_revise_json = serde_json::to_value(&to_revise_before).unwrap();
+    assert_eq!(to_revise_json["links"]["revise"]["accessProfile"], "clerk");
+    assert_eq!(
+        to_revise_json["links"]["revise"]["path"],
+        format!("/v1/proposals/{}/revise", to_revise.id())
+    );
+    let to_revise_if_match = to_revise_json["links"]["revise"]["ifMatch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revise_url = ctx.proposal_url(ctx.base_url(), to_revise.id(), "revise", "clerk");
+    let revise_key = "proposal-loc-revise-omit";
+    let (status, revised_headers, revised_body) = ctx
+        .post_raw_with_key(
+            &revise_url,
+            Some("application/json"),
+            Some(revise_key),
+            Some(&to_revise_if_match),
+            "{}",
+        )
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let revised_etag = revised_headers
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .expect("revise response carries etag")
+        .to_owned();
+    assert_ne!(revised_etag, to_revise_if_match);
+    assert_eq!(revised_body["state"], "draft");
+    assert_eq!(revised_body["status"], "draft");
+    assert_eq!(revised_body["submissionVersion"], 2);
+    assert_eq!(
+        revised_body["revision"],
+        json!(to_revise_before.revision() + 1)
+    );
+    assert_eq!(revised_body["input"], to_revise_json["input"]);
+    let (replay_status, replay_headers, replayed_body) = ctx
+        .post_raw_with_key(
+            &revise_url,
+            Some("application/json"),
+            Some(revise_key),
+            Some(&to_revise_if_match),
+            "{}",
+        )
+        .await;
+    assert_eq!(replay_status, reqwest::StatusCode::OK);
+    assert_eq!(
+        replay_headers
+            .get("etag")
+            .and_then(|value| value.to_str().ok()),
+        Some(revised_etag.as_str())
+    );
+    assert_eq!(replayed_body, revised_body);
+    let revised = client.read_proposal(&to_revise).await.unwrap().value;
+    assert_eq!(revised.state(), BRegProposalState::Draft);
+    assert_eq!(
+        revised.status(),
+        Some(registry_breg_client::BRegProposalStatus::Draft)
+    );
+    assert_eq!(revised.submission_version(), 2);
+    assert_eq!(revised.revision(), to_revise_before.revision() + 1);
+    assert_eq!(revised.input(), to_revise_before.input());
+
+    postgres_harness::assert_every_audit_request_answered_once(&fixture.audit_capture.entries());
+    fixture.finish().await;
 }

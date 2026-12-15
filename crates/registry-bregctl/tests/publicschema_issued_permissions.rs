@@ -353,6 +353,81 @@ fn issued_permission_selection_rejects_colliding_action_names_before_writing() {
 }
 
 #[test]
+fn issued_permission_selection_rejects_reserved_action_names_before_writing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("selection.yaml");
+    let project = scratch.path().join("project");
+    let selection = |record_type_id: &str| {
+        format!(
+            "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
+             kind: BRegModelSelection\n\
+             model: publicschema\n\
+             mode: issued-permission\n\
+             registry: {{id: naming-check, title: Naming check}}\n\
+             recordTypes:\n  \
+               - {{concept: Organization, id: {record_type_id}, route: issuing-bodies, identifierField: code}}\n"
+        )
+    };
+    fs::write(&source, selection("id")).unwrap();
+    let check = bregctl()
+        .args(["--format", "json", "check", "--file"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    let init_refused = bregctl()
+        .args(["--format", "json", "init"])
+        .arg(&project)
+        .args(["--from", "publicschema", "--selection"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    for output in [check, init_refused] {
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{report}");
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| {
+                    let message = entry["message"].as_str().unwrap_or_default();
+                    entry["code"] == "init.selection.issued-permission-action-name"
+                        && entry["path"] == "/recordTypes/0/id"
+                        && message.contains("recordId")
+                        && message.contains("Choose another Record type ID.")
+                }),
+            "{report}"
+        );
+    }
+    assert!(!project.exists());
+
+    fs::write(&source, selection("id-record")).unwrap();
+    assert_ok(
+        bregctl()
+            .args(["--format", "json", "check", "--file"])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    assert_ok(
+        bregctl()
+            .args(["--format", "json", "init"])
+            .arg(&project)
+            .args(["--from", "publicschema", "--selection"])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    assert_ok(
+        bregctl()
+            .args(["check", "--deny-warnings"])
+            .arg(&project)
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
 #[ignore = "requires source-built rstack and breg and Docker"]
 fn generated_native_and_http_journeys_record_and_conceal_issued_permissions() {
     let scratch = tempfile::tempdir().unwrap();

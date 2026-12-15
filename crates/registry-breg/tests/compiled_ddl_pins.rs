@@ -140,6 +140,25 @@
 //! The three Action fixtures project Manifest datasets without authored
 //! policies. Omitting the default ODRL offers changes their DCAT bytes and
 //! compiled revisions while preserving SQL and Action fingerprints.
+//! Projecting `requiredFilters` in the shared OpenAPI Problem schema as
+//! `{fields, minimumLength?}` objects and binding `requiredFilters` to
+//! `400 query.filter-required` changes `generated/openapi.json` for all four
+//! fixtures and moves their compiled artifact revisions. DDL digests,
+//! membership inventory bytes, policies, and Action definition fingerprints
+//! stay fixed.
+//! Public health and readiness probe routes with `runtime.not-ready`,
+//! OpenAPI/metadata/record-schema discovery routes, unconditional GIS metadata
+//! routes, and explicitly open partial `Problem` `allOf` branches change
+//! `generated/openapi.json` for all four fixtures, while narrowed immediate
+//! Action problem schemas and gated Action problem examples/headers also change
+//! `generated/openapi.json` for the three Action fixtures. Together they move
+//! all four compiled artifact revisions while DDL digests, membership inventory
+//! bytes, policies, and Action definition fingerprints stay fixed.
+//! `BRegActingForPartiesPageV1` includes the required top-level `register`
+//! string naming the accepted register audience. That OpenAPI schema change
+//! moves only the membership fixture's compiled artifact revision while DDL
+//! digests, membership inventory bytes, policies, and Action definition
+//! fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -173,7 +192,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:ff85e4b88b909788b67edab3bb29de5febc308643dba411c8d1f13ae4902cc19",
+        revision: "sha256:00e798e4340d9828ff6d691e5608600e8fb045eb1ca6c8f6a98c39a3c2481941",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -184,7 +203,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:e67accdacd8edc233045490a5e1ace42c731117d4bd7e2942bd0c9f1f0f43edd",
+        revision: "sha256:7031b9916566dd4c75bef5e1097381679be9b2aa28521ab810c7620d3c7819e9",
     },
     Fixture {
         name: "household-contact-actions",
@@ -195,7 +214,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:244973751309c7569e305b8b24b9aeda6e7b75eb592870c7c99ab896f7336bbb",
+        revision: "sha256:8c61646f36525a368bbf8f1048f34eb718dd8e3333415feb99a7d21c08d672d7",
     },
 ];
 

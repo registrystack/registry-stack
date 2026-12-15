@@ -535,6 +535,45 @@ class PostgresRunnerTests(unittest.TestCase):
         }
         self.assertEqual(selected, accepted)
 
+    def test_ci_contracts_lane_prepares_docs_dependencies_before_check_contracts(self):
+        workflow = yaml.safe_load((SCRIPT_DIR.parents[2] / ".github/workflows/ci.yml").read_text())
+        job = workflow["jobs"]["breg-contracts"]
+        steps = job["steps"]
+        docs_setup_node = next(
+            step for step in workflow["jobs"]["docs"]["steps"]
+            if step.get("uses", "").startswith("actions/setup-node@")
+        )
+        setup_node_steps = [
+            step for step in steps if step.get("uses", "").startswith("actions/setup-node@")
+        ]
+        self.assertEqual(1, len(setup_node_steps))
+        setup_node = setup_node_steps[0]
+        self.assertEqual("matrix.lane == 'contracts'", setup_node.get("if"))
+        self.assertEqual(docs_setup_node["uses"], setup_node["uses"])
+        self.assertEqual(
+            {
+                "node-version": docs_setup_node["with"]["node-version"],
+                "cache": "npm",
+                "cache-dependency-path": "docs/site/package-lock.json",
+            },
+            setup_node["with"],
+        )
+        install_docs_steps = [
+            step for step in steps if "npm ci" in step.get("run", "")
+        ]
+        self.assertEqual(1, len(install_docs_steps))
+        install_docs = install_docs_steps[0]
+        self.assertEqual("matrix.lane == 'contracts'", install_docs.get("if"))
+        self.assertEqual("docs/site", install_docs.get("working-directory"))
+        self.assertEqual("npm ci --ignore-scripts", install_docs["run"].strip())
+        check_contracts = next(
+            step for step in steps
+            if step.get("run") == "uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh"
+        )
+        self.assertEqual("matrix.lane == 'contracts'", check_contracts.get("if"))
+        self.assertLess(steps.index(setup_node), steps.index(install_docs))
+        self.assertLess(steps.index(install_docs), steps.index(check_contracts))
+
     def test_ci_has_a_focused_postgresql_18_portability_lane(self):
         workflow = yaml.safe_load((SCRIPT_DIR.parents[2] / ".github/workflows/ci.yml").read_text())
         job = workflow["jobs"]["breg-postgres-18"]

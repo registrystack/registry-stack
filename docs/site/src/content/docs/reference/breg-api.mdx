@@ -108,7 +108,8 @@ that served it, the value `breg --version` prints. The concealed 404 does not ca
     crates/registry-breg/src/postgres/proposal.rs, list_proposals_in();
     crates/registry-breg/src/api/actions.rs; crates/registry-breg/src/immediate_actions.rs;
     crates/registry-breg/src/api/attachments.rs, mutate();
-    crates/registry-breg/src/api/ingestion.rs, routes(), parse_list_query(), create_run_answer(), list_runs_answer();
+    crates/registry-breg/src/api/ingestion.rs, routes(), parse_list_query();
+    crates/registry-breg/src/ingestion_artifacts.rs, create_run_answer(), list_runs_answer();
     crates/registry-breg/src/postgres/mutation.rs, list_ingestion_runs();
     crates/registry-breg/src/api/access_log.rs;
     crates/registry-breg/src/api/gis.rs;
@@ -225,7 +226,10 @@ An unknown field and a withheld field return the same problem, and the field its
 A grant that sets `requiredFilters` requires a list or `$count` to pin a complete field set with
 top-level `eq` predicates. An alternative can also require a minimum length for each term. If no
 alternative qualifies, BReg returns `400 query.filter-required` before running the query. The
-problem's `requiredFilters` member names the acceptable sets as API field names.
+problem's `requiredFilters` member carries one `{fields, minimumLength}` object per alternative
+using API field names, matching Registry Metadata and `x-registry-queryProfiles`. Each object omits
+`minimumLength` when unset. Compilation refuses a grant whose `query.filter-required` problem
+exceeds the 8,192-byte BReg Problem limit (`breg.access-profile.required-filters-too-large`).
 See [Require search criteria for lists](../../configure/breg-access/#require-search-criteria-for-lists).
 
 <ApiReferenceTable id="query-options" />
@@ -289,25 +293,49 @@ Start, Edit, Revise and Rebase check the Records as they are now. Submit and App
 The same checks apply to an immediate Action sent with the header.
 Make a move between parties as its own Proposal or Action, acting for neither party.
 
-Call `GET /v1/acting-for/parties` with a non-delegated token to list the parties the caller may act for now.
-Each entry returns the party UUID, its Record type, and the matching membership sources with the caller's reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
-The route returns no display label.
+Call `GET /v1/acting-for/parties` with a verified non-delegated token to list the parties the caller may act for now.
+Every `200` response (`BRegActingForPartiesPageV1`) carries required top-level `register`, `parties`, and `pageInfo`, including empty pages (`parties: []`) and paginated continuation pages:
+
+```json
+{
+  "register": "https://registry.example.com",
+  "parties": [],
+  "pageInfo": {"hasMore": false, "nextCursor": null}
+}
+```
+
+`register` holds the configured audience of the issuer rule that accepted the bearer token and appears once at the top level, never on each party item or inside `pageInfo`.
+Each entry in `parties` returns the `party` UUID, its `recordType`, and the matching membership `sources` with the caller's reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
+To select a party from a page behind Registry Session:
+
+1. Read `GET /v1/acting-for/parties` through the Session module.
+2. Let the signed-in person choose a party from `parties`.
+3. Send `PUT /session/acting-for` with the returned `register` and the chosen item's `party`, with no manual audience string in page code.
+
+`register` is not an access decision, and the list stays display-only with no display label.
 To display a party's name, read that party Record through the normal read route under the caller's own grants, so field disclosure stays in one place.
 
 Immediate Action receipts and Proposal documents carry `actingFor` when created under `Registry-Acting-For`.
 Every `2xx` response to a request that carried a valid header also carries the response header `Registry-Acting-For`, equal to the value you sent, as confirmation that BReg bound that party.
 A route that would succeed without binding it answers `400 request.acting-for-not-applicable` instead, and a response whose binding BReg cannot confirm answers `503 source.unavailable`, a recurring server defect with no `Retry-After` that may follow a committed write.
 The echo confirms that the route bound the party, not that every sub-read was narrowed: Record values a grant with no membership boundary reads, such as review context values, are not narrowed to the party.
-The Registry Stack clients do not send the header yet.
+The Registry Stack clients do not send `Registry-Acting-For` yet, and no committed generated client covers `GET /v1/acting-for/parties`.
 Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals, and committed membership writes record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`).
 Refusals never record `memberships`.
 
 {/* Evidence: crates/registry-breg/src/acting_for.rs;
-    crates/registry-breg/src/api/acting_for.rs;
+    crates/registry-breg/src/auth.rs, VerifiedBearer and authenticate_checked;
+    crates/registry-breg/src/api/context.rs, AuthenticatedBearer;
+    crates/registry-breg/src/api/acting_for.rs, ActingForPartiesResponse and list_parties;
+    crates/registry-breg/src/artifacts.rs, BRegActingForPartiesPageV1;
     crates/registry-breg/src/api/proposals.rs, authorize_target;
     crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch;
     crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
-    crates/registry-breg/tests/support/postgres_acting_for.rs. */}
+    crates/registry-breg/tests/http_auth.rs,
+    parties_list_names_the_register_the_bearer_was_accepted_for and
+    parties_list_names_register_on_populated_pages_and_refuses_bare_claims;
+    crates/registry-breg/tests/support/postgres_acting_for.rs;
+    products/breg/examples/household-head/openapi.json. */}
 
 ### Withheld records and fields
 
@@ -318,9 +346,10 @@ withheld member is refused like a guess at an absent one.
 
 ## Mutations
 
-Every write needs `Content-Type: application/json`, except a patch, which needs
-`application/json-patch+json`. A refused body answers `400 request.invalid`; see
-[Problem documents](#problem-documents) for its `fieldPath`.
+For Create and Batch, send `Content-Type: application/json`.
+For Patch, send `Content-Type: application/json-patch+json`.
+If you receive `415 unsupported.media-type`, check the header for the operation.
+For `400 request.invalid`, see [Problem documents](#problem-documents) for the optional `fieldPath`.
 
 ### Create
 
@@ -352,6 +381,9 @@ revision's envelope.
 Reference values must name active targets, as on Create.
 
 ### Tombstone
+
+Send no body and omit `Content-Type`, even if your client normally sets it automatically.
+BReg rejects the header with `415 unsupported.media-type` and a body without the header with `400 request.invalid`.
 
 `DELETE /v1/records/{route}/{record_id}` with `If-Match` writes a final revision that marks the
 record tombstoned and returns that revision's envelope. The record stays readable through its
@@ -410,14 +442,15 @@ immediate Actions, and statistics publications require it.
   `retention.receiptRetentionDays` after the commit (7 days by default), then answers
   `410 idempotency.expired` and is never executed; read the record instead.
 
-{/* Evidence: crates/registry-breg/src/api/mod.rs, patch_dispatch(), tombstone_dispatch(), precondition_required(), valid_idempotency_key(), and MAX_IDEMPOTENCY_KEY_BYTES;
+{/* Evidence: crates/registry-breg/src/api/mod.rs, create_dispatch(), batch_dispatch(), patch_dispatch(), tombstone_dispatch(), precondition_required(), valid_idempotency_key(), and MAX_IDEMPOTENCY_KEY_BYTES;
     crates/registry-breg/src/problem_location.rs, batch item members operation, recordId, ifMatch, patch;
     crates/registry-breg/src/artifacts.rs, batch_response_schema;
     crates/registry-breg/src/idempotency.rs, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, and SpentKeyCaller;
     crates/registry-breg/src/api/proposals.rs, missing_idempotency_key();
     crates/registry-breg/src/api/attachments.rs, mutate();
     crates/registry-breg/tests/postgres_temporal_corrections.rs;
-    crates/registry-breg/tests/postgres_mutation.rs, real_postgres_idempotency_keys_are_scoped_per_caller and
+    crates/registry-breg/tests/postgres_mutation.rs, real_postgres_http_mutations_are_guarded_and_exactly_replayable,
+    real_postgres_idempotency_keys_are_scoped_per_caller and
     real_postgres_retry_after_receipt_horizon_is_refused_and_the_sweep_keeps_the_key_spent. */}
 
 ## Ingestion runs
@@ -482,7 +515,8 @@ Record type holds an open import authority for the profile whose remaining volum
 `itemCount` and, when the authority pins digests, lists this `inputDigest`; otherwise the answer is
 `412 precondition.failed` and no run exists.
 
-{/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_create_run_body(), MAX_RUN_DOCUMENT_BYTES, MAXIMUM_JAVASCRIPT_SAFE_INTEGER, create_run_schema();
+{/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_create_run_body(), MAX_RUN_DOCUMENT_BYTES;
+    crates/registry-breg/src/ingestion_artifacts.rs, MAXIMUM_JAVASCRIPT_SAFE_INTEGER, create_run_schema();
     crates/registry-breg/src/data.rs, CHUNK_ALGORITHM_VERSION;
     crates/registry-breg/src/postgres/mutation.rs, create_ingestion_run_in();
     crates/registry-breg/tests/postgres_import_authority.rs, an_import_run_is_refused_without_an_open_authority,
@@ -515,7 +549,7 @@ An open run whose binding no longer matches the active package reports `blocked`
 `409 ingestion.run-blocked`. A blocked run stays readable and never resumes; continue in a successor
 run.
 
-{/* Evidence: crates/registry-breg/src/api/ingestion.rs, ingestion_run_schema();
+{/* Evidence: crates/registry-breg/src/ingestion_artifacts.rs, ingestion_run_schema();
     crates/registry-breg/src/ingestion_store.rs, IngestionRunStatus, IngestionAttemptOutcome, and empty_digest_hex(). */}
 
 ### Submit a chunk
@@ -564,7 +598,8 @@ BReg erases the receipt with the record history it describes.
 An admitted receipt read or exact replay then answers `410 ingestion.receipt-erased`.
 The chunk's counts stay in the run.
 
-{/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_chunk_body(), valid_digest(), submit_chunk_schema(), ingestion_chunk_receipt_schema(), chunk_receipt();
+{/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_chunk_body(), valid_digest(), chunk_receipt();
+    crates/registry-breg/src/ingestion_artifacts.rs, submit_chunk_schema(), ingestion_chunk_receipt_schema();
     crates/registry-breg/src/data.rs, plan_chunks() and canonical_chunk_body();
     crates/registry-breg/src/mutation.rs, terminal-chunk check chunk_binding.prefix_digest != run.input_digest;
     crates/registry-breg/src/postgres/mutation.rs, submit_ingestion_chunk_in(), ingestion_chunk_receipt_in(), and receipt_json();
@@ -1099,19 +1134,58 @@ counted on the metrics listener rather than journaled; see
 
 | Refusal | `fieldPath` |
 | --- | --- |
+| Batch Get | For `/ids`, send an array of 1 to 100 distinct canonical Record UUIDs. |
+| Lookup | For `/selector`, supply a nonempty string. |
+| Lookup values | For `/values`, supply exactly the selector's typed fields or omit `values` for a selector that uses verified claims. |
 | Create body | `/data` for a missing `data` member or a field you may not write, known or not; `/data/<apiName>` for a missing required field or a wrong value of a field you may write. |
 | Patch document | `/<n>` for operation `n`, `/<n>/op`, `/<n>/path` for a path outside `/data/` or a field you may not write, known or not, and `/<n>/value`. |
 | Batch body | `/items`, `/changeContext`, `/items/<n>`, `/items/<n>/operation`, `/items/<n>/recordId`, `/items/<n>/ifMatch`, `/items/<n>/patch`, and the create and patch forms above under `/items/<n>` and `/items/<n>/patch`. |
 | Ingestion body | A fixed request member such as `/prefixDigest` after admission, the chunk item position `/items/<n>` for a malformed item, or the location of an admitted item field such as `/items/0/data/quantity`. |
-| Header | `Idempotency-Key` when it is missing or malformed; `If-Match` when a batch request sends one, because each batch item carries its own `ifMatch`. |
-| Query | A recognised parameter such as `$filter` or `limit`, or the fixed location `query` for the whole query. |
+| Idempotency | Supply a valid `Idempotency-Key` where required, but omit it for ingestion run creation, chunk submission and cancellation. |
+| Batch header | Remove `If-Match` and put `ifMatch` on each item that requires it. |
+
+If Proposal Submit names a missing required `/input/<apiName>`, edit the draft before submitting again.
+
+| Request | `fieldPath` |
+| --- | --- |
+| Proposal drafts, form entries and immediate Actions | `/input` for the input object or an unknown name, or `/input/<apiName>` for a declared input. |
+| Immediate Actions | Check `/preconditions` and its named `ifMatch` conditions, `/attachments` and its file slots, or `/targetInput` for availability. |
+| Proposal Apply | Check `/submissionVersion` (positive unsigned 32-bit integer), `/effectDigest` (string) or the optional `/reason` (up to 4,096 characters without NUL). |
+| Answer a review request | Check `/text` and the ID arrays `/additions` and `/formEntries`. |
+| Task context | Check `/expected` or its named members, `/requestId`, `/taskId`, `/taskRevision`, `/policy`, `/purpose` or `/fields`. |
+| Review completion | Check `/type`, `/eventId`, `/requestId`, `/resultId` or `/completedAt`. |
+| Statistics dry run or publication | Set `/status` to `provisional` or `final`. |
+| Statistics withdrawal | Set `/reason` to `computation-error`, `source-data-error` or `disclosure-risk`. |
+| Source change | Set `Content-Type` to `application/json`, omit the query string (`query`) and send strings for `/projection` and `/selector`. |
+
+An unresolved Lookup returns `lookup.unresolved` without identifying a selector field.
+For source changes, BReg checks the selector token only after authorising the projection.
+Unknown and withheld projections give the same response.
+
+Query faults can name a recognised parameter such as `$filter` or use `query` for the whole query.
+Check `accessProfile` on Record attachment downloads and `limit` or `cursor` on acting-for party lists.
 
 Native Record reads can report recognised parameter syntax faults before checking route admission.
 Revision routes accept only `accessProfile` and can name the first recognised extra option they check.
 An unknown member and a withheld one stop at the same location without exposing the member name.
 An oversized or non-JSON body can carry no `fieldPath`.
 
-{/* Evidence: crates/registry-breg/src/problem_location.rs, IngestionMember and RequestLocation::batch_item;
+{/* Evidence: crates/registry-breg/src/api/record_batch_read.rs, parse_ids();
+    crates/registry-breg/tests/postgres_access_log.rs, batch_get_preserves_get_concealment_order_and_access_logging;
+    crates/registry-breg/src/api/mod.rs, parse_lookup_body(), resolve_lookup_selector(), validate_review_completion();
+    crates/registry-breg/tests/http_read_only.rs, lookup_body_exactness_origin_types_and_unresolved_equivalence_are_value_free;
+    crates/registry-breg/tests/http_auth.rs, review_completion_invalid_body_refusals_locate_fixed_members;
+    crates/registry-breg/src/api/actions.rs, parse_body(), parse_attachments();
+    crates/registry-breg/src/api/proposals.rs, parse_transition_body(), task_context_deserialize_location();
+    crates/registry-breg/tests/postgres_proposal.rs, required_inputs_are_completed_at_submit_and_supplied_draft_values_stay_typed;
+    crates/registry-breg/src/proposal_workflow.rs, valid_application_reason();
+    crates/registry-breg/src/api/proposals/answers.rs;
+    crates/registry-breg/src/mutation/proposal/forms.rs;
+    crates/registry-breg/src/api/statistics.rs, parse_release_status(), parse_withdrawal_reason();
+    crates/registry-breg/src/api/external_views.rs, read_source_change_request(), decode_source_change_body(), admit_source_change();
+    crates/registry-breg/src/api/record_attachments.rs, parse_options();
+    crates/registry-breg/src/api/acting_for.rs, parse_parties_query();
+    crates/registry-breg/src/problem_location.rs, IngestionMember and RequestLocation::batch_item;
     crates/registry-breg/src/api/ingestion.rs, parse_create_run_body(), parse_chunk_body(), batch_refusal_problem();
     crates/registry-breg/tests/postgres_ingestion_runs.rs, submit_reports_the_location_of_an_invalid_prefix_digest and submit_reports_safe_locations_for_invalid_items. */}
 
@@ -1171,7 +1245,8 @@ changes with the declaration. `unique` and `temporal-non-overlap` conflicts stay
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs, fixed_problem(), lookup_unresolved(), cursor_invalid(), precondition_required(), invalid_request_at(), and invalid_query_at();
     crates/registry-breg/src/problem_location.rs, RequestLocation and STATISTICS_QUERY_PARAMETERS;
-    crates/registry-breg/src/query.rs, QueryBuilder::apply(); crates/registry-breg/src/problem.rs, QueryFilterRequired;
+    crates/registry-breg/src/query.rs, QueryBuilder::apply(); crates/registry-breg/src/problem.rs, QueryFilterRequired, MAXIMUM_PROBLEM_BYTES, and filter_required_problem_bytes();
+    crates/registry-breg/src/model.rs, RequiredFilterAlternative and project_required_filters();
     crates/registry-breg/src/mutation.rs, admit_submitted_names() and map_field_database_error();
     crates/registry-breg/src/correlation.rs, row_local_constraint_response();
     crates/registry-breg/tests/postgres_mutation.rs, record_and_query_refusals_name_only_fixed_members_and_admitted_fields() and real_postgres_row_local_constraint_problems_name_only_readable_declarations();

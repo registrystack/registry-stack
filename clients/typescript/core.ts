@@ -1492,13 +1492,18 @@ export type Filter<V, Op extends FilterOperator> =
   | ('is-null' extends Op ? { isNull: true } : never)
   | ('is-not-null' extends Op ? { isNull: false } : never)
 
+export interface RequiredFilterAlternative {
+  fields: string[]
+  minimumLength?: number
+}
+
 export interface ListProfileRules {
   maximumPageSize: number
   allowCount: boolean
   selectable: string[]
   filterable: Record<string, FilterOperator[]>
   sortable: Record<string, Array<'asc' | 'desc'>>
-  requiredFilters?: string[][]
+  requiredFilters?: RequiredFilterAlternative[]
 }
 export interface ListRules {
   accessProfileParameter: boolean
@@ -1519,6 +1524,12 @@ export interface ListRequest extends CallOptions {
 
 const rangeKeys = ['gt', 'ge', 'lt', 'le'] as const
 const maximumInValues = 100
+
+function scalarLength(value: string): number {
+  let count = 0
+  for (const _ of value) count++
+  return count
+}
 
 function filterLiteral(value: unknown): string {
   if (typeof value === 'string') return "'" + value.replaceAll("'", "''") + "'"
@@ -1583,7 +1594,7 @@ export function listQuery(rules: ListRules, options: ListRequest, cursor?: strin
   const where = options.where ?? {}
   if (typeof where !== 'object' || where === null || Array.isArray(where)) throw new TypeError('`where` must be an object')
   const predicates: string[] = []
-  const equalities = new Set<string>()
+  const equalities = new Map<string, number>()
   for (const [property, value] of Object.entries(where)) {
     if (value === undefined) continue
     if (!Object.hasOwn(profile.filterable, property)) throw new TypeError(label(property) + ' cannot be filtered' + under)
@@ -1591,13 +1602,24 @@ export function listQuery(rules: ListRules, options: ListRequest, cursor?: strin
     if (!profile.filterable[property]!.includes(operator)) {
       throw new TypeError(label(property) + ' cannot be filtered with ' + operator + under)
     }
-    if (operator === 'equals') equalities.add(property)
+    if (operator === 'equals') equalities.set(property, scalarLength(String(value)))
     predicates.push(...text)
   }
   const required = profile.requiredFilters
-  if (required?.length && !required.some(alternative => alternative.every(property => equalities.has(property)))) {
+  if (required?.length && !required.some(alternative => {
+    const minimum = alternative.minimumLength ?? 0
+    return alternative.fields.every(property => {
+      const length = equalities.get(property)
+      return length !== undefined && length >= minimum
+    })
+  })) {
     throw new TypeError('Profile `' + name + '` lists only with an equality filter on ' +
-      required.map(alternative => alternative.map(property => '`' + property + '`').join(' and ')).join(', or on '))
+      required.map(alternative => {
+        const fields = alternative.fields.map(property => '`' + property + '`').join(' and ')
+        return alternative.minimumLength === undefined
+          ? fields
+          : fields + ' (at least ' + alternative.minimumLength + (alternative.minimumLength === 1 ? ' character' : ' characters') + ')'
+      }).join(', or on '))
   }
   if (predicates.length) query.$filter = predicates.join(' and ')
 
