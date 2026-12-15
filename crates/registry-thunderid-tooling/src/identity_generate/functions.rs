@@ -604,7 +604,7 @@ pub(super) fn bind(
                 }
                 if projects(kind).is_some_and(|projects| projects.len() > 1) {
                     service_error(&at, "identity.deployment.ambiguous-function-product",
-                        "the identity generator accepts one facts document per product kind",
+                        "a function's service identity reaches one project per product kind",
                         "Use a service with one project of this kind for hosted function identity generation.");
                     continue;
                 }

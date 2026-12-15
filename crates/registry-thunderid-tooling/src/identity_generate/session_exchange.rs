@@ -715,27 +715,27 @@ impl Projection {
             let mut products_receipt = BTreeMap::new();
             let mut scoped_products = Vec::new();
             let mut unscoped_products = Vec::new();
-            for product_name in &entry.products {
-                let product_facts = &facts.products[product_name];
+            for reference in &entry.products {
+                let product_facts = &facts.products[reference];
                 let mut access_profiles = Vec::new();
                 let mut scopes = BTreeSet::new();
                 for (_, profile) in granted.iter().filter(|(product, profile)| {
-                    *product == product_name && profile.exchange.is_none()
+                    *product == reference && profile.exchange.is_none()
                 }) {
                     access_profiles
                         .push(LocalId::new(profile.id.as_str()).expect("validated profile id"));
                     scopes.extend(profile.scopes.iter().cloned());
                 }
                 if scopes.is_empty() && access_profiles.is_empty() {
-                    unscoped_products.push(product_name.as_str());
+                    unscoped_products.push(reference.as_str());
                 } else {
-                    scoped_products.push(product_name.as_str());
+                    scoped_products.push(reference.as_str());
                 }
-                let kind_id = LocalId::new(product_name.as_str()).expect("validated product name");
                 products_receipt.insert(
-                    kind_id.clone(),
+                    LocalId::new(reference.as_str()).expect("validated product reference"),
                     ServiceProductBinding {
-                        kind: kind_id,
+                        kind: LocalId::new(product_facts.product.as_str())
+                            .expect("validated product name"),
                         project: None,
                         access_profiles: UniqueList::new(access_profiles)
                             .expect("distinct access profiles"),

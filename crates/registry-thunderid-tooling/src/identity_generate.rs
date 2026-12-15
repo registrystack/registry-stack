@@ -145,7 +145,7 @@ impl Findings<'_> {
     }
 }
 
-/// A principal's resolved grants: the profile and the product it belongs to.
+/// A principal's resolved grants, each paired with its instance reference.
 type Granted<'a> = Vec<(&'a str, &'a AccessProfile)>;
 
 fn requester_allows(profile: &AccessProfile, client: &str) -> bool {
@@ -1168,17 +1168,19 @@ fn generate_with_function_keys(
         .iter()
         .find(|document| document.product == "scheduling")
         .cloned();
-    // The deployment declares the audience that products may share, so it is
-    // decoded before the facts merge. A refusal of the facts and one of the
-    // deployment are reported together.
+    // Decode the deployment before merging so we know the shared audience
+    // and the names of repeated instances. Report both refusals together.
     let decoded = deployment_file::decode(inputs.deployment.label, inputs.deployment.bytes);
-    let person_audience = decoded
-        .as_ref()
-        .ok()
-        .and_then(|decoded| decoded.value.person_audience.clone());
+    let merged = match &decoded {
+        Ok(deployment) => facts_file::merge_with_audiences(
+            documents,
+            deployment.value.person_audience.as_deref(),
+            &deployment.value.audiences,
+        ),
+        Err(_) => facts_file::merge(documents),
+    };
     let checked = decoded.and_then(deployment_file::check_decoded);
-    let facts = match facts_file::merge_with_person_audience(documents, person_audience.as_deref())
-    {
+    let facts = match merged {
         Ok(facts) => facts,
         Err(ToolingError::IdentityRefused {
             code,
@@ -1232,6 +1234,26 @@ fn generate_with_function_keys(
         functions::bind(inputs.service, &deployment, &document, &service.roles)?;
     projection.bind_keys(&deployment, &mut function_bindings)?;
     let has_functions = function_bindings.has_functions;
+    // asService binds by kind. Even a reference spelled like that kind
+    // cannot select one of several instances or an instance of another kind.
+    for role in function_bindings.roles.values() {
+        if role.products.keys().any(|kind| {
+            let references = facts.products.iter().filter_map(|(reference, instance)| {
+                (&instance.product == kind).then_some(reference)
+            });
+            !references.eq([kind])
+        }) {
+            findings.error(
+                "/clients",
+                "identity.deployment.function-product-facts-required",
+                "a generated function identity targets a product that is not stated by exactly one identity facts document",
+                "Supply one identity facts document for every product reached by an asService role.",
+            );
+        }
+    }
+    if !findings.found.is_empty() {
+        return Err(refused(&document, findings.found));
+    }
     let assigned_roles: BTreeSet<&str> = deployment
         .clients
         .iter()
@@ -1511,19 +1533,6 @@ fn generate_with_function_keys(
             assignment
                 .profiles
                 .retain(|product, _| role.products.contains_key(*product));
-            if assignment
-                .profiles
-                .keys()
-                .any(|product| !facts.products.contains_key(*product))
-            {
-                findings.error(
-                    &pointer,
-                    "identity.deployment.function-product-facts-required",
-                    "a generated function identity targets a product with no identity facts",
-                    "Provide identity facts for every product reached by an asService role.",
-                );
-                continue;
-            }
         }
         let granted = resolve_profiles(
             &mut findings,
@@ -2366,9 +2375,17 @@ fn generate_with_function_keys(
             json!({"digest": digest_of(&inputs.public_jwks[&path])});
     }
     for source in inputs.facts {
-        // The product name is the key; the label (often a path) is never recorded.
-        let product = facts_file::read(source.label, source.bytes)?.product;
-        inputs_receipt["facts"][product] = json!({"digest": digest_of(source.bytes)});
+        // The product and audience identify the input even on a shared
+        // person audience. The label (often a path) is never recorded.
+        let document = facts_file::read(source.label, source.bytes)?;
+        let (reference, _) = facts
+            .products
+            .iter()
+            .find(|(_, instance)| {
+                instance.product == document.product && instance.audience == document.audience
+            })
+            .expect("each facts document was merged under one reference");
+        inputs_receipt["facts"][reference] = json!({"digest": digest_of(source.bytes)});
     }
     for (client, digest) in &jwks_digests {
         inputs_receipt["publicJwks"][client] = json!({"digest": digest});
