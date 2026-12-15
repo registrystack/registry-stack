@@ -3069,7 +3069,7 @@
       "options": [
         {
           "display": "--format <FORMAT>",
-          "description": "Emit the selected command's report in this format",
+          "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
           "always_required": false,
           "repeatable": false,
           "default_values": [
@@ -3077,7 +3077,8 @@
           ],
           "possible_values": [
             "human",
-            "json"
+            "json",
+            "junit"
           ],
           "environment": null
         },
@@ -3239,7 +3240,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -3247,7 +3248,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -3351,7 +3353,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -3359,7 +3361,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -3512,7 +3515,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -3520,7 +3523,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -3638,7 +3642,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -3646,7 +3650,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -3683,7 +3688,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -3691,7 +3696,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -3737,7 +3743,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -3745,7 +3751,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -3790,7 +3797,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -3798,7 +3805,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -3845,7 +3853,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -3853,7 +3861,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -3880,7 +3889,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -3888,7 +3897,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -3950,7 +3960,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -3958,7 +3968,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -4003,7 +4014,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -4011,7 +4022,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -4040,7 +4052,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -4048,7 +4060,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -4110,7 +4123,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -4118,7 +4131,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -4163,7 +4177,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -4171,7 +4185,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -4251,7 +4266,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -4259,7 +4274,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -4406,7 +4422,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -4414,7 +4430,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -4506,7 +4523,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -4514,7 +4531,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -4551,7 +4569,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -4559,7 +4577,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -4605,7 +4624,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -4613,7 +4632,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -4686,7 +4706,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -4694,7 +4714,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -4754,7 +4775,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -4762,7 +4783,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -4788,7 +4810,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -4796,7 +4818,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -4841,7 +4864,7 @@
                     },
                     {
                       "display": "--format <FORMAT>",
-                      "description": "Emit the selected command's report in this format",
+                      "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [
@@ -4849,7 +4872,8 @@
                       ],
                       "possible_values": [
                         "human",
-                        "json"
+                        "json",
+                        "junit"
                       ],
                       "environment": null
                     },
@@ -5049,7 +5073,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -5057,7 +5081,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -5084,7 +5109,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -5092,7 +5117,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -5148,7 +5174,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -5156,7 +5182,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -5266,7 +5293,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -5274,7 +5301,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -5469,7 +5497,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -5477,7 +5505,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -5592,7 +5621,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -5600,7 +5629,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -5664,7 +5694,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -5672,7 +5702,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -5789,7 +5820,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -5797,7 +5828,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -5914,7 +5946,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -5922,7 +5954,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -6077,7 +6110,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -6085,7 +6118,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -6166,7 +6200,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -6174,7 +6208,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -6219,7 +6254,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -6227,7 +6262,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -6308,7 +6344,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -6316,7 +6352,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -6368,7 +6405,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -6376,7 +6413,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -6420,7 +6458,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -6428,7 +6466,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -6527,7 +6566,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -6535,7 +6574,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -6589,7 +6629,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -6597,7 +6637,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -6678,7 +6719,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -6686,7 +6727,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -6758,7 +6800,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -6766,7 +6808,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -6838,7 +6881,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -6846,7 +6889,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -6893,7 +6937,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -6901,7 +6945,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -6946,7 +6991,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -6954,7 +6999,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -6981,7 +7027,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -6989,7 +7035,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -7033,7 +7080,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7041,7 +7088,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7113,7 +7161,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7121,7 +7169,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7212,7 +7261,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7220,7 +7269,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7249,7 +7299,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -7257,7 +7307,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -7319,7 +7370,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7327,7 +7378,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7381,7 +7433,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7389,7 +7441,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7418,7 +7471,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -7426,7 +7479,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -7500,7 +7554,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7508,7 +7562,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7637,7 +7692,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7645,7 +7700,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7762,7 +7818,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7770,7 +7826,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7797,7 +7854,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -7805,7 +7862,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -7928,7 +7986,7 @@
                     },
                     {
                       "display": "--format <FORMAT>",
-                      "description": "Emit the selected command's report in this format",
+                      "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [
@@ -7936,7 +7994,8 @@
                       ],
                       "possible_values": [
                         "human",
-                        "json"
+                        "json",
+                        "junit"
                       ],
                       "environment": null
                     },
@@ -8026,7 +8085,7 @@
                     },
                     {
                       "display": "--format <FORMAT>",
-                      "description": "Emit the selected command's report in this format",
+                      "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [
@@ -8034,7 +8093,8 @@
                       ],
                       "possible_values": [
                         "human",
-                        "json"
+                        "json",
+                        "junit"
                       ],
                       "environment": null
                     },
@@ -8065,7 +8125,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -8073,7 +8133,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -8174,7 +8235,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8182,7 +8243,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8294,7 +8356,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8302,7 +8364,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8331,7 +8394,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -8339,7 +8402,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -8384,7 +8448,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8392,7 +8456,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8448,7 +8513,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8456,7 +8521,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8523,7 +8589,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8531,7 +8597,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8603,7 +8670,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8611,7 +8678,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8683,7 +8751,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8691,7 +8759,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8720,7 +8789,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -8728,7 +8797,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -8801,7 +8871,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8809,7 +8879,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8890,7 +8961,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8898,7 +8969,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8943,7 +9015,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -8951,7 +9023,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -8980,7 +9053,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -8988,7 +9061,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -9059,7 +9133,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9067,7 +9141,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9139,7 +9214,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9147,7 +9222,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9219,7 +9295,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9227,7 +9303,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9256,7 +9333,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -9264,7 +9341,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -9326,7 +9404,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9334,7 +9412,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9363,7 +9442,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -9371,7 +9450,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -9433,7 +9513,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9441,7 +9521,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9470,7 +9551,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -9478,7 +9559,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -9531,7 +9613,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9539,7 +9621,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9602,7 +9685,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9610,7 +9693,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9639,7 +9723,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -9647,7 +9731,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -9756,7 +9841,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9764,7 +9849,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9836,7 +9922,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9844,7 +9930,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9889,7 +9976,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9897,7 +9984,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9942,7 +10030,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -9950,7 +10038,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -9979,7 +10068,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -9987,7 +10076,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10031,7 +10121,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -10039,7 +10129,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -10093,7 +10184,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -10101,7 +10192,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -10130,7 +10222,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
+              "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -10138,7 +10230,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10173,7 +10266,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -10181,7 +10274,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -10235,7 +10329,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -10243,7 +10337,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -10297,7 +10392,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -10305,7 +10400,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -10415,7 +10511,7 @@
       "options": [
         {
           "display": "--format <FORMAT>",
-          "description": "Write human diagnostics and reports, or one typed JSON report",
+          "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
           "always_required": false,
           "repeatable": false,
           "default_values": [
@@ -10423,7 +10519,8 @@
           ],
           "possible_values": [
             "human",
-            "json"
+            "json",
+            "junit"
           ],
           "environment": null
         },
@@ -10476,7 +10573,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -10484,7 +10581,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10547,7 +10645,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -10555,7 +10653,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10664,7 +10763,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -10672,7 +10771,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10733,7 +10833,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -10741,7 +10841,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10796,7 +10897,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -10804,7 +10905,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10859,7 +10961,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -10867,7 +10969,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10894,7 +10997,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -10902,7 +11005,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -10974,7 +11078,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Write human diagnostics and reports, or one typed JSON report",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -10982,7 +11086,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -11011,7 +11116,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11019,7 +11124,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11122,7 +11228,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Write human diagnostics and reports, or one typed JSON report",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -11130,7 +11236,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -11229,7 +11336,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Write human diagnostics and reports, or one typed JSON report",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -11237,7 +11344,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -11275,7 +11383,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11283,7 +11391,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11356,7 +11465,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11364,7 +11473,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11426,7 +11536,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11434,7 +11544,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11479,7 +11590,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11487,7 +11598,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11532,7 +11644,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11540,7 +11652,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11603,7 +11716,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11611,7 +11724,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11683,7 +11797,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11691,7 +11805,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11879,7 +11994,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11887,7 +12002,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -11946,7 +12062,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Write human diagnostics and reports, or one typed JSON report",
+              "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -11954,7 +12070,8 @@
               ],
               "possible_values": [
                 "human",
-                "json"
+                "json",
+                "junit"
               ],
               "environment": null
             },
@@ -12116,7 +12233,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Write human diagnostics and reports, or one typed JSON report",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -12124,7 +12241,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -12251,7 +12369,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Write human diagnostics and reports, or one typed JSON report",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -12259,7 +12377,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -12305,7 +12424,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Write human diagnostics and reports, or one typed JSON report",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -12313,7 +12432,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -12368,7 +12488,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Write human diagnostics and reports, or one typed JSON report",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -12376,7 +12496,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -12430,7 +12551,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Write human diagnostics and reports, or one typed JSON report",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -12438,7 +12559,8 @@
                   ],
                   "possible_values": [
                     "human",
-                    "json"
+                    "json",
+                    "junit"
                   ],
                   "environment": null
                 },
@@ -30192,7 +30314,7 @@
       "options": [
         {
           "display": "--format <FORMAT>",
-          "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+          "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
           "always_required": false,
           "repeatable": false,
           "default_values": [
@@ -30262,7 +30384,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -30323,7 +30445,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -30406,7 +30528,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -30486,7 +30608,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -30567,7 +30689,7 @@
             },
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -30629,7 +30751,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -30691,7 +30813,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -30763,7 +30885,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -30825,7 +30947,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -30886,7 +31008,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -31352,7 +31474,7 @@
                     },
                     {
                       "display": "--format <FORMAT>",
-                      "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                      "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [
@@ -31672,7 +31794,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -31736,7 +31858,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -31863,7 +31985,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -31927,7 +32049,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -31988,7 +32110,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -32114,7 +32236,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -32230,7 +32352,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -32311,7 +32433,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -32586,7 +32708,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -32694,7 +32816,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -32766,7 +32888,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -32908,7 +33030,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -33011,7 +33133,7 @@
           "options": [
             {
               "display": "--format <FORMAT>",
-              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -33085,7 +33207,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -33226,7 +33348,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -33288,7 +33410,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -33342,7 +33464,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -33387,7 +33509,7 @@
               "options": [
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -33441,7 +33563,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -33515,7 +33637,7 @@
                 },
                 {
                   "display": "--format <FORMAT>",
-                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
