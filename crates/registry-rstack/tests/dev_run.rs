@@ -5187,20 +5187,24 @@ fn a_target_pointed_elsewhere_starts_no_source() {
 /// A separately served register from the test fixtures, stopped when dropped.
 struct SyntheticSource(Child);
 
+fn remove_source_mocks(project: &std::path::Path) {
+    let plan_path = project.join("dev.yaml");
+    let mut plan = registry_platform_yaml::Reader::new("dev.yaml")
+        .scan(&fs::read(&plan_path).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    plan.as_object_mut().unwrap().remove("sourceMocks").unwrap();
+    fs::write(plan_path, serde_norway::to_string(&plan).unwrap()).unwrap();
+}
+
 impl SyntheticSource {
     /// Initialize from an explicit starter without sourceMocks and serve its
     /// register separately, even though the starter still contains mocks/.
     fn start(project: &std::path::Path) -> Self {
         let starter = project.with_file_name("starter");
         copy_tree(&example_project("evidence/examples/standalone"), &starter);
-        let plan_path = starter.join("dev.yaml");
-        let mut plan = registry_platform_yaml::Reader::new("dev.yaml")
-            .scan(&fs::read(&plan_path).unwrap())
-            .unwrap()
-            .unwrap()
-            .to_json_value();
-        plan.as_object_mut().unwrap().remove("sourceMocks").unwrap();
-        fs::write(plan_path, serde_norway::to_string(&plan).unwrap()).unwrap();
+        remove_source_mocks(&starter);
         let init = Command::new(host("evidencectl"))
             .args(["init", "--profile", "local", "--starter"])
             .arg(&starter)
@@ -5372,19 +5376,36 @@ fn snapshot_tree(
 
 #[test]
 fn evidence_without_local_target_refuses_check_and_start() {
-    const MESSAGE: &str =
-        "The Evidence local target (local-target.yaml) was not found or is not a regular file.";
+    assert_missing_evidence_target(
+        false,
+        "/products",
+        "The Evidence local target (local-target.yaml) was not found or is not a regular file.",
+    );
+}
 
+#[test]
+fn evidence_with_source_mocks_without_local_target_refuses_check_and_start() {
+    assert_missing_evidence_target(
+        true,
+        "/sourceMocks",
+        "The Evidence project's local-target.yaml was not found or is not a regular file.",
+    );
+}
+
+fn assert_missing_evidence_target(with_mocks: bool, path: &str, message: &str) {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
     let docker_state = scratch.path().join("docker");
     fs::create_dir(&docker_state).unwrap();
     let project = scratch.path().join("project");
     copy_tree(&example_project("evidence/examples/standalone"), &project);
+    if !with_mocks {
+        remove_source_mocks(&project);
+    }
     fs::remove_file(project.join("local-target.yaml")).unwrap();
     let before = snapshot_tree(&project);
 
-    let checked = evidence_only_dev(&state, Some(&docker_state))
+    let checked = evidence_only_dev(&state, Some(&docker_state), true)
         .args(["check", utf8(&project)])
         .env_remove("REGISTRY_STACK_POSTURE")
         .output()
@@ -5397,12 +5418,12 @@ fn evidence_without_local_target_refuses_check_and_start() {
     assert_eq!(report["status"], "domain-refusal", "{report}");
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["code"], "rstack.dev.invalid-plan", "{report}");
-    assert_eq!(diagnostic["path"], "/products", "{report}");
-    assert_eq!(diagnostic["message"], MESSAGE, "{report}");
+    assert_eq!(diagnostic["path"], path, "{report}");
+    assert_eq!(diagnostic["message"], message, "{report}");
     assert!(!state.exists());
     assert_eq!(snapshot_tree(&project), before);
 
-    let started = evidence_only_dev(&state, Some(&docker_state))
+    let started = evidence_only_dev(&state, Some(&docker_state), true)
         .args(["start", utf8(&project)])
         .env_remove("REGISTRY_STACK_POSTURE")
         .output()
@@ -5413,8 +5434,8 @@ fn evidence_without_local_target_refuses_check_and_start() {
     assert_error_envelope(&start_report, "domain");
     let error = start_report["error"]["message"].as_str().unwrap();
     assert!(error.contains("rstack.dev.invalid-plan"), "{error}");
-    assert!(error.contains("/products"), "{error}");
-    assert!(error.contains(MESSAGE), "{error}");
+    assert!(error.contains(path), "{error}");
+    assert!(error.contains(message), "{error}");
     assert!(!state.exists());
     assert_eq!(snapshot_tree(&project), before);
 
