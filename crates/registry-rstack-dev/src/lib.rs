@@ -776,8 +776,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                         strict,
                     )
                 });
-            let failed = outcome.as_ref().is_ok_and(has_failed_journey);
-            (json, outcome.map(|value| (value, u8::from(failed))))
+            (json, outcome)
         }
         Entry::Issuer { project, ttl, json } => {
             let outcome = require_development(declared(None))
@@ -1130,12 +1129,44 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
         }
     }
     for (connection, mock) in report["sourceMocks"].as_object().into_iter().flatten() {
-        let config = mock["configFile"].as_str().expect("source mock config file");
+        let config = mock["configFile"]
+            .as_str()
+            .expect("source mock config file");
         let origin = mock["origin"].as_str().expect("source mock origin");
         writeln!(
             output,
             "  Evidence connection {connection} calls the source mock in {config} at {origin}"
         )?;
+    }
+    if let Some(ask) = report.get("askOnStart") {
+        if has_failed_journey(report) {
+            writeln!(output, "  Skipped askOnStart because a journey failed.")?;
+        } else {
+            let command = ask["command"].as_str().expect("repeat command");
+            let (question, person) = command
+                .strip_prefix("rstack evidence ask ")
+                .and_then(|args| args.rsplit_once(" --as "))
+                .expect("Evidence ask arguments");
+            let question = question.replacen(" --subject ", " about ", 1);
+            write!(output, "  Asked {question} as {person}: ")?;
+            if let Some(answer) = ask["answer"].as_str() {
+                let purpose = ask["purpose"].as_str().expect("verified purpose");
+                writeln!(
+                    output,
+                    "{answer} (purpose {purpose}, signature and request binding verified)"
+                )?;
+                writeln!(output, "  Repeat it with {command}")?;
+            } else {
+                writeln!(output, "no verified answer")?;
+                for diagnostic in ask["diagnostics"].as_array().into_iter().flatten() {
+                    let message = diagnostic["message"].as_str().expect("diagnostic message");
+                    let action = diagnostic["suggestedAction"]
+                        .as_str()
+                        .expect("diagnostic action");
+                    writeln!(output, "    {message} {action}")?;
+                }
+            }
+        }
     }
     if let Some(received) = report["bregHookSink"]["receivedUrl"].as_str() {
         writeln!(output, "  BReg hook deliveries at {received}")?;
@@ -1280,6 +1311,9 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
                 credential["header_file"].as_str().expect("header path")
             )?;
         }
+    }
+    if let Some(recovery) = report["recovery"].as_str() {
+        writeln!(output, "  {recovery}")?;
     }
     Ok(())
 }
@@ -1478,7 +1512,7 @@ fn start(
     clean: bool,
     no_watch: bool,
     strict: bool,
-) -> Result<Value> {
+) -> Result<(Value, u8)> {
     let public_origin = public_origin.map(parse_public_origin).transpose()?;
     let ttl_seconds = parse_ttl(ttl.unwrap_or(DEFAULT_TTL))?;
     let project = project.canonicalize().with_context(|| {
@@ -1634,7 +1668,41 @@ fn start(
         strict,
         issuer_only: false,
     };
-    spawn_supervisor(&base, &root, &input, &signals)
+    let ready = spawn_supervisor(&base, &root, &input, &signals)?;
+    Ok(finish_start(&input, ready, &signals))
+}
+
+/// Only the starting process reports this first request. The supervisor's
+/// ready report stays usable for subsequent requests, even if this one fails.
+fn finish_start(input: &RunInput, mut report: Value, terminate: &AtomicBool) -> (Value, u8) {
+    let mut failed = has_failed_journey(&report);
+    if let Some(ask) = &input.plan.ask_on_start {
+        let mut result = if failed {
+            json!({"ok": false, "diagnostics": []})
+        } else {
+            products::ask_on_start(input, ask, terminate).unwrap_or_else(|error| {
+                json!({"ok": false, "diagnostics": [{
+                    "message": error.to_string(),
+                    "suggestedAction": "Check the Evidence installation and the development run."
+                }]})
+            })
+        };
+        result["command"] = json!(format!(
+            "rstack evidence ask {} --subject {} --as {}",
+            ask.definition,
+            quote_shell_word(&ask.subject),
+            ask.person
+        ));
+        failed = result["ok"] == false;
+        report["askOnStart"] = result;
+    }
+    if failed {
+        let run = &input.run_id;
+        report["recovery"] = json!(format!(
+            "Run {run} is still running. Inspect it with rstack dev status {run}, stop it with rstack dev stop {run}, then fix the problem and run rstack dev start."
+        ));
+    }
+    (report, u8::from(failed))
 }
 
 /// Builds the project's service preview and copies the bundle a host serves
@@ -4068,14 +4136,18 @@ pub fn write_starter(directory: &Path, files: &[(&str, &[u8])]) -> Result<()> {
 }
 
 fn quote_shell_path(path: &Path) -> String {
-    let path = path.display().to_string();
-    if path
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+    quote_shell_word(&path.display().to_string())
+}
+
+fn quote_shell_word(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
     {
-        path
+        word.to_owned()
     } else {
-        format!("'{}'", path.replace('\'', "'\"'\"'"))
+        format!("'{}'", word.replace('\'', "'\"'\"'"))
     }
 }
 
@@ -4884,6 +4956,80 @@ exit {exit}
             human.contains("  Asked adult-status about multiple as caller: no verified answer\n")
         );
         assert!(!human.contains("signature and request binding verified"));
+    }
+
+    #[test]
+    fn ask_on_start_withholds_unverified_answers_and_private_error_details() {
+        for reply in [
+            json!({"ok": true, "status": "complete", "outcome": "unverified",
+                "answer": "yes", "purpose": "age-check", "diagnostics": []}),
+            json!({"ok": true, "status": "complete", "outcome": "verified",
+                "answer": "private-detail", "purpose": "age-check", "diagnostics": []}),
+            json!({"ok": false, "status": "domain-refusal", "answer": "yes",
+                "diagnostics": [{"severity": "error", "code": "evidencectl.domain-refusal",
+                    "artifact": "ask", "path": "$", "message": "Evidence denied the request.",
+                    "suggestedAction": "Check the selected test identity and its grants.",
+                    "cause": "private-detail"}]}),
+        ] {
+            let (report, human, exit) = ready_start(Some("adult"), "passed", reply);
+            assert_eq!(exit, 1);
+            assert_eq!(report["askOnStart"]["ok"], false);
+            assert!(report["askOnStart"].get("answer").is_none());
+            assert!(human.contains("no verified answer"));
+            assert!(!human.contains("private-detail"));
+            assert!(!report.to_string().contains("private-detail"));
+        }
+    }
+
+    #[test]
+    fn ask_on_start_passes_a_subject_as_one_argument_and_quotes_it_for_repeat() {
+        let subject = "two words --as other";
+        let (report, human, exit) = ready_start(
+            Some(subject),
+            "passed",
+            json!({"ok": true, "status": "complete", "outcome": "verified",
+                "answer": "no", "purpose": "age-check", "diagnostics": []}),
+        );
+        assert_eq!(exit, 0);
+        let command =
+            "rstack evidence ask adult-status --subject 'two words --as other' --as caller";
+        assert_eq!(report["askOnStart"]["command"], command);
+        assert!(human.contains(&format!("  Repeat it with {command}\n")));
+    }
+
+    #[test]
+    fn ask_on_start_keeps_the_run_ready_when_the_tool_fails() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project = scratch.path().join("project");
+        private_directory(&project).unwrap();
+        let input = evidence_start_input(&project, Some("adult"));
+        let tool = &input.binaries[&Product::Evidence].tool;
+        let ready = json!({"run_id": RUN_ID, "status": "ready"});
+        for (missing, expected) in [
+            (true, "cannot start evidencectl ask"),
+            (false, "evidencectl ask did not emit a JSON report"),
+        ] {
+            if !missing {
+                write_executable_fixture(
+                    tool,
+                    "#!/usr/bin/env bash\nset -euo pipefail\nprintf private-detail\nprintf private-detail >&2\nexit 3\n",
+                )
+                .unwrap();
+            }
+            let (report, exit) = finish_start(&input, ready.clone(), &AtomicBool::new(false));
+            assert_eq!(exit, 1);
+            assert_eq!(report["status"], "ready");
+            assert_eq!(report["askOnStart"]["ok"], false);
+            assert!(report["askOnStart"].get("answer").is_none());
+            assert!(report["recovery"].as_str().unwrap().contains(RUN_ID));
+            let mut human = Vec::new();
+            emit(&mut human, &report, false).unwrap();
+            let human = String::from_utf8(human).unwrap();
+            assert!(human.contains("no verified answer"));
+            assert!(human.contains(expected));
+            assert!(!human.contains("private-detail"));
+            assert!(!report.to_string().contains("private-detail"));
+        }
     }
 
     #[test]

@@ -6091,7 +6091,14 @@ pub(super) fn tool_report(
     arguments: &[&std::ffi::OsStr],
     terminate: &AtomicBool,
 ) -> Result<(ExitStatus, Value)> {
-    read_tool_report(tool, name, command, arguments, terminate, false)
+    read_tool_report(
+        &mut child_command(tool),
+        name,
+        command,
+        arguments,
+        terminate,
+        false,
+    )
 }
 
 /// The offline owner check uses unique-member JSON while preserving existing
@@ -6103,18 +6110,69 @@ pub(super) fn strict_tool_report(
     arguments: &[&std::ffi::OsStr],
     terminate: &AtomicBool,
 ) -> Result<(ExitStatus, Value)> {
-    read_tool_report(tool, name, command, arguments, terminate, true)
+    read_tool_report(
+        &mut child_command(tool),
+        name,
+        command,
+        arguments,
+        terminate,
+        true,
+    )
+}
+
+/// Use the same project lookup as a subsequent `rstack evidence ask`. Only
+/// Evidence can verify the response and reduce it to a yes or no answer.
+pub(super) fn ask_on_start(
+    input: &RunInput,
+    ask: &plan::AskOnStart,
+    terminate: &AtomicBool,
+) -> Result<Value> {
+    let (status, mut report) = read_tool_report(
+        child_command(&input.binaries[&Product::Evidence].tool).current_dir(&input.project),
+        "evidencectl",
+        "ask",
+        &[
+            ask.definition.as_str().as_ref(),
+            "--subject".as_ref(),
+            ask.subject.as_ref(),
+            "--as".as_ref(),
+            ask.person.as_str().as_ref(),
+        ],
+        terminate,
+        true,
+    )?;
+    let exit = status.code().context("evidencectl ask was interrupted")?;
+    ensure!(
+        report["kind"] == "EvidenceCtlReport"
+            && report["apiVersion"] == "id.registrystack.org/formats/evidence/ctl-report/v1alpha1"
+            && report["command"] == "ask"
+            && report["ok"] == status.success()
+            && report["status"] == registry_cli_report::Status::from_exit(exit as u8).as_str(),
+        "evidencectl ask did not return the expected report"
+    );
+    if status.success() && report["outcome"] == "verified" {
+        if let (Some(answer @ ("yes" | "no")), Some(purpose)) =
+            (report["answer"].as_str(), report["purpose"].as_str())
+        {
+            return Ok(json!({"ok": true, "answer": answer, "purpose": purpose}));
+        }
+    }
+    // The raw tool diagnostics may include a private cause. Keep only the
+    // public diagnostic fields, never the response value or the error chain.
+    let diagnostics: Vec<Diagnostic> = serde_json::from_value(report["diagnostics"].take())
+        .context("evidencectl ask did not return readable diagnostics")?;
+    Ok(json!({"ok": false, "diagnostics": diagnostics}))
 }
 
 fn read_tool_report(
-    tool: &Path,
+    tool: &mut Command,
     name: &str,
     command: &str,
     arguments: &[&std::ffi::OsStr],
     terminate: &AtomicBool,
     strict: bool,
 ) -> Result<(ExitStatus, Value)> {
-    let mut child = child_command(tool)
+    let mut child = tool
         .args(["--format", "json", command])
         .args(arguments)
         .stdout(Stdio::piped())
