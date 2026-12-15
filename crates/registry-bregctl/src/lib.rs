@@ -13665,7 +13665,7 @@ fn success_lead(report: &SuccessReport) -> String {
     }
 }
 
-fn render_success(report: &SuccessReport, stdout: &mut dyn Write) -> io::Result<()> {
+fn render_success(report: &SuccessReport) -> Result<String, FailureReport> {
     let mut lines = report::Lines::new();
     lines.lead(&success_lead(report));
     if let Some(revision) = &report.revision {
@@ -13695,21 +13695,22 @@ fn render_success(report: &SuccessReport, stdout: &mut dyn Write) -> io::Result<
         if explanation.get("scopeMatching").is_some()
             || explanation.get("mode").and_then(Value::as_str) == Some("offline-synthetic")
         {
-            push_access_explanation(explanation, &mut lines);
+            push_access_explanation(explanation, &mut lines)?;
         } else if explanation.get("requireConsent").is_some() {
             push_consent_module_explanation(explanation, &mut lines);
         } else if !explain_report::render(explanation, &mut lines) {
-            document = Some(serde_json::to_string_pretty(explanation).map_err(io::Error::other)?);
+            document = Some(
+                serde_json::to_string_pretty(explanation).map_err(|_| explain_render_error())?,
+            );
         }
     }
 
     lines.steps(&report.next_steps);
-    stdout.write_all(lines.finish().as_bytes())?;
     if let Some(document) = document {
-        writeln!(stdout)?;
-        writeln!(stdout, "{document}")?;
+        lines.blank();
+        lines.raw(document);
     }
-    Ok(())
+    Ok(lines.finish())
 }
 
 fn write_success(
@@ -13723,7 +13724,10 @@ fn write_success(
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
     } else {
-        render_success(report, stdout)
+        match render_success(report) {
+            Ok(rendered) => stdout.write_all(rendered.as_bytes()),
+            Err(failure) => return write_failure(&failure, format, stdout, stderr),
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -13851,7 +13855,10 @@ fn write_action_test_success(
     }
 }
 
-fn push_access_explanation(explanation: &Value, lines: &mut report::Lines) {
+fn push_access_explanation(
+    explanation: &Value,
+    lines: &mut report::Lines,
+) -> Result<(), FailureReport> {
     if explanation.get("mode").and_then(Value::as_str) == Some("offline-synthetic") {
         let admitted = explanation["admitted"].as_bool() == Some(true);
         lines.verdict(
@@ -13880,9 +13887,9 @@ fn push_access_explanation(explanation: &Value, lines: &mut report::Lines) {
         );
         if explanation["effectiveProfile"].is_object() {
             lines.blank();
-            push_access_profile(&explanation["effectiveProfile"], 1, lines);
+            push_access_profile(&explanation["effectiveProfile"], 1, lines)?;
         }
-        return;
+        return Ok(());
     }
     lines.heading("Access:");
     for key in [
@@ -13932,7 +13939,7 @@ fn push_access_explanation(explanation: &Value, lines: &mut report::Lines) {
             if let Some(profiles) = entity["profiles"].as_array() {
                 for profile in profiles {
                     lines.blank();
-                    push_access_profile(profile, 2, lines);
+                    push_access_profile(profile, 2, lines)?;
                 }
             }
         }
@@ -13947,6 +13954,7 @@ fn push_access_explanation(explanation: &Value, lines: &mut report::Lines) {
         lines.blank();
         push_consent_explanation(&explanation["consent"], lines);
     }
+    Ok(())
 }
 
 fn push_membership_sources(sources: &Value, lines: &mut report::Lines) {
@@ -14449,7 +14457,11 @@ fn push_consent_explanation(consent: &Value, lines: &mut report::Lines) {
     lines.pairs_at(2, &pairs);
 }
 
-fn push_access_profile(profile: &Value, depth: usize, lines: &mut report::Lines) {
+fn push_access_profile(
+    profile: &Value,
+    depth: usize,
+    lines: &mut report::Lines,
+) -> Result<(), FailureReport> {
     lines.item_at(
         depth,
         &format!("profile {}", profile["id"].as_str().unwrap_or("")),
@@ -14534,13 +14546,11 @@ fn push_access_profile(profile: &Value, depth: usize, lines: &mut report::Lines)
         fields.push((label, rendered));
         if field == "lookups" {
             if let Some(notes_value) = profile.get("unreadableLookupSelectorFields") {
-                let notes = notes_value
-                    .as_array()
-                    .expect("unreadableLookupSelectorFields is an array");
+                let notes = notes_value.as_array().ok_or_else(explain_render_error)?;
                 for note in notes {
                     fields.push((
                         "unreadable lookup fields",
-                        format_unreadable_lookup_selector_note(note),
+                        format_unreadable_lookup_selector_note(note)?,
                     ));
                 }
             }
@@ -14568,6 +14578,7 @@ fn push_access_profile(profile: &Value, depth: usize, lines: &mut report::Lines)
         fields.push(("requireAccessReason", "true".to_owned()));
     }
     lines.pairs_at(depth + 1, &fields);
+    Ok(())
 }
 
 async fn list_records(
@@ -14677,75 +14688,47 @@ fn write_list_success(
     write_result(stdout.write_all(lines.finish().as_bytes()), stderr)
 }
 
-fn format_unreadable_lookup_selector_note(note: &Value) -> String {
-    let required_str = |key: &str| {
-        let value = note
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("unreadable lookup note is missing string `{key}`"));
-        assert!(
-            !value.is_empty(),
-            "unreadable lookup note has empty `{key}`"
-        );
+fn format_unreadable_lookup_selector_note(note: &Value) -> Result<String, FailureReport> {
+    fn required_str(value: &Value) -> Result<&str, FailureReport> {
         value
-    };
-    let record_type = required_str("recordType");
-    let profile = required_str("profile");
-    let selector = required_str("selector");
-    let lookup_index = note
-        .get("lookupIndex")
-        .and_then(Value::as_u64)
-        .expect("unreadable lookup note is missing integer `lookupIndex`");
-    let value_origin = required_str("valueOrigin");
-    let fields = note
-        .get("unreadableFields")
-        .and_then(Value::as_array)
-        .expect("unreadable lookup note is missing array `unreadableFields`")
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .ok_or_else(explain_render_error)
+    }
+
+    let record_type = required_str(&note["recordType"])?;
+    let profile = required_str(&note["profile"])?;
+    let selector = required_str(&note["selector"])?;
+    let lookup_index = note["lookupIndex"]
+        .as_u64()
+        .ok_or_else(explain_render_error)?;
+    let value_origin = required_str(&note["valueOrigin"])?;
+    let fields = note["unreadableFields"]
+        .as_array()
+        .filter(|fields| !fields.is_empty())
+        .ok_or_else(explain_render_error)?
         .iter()
-        .map(|field| {
-            let name = field
-                .as_str()
-                .expect("unreadable lookup note `unreadableFields` entries must be strings");
-            assert!(
-                !name.is_empty(),
-                "unreadable lookup note `unreadableFields` entry must not be empty"
-            );
-            name
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        !fields.is_empty(),
-        "unreadable lookup note `unreadableFields` must not be empty"
-    );
+        .map(required_str)
+        .collect::<Result<Vec<_>, _>>()?;
     let (noun, verb) = if fields.len() == 1 {
         ("field", "is")
     } else {
         ("fields", "are")
     };
     let field_list = fields.join(", ");
-    let source = note.get("source").map(|source| {
-        let file = source
-            .get("file")
-            .and_then(Value::as_str)
-            .expect("unreadable lookup note `source` is missing string `file`");
-        let pointer = source
-            .get("pointer")
-            .and_then(Value::as_str)
-            .expect("unreadable lookup note `source` is missing string `pointer`");
-        assert!(
-            !file.is_empty() && pointer.starts_with('/'),
-            "unreadable lookup note `source` must carry a non-empty file and JSON pointer"
-        );
-        (file, pointer)
-    });
-    match source {
-        Some((file, pointer)) => format!(
-            "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData; {file} {pointer})"
-        ),
-        None => format!(
-            "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData)"
-        ),
-    }
+    let source = if let Some(source) = note.get("source") {
+        let file = required_str(&source["file"])?;
+        let pointer = required_str(&source["pointer"])?;
+        if !pointer.starts_with('/') {
+            return Err(explain_render_error());
+        }
+        format!("; {file} {pointer}")
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData{source})"
+    ))
 }
 
 fn write_source_preparation(
@@ -20272,7 +20255,7 @@ mod tests {
         });
         let mut lines = report::Lines::new();
 
-        push_access_explanation(&explanation, &mut lines);
+        assert!(push_access_explanation(&explanation, &mut lines).is_ok());
 
         let rendered = plain(lines.finish().as_bytes());
         assert!(
@@ -24068,10 +24051,8 @@ mod proposal_retention_report_tests {
 }
 
 #[cfg(test)]
-#[test]
-fn format_unreadable_lookup_selector_note_refuses_missing_required_fields_instead_of_fabricating_defaults(
-) {
-    let base = serde_json::json!({
+fn lookup_selector_note() -> Value {
+    json!({
         "recordType": "entry",
         "profile": "reader",
         "selector": "by-code",
@@ -24082,13 +24063,32 @@ fn format_unreadable_lookup_selector_note_refuses_missing_required_fields_instea
             "file": "registry.yaml",
             "pointer": "/accessProfiles/reader/permissions/records/0/lookups/1"
         }
-    });
-    assert!(format_unreadable_lookup_selector_note(&base)
-        .contains("registry.yaml /accessProfiles/reader/permissions/records/0/lookups/1"));
-    let mut without_source = base.clone();
-    without_source.as_object_mut().unwrap().remove("source");
-    assert!(!format_unreadable_lookup_selector_note(&without_source).contains("registry.yaml"));
+    })
+}
 
+#[cfg(test)]
+#[test]
+fn unreadable_lookup_selector_note_renders_with_and_without_source() {
+    let mut note = lookup_selector_note();
+    assert_eq!(
+        format_unreadable_lookup_selector_note(&note).ok().as_deref(),
+        Some("lookups[1] selector by-code (request) on record type entry profile reader: selector field code is not in readableFields (not returned in domainData; registry.yaml /accessProfiles/reader/permissions/records/0/lookups/1)")
+    );
+    note.as_object_mut().unwrap().remove("source");
+    note["unreadableFields"] = json!(["code", "region"]);
+    assert_eq!(
+        format_unreadable_lookup_selector_note(&note).ok().as_deref(),
+        Some("lookups[1] selector by-code (request) on record type entry profile reader: selector fields code, region are not in readableFields (not returned in domainData)")
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn incomplete_lookup_selector_note_returns_render_error() {
+    let assert_refused = |note: &Value| {
+        let failure = format_unreadable_lookup_selector_note(note).unwrap_err();
+        assert_eq!(failure.diagnostics[0].code, "explain.render.failed");
+    };
     for key in [
         "recordType",
         "profile",
@@ -24097,26 +24097,70 @@ fn format_unreadable_lookup_selector_note_refuses_missing_required_fields_instea
         "valueOrigin",
         "unreadableFields",
     ] {
-        let mut missing = base.clone();
+        let mut missing = lookup_selector_note();
         missing.as_object_mut().unwrap().remove(key);
-        assert!(
-            std::panic::catch_unwind(|| format_unreadable_lookup_selector_note(&missing)).is_err(),
-            "missing required `{key}` must fail loudly rather than fabricating defaults"
+        assert_refused(&missing);
+    }
+    for (key, value) in [
+        ("selector", json!("")),
+        ("lookupIndex", json!(-1)),
+        ("unreadableFields", json!([])),
+        ("unreadableFields", json!([""])),
+        ("unreadableFields", json!([null])),
+        ("source", json!({"file": "registry.yaml"})),
+        ("source", json!({"file": "", "pointer": "/lookups"})),
+        (
+            "source",
+            json!({"file": "registry.yaml", "pointer": "lookups"}),
+        ),
+    ] {
+        let mut malformed = lookup_selector_note();
+        malformed[key] = value;
+        assert_refused(&malformed);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lookup_note_render_failure_precedes_output_and_is_distinct_from_write_failure() {
+    let mut report = SuccessReport {
+        ok: true,
+        command: "explain",
+        profile: ProfileArg::Authoring,
+        revision: Some("revision".to_owned()),
+        registry_revision: None,
+        package_digest: None,
+        findings: Vec::new(),
+        artifacts: Vec::new(),
+        explanation: None,
+        next_steps: Vec::new(),
+    };
+    let mut stderr = Vec::new();
+    for notes in [json!([lookup_selector_note(), {}]), json!({})] {
+        report.explanation = Some(json!({
+            "scopeMatching": "",
+            "recordTypes": [{"profiles": [{"unreadableLookupSelectorFields": notes}]}]
+        }));
+        let mut stdout = Vec::new();
+        assert_eq!(
+            write_success(&report, OutputFormat::Human, &mut stdout, &mut stderr),
+            ExitCode::from(DOMAIN_REFUSAL_EXIT)
         );
+        assert!(stdout.is_empty());
+        assert!(std::str::from_utf8(&stderr)
+            .unwrap()
+            .contains("explain.render.failed"));
+        stderr.clear();
     }
 
-    let mut empty_fields = base.clone();
-    empty_fields["unreadableFields"] = serde_json::json!([]);
-    assert!(
-        std::panic::catch_unwind(|| format_unreadable_lookup_selector_note(&empty_fields)).is_err(),
-        "empty unreadableFields must fail loudly"
+    report.explanation = Some(json!({
+        "mode": "offline-synthetic",
+        "effectiveProfile": {"unreadableLookupSelectorFields": [lookup_selector_note()]}
+    }));
+    let mut closed: &mut [u8] = &mut [];
+    assert_eq!(
+        write_success(&report, OutputFormat::Human, &mut closed, &mut stderr),
+        ExitCode::from(OPERATIONAL_FAILURE_EXIT)
     );
-
-    let mut malformed_source = base;
-    malformed_source["source"] = serde_json::json!({"file": "registry.yaml"});
-    assert!(
-        std::panic::catch_unwind(|| format_unreadable_lookup_selector_note(&malformed_source))
-            .is_err(),
-        "partial source must fail loudly rather than silently dropping source"
-    );
+    assert_eq!(stderr, b"bregctl: output could not be written\n");
 }
