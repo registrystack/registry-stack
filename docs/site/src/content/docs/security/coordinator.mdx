@@ -13,8 +13,8 @@ standards_referenced: []
 
 This page states what Registry Coordinator holds, what it does not hold, and what you must do for
 its guarantees to hold.
-Each guarantee carries a stable identifier from `COORDINATOR-INV-01` to `COORDINATOR-INV-19`, and
-each accepted residual risk one from `COORDINATOR-RES-01` to `COORDINATOR-RES-32`.
+Guarantees carry stable `COORDINATOR-INV` identifiers and accepted risks carry stable
+`COORDINATOR-RES` identifiers. Closing a risk leaves a gap in the numbering.
 Terms follow [Author a Coordinator workflow](../../configure/coordinator/).
 Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/).
 
@@ -548,11 +548,19 @@ Enforcement:
 - `curry` is disabled, because Rhai does not count data curried into a function pointer against
   these limits and every copy of the pointer copies that data.
   Check refuses a source that uses it and names `curry`.
-- The interpreter identity in each frozen definition names Rhai 1.27.0 and ABI `v3`, because the
-  callable set is part of what a definition means.
-  A definition frozen under another identity is refused with `definition.abi`, and a live run under
-  it is held (COORDINATOR-INV-12).
-  Coordinator never reinterprets an old snapshot under changed engine semantics.
+- The pure profile remains `coordinator/bounded-pure/v1`.
+  Each frozen definition records the interpreter ABI `coordinator/pure-rhai-1.27.0/v4`.
+  The package segment `deterministic-math-pow-int-binary` pins the power algorithm.
+  Coordinator refuses any other interpreter identity with `definition.abi`.
+  This includes every `v3` package and run snapshot sealed by v0.59.0, even for workflows that never used `**`.
+  Startup holds each incompatible live run with `definition-refused` (COORDINATOR-INV-12).
+  Promoting a `v4` package changes only new runs. It cannot release a held run.
+- Settle or cancel every live run on v0.59.0 before upgrading.
+  Follow the [upgrade sequence](../../operate/coordinator/#standard-upgrade-sequence) to check,
+  test, repackage and apply every workflow with v0.60.0.
+  For a replacement, `coordinatorctl plan` reports `coordinator.unattended.workflow-replaced` without checking for held runs.
+  On an unchanged deployment with the current schema, `plan` reports
+  `coordinator.unattended.runs-held` if incompatible live runs remain.
 - The profile adds Rhai's `MoreStringPackage` and a hand-picked set of math helpers.
   Neither registers a clock, file, network or callback-invoking function.
   Coordinator registers no native helper that invokes a script callback, and its maintained Rhai
@@ -575,23 +583,41 @@ Enforcement:
   Results are recomputed, not only read back: a held wait is recomputed when waits replay, the next
   WaitUntil is evaluated again, and each job attempt runs the Transform again.
   A deadline computed with such a function could therefore land a second apart on two hosts.
-  Coordinator registers only deterministic functions: `sqrt`, `floor`, `ceiling`, `round`, `int`,
+  Deterministic operations include integer arithmetic, float `+`, `-`, `*`, `/` and `%`, comparisons,
+  rounding, conversions and parsing.
+  Coordinator registers `sqrt`, `pow`, `floor`, `ceiling`, `round`, `int`,
   `fraction`, `is_nan`, `is_finite`, `is_infinite`, `to_degrees`, `to_radians`, `PI`, `E`,
   `parse_int`, `parse_float`, `to_int` and `to_float`, next to the arithmetic package's `abs`,
   `sign`, `min` and `max`.
-- A Transform result holding NaN or an infinite float (`0.0 / 0.0`, `sqrt(-1.0)`) is refused with
-  `function.execution` where results turn into JSON, instead of becoming `null`.
+- Under `v3`, float power used the host math library.
+  The profile now disables `**` and `**=` for both integers and floats.
+  `coordinatorctl check` reports `coordinator.transform.definition` at the source line and column
+  and suggests `pow(base, exponent)`. Write `x = pow(x, n)` for `x **= n`.
+- The built-in `pow` requires an integer exponent. Even `3.0` fails.
+  For a float exponent, `coordinatorctl test` points to the call and suggests `to_int`.
+  A live run returns `transform.execution` without the values.
+  Use `to_int` only if you intend to truncate. Use `sqrt` for square roots.
+  With an integer base, negative exponents and overflow also fail with `transform.execution`.
+- With a float base, `pow` uses exponentiation by squaring with IEEE 754 binary64 multiplication.
+  A negative exponent takes one final reciprocal. A zero exponent returns `1.0` even for zero, NaN or infinity.
+  The multiplication order is fixed across hosts, but rounding error can grow with the exponent.
+  Keep money in integer minor units.
+  See [Transform helpers](../../configure/coordinator/#transform-helpers) for precision and overflow examples.
+- A Transform can test for NaN or infinity with `is_nan`, `is_finite` and `is_infinite`.
+  Coordinator refuses any result containing either with `transform.execution` at the JSON boundary
+  instead of returning `null`.
 - The unknown-call check walks the syntax tree and function table, which Rhai exposes only under
   its `internals` feature, enabled in the build.
   It is an authoring aid, not a security boundary: the engine refuses any name it lacks when the
   Transform runs.
 
-Refused: empty-padding `pad`; `pad` or `replace` results over the string budget; NaN and infinity
-results; a definition frozen under another interpreter identity; any function outside the
-registered set.
+Refused: `**`, `**=`, float exponents to the built-in `pow`, empty-padding `pad`,
+`pad` or `replace` results over the string budget, NaN and infinity results,
+a definition frozen under another interpreter identity and any function outside the registered set.
 
 {/* Evidence: crates/registry-coordinator/src/functions.rs MAXIMUM_FUNCTION_OPERATIONS,
-    MAXIMUM_FUNCTION_SOURCE_BYTES, MAXIMUM_VALUE_BYTES, INTERPRETER_ABI,
+    MAXIMUM_FUNCTION_SOURCE_BYTES, MAXIMUM_VALUE_BYTES, PURE_PROFILE, INTERPRETER_ABI,
+    register_deterministic_math, pow_int, pow_float, pow_float_matches_fixed_bit_vectors,
     curry_is_refused_in_every_call_form,
     pad_refuses_before_it_builds_a_string_over_the_budget,
     padded_len_is_the_length_pad_would_build,
@@ -603,10 +629,17 @@ registered set.
     package_string_helpers_end_on_empty_zero_and_extreme_arguments,
     helpers_that_make_longer_strings_stay_inside_the_string_budget,
     only_math_whose_result_is_the_same_on_every_host_is_available,
+    power_operator_is_refused_at_check_with_pow_named, pow_float_base_matches_fixed_bit_vectors,
+    pow_edge_cases, pow_integer_is_checked, pow_refuses_a_float_exponent,
     a_result_holding_nan_or_infinity_is_refused_not_turned_into_null;
     crates/registry-coordinator/tests/authoring.rs
+    snapshot_restore_refuses_the_v3_interpreter_that_used_host_pow,
     pure_profile_has_no_clock_sleep_or_io_and_limits_computation,
     resource_limits_include_recursion_input_values_and_non_object_commands;
+    crates/registry-coordinator/tests/deployment_postgres.rs
+    v059_to_current_real_binaries_hold_retained_v3_run_while_fresh_v4_completes;
+    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs
+    assert_workflow_replaced_plan, assert_unchanged_runs_held_plan;
     crates/registry-platform-script/src/rhai.rs
     rhai_maps_use_compact_string_keys_and_owned_unicode_round_trips;
     crates/registry-coordinator/tests/authoring_findings.rs
@@ -1359,16 +1392,6 @@ Each residual names the condition under which it applies, its consequence, and t
 
 {/* Evidence: crates/registry-platform-script/src/rhai.rs
     rhai_maps_use_compact_string_keys_and_owned_unicode_round_trips. */}
-
-### COORDINATOR-RES-19: float `**` is not on the deterministic math list
-
-- Condition: a Transform uses float `**` (`powf`, in the arithmetic package).
-- Consequence: its result is not covered by the deterministic-math rule, so last digits could
-  differ across hosts.
-- Mitigation: do not derive a deadline or a comparison threshold from float `**`.
-
-{/* Evidence: crates/registry-coordinator/tests/helper_functions.rs
-    only_math_whose_result_is_the_same_on_every_host_is_available. */}
 
 ### COORDINATOR-RES-20: a trusted backend can pass an identifier it has not authorised
 
