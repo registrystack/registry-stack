@@ -162,6 +162,9 @@ Each entry is an alternative set of fields that must all appear as top-level `an
              rowBoundarySet: same-jurisdiction
 ```
 
+If you use `requiredFilters`, run `bregctl check <project>` with this version before rebuilding the package or starting BReg.
+Both steps recompile the project.
+
 ```sh
 rstack breg check facility
 ```
@@ -169,6 +172,11 @@ rstack breg check facility
 ```text test-excerpt
 0 errors, 4 warnings in 2 files
 ```
+
+`breg.access-profile.required-filters-too-large` means the complete `400 query.filter-required` Problem body exceeds 8,128 bytes.
+This includes bodies of 8,129 to 8,192 bytes that still fit the client limit.
+Remove redundant alternatives, shorten field API names or split the grant across narrower access profiles without weakening the required criteria.
+Run the check again until it reports no errors.
 
 Lists that miss every alternative fail before querying with `400 query.filter-required` (reporting the acceptable field sets).
 `requiredFilters` applies to `list`, temporal lists, GIS collections, `$count`, and signed list cursors, not to `get`, `lookup`, read paths, or `snapshot`.
@@ -178,6 +186,9 @@ For public Session functions reaching a `list` grant without `requiredFilters`, 
 {/* Evidence: crates/registry-breg/src/api/mod.rs required_filters_satisfied();
     crates/registry-breg/src/compiler.rs validate_required_filters();
     crates/registry-breg/src/problem.rs QueryFilterRequired;
+    crates/registry-breg/tests/required_filters_compile.rs required_filters_leave_64_bytes_in_the_client_problem_budget();
+    crates/registry-bregctl/src/check.rs required_filters_too_large_locates_authored_entry_and_tells_author_how_to_reduce_it();
+    crates/registry-breg/src/package.rs prepare_package_with_project_reader(), load_verified_package_for_startup() and compile_package_sources();
     crates/registry-platform-config/src/public_function_access.rs check_breg_profiles(), check_public_browse(). */}
 
 ## Require a current membership
