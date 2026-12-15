@@ -5,6 +5,11 @@ is English-only (`locale: en`).
 
 ## Writing and evidence
 
+Before drafting, identify the reader’s task. Check where it already lives and what
+the shipped example, generated reference or command help already provides. A new
+feature does not require a new page. Use the [page criteria](docs/style-guide.md#what-belongs-in-the-docs)
+to decide what to keep, combine or retire.
+
 Read [the style guide](docs/style-guide.md) before editing pages. It owns voice,
 page structure, frontmatter, how a lead addresses its reader, how a page's depth
 follows its sidebar position, claim levels, procedures, diagrams, and the
@@ -53,6 +58,10 @@ production hostnames. Follow the repository's `SECURITY.md` for suspected vulner
   `role="img"`. Follow the style guide for captions and nearby text.
 
 ## Verification
+
+When retiring a page, update incoming links, navigation, tutorial dependencies and
+CI inputs. Redirect its URL and Markdown equivalent to the surviving task. Test
+the route from the reader’s starting point, including any project they carry forward.
 
 Use the checks in `package.json` that cover the change, then `npm run check` when
 practical. Inspect the applicable tutorial runner before claiming execution

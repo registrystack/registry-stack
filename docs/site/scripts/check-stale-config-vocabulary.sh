@@ -69,10 +69,7 @@ is_breg_page() {
   esac
   case "${1#src/content/docs/}" in
     explanation/configuration-defined-registry.* | \
-      explanation/registry-modeling-patterns.* | \
-      tutorials/extend-a-registry-with-a-module.* | \
-      tutorials/derive-a-registry-from-publicschema.* | \
-      tutorials/send-registry-events-to-a-webhook.*)
+      tutorials/derive-a-registry-from-publicschema.*)
       return 0
       ;;
   esac

@@ -23,7 +23,7 @@ never runs these action handlers: a direct create requires a supplied
 `displayName`, which it preserves as supplied. Function plan authoring, the
 handler input and result contract, and native string patterns are documented in
 [Immediate Actions](https://docs.registrystack.org/configure/breg-actions/) and
-[native string patterns](https://docs.registrystack.org/configure/breg-native-patterns/).
+[native string patterns](https://docs.registrystack.org/configure/breg/#check-field-values).
 
 ## Local computation checks
 

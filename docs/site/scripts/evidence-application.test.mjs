@@ -49,7 +49,7 @@ test('the local application reuses the age checker from the access tutorial', ()
 
   const commands = steps.filter((step) => step.kind === 'run').map((step) => step.code).join('\n');
   assert.ok(!steps.some((step) => step.kind === 'edit' || step.background));
-  assert.doesNotMatch(commands, /dev (?:start|stop)\b/u);
+  assert.doesNotMatch(commands, /dev start\b/u);
   assert.ok(commands.includes('--header "@<age-headers>"'));
   assert.ok(commands.includes('python3 request_adult_status.py "<evidence-url>" "<age-headers>" .evidence/requests/age-checker'));
 });
@@ -61,7 +61,71 @@ test('after the refusal the reader can continue with the same age checker in Pyt
   assert.ok(refusal.code.includes('--header "@<age-headers>"'));
 });
 
-test('the deployed profile includes the required token issuer identifier', () => {
+test('the deployed profile uses the token issuer and the approved provider keys', () => {
   const profile = steps.find((step) => step.code?.includes('rstack evidence client profile create'));
   assert.match(profile.code, /--client-assertion-audience \S+/u);
+  const guide = readFileSync(new URL('../src/content/docs/configure/verify-an-evidence-answer.mdx', import.meta.url), 'utf8');
+  const [, keys] = guide.match(/rstack evidence jwks\s+\\\s+--output (\S+)/u);
+  assert.ok(profile.code.includes('--pinned-jwks ' + keys));
+  assert.doesNotMatch(profile.code, /--local-loopback-discovery/u);
+});
+
+test('a region outside the allowed list fails the output check before the access exercise', () => {
+  assert.equal(frontmatter(accessPage).tutorial_test.after, 'tutorials/first-evidence-assertion');
+  const ask = accessSteps.findIndex((step) => step.code?.includes('ask residence-region --subject adult --as caller'));
+  const fixture = accessSteps.findIndex((step) => step.code?.includes('--fixture fixtures/residence-region.yaml --explain'));
+  const grants = accessSteps.findIndex((step) => step.path === 'dev-authority.yaml');
+  assert.ok(ask >= 0 && ask < fixture && fixture < grants);
+  const refusal = accessSteps.find((step) => step.runIndex === fixture);
+  assert.match(refusal.text, /negative-outside-controlled-values[\s\S]*output-refused/u);
+  const denied = accessSteps.find((step) => step.format === 'json' && step.kind === 'expect');
+  assert.equal(JSON.parse(denied.text).code, 'evidence.denied');
+  assert.equal(JSON.parse(denied.text).status, 403);
+});
+
+test('the application checks both the original decision and a changed payload after shutdown', () => {
+  const request = steps.findIndex((step) => step.code?.startsWith('python3 request_adult_status.py'));
+  const stop = steps.findIndex((step) => step.code === 'rstack dev stop');
+  const replay = steps.findIndex((step) => step.code === 'python3 replay_adult_status.py');
+  assert.ok(request >= 0 && request < stop && stop < replay);
+  const program = steps.find((step) => step.path === 'replay_adult_status.py').text;
+  assert.match(program, /verify_retained_as_of\(context, response, decided_at\)/u);
+  assert.match(program, /verify_retained_as_of\(context, json.dumps\(document\).encode\(\), decided_at\)/u);
+  assert.equal(steps.find((step) => step.runIndex === replay).text, 'REPLAYED adult=true\nREFUSED signature');
+});
+
+test('the starter can issue an SD-JWT VC and refuse a changed disclosure before switching to holder binding', () => {
+  const page = readFileSync(new URL('../src/content/docs/configure/enable-sd-jwt-vc.mdx', import.meta.url), 'utf8');
+  const { steps: journey, errors } = readJourney(page);
+  assert.deepEqual(errors, []);
+  assert.equal(frontmatter(page).tutorial_test.after, 'tutorials/first-evidence-assertion');
+  const files = new Map();
+  function applyChanges(edits) {
+    for (const { path, before, after } of edits.filter((step) => step.kind === 'edit')) {
+      const starter = new URL(`../../../products/evidence/examples/standalone/${path}`, import.meta.url);
+      const result = applyEdit(files.get(path) ?? readFileSync(starter, 'utf8'), before, after);
+      assert.equal(result.error, undefined, path);
+      files.set(path, result.text);
+    }
+    const definition = parse(files.get('evidence.yaml')).assertionDefinitions['adult-status'];
+    const grant = parse(files.get('dev-authority.yaml')).accessProfiles['standalone-service'].grants
+      .find((entry) => entry.definition === 'adult-status');
+    assert.deepEqual(grant.representations, definition.representations);
+    assert.equal(grant.subjectBinding, definition.subjectBinding);
+    return definition;
+  }
+  const start = journey.findIndex((step) => step.code === 'rstack dev start .');
+  const check = journey.findIndex((step) => step.code?.includes('verify adult-status.sd-jwt-vc'));
+  const tamper = journey.findIndex((step) => step.code?.includes('parts[1] ='));
+  const refusal = journey.findIndex((step) => step.code?.includes('verify adult-status-tampered.sd-jwt-vc'));
+  assert.ok(start >= 0 && start < check && check < tamper && tamper < refusal);
+  const original = applyChanges(journey.slice(0, start));
+  assert.deepEqual(original.representations, ['signed-jws', 'sd-jwt-vc']);
+  assert.equal(original.subjectBinding, 'audience-scoped');
+  assert.ok(journey.some((step) => step.runIndex === check && step.text === 'VERIFIED'));
+  assert.equal(journey[refusal].exit, 1);
+  assert.match(journey.find((step) => step.runIndex === refusal).text, /verification failed/u);
+  const holder = applyChanges(journey.slice(refusal));
+  assert.deepEqual(holder.representations, ['sd-jwt-vc']);
+  assert.equal(holder.subjectBinding, 'holder-bound');
 });

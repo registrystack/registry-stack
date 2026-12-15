@@ -1,6 +1,6 @@
 ---
 title: Enable SD-JWT VC
-description: Decide which parts of an SD-JWT VC response a holder may disclose, bind a definition to the holder's key, and keep verifier trust independent.
+description: Enable and verify an SD-JWT VC age check, test a changed disclosure and choose whether to bind the answer to a holder's key.
 status: current
 owner: registry-docs
 source_repos:
@@ -15,40 +15,197 @@ standards_referenced:
   - sd-jwt-vc
 tutorial_test:
   toolset: evidence
-  after: tutorials/request-evidence-as-sd-jwt-vc
+  after: tutorials/first-evidence-assertion
 ---
 
-If you operate an Evidence project and one assertion definition must answer as an
-[SD-JWT VC](../../reference/glossary/#sd-jwt-vc), you decide two things once the representation is
-permitted: which values a holder may keep or drop, and whether the response is bound to the
-holder's key. You continue in `age-check`, the project from
-[Request evidence as an SD-JWT VC](../../tutorials/request-evidence-as-sd-jwt-vc/).
-If the project is running, stop it with `rstack dev stop` before changing the rules.
+Configure Registry Evidence to return the age check as a [Selective Disclosure JWT Verifiable Credential (SD-JWT VC)](../../reference/glossary/#sd-jwt-vc).
+Verify the answer before your application uses it.
+You can also [bind the answer to a holder's key](#bind-adult-status-to-the-holder).
 
-## What changes for callers
+## Permit the representation
 
-A definition answers as SD-JWT VC only when `sd-jwt-vc` is in its `representations` and in the
-grant a caller acts under. That caller then sends `Accept: application/dc+sd-jwt` and receives the
-same assertion, serialised as an SD-JWT VC; a caller whose grant lacks it still receives signed
-JWS. Two choices change what that caller can do with the response:
+Use the running [age check](../../tutorials/first-evidence-assertion/) and Python 3 for the disclosure test.
+Stop the project from `age-check` before editing the rules.
 
-- The disclosure shape decides which values the holder can present separately.
-- The subject binding decides who the response means something to: the relying party that
-  requested it (`audience-scoped`), or whoever proves possession of the holder's key
-  (`holder-bound`). A holder-bound definition has no signed JWS representation, so every caller
-  must send holder keys.
+```sh test-cwd="age-check"
+rstack dev stop
+```
+
+```text test-expect
+Run <run-id> stopped
+```
+
+In `evidence.yaml`, add `sd-jwt-vc` to the formats that `adult-status` may return.
+Keep `signed-jws` because the startup check still uses it.
+
+```diff lang="yaml" title="evidence.yaml" test-edit
+    subjectBinding: audience-scoped
+    representations:
+    - signed-jws
++   - sd-jwt-vc
+    observationTimezone: Asia/Bangkok
+```
+
+In `dev-authority.yaml`, allow the format in the `adult-status` grant for `standalone-service`.
+Every caller with that profile can then request it.
+
+```diff lang="yaml" title="dev-authority.yaml" test-edit
+    - standalone-service
+    grants:
+    - definition: adult-status
+      purpose: age-check
+      audienceFrom: authenticated-requester
+      representations:
+      - signed-jws
++     - sd-jwt-vc
+      subjectBinding: audience-scoped
+```
+
+Check both changes against the local target.
+A deployment can also restrict formats with [`responseFormats`](../../reference/evidence-configuration/).
+
+```sh
+export REGISTRY_STACK_POSTURE=development
+rstack evidence check . --target local-target.yaml
+```
+
+```text test-excerpt
+0 errors, 1 warning in 1 file
+```
+
+The local target warns because it uses locally held signing keys.
+If the check reports a grant error, compare the two lists of formats.
+
+{/* Evidence: products/evidence/examples/standalone/evidence.yaml, representations;
+    products/evidence/examples/standalone/dev-authority.yaml, standalone-service;
+    products/evidence/examples/standalone/dev-journeys.yaml, request-adult-status. */}
+
+## Request and verify an SD-JWT VC
+
+Start Evidence again to load your changes.
+
+```sh
+rstack dev start .
+```
+
+Use the values from the new run.
+
+```text test-excerpt test-capture
+Run <run-id> ready
+  evidence <evidence-url>
+  Runtime config evidence <runtime-file>
+```
+
+Copy the login command for `caller` from the startup output.
+
+```sh
+rstack dev token "<run-id>" --as caller
+```
+
+```text test-excerpt test-capture
+  evidence headers <caller-file>
+```
+
+Use the path after `evidence headers` for `<caller-file>`.
+Keep the header file and the prepared request directory private because they contain access tokens.
+If the token expires, repeat the login command and use the new path.
+
+Use the same format when you prepare the request and when you send it with `--accept`.
+Check the signature and request details against the saved verification context.
+
+```sh
+rstack evidence request prepare adult-status \
+  --evidence-url "<evidence-url>" \
+  --header "@<caller-file>" \
+  --runtime-config "<runtime-file>" \
+  --purpose age-check \
+  --subject subject:record-id=adult \
+  --response-format sd-jwt-vc \
+  --name adult-status-vc
+rstack evidence api /v1/evidence \
+  --url "<evidence-url>" \
+  --header "@<caller-file>" \
+  --input .evidence/requests/adult-status-vc/request.json \
+  --accept application/dc+sd-jwt \
+  --output adult-status.sd-jwt-vc
+rstack evidence verify adult-status.sd-jwt-vc \
+  --context .evidence/requests/adult-status-vc/verification.json \
+  --output adult-status-vc.verified.json
+```
+
+```text test-excerpt
+VERIFIED
+```
+
+Open `adult-status-vc.verified.json` and check the question and answer.
+
+```json test-excerpt="adult-status-vc.verified.json"
+{
+  "supportsRequirement": "urn:example:requirement:adult-status:v1",
+  "supportedValues": [
+    {
+      "providesValueFor": "urn:example:concept:adult-status:v1",
+      "value": true
+    }
+  ]
+}
+```
+
+The format changes how Evidence encodes the answer.
+The age check still returns a single Boolean.
+
+{/* Evidence: crates/registry-evidencectl/src/request.rs, response_format;
+    crates/registry-evidence-verifier/src/verifier.rs, verify_sd_jwt_vc. */}
+
+## Prove a changed disclosure is refused
+
+The age claim travels as a disclosure after a `~`.
+The signature covers its digest.
+Change one character of the first disclosure in a copy.
+
+```sh
+python3 - <<'PY'
+from pathlib import Path
+
+parts = Path("adult-status.sd-jwt-vc").read_text().strip().split("~")
+parts[1] = ("A" if parts[1][0] != "A" else "B") + parts[1][1:]
+Path("adult-status-tampered.sd-jwt-vc").write_text("~".join(parts) + "\n")
+PY
+```
+
+Verify the copy against the original context.
+Expect the command to exit with code `1`.
+
+```sh test-exit="1"
+rstack evidence verify adult-status-tampered.sd-jwt-vc \
+  --context .evidence/requests/adult-status-vc/verification.json \
+  --output adult-status-tampered.verified.json
+```
+
+```text test-expect
+evidencectl: Evidence response verification failed
+```
+
+{/* Evidence: crates/registry-platform-sdjwt/src/lib.rs, issue_disclosure. */}
+
+Stop the local run when you finish testing.
+
+```sh
+rstack dev stop
+```
 
 ## Choose what a holder can disclose
 
-Each output travels as a disclosure, a salted claim the holder may keep or drop. An output without
-`sdJwtVc` is one disclosure named by its concept URI, which is what `adult`, a boolean, needs.
+By default each output is one disclosure named by its concept URI.
+The holder can keep or drop it as a whole.
 
-To present the fields of a structured value separately, give that output an `sdJwtVc` block. The
-output then appears under `claim`, a unique name of at most 64 characters, and each direct field becomes
-its own disclosure; a nested object stays one. `top-level` is the only `disclosure` value.
-Only a `reviewed-structured-value` output may declare `sdJwtVc`; on any other type
-`rstack evidence check` refuses with `output-projection-type`, because a scalar has no fields to
-split.
+To let a holder present individual fields, give the structured output an `sdJwtVc` block.
+Set `claim` to a unique name of at most 64 characters and `disclosure` to `top-level`.
+Each direct field becomes one disclosure.
+A nested object stays together.
+Only a `reviewed-structured-value` output may declare `sdJwtVc`.
+For a Boolean such as `adult`, `rstack evidence check` reports `output-projection-type`.
+Remove the block because a Boolean has no fields to split.
 
 {/* Evidence: crates/registry-evidence-authoring/src/project.rs, output-projection-type;
     crates/registry-evidence-authoring/src/validate.rs, validate_sd_jwt_claim_name;
@@ -57,27 +214,13 @@ split.
 
 ## Bind adult-status to the holder
 
-For the local target checks below, declare development in your shell:
+Keep `audience-scoped` if the requesting application will use the answer directly.
+Choose [`holder-bound`](../../reference/glossary/#holder-bound) only if a presenter must prove possession of the holder's key.
+Every caller must then send holder keys.
+The example's startup check will fail because the definition no longer allows signed JWS.
+To run the original age check again, reverse both edits in this section.
 
-```sh
-export REGISTRY_STACK_POSTURE=development
-```
-
-`adult-status` declares `subjectBinding: audience-scoped`, and the project checks with no errors and one development warning for the local target:
-
-```sh test-cwd="age-check"
-rstack evidence check . --target local-target.yaml
-```
-
-```text test-excerpt
-warning[evidence.posture.local-assurance] local-target.yaml:1:1 /assuranceProfile
-  Local assurance permits locally held signing keys; production refuses it
-  next: Build a production or evidence-grade package with a Transit signer.
-0 errors, 1 warning in 1 file
-```
-
-Declare [`holder-bound`](../../reference/glossary/#holder-bound) instead, and keep only
-`sd-jwt-vc`:
+Change `adult-status` in `evidence.yaml` and check the project.
 
 ```diff lang="yaml" title="evidence.yaml" test-edit
 -   subjectBinding: audience-scoped
@@ -95,9 +238,9 @@ rstack evidence check . --target local-target.yaml
 each complete grant must stay inside every definition ceiling
 ```
 
-The definition is now a ceiling its grants exceed: both `adult-status` grants in
-`dev-authority.yaml` still permit an audience-scoped JWS. Narrow the `standalone-service` grant,
-then the `age-checker-service` one:
+The check fails because the grant still permits an audience-scoped response.
+Update the `standalone-service` grant in `dev-authority.yaml`.
+If you added other grants for `adult-status`, apply the same binding and allow only `sd-jwt-vc` in each.
 
 ```diff lang="yaml" title="dev-authority.yaml" test-edit
       representations:
@@ -107,40 +250,21 @@ then the `age-checker-service` one:
 +     subjectBinding: holder-bound
 ```
 
-```diff lang="yaml" title="dev-authority.yaml" test-edit
-    - age-checker-service
-    grants:
-    - definition: adult-status
-      purpose: age-check
-      audienceFrom: authenticated-requester
-      representations:
--     - signed-jws
--     subjectBinding: audience-scoped
-+     - sd-jwt-vc
-+     subjectBinding: holder-bound
-```
+Check that every grant now matches the definition.
 
 ```sh
 rstack evidence check . --target local-target.yaml
 ```
 
-```text test-expect
-Evidence project check: complete
-Project: .
-Target: local-target.yaml
-Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/issuer. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/jwksSource/uri. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. This issuer entry admits a token from every client this issuer signs for.
-warning[evidence.posture.local-assurance] local-target.yaml:1:1 /assuranceProfile
-  Local assurance permits locally held signing keys; production refuses it
-  next: Build a production or evidence-grade package with a Transit signer.
+```text test-excerpt
 0 errors, 1 warning in 1 file
 ```
 
-A request for `adult-status` now carries `holderKeys`. Each key becomes the `cnf` claim of its
-response and scopes the subject binding, and the response names no audience. A caller that still
-asks for signed JWS is refused before any source is contacted. The relying party checks the
-holder's key-binding JWT against the `cnf` key with
+A request now carries `holderKeys`.
+Each key becomes the `cnf` claim of its response and scopes the subject binding.
+The response names no audience.
+Checking the issuer signature alone cannot prove possession of the key.
+The relying party checks the holder's key-binding JWT against the `cnf` key with
 [`evidence verify-presentation`](../../reference/cli/evidence/verify-presentation/).
 
 {/* Evidence: crates/registry-evidencectl/schemas/authoring/project.schema.json, BindingMode;
@@ -150,12 +274,11 @@ holder's key-binding JWT against the `cnf` key with
 
 ## What relying parties trust
 
-An SD-JWT VC response is a second encoding of the same stateless assertion, so Registry Evidence
-keeps no issuance session, status list, or revocation for it. The frozen
-[SD-JWT VC profile](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/sd-jwt-vc-profile.yaml)
-pins RFC 9901 and SD-JWT VC draft 18. Relying parties verify against keys they pinned themselves;
-`/.well-known/jwt-vc-issuer` is discovery, not a trust anchor. A deployment target may cap formats
-with `responseFormats`; see the [configuration reference](../../reference/evidence-configuration/).
+Verify the response against keys you pinned independently.
+Use `/.well-known/jwt-vc-issuer` for discovery only.
+Registry Evidence keeps no issuance session, status list or revocation for this response.
+The [SD-JWT VC profile](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/sd-jwt-vc-profile.yaml)
+pins RFC 9901 and SD-JWT VC draft 18.
 
 {/* Evidence: products/evidence/contracts/sd-jwt-vc-profile.yaml, standards_profile, key_discovery;
     crates/registry-evidence/src/server.rs, JWT_VC_ISSUER_ROUTE;

@@ -2841,7 +2841,7 @@ class CiChangesTest(unittest.TestCase):
             "docs/site/scripts/run-tutorial.mjs",
             "docs/site/scripts/tutorial-runner/gate.mjs",
             "docs/site/src/content/docs/tutorials/first-breg.mdx",
-            "docs/site/src/content/docs/tutorials/extend-a-registry-with-a-module.mdx",
+            "docs/site/src/content/docs/tutorials/query-breg-client.mdx",
             "docs/site/package.json",
         )
         for path in infrastructure:
@@ -2889,7 +2889,7 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "crates/registry-evidence/src/source.rs",
             "crates/registry-evidencectl/src/source_cli.rs",
-            "docs/site/src/content/docs/tutorials/evidence-from-breg.mdx",
+            "docs/site/src/content/docs/configure/breg-evidence.mdx",
             "docs/site/scripts/generate-breg-evidence-starter.mjs",
             # An opt-in page the gate does not replay.
             "docs/site/src/content/docs/configure/breg-mcp.mdx",
@@ -2901,7 +2901,7 @@ class CiChangesTest(unittest.TestCase):
         # tool that assemble them into the unified packages.
         for path in (
             "docs/site/src/content/docs/configure/breg-access.mdx",
-            "docs/site/src/content/docs/explanation/registry-modeling-patterns.mdx",
+            "docs/site/src/content/docs/configure/breg-journeys.mdx",
             "crates/registry-breg-client-node/src/lib.rs",
             "crates/registry-casework-client-py/src/lib.rs",
             "release/requirements/maturin-1.9.6.txt",
@@ -3248,7 +3248,7 @@ class CiChangesTest(unittest.TestCase):
         # journey, the archive generator that publishes its inputs, and the
         # driver of the Docker-backed tutorial replay.
         for path in (
-            "docs/site/src/content/docs/tutorials/evidence-from-breg.mdx",
+            "docs/site/src/content/docs/configure/breg-evidence.mdx",
             "docs/site/scripts/generate-breg-evidence-starter.mjs",
             "docs/site/scripts/run-tutorial.mjs",
         ):

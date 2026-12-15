@@ -136,3 +136,54 @@ test('the facility guide uses the generated registration journey before the sepa
   assert.match(transfer, /facility-registry-actions/);
   assert.match(transfer, /transfer-facility/);
 });
+
+test('the offline webhook sample and runtime binding use the same shipped event', () => {
+  assert.equal(parse(webhookGuide.split('---')[1]).tutorial_test.checkout, true);
+  const project = 'products/breg/examples/future-activation';
+  const { recordTypes } = parse(read(`../../../${project}/registry.yaml`));
+  const [event] = recordTypes.service.hooks;
+  assert.ok(webhookGuide.includes(`rstack breg hook sample ${project} --event ${event.id}`));
+  const declaration = webhookGuide.match(/\x60\x60\x60yaml[^\n]*\n( +hooks:[\s\S]+?)\n\x60\x60\x60/);
+  assert.ok(declaration, 'include the hook excerpt');
+  assert.deepEqual(parse(declaration[1]).hooks, [event]);
+  const runtime = webhookGuide.match(/\x60\x60\x60yaml title="runtime.yaml"\n([\s\S]+?)\n\x60\x60\x60/);
+  assert.deepEqual(Object.keys(parse(runtime[1]).destinations.hooks), [event.handler.destinationId]);
+  assert.match(webhookGuide, /v1,<computed-at-delivery>/);
+});
+
+test('the journey checks the starter refusal and links the generated schemas', () => {
+  const guide = read('../src/content/docs/configure/breg-journeys.mdx');
+  assert.equal(parse(guide.split('---')[1]).tutorial_test.after, 'configure/breg');
+  const { journeys } = parse(read('../../../products/breg/examples/facility/tests/journeys.yaml'));
+  const { steps } = journeys.find(({ id }) => id === 'register-facility');
+  const excerpt = guide.match(/```yaml [^\n]*test-excerpt="facility\/tests\/journeys.yaml"\n([\s\S]*?)\n```/);
+  assert.deepEqual(parse(excerpt[1]), [steps.find(({ id }) => id === 'conceal-foreign-facility')]);
+  assert.ok(guide.includes('../../reference/breg-configuration/#journeys'));
+  assert.ok(guide.includes('../../reference/cli/bregctl/explain/'));
+  assert.ok(guide.includes('products/breg/contracts/explain'));
+});
+
+test('the module example pins the extension and leads to its generated keys', () => {
+  const project = 'products/breg/fixtures/generic-operator-workflows';
+  const { modules } = parse(read(`../../../${project}/registry.yaml`));
+  const file = `${project}/modules/record-notes/module.yaml`;
+  const extension = parse(read(`../../../${file}`));
+  assert.ok(configurationGuide.includes(file));
+  assert.equal(modules[extension.id].version, extension.version);
+  assert.ok(configurationGuide.includes(extension.extendRecordTypes.record.fields[0].id));
+  const { accessProfiles } = parse(read('../../../products/breg/examples/facility/registry.yaml'));
+  const [grant] = accessProfiles['operator-editor'].permissions.records;
+  const moduleSection = configurationGuide.split('## Extend a Record type with a module')[1].split('## ')[0];
+  assert.ok(moduleSection.includes('`operator-editor`'));
+  assert.ok(moduleSection.includes('`' + grant.recordType + '`'));
+  assert.ok(moduleSection.includes('writableFields') && moduleSection.includes('readableFields'));
+  assert.ok(configurationGuide.includes('rstack breg project lock'));
+  assert.ok(configurationGuide.includes('../../reference/breg-configuration/#server-module-configuration'));
+});
+
+test('the client tutorial ends the contacts run after the last request', () => {
+  const tutorial = read('../src/content/docs/tutorials/query-breg-client.mdx');
+  const stop = tutorial.lastIndexOf('```sh test-cwd="contacts"\nrstack dev stop\n```');
+  assert.ok(stop > tutorial.lastIndexOf('python read.py'));
+  assert.doesNotMatch(tutorial.slice(stop), /--clean/);
+});

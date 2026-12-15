@@ -9,8 +9,5 @@
 # "entity"; they are Rust doc comments, fixed in the product (PF-18 in the
 # rewrite's findings register), not on a page.
 
-# BReg rewrite, PR 5: Reference and src/data
-src/content/docs/reference/bregctl-publicschema-wizard.mdx # quotes the wizard's own prompts, which still say entity (crates/registry-bregctl/src/init_from_model/wizard.rs); cleared when the product renames them
-
 # Historical BReg upgrade steps need the names used by predecessor versions.
 src/content/docs/operate/advanced/upgrade-and-retire.mdx # v0.41.0 change requests and removed recovery values

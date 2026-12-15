@@ -684,7 +684,7 @@ seal. The v0.56.0 tools accept only a seal made by v0.55.x tools as the baseline
     clients before you restart producers and reopen traffic.
 
 Regenerate any Model, Access, Actions or Proposals explanations you consume with the v0.56.0
-tools. Update their readers and validators for the [v2 explain formats](../../../reference/bregctl-explain/).
+tools. Update their readers and validators for the [v2 explain formats](../../../configure/breg-journeys/#explain-what-the-compiler-derived).
 
 {/* Evidence: products/breg/scripts/convert-display.py, main() (explicit FILE arguments, --write,
     sealed-package and symbolic-link refusals, "would change" and "converted" summaries);
@@ -886,7 +886,7 @@ Regenerate exports, reports, and indexes with the matching tools. Keep historica
 their validators at the version that produced them.
 
 The table records the transition from alpha format identifiers to `v1`. See
-[BReg explanations](../../../reference/bregctl-explain/) for the current report versions.
+[BReg explanation schemas](../../../configure/breg-journeys/#explain-what-the-compiler-derived) for how to check the report version.
 
 | Product | Formats moving to `v1` | Previous suffix |
 | --- | --- | --- |
@@ -957,7 +957,7 @@ readers and validators for the `apiVersion` each report emits. The outer `BRegCt
 own identifier. Update the SDK and event view consumers to expect
 `id.registrystack.org/formats/breg/event-record-view/v1` in
 `contract`. The view's fields keep their meanings and `descriptorVersion` stays `1`. Use the
-preceding schema for retained v1alpha1 views. See [BReg explanations](../../../reference/bregctl-explain/)
+preceding schema for retained v1alpha1 views. See [BReg explanation schemas](../../../configure/breg-journeys/#explain-what-the-compiler-derived)
 and the [event record view](../../../configure/breg-event-records/#project-the-client-event-record-view).
 
 ### Casework and Coordinator
