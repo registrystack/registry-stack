@@ -102,10 +102,17 @@ fn run_json(args: Vec<String>) -> (ExitCode, Value) {
     (code, serde_json::from_slice(&stdout).unwrap())
 }
 
+fn payment_example(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/examples/payment-collections")
+        .canonicalize()
+        .unwrap()
+        .join(file)
+}
+
 #[test]
 fn payment_connections_can_be_checked_without_secrets_a_registry_project_or_network() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/adapter/examples/payment-collections/payments.example.yaml");
+    let path = payment_example("payments.example.yaml");
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let code = registry_adapterctl::main_entry_from(
@@ -210,8 +217,7 @@ fn payment_check_keeps_companion_paths_as_supplied() {
     std::fs::write(&pack_path, format!("{pack}unexpected: true\n")).unwrap();
     let fixture = "apiVersion: id.registrystack.org/formats/adapter/payment-provider-fixture/v1alpha1\nkind: AdapterPaymentProviderFixture\ntype: 42\n";
     std::fs::write(directory.path().join("fixture.yaml"), fixture).unwrap();
-    let payments = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/adapter/examples/payment-collections/payments.example.yaml");
+    let payments = payment_example("payments.example.yaml");
     let check = |additional: &[&str]| {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_adapterctl"))
             .current_dir(directory.path())
@@ -579,8 +585,7 @@ fn collection_example() -> String {
 
 #[test]
 fn payment_check_counts_collection_and_disbursement_connections() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/adapter/examples/payment-collections/payments.mifos.example.yaml");
+    let path = payment_example("payments.mifos.example.yaml");
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let code = registry_adapterctl::main_entry_from(

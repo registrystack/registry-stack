@@ -257,7 +257,22 @@ pub fn run(
         ),
         PaymentsCommand::CheckPack { .. } => unreachable!("handled above"),
     };
-    let absolute = match std::fs::canonicalize(file) {
+    let loader = RuntimeConfigLoader::new(
+        RuntimeEnvelope {
+            api_version: API_VERSION,
+            kind: KIND,
+        },
+        declared,
+    );
+    let (path, loader) = if matches!(command, PaymentsCommand::Check { .. }) {
+        (
+            crate::check::absolute_runtime_path(file),
+            loader.require_trusted_ownership(),
+        )
+    } else {
+        (std::fs::canonicalize(file), loader)
+    };
+    let absolute = match path {
         Ok(path) => path,
         Err(_) => {
             return PaymentCheck {
@@ -273,14 +288,7 @@ pub fn run(
             };
         }
     };
-    let check = RuntimeConfigLoader::new(
-        RuntimeEnvelope {
-            api_version: API_VERSION,
-            kind: KIND,
-        },
-        declared,
-    )
-    .check_offline::<PaymentsConfig>(&absolute, true, |_| DEFAULT_STAND_IN);
+    let check = loader.check_offline::<PaymentsConfig>(&absolute, true, |_| DEFAULT_STAND_IN);
     let mut additional = Vec::new();
     let mut companion_diagnostics = Vec::new();
     let mut value = json!({});
