@@ -3324,9 +3324,7 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
     let gis_collections = compiled_gis_collection_targets(entities, routes, query);
     append_gis_collection_openapi(&mut paths, &mut component_schemas, &gis_collections);
     append_review_completion_openapi(&mut paths, &mut component_schemas);
-    if entities.values().any(|entity| entity.membership.is_some()) {
-        append_acting_for_parties_openapi(&mut paths, &mut component_schemas);
-    }
+    append_acting_for_parties_openapi(&mut paths, &mut component_schemas);
     crate::statistical_artifacts::append_statistics_openapi(
         &mut paths,
         &mut component_schemas,
@@ -6097,6 +6095,8 @@ pub(crate) fn append_acting_for_parties_openapi(
             }
         }),
     );
+    let mut unauthorized = record_detail_problem_response("Authentication is required.");
+    unauthorized["headers"]["WWW-Authenticate"] = bearer_challenge_header();
     paths.insert(
         "/v1/acting-for/parties".to_owned(),
         json!({
@@ -6142,7 +6142,7 @@ pub(crate) fn append_acting_for_parties_openapi(
                     "400": record_detail_problem_response(
                         "Invalid query parameter, cursor, or acting-for header."
                     ),
-                    "401": record_detail_problem_response("Authentication is required."),
+                    "401": unauthorized,
                     "403": record_detail_problem_response(
                         "Delegated tokens may not list acting-for parties."
                     )
