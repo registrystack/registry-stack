@@ -6348,6 +6348,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_holder_bound_credential_carries_exactly_the_documented_members() {
+        let (issued, _) = issued_holder_bound_credential().await;
+        let (jwt, disclosures) = split_issued_sd_jwt(&issued);
+        let claims = sd_jwt_claims(&jwt);
+        assert_eq!(
+            claims.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "_sd",
+                "_sd_alg",
+                "assuranceProfile",
+                "cnf",
+                "configurationRevision",
+                "exp",
+                "iat",
+                "id",
+                "iss",
+                "issuedBy",
+                "jti",
+                "observedAt",
+                "providedBy",
+                "purpose",
+                "sub",
+                "subjectBinding",
+                "subjects",
+                "supportsRequirement",
+                "vct",
+            ])
+        );
+        assert!(claims["id"] == claims["jti"]);
+        assert!(claims["providedBy"] == claims["iss"]);
+        assert!(claims["sub"] == claims["subjects"][0]["binding"]);
+
+        assert_eq!(disclosures.len(), 1);
+        assert!(disclosure_name(&disclosures[0]) == "urn:example:concept");
+        let protected = jwt.split_once('.').expect("protected header").0;
+        let decoded = URL_SAFE_NO_PAD.decode(protected).expect("header decodes");
+        let header: Map<String, Value> = serde_json::from_slice(&decoded).expect("header parses");
+        assert_eq!(
+            header.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            BTreeSet::from(["alg", "kid", "typ"])
+        );
+    }
+
+    #[tokio::test]
     async fn a_holder_bound_presentation_verifies_under_its_own_policy() {
         let (issued, jwks) = issued_holder_bound_credential().await;
         let presentation = valid_presentation(&issued).await;
