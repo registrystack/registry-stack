@@ -4916,7 +4916,8 @@ exit {exit}
   Journey adult-status-route passed
   rstack dev token {RUN_ID} --as caller
 ",
-                    host = Ipv4Addr::LOCALHOST
+                    host = Ipv4Addr::LOCALHOST,
+                    command = command
                 )
             );
         }
