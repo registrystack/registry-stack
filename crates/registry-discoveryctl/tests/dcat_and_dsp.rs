@@ -782,6 +782,51 @@ logLevel: info
 }
 
 #[tokio::test]
+async fn dsp_dataset_rejects_dot_segments_before_discovery_and_preserves_other_ids() {
+    let (requests, received) = std::sync::mpsc::channel();
+    let app = Router::new().fallback(move |uri: axum::http::Uri| async move {
+        requests.send(uri.path().to_owned()).unwrap();
+        if uri.path() == "/exchange/.well-known/dspace-version" {
+            return json_response(
+                StatusCode::OK,
+                "application/json",
+                version_response("/protocol", "2025-1"),
+            );
+        }
+        json_response(StatusCode::NOT_FOUND, "application/json", json!({}))
+    });
+    let (host, server) = serve(app).await;
+    let base = format!("{host}/exchange/");
+    let cfg = DspOriginConfig {
+        path: "/protocol".into(),
+        service_id: None,
+    };
+    for id in [".", ".."] {
+        assert!(matches!(
+            fetch_dsp_dataset(&base, &cfg, id, DEVELOPMENT).await,
+            Err(BuildError::Description)
+        ));
+    }
+    assert!(received.try_recv().is_err(), "unexpected connector request");
+
+    for (id, segment) in [("...", "..."), ("%2E", "%252E"), ("a/../b", "a%2F..%2Fb")] {
+        // The fixture returns 404 for dataset requests. Inspect the actual GET target.
+        assert!(matches!(
+            fetch_dsp_dataset(&base, &cfg, id, DEVELOPMENT).await,
+            Err(BuildError::Description)
+        ));
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [
+                "/exchange/.well-known/dspace-version".to_owned(),
+                format!("/exchange/protocol/catalog/datasets/{segment}")
+            ]
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn dsp_catalog_empty_inline_referenced_access_service_and_dataset_fetch() {
     // 1. Empty DSP catalog omitting `dataset` with 1 connector service.
     let empty_app = Router::new()
@@ -891,7 +936,7 @@ origins:
                                 }]
                             },
                             {
-                                "@id": "urn:example:ds:inline",
+                                "@id": ".",
                                 "@type": "Dataset",
                                 "hasPolicy": [sample_offer("urn:example:offer:inline")],
                                 "distribution": [{
@@ -976,6 +1021,10 @@ origins:
 
     assert_eq!(pkg.index.data_services.len(), 2);
     assert_eq!(pkg.index.dsp_datasets.len(), 2);
+    // A relative IRI can be meaningful in the catalog even when direct GET is unsafe.
+    assert!(pkg.index.dsp_datasets.iter().any(|dataset| {
+        dataset.dataset_id == "." && dataset.dataset_iri == format!("{base}protocol/catalog/")
+    }));
     assert!(pkg
         .index
         .data_services
@@ -1034,6 +1083,155 @@ origins:
 }
 
 #[tokio::test]
+async fn dsp_expands_resource_ids_and_references_in_their_own_contexts() {
+    let dataset = json!({
+        "@type": "Dataset", "@id": "dspace:dataset-1",
+        "dct:title": "Expanded dataset",
+        "hasPolicy": [sample_offer("dspace:offer")],
+        "distribution": [{
+            "@type": "Distribution", "format": "HttpData-PULL",
+            "@context": {"local": "https://w3id.org/dspace/2025/1/"},
+            "accessService": "local:connector"
+        }]
+    });
+    let mut direct = dataset.clone();
+    direct["@context"] = json!([DSP_CONTEXT]);
+    let catalog = json!({
+        "@context": [DSP_CONTEXT], "@type": "Catalog", "@id": "urn:cat",
+        "participantId": "urn:provider",
+        "service": [{
+            "@id": "dspace:connector", "@type": "DataService",
+            "endpointURL": "https://connector.example/protocol",
+            "dct:conformsTo": {"@id": "dspace:profile"}
+        }],
+        "dataset": [dataset, {
+            "@context": {"@base": "https://data.example/sets/"},
+            "@id": "second", "@type": "Dataset",
+            "hasPolicy": [sample_offer("urn:offer:2")],
+            "distribution": [{
+                "@type": "Distribution", "format": "HttpData-PULL",
+                "accessService": {
+                    "@type": "DataService", "@id": "svc:secondary",
+                    "@context": {"svc": "https://services.example/"},
+                    "endpointURL": "https://connector.example/other"
+                }
+            }]
+        }]
+    });
+    let app = Router::new()
+        .route(
+            "/.well-known/dspace-version",
+            get(|| async { axum::Json(version_response("/protocol", "2025-1")) }),
+        )
+        .route(
+            "/protocol/catalog/request",
+            post(|| async move { axum::Json(catalog) }),
+        )
+        .route(
+            "/protocol/catalog/datasets/{id}",
+            get(|AxumPath(id): AxumPath<String>| async move {
+                assert_eq!(id, "dspace:dataset-1");
+                axum::Json(direct)
+            }),
+        );
+    let (base, server) = serve(app).await;
+    let project = project_dir(&format!(
+        r#"apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  dsp:
+    catalogUrl: {base}
+    profile: dsp-2025-1
+    dsp:
+      path: /protocol
+"#
+    ));
+    let pkg = package_project_at(
+        project.path(),
+        &project.path().join("pkg"),
+        DEVELOPMENT,
+        None,
+        datetime!(2026-08-14 00:00:00 UTC),
+    )
+    .await
+    .expect("equivalent service references match");
+    let connector = "https://w3id.org/dspace/2025/1/connector";
+    let dataset_iri = "https://w3id.org/dspace/2025/1/dataset-1";
+    let service = pkg
+        .index
+        .data_services
+        .iter()
+        .find(|s| s.service_id == connector)
+        .unwrap();
+    assert_eq!(service.title, "dspace:connector");
+    let expected_record = |key: &str, iri: &str| {
+        let identity = json!({"originId": "dsp", (key): iri});
+        let bytes = registry_platform_canonical_json::canonicalize_json(&identity).unwrap();
+        format!(
+            "urn:registrystack:discovery:record:{}",
+            registry_manifest_core::sha256_uri(&bytes)
+        )
+    };
+    assert_eq!(
+        service.record_id,
+        expected_record("dataServiceId", connector)
+    );
+    assert!(service
+        .conforms_to
+        .iter()
+        .any(|iri| iri == "https://w3id.org/dspace/2025/1/profile"));
+    let datasets = &pkg.index.dsp_datasets;
+    let first = datasets
+        .iter()
+        .find(|d| d.dataset_id == "dspace:dataset-1")
+        .unwrap();
+    assert_eq!(first.dataset_iri, dataset_iri);
+    assert_eq!(
+        first.record_id,
+        expected_record("dspDatasetId", dataset_iri)
+    );
+    assert_eq!(first.distributions[0].access_service_id, connector);
+    assert_eq!(
+        first.distributions[0].access_service_record_id,
+        service.record_id
+    );
+    let second = datasets.iter().find(|d| d.dataset_id == "second").unwrap();
+    assert_eq!(second.dataset_iri, "https://data.example/sets/second");
+    assert_eq!(
+        second.distributions[0].access_service_id,
+        "https://services.example/secondary"
+    );
+    let fetched = fetch_dsp_dataset(
+        &base,
+        &DspOriginConfig {
+            path: "/protocol".into(),
+            service_id: None,
+        },
+        &first.dataset_id,
+        DEVELOPMENT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.dataset_id, first.dataset_id);
+    assert_eq!(fetched.dataset_iri, dataset_iri);
+    assert_eq!(fetched.distributions[0].access_service_id, connector);
+    let exported = serde_json::to_string(
+        &Directory::new(pkg.index, 100, 10)
+            .unwrap()
+            .search_catalog("")
+            .unwrap()
+            .to_dcat(),
+    )
+    .unwrap();
+    for iri in [connector, dataset_iri] {
+        assert!(exported.contains(&format!(r#""@id":"{iri}""#)));
+    }
+    assert!(!exported.contains(r#""@id":"dspace:"#));
+    assert!(!exported.contains("urn:sha256:"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn dsp_refuses_schema_and_normative_violations() {
     let unresolved_hits = Arc::new(AtomicUsize::new(0));
     let unresolved_hits_route = Arc::clone(&unresolved_hits);
@@ -1045,6 +1243,57 @@ async fn dsp_refuses_schema_and_normative_violations() {
     let unresolved_service_url = format!("{base}/never-fetch-service");
 
     let cases: Vec<(&str, &str, StatusCode, Value, &str)> = vec![
+        (
+            "same-offer-under-two-aliases",
+            "2025-1",
+            StatusCode::OK,
+            json!({
+                "@context": [DSP_CONTEXT], "@id": "urn:cat", "@type": "Catalog", "participantId": "urn:p",
+                "service": [{"@type": "DataService", "@id": "urn:s", "endpointURL": "https://s.example/p"}],
+                "dataset": [{
+                    "@type": "Dataset", "@id": "urn:one", "hasPolicy": [sample_offer("dspace:shared")],
+                    "distribution": [{"@type": "Distribution", "format": "HttpData-PULL", "accessService": "urn:s"}]
+                }, {
+                    "@type": "Dataset", "@id": "urn:two",
+                    "hasPolicy": [sample_offer("https://w3id.org/dspace/2025/1/shared")],
+                    "distribution": [{"@type": "Distribution", "format": "HttpData-PULL", "accessService": "urn:s"}]
+                }]
+            }),
+            "description",
+        ),
+        (
+            "conflicting-compact-and-expanded-service",
+            "2025-1",
+            StatusCode::OK,
+            json!({
+                "@context": [DSP_CONTEXT], "@id": "urn:cat", "@type": "Catalog", "participantId": "urn:p",
+                "service": [
+                    {"@type": "DataService", "@id": "dspace:connector", "endpointURL": "https://s.example/p"},
+                    {"@type": "DataService", "@id": "https://w3id.org/dspace/2025/1/connector", "endpointURL": "https://other.example/p"}
+                ]
+            }),
+            "description",
+        ),
+        (
+            "same-spelling-different-scope",
+            "2025-1",
+            StatusCode::OK,
+            json!({
+                "@context": [DSP_CONTEXT], "@id": "urn:cat", "@type": "Catalog", "participantId": "urn:p",
+                "service": [{
+                    "@context": {"local": "https://s.example/"},
+                    "@type": "DataService", "@id": "local:s", "endpointURL": "https://s.example/p"
+                }],
+                "dataset": [{
+                    "@type": "Dataset", "@id": "urn:d", "hasPolicy": [sample_offer("urn:o")],
+                    "distribution": [{
+                        "@context": {"local": "https://other.example/"},
+                        "@type": "Distribution", "format": "HttpData-PULL", "accessService": "local:s"
+                    }]
+                }]
+            }),
+            "description",
+        ),
         (
             "empty-dataset-array",
             "2025-1",

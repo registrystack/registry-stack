@@ -17,7 +17,9 @@
   JSON-LD 1.1 named graph per record. Preserve original service and dataset
   IRIs, isolate claims from distinct origins and omit ODRL offers and policies.
 - Add `discoveryctl dsp-dataset` to retrieve and verify a single public dataset
-  from a DSP 2025-1 connector (`GET <base>/catalog/datasets/{id}`).
+  from a DSP 2025-1 connector (`GET <base>/catalog/datasets/{id}`). Use the
+  exact connector ID for retrieval. The command refuses `.` and `..` because
+  URL normalization changes the request path.
 - Verify before activating a package (in `discovery` startup and
   `discoveryctl check --runtime-config`) that the unfiltered full catalogue
   fits `limits.maximumResultRecords` and `limits.maximumResponseBytes`.

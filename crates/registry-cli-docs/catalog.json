@@ -25423,346 +25423,6 @@
       "constraints": [],
       "subcommands": [
         {
-          "name": "xroad",
-          "invocation": "manifest xroad",
-          "about": "Prepare disabled REST services on an X-Road 8 Connector (experimental)",
-          "long_about": null,
-          "usage": "manifest xroad <COMMAND>",
-          "arguments": [],
-          "options": [
-            {
-              "display": "-h, --help",
-              "description": "Print help",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "constraints": [],
-          "subcommands": [
-            {
-              "name": "plan",
-              "invocation": "manifest xroad plan",
-              "about": "Preview registration from local DCAT and OpenAPI files offline",
-              "long_about": null,
-              "usage": "manifest xroad plan --document-url <URL> --service-id <IRI> --openapi <FILE> --operation <OPERATION_ID> --subsystem <ID> --service-code <CODE> <FILE>",
-              "arguments": [
-                {
-                  "display": "<FILE>",
-                  "description": "Local DCAT 3 JSON-LD catalog",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "options": [
-                {
-                  "display": "--document-url <URL>",
-                  "description": "Published HTTPS catalog URL for resolving relative IRIs",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--service-id <IRI>",
-                  "description": "Exact dcat:DataService IRI in the catalog",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--openapi <FILE>",
-                  "description": "Local OpenAPI JSON from the selected endpoint description",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--operation <OPERATION_ID>",
-                  "description": "Named literal operation to register. Repeat for each operation",
-                  "always_required": true,
-                  "repeatable": true,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--subsystem <ID>",
-                  "description": "Existing X-Road instance:memberClass:memberCode:subsystem",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--service-code <CODE>",
-                  "description": "Unversioned REST service code on that subsystem",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "-h, --help",
-                  "description": "Print help",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "constraints": [],
-              "subcommands": []
-            },
-            {
-              "name": "diff",
-              "invocation": "manifest xroad diff",
-              "about": "Compare with an HTTPS admin API and print changes and their approval digest",
-              "long_about": null,
-              "usage": "manifest xroad diff [OPTIONS] --document-url <URL> --service-id <IRI> --openapi <FILE> --operation <OPERATION_ID> --subsystem <ID> --service-code <CODE> --admin-url <ORIGIN> --api-key-file <FILE> <FILE>",
-              "arguments": [
-                {
-                  "display": "<FILE>",
-                  "description": "Local DCAT 3 JSON-LD catalog",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "options": [
-                {
-                  "display": "--document-url <URL>",
-                  "description": "Published HTTPS catalog URL for resolving relative IRIs",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--service-id <IRI>",
-                  "description": "Exact dcat:DataService IRI in the catalog",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--openapi <FILE>",
-                  "description": "Local OpenAPI JSON from the selected endpoint description",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--operation <OPERATION_ID>",
-                  "description": "Named literal operation to register. Repeat for each operation",
-                  "always_required": true,
-                  "repeatable": true,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--subsystem <ID>",
-                  "description": "Existing X-Road instance:memberClass:memberCode:subsystem",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--service-code <CODE>",
-                  "description": "Unversioned REST service code on that subsystem",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--admin-url <ORIGIN>",
-                  "description": "Trusted Connector administration HTTPS origin, including port, without /api/v1",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--api-key-file <FILE>",
-                  "description": "Local file containing only the X-Road admin API key",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--ca-file <FILE>",
-                  "description": "Trust only this PEM CA bundle for the admin connection",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "-h, --help",
-                  "description": "Print help",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "constraints": [],
-              "subcommands": []
-            },
-            {
-              "name": "apply",
-              "invocation": "manifest xroad apply",
-              "about": "Recheck the approved diff and add missing disabled configuration without granting access",
-              "long_about": null,
-              "usage": "manifest xroad apply [OPTIONS] --document-url <URL> --service-id <IRI> --openapi <FILE> --operation <OPERATION_ID> --subsystem <ID> --service-code <CODE> --admin-url <ORIGIN> --api-key-file <FILE> --approve <DIGEST> <FILE>",
-              "arguments": [
-                {
-                  "display": "<FILE>",
-                  "description": "Local DCAT 3 JSON-LD catalog",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "options": [
-                {
-                  "display": "--document-url <URL>",
-                  "description": "Published HTTPS catalog URL for resolving relative IRIs",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--service-id <IRI>",
-                  "description": "Exact dcat:DataService IRI in the catalog",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--openapi <FILE>",
-                  "description": "Local OpenAPI JSON from the selected endpoint description",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--operation <OPERATION_ID>",
-                  "description": "Named literal operation to register. Repeat for each operation",
-                  "always_required": true,
-                  "repeatable": true,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--subsystem <ID>",
-                  "description": "Existing X-Road instance:memberClass:memberCode:subsystem",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--service-code <CODE>",
-                  "description": "Unversioned REST service code on that subsystem",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--admin-url <ORIGIN>",
-                  "description": "Trusted Connector administration HTTPS origin, including port, without /api/v1",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--api-key-file <FILE>",
-                  "description": "Local file containing only the X-Road admin API key",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--ca-file <FILE>",
-                  "description": "Trust only this PEM CA bundle for the admin connection",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--approve <DIGEST>",
-                  "description": "Exact approvalDigest from the reviewed live diff",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "-h, --help",
-                  "description": "Print help",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "constraints": [],
-              "subcommands": []
-            }
-          ]
-        },
-        {
           "name": "validate",
           "invocation": "manifest validate",
           "about": "Validate one Registry Manifest metadata document",
@@ -26137,6 +25797,346 @@
           ],
           "constraints": [],
           "subcommands": []
+        },
+        {
+          "name": "xroad",
+          "invocation": "manifest xroad",
+          "about": "Prepare disabled REST services on an X-Road 8 Connector (experimental)",
+          "long_about": null,
+          "usage": "manifest xroad <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "plan",
+              "invocation": "manifest xroad plan",
+              "about": "Preview registration from local DCAT and OpenAPI files offline",
+              "long_about": null,
+              "usage": "manifest xroad plan --document-url <URL> --service-id <IRI> --openapi <FILE> --operation <OPERATION_ID> --subsystem <ID> --service-code <CODE> <FILE>",
+              "arguments": [
+                {
+                  "display": "<FILE>",
+                  "description": "Local DCAT 3 JSON-LD catalog",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--document-url <URL>",
+                  "description": "Published HTTPS catalog URL for resolving relative IRIs",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--service-id <IRI>",
+                  "description": "Exact dcat:DataService IRI in the catalog",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--openapi <FILE>",
+                  "description": "Local OpenAPI JSON from the selected endpoint description",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--operation <OPERATION_ID>",
+                  "description": "Named literal operation to register. Repeat for each operation",
+                  "always_required": true,
+                  "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--subsystem <ID>",
+                  "description": "Existing X-Road instance:memberClass:memberCode:subsystem",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--service-code <CODE>",
+                  "description": "Unversioned REST service code on that subsystem",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "diff",
+              "invocation": "manifest xroad diff",
+              "about": "Compare with an HTTPS admin API and print changes and their approval digest",
+              "long_about": null,
+              "usage": "manifest xroad diff [OPTIONS] --document-url <URL> --service-id <IRI> --openapi <FILE> --operation <OPERATION_ID> --subsystem <ID> --service-code <CODE> --admin-url <ORIGIN> --api-key-file <FILE> <FILE>",
+              "arguments": [
+                {
+                  "display": "<FILE>",
+                  "description": "Local DCAT 3 JSON-LD catalog",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--document-url <URL>",
+                  "description": "Published HTTPS catalog URL for resolving relative IRIs",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--service-id <IRI>",
+                  "description": "Exact dcat:DataService IRI in the catalog",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--openapi <FILE>",
+                  "description": "Local OpenAPI JSON from the selected endpoint description",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--operation <OPERATION_ID>",
+                  "description": "Named literal operation to register. Repeat for each operation",
+                  "always_required": true,
+                  "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--subsystem <ID>",
+                  "description": "Existing X-Road instance:memberClass:memberCode:subsystem",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--service-code <CODE>",
+                  "description": "Unversioned REST service code on that subsystem",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--admin-url <ORIGIN>",
+                  "description": "Trusted Connector administration HTTPS origin, including port, without /api/v1",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--api-key-file <FILE>",
+                  "description": "Local file containing only the X-Road admin API key",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "Trust only this PEM CA bundle for the admin connection",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "apply",
+              "invocation": "manifest xroad apply",
+              "about": "Recheck the approved diff and add missing disabled configuration without granting access",
+              "long_about": null,
+              "usage": "manifest xroad apply [OPTIONS] --document-url <URL> --service-id <IRI> --openapi <FILE> --operation <OPERATION_ID> --subsystem <ID> --service-code <CODE> --admin-url <ORIGIN> --api-key-file <FILE> --approve <DIGEST> <FILE>",
+              "arguments": [
+                {
+                  "display": "<FILE>",
+                  "description": "Local DCAT 3 JSON-LD catalog",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--document-url <URL>",
+                  "description": "Published HTTPS catalog URL for resolving relative IRIs",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--service-id <IRI>",
+                  "description": "Exact dcat:DataService IRI in the catalog",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--openapi <FILE>",
+                  "description": "Local OpenAPI JSON from the selected endpoint description",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--operation <OPERATION_ID>",
+                  "description": "Named literal operation to register. Repeat for each operation",
+                  "always_required": true,
+                  "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--subsystem <ID>",
+                  "description": "Existing X-Road instance:memberClass:memberCode:subsystem",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--service-code <CODE>",
+                  "description": "Unversioned REST service code on that subsystem",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--admin-url <ORIGIN>",
+                  "description": "Trusted Connector administration HTTPS origin, including port, without /api/v1",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--api-key-file <FILE>",
+                  "description": "Local file containing only the X-Road admin API key",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "Trust only this PEM CA bundle for the admin connection",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--approve <DIGEST>",
+                  "description": "Exact approvalDigest from the reviewed live diff",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
         }
       ]
     },

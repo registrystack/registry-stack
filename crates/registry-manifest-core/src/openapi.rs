@@ -92,7 +92,7 @@ pub fn extract_public_openapi(
     let document =
         parse_json_preserving_integers(openapi_bytes).map_err(|_| OpenApiError::InvalidDocument)?;
     validate_openapi_root(&document)?;
-    validate_all_refs(&document, &document, false)?;
+    validate_all_refs(&document)?;
 
     let contract_iri = parse_contract_iri(contract_url)?;
     let resolved_server_url = resolve_document_server_url(&document, &contract_iri)?;
@@ -147,9 +147,6 @@ pub fn extract_public_openapi(
                 return Err(OpenApiError::UnresolvedReference);
             }
             check_server_override(op_map.get("servers"), &contract_iri, &resolved_server_url)?;
-            if let Some(security) = op_map.get("security") {
-                collect_security_scheme_names(security, &mut security_schemes)?;
-            }
 
             let operation_id = match op_map.get("operationId") {
                 Some(id_value) => {
@@ -185,6 +182,7 @@ pub fn extract_public_openapi(
     if operations.is_empty() {
         return Err(OpenApiError::InvalidDocument);
     }
+    operation_security(&document, paths, &mut security_schemes)?;
     let declared_schemes = &document["components"]["securitySchemes"];
     if security_schemes
         .iter()
@@ -208,7 +206,7 @@ pub fn extract_public_openapi(
 
 /// Project a self-contained public OpenAPI JSON document containing only the named operations,
 /// their transitive local `#/components/...` dependencies, and referenced security schemes,
-/// with `example` and `examples` fields stripped recursively.
+/// with example annotations removed and literal schema values preserved.
 pub fn select_public_openapi(
     openapi_bytes: &[u8],
     operation_ids: &[&str],
@@ -236,7 +234,7 @@ pub fn select_public_openapi(
     let document =
         parse_json_preserving_integers(openapi_bytes).map_err(|_| OpenApiError::InvalidDocument)?;
     validate_openapi_root(&document)?;
-    validate_all_refs(&document, &document, false)?;
+    validate_all_refs(&document)?;
 
     let info_source = document
         .get("info")
@@ -280,7 +278,6 @@ pub fn select_public_openapi(
     let mut seen_ids = BTreeSet::new();
     let mut matched_ids = BTreeSet::new();
     let mut projected_paths = Map::new();
-    let mut inherits_top_level_security = false;
     let mut security_schemes = BTreeSet::new();
 
     for (path, item) in paths {
@@ -326,17 +323,11 @@ pub fn select_public_openapi(
                     let _ = validate_summary(summary_value)?;
                 }
                 matched_ids.insert(id);
-                let mut cleaned = strip_examples(operation.clone(), false);
+                let mut cleaned = strip_examples(operation.clone(), Context::OpenApi);
                 if server_url_override.is_some() {
                     if let Some(object) = cleaned.as_object_mut() {
                         object.remove("servers");
                     }
-                }
-                match cleaned.get("security") {
-                    Some(sec_value) => {
-                        collect_security_scheme_names(sec_value, &mut security_schemes)?;
-                    }
-                    None => inherits_top_level_security = true,
                 }
                 selected_item.insert(method.clone(), cleaned);
             }
@@ -351,7 +342,7 @@ pub fn select_public_openapi(
             if let Some(parameters) = item.get("parameters") {
                 selected_item.insert(
                     "parameters".to_owned(),
-                    strip_examples(parameters.clone(), false),
+                    strip_examples(parameters.clone(), Context::OpenApi),
                 );
             }
             projected_paths.insert(path.clone(), Value::Object(selected_item));
@@ -363,7 +354,7 @@ pub fn select_public_openapi(
     }
 
     let mut projected_security = None;
-    if inherits_top_level_security {
+    if operation_security(&document, &projected_paths, &mut security_schemes)? {
         if let Some(top_security) = document.get("security") {
             collect_security_scheme_names(top_security, &mut security_schemes)?;
             projected_security = Some(top_security.clone());
@@ -422,37 +413,102 @@ fn validate_openapi_root(document: &Value) -> Result<(), OpenApiError> {
     Ok(())
 }
 
-fn validate_all_refs(
-    document: &Value,
-    current: &Value,
-    in_property_map: bool,
+// These three passes must agree on which objects describe the API. A JSON
+// instance inside a schema can itself contain fields called "example" or
+// "$ref". Traversing it would change constraints or publish unrelated schemas.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    OpenApi,
+    Components,
+    Names,
+    Schema,
+    SchemaNames,
+    Literal,
+}
+
+impl Context {
+    fn component(section: &str) -> Self {
+        if section == "schemas" {
+            Self::Schema
+        } else {
+            Self::OpenApi
+        }
+    }
+
+    fn child(self, key: &str) -> Self {
+        match self {
+            Self::Components if key == "schemas" => Self::SchemaNames,
+            Self::Components => Self::Names,
+            Self::Names => Self::OpenApi,
+            Self::SchemaNames => Self::Schema,
+            Self::Schema => match key {
+                "const" | "enum" | "default" => Self::Literal,
+                "properties" | "patternProperties" | "$defs" | "definitions"
+                | "dependentSchemas" | "dependencies" => Self::SchemaNames,
+                "allOf"
+                | "oneOf"
+                | "anyOf"
+                | "not"
+                | "if"
+                | "then"
+                | "else"
+                | "items"
+                | "prefixItems"
+                | "additionalItems"
+                | "contains"
+                | "unevaluatedItems"
+                | "additionalProperties"
+                | "unevaluatedProperties"
+                | "propertyNames"
+                | "contentSchema" => Self::Schema,
+                _ => Self::OpenApi,
+            },
+            Self::OpenApi => match key {
+                "components" => Self::Components,
+                "schema" => Self::Schema,
+                "security" | "scopes" | "paths" | "headers" | "content" | "encoding"
+                | "responses" | "links" | "callbacks" | "webhooks" => Self::Names,
+                _ => Self::OpenApi,
+            },
+            Self::Literal => Self::Literal,
+        }
+    }
+
+    fn keywords(self) -> bool {
+        matches!(self, Self::OpenApi | Self::Schema)
+    }
+}
+
+fn visit_refs(
+    value: &Value,
+    context: Context,
+    visit: &mut impl FnMut(&str) -> Result<(), OpenApiError>,
 ) -> Result<(), OpenApiError> {
-    match current {
+    match value {
+        _ if context == Context::Literal => {}
         Value::Object(map) => {
-            if !in_property_map {
-                if let Some(ref_val) = map.get("$ref") {
-                    let target = ref_val.as_str().ok_or(OpenApiError::InvalidDocument)?;
-                    validate_local_ref_chain(document, target)?;
-                }
-            }
             for (key, child) in map {
-                if !in_property_map && key == "$ref" {
-                    continue;
+                if context.keywords() && key == "$ref" {
+                    visit(child.as_str().ok_or(OpenApiError::InvalidDocument)?)?;
+                } else {
+                    visit_refs(child, context.child(key), visit)?;
                 }
-                let child_is_property_map =
-                    !in_property_map && matches!(key.as_str(), "properties" | "patternProperties");
-                validate_all_refs(document, child, child_is_property_map)?;
             }
-            Ok(())
         }
         Value::Array(items) => {
             for item in items {
-                validate_all_refs(document, item, false)?;
+                visit_refs(item, context, visit)?;
             }
-            Ok(())
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+        _ => {}
     }
+    Ok(())
+}
+
+fn validate_all_refs(document: &Value) -> Result<(), OpenApiError> {
+    visit_refs(document, Context::OpenApi, &mut |target| {
+        validate_local_ref_chain(document, target)
+    })
 }
 
 fn validate_local_ref_chain(document: &Value, initial_ref: &str) -> Result<(), OpenApiError> {
@@ -667,19 +723,73 @@ fn collect_security_scheme_names(
     Ok(())
 }
 
+// A callback is a map of runtime expressions to path items. Follow only
+// callbacks reached from retained operations. A callback can refer back to
+// itself through another operation, so walk references once per object kind.
+fn operation_security<'a>(
+    document: &'a Value,
+    paths: &'a Map<String, Value>,
+    schemes: &mut BTreeSet<String>,
+) -> Result<bool, OpenApiError> {
+    #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+    enum Kind {
+        PathItem,
+        Callback,
+    }
+    let mut pending = Vec::new();
+    for (path, item) in paths {
+        if path.starts_with('/') {
+            pending.push((Kind::PathItem, item));
+        }
+    }
+    let mut visited = BTreeSet::new();
+    let mut inherits = false;
+    while let Some((kind, value)) = pending.pop() {
+        let object = value.as_object().ok_or(OpenApiError::InvalidDocument)?;
+        if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+            if visited.insert((kind, reference)) {
+                pending.push((kind, resolve_json_pointer(document, reference)?));
+            }
+        }
+        for (key, child) in object {
+            if key == "$ref" || key.starts_with("x-") {
+                continue;
+            }
+            if kind == Kind::Callback {
+                // OpenAPI 3.1 Reference Objects may also carry these annotations.
+                if !matches!(key.as_str(), "description" | "summary") {
+                    pending.push((Kind::PathItem, child));
+                }
+                continue;
+            }
+            if !matches!(
+                key.as_str(),
+                "get" | "head" | "post" | "put" | "patch" | "delete" | "options" | "trace"
+            ) {
+                continue;
+            }
+            let operation = child.as_object().ok_or(OpenApiError::InvalidDocument)?;
+            if let Some(security) = operation.get("security") {
+                collect_security_scheme_names(security, schemes)?;
+            } else {
+                inherits = true;
+            }
+            if let Some(callbacks) = operation.get("callbacks") {
+                let callbacks = callbacks.as_object().ok_or(OpenApiError::InvalidDocument)?;
+                pending.extend(callbacks.values().map(|v| (Kind::Callback, v)));
+            }
+        }
+    }
+    Ok(inherits)
+}
+
 fn collect_reachable_components(
     document: &Value,
     projected_paths: &Value,
     security_schemes: &BTreeSet<String>,
 ) -> Result<Map<String, Value>, OpenApiError> {
     let mut worklist = VecDeque::new();
-    let mut raw_refs = Vec::new();
-    collect_refs(projected_paths, false, &mut raw_refs);
-    for reference in raw_refs {
-        if let Some(component) = parse_component_ref(&reference)? {
-            worklist.push_back(component);
-        }
-    }
+    enqueue_refs(projected_paths, Context::Names, &mut worklist)?;
     for scheme in security_schemes {
         worklist.push_back(("securitySchemes".to_owned(), scheme.clone()));
     }
@@ -697,14 +807,9 @@ fn collect_reachable_components(
             .and_then(Value::as_object)
             .and_then(|entries| entries.get(&name))
             .ok_or(OpenApiError::UnresolvedReference)?;
-        let cleaned = strip_examples(target.clone(), false);
-        let mut nested_refs = Vec::new();
-        collect_refs(&cleaned, false, &mut nested_refs);
-        for reference in nested_refs {
-            if let Some(component) = parse_component_ref(&reference)? {
-                worklist.push_back(component);
-            }
-        }
+        let context = Context::component(&section);
+        let cleaned = strip_examples(target.clone(), context);
+        enqueue_refs(&cleaned, context, &mut worklist)?;
         sections.entry(section).or_default().insert(name, cleaned);
     }
 
@@ -715,30 +820,17 @@ fn collect_reachable_components(
     Ok(out)
 }
 
-fn collect_refs(value: &Value, in_property_map: bool, out: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            if !in_property_map {
-                if let Some(target) = map.get("$ref").and_then(Value::as_str) {
-                    out.push(target.to_owned());
-                }
-            }
-            for (key, child) in map {
-                if !in_property_map && key == "$ref" {
-                    continue;
-                }
-                let child_is_property_map =
-                    !in_property_map && matches!(key.as_str(), "properties" | "patternProperties");
-                collect_refs(child, child_is_property_map, out);
-            }
+fn enqueue_refs(
+    value: &Value,
+    context: Context,
+    worklist: &mut VecDeque<(String, String)>,
+) -> Result<(), OpenApiError> {
+    visit_refs(value, context, &mut |target| {
+        if let Some(component) = parse_component_ref(target)? {
+            worklist.push_back(component);
         }
-        Value::Array(items) => {
-            for item in items {
-                collect_refs(item, false, out);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
+        Ok(())
+    })
 }
 
 fn parse_component_ref(reference: &str) -> Result<Option<(String, String)>, OpenApiError> {
@@ -764,32 +856,29 @@ fn parse_component_ref(reference: &str) -> Result<Option<(String, String)>, Open
     )))
 }
 
-fn strip_examples(value: Value, in_name_map: bool) -> Value {
+fn strip_examples(mut value: Value, context: Context) -> Value {
+    remove_annotations(&mut value, context);
+    value
+}
+
+fn remove_annotations(value: &mut Value, context: Context) {
     match value {
+        _ if context == Context::Literal => {}
         Value::Object(map) => {
-            let mut cleaned = Map::new();
-            for (key, child) in map {
-                if !in_name_map && matches!(key.as_str(), "example" | "examples") {
-                    continue;
-                }
-                // Scheme names inside security requirements and OAuth scope names
-                // are data, just like schema property names.
-                let child_is_name_map = !in_name_map
-                    && matches!(
-                        key.as_str(),
-                        "properties" | "patternProperties" | "security" | "scopes"
-                    );
-                cleaned.insert(key, strip_examples(child, child_is_name_map));
+            if context.keywords() {
+                map.remove("example");
+                map.remove("examples");
             }
-            Value::Object(cleaned)
+            for (key, child) in map {
+                remove_annotations(child, context.child(key));
+            }
         }
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| strip_examples(item, in_name_map))
-                .collect(),
-        ),
-        scalar => scalar,
+        Value::Array(items) => {
+            for item in items {
+                remove_annotations(item, context);
+            }
+        }
+        _ => {}
     }
 }
 

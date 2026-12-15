@@ -430,7 +430,10 @@ discoveryctl dsp-dataset \
 Pass `--service-id` when multiple `2025-1` version entries share one path, and `--posture
 development` for a loopback test connector. The command calls `GET <base>/catalog/datasets/{id}`,
 verifies the response against the pinned `2025-1-err2` profile, and omits ODRL offers and
-policies.
+policies. Discovery expands service and dataset identifiers using the JSON-LD context in
+scope. For `--dataset-id`, use the original ID from the connector, even when it uses a compact
+prefix. Exact lookup refuses `.` and `..` before connecting because URL processing would
+change the requested resource.
 
 {/* Evidence: crates/registry-discoveryctl/src/build/dsp.rs, MAX_DSP_PAGES;
     crates/registry-discoveryctl/src/lib.rs, Command;

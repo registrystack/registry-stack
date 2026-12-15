@@ -397,6 +397,110 @@ fn projection_respects_selected_path_servers_unless_explicitly_overridden() {
 }
 
 #[test]
+fn projection_preserves_schema_literals_and_removes_only_annotations() {
+    let literal = json!({"example":"x","nested":[{"examples":[true]}]});
+    let source = json!({
+        "openapi":"3.1.0", "info":{"title":"Status","version":"1"},
+        "components":{"schemas":{"Status":{
+            "type":"object","properties":{
+                "example":{"const":literal,"examples":[1]},
+                "enum":{"enum":[literal],"example":1},
+                "default":{"default":literal,"examples":[2]}
+            }
+        }}},
+        "paths":{"/status":{"get":{
+            "operationId":"status",
+            "responses":{"default":{"description":"Fallback","content":{
+                "application/json":{"example":"remove","schema":{"allOf":[
+                    {"$ref":"#/components/schemas/Status"},
+                    {"const":literal,"example":"remove"}
+                ]}}
+            }}}
+        }}}
+    });
+    let projected =
+        select_public_openapi(&serde_json::to_vec(&source).unwrap(), &["status"], None).unwrap();
+    let properties = &projected["components"]["schemas"]["Status"]["properties"];
+    assert_eq!(
+        properties,
+        &json!({"example":{"const":literal},"enum":{"enum":[literal]},"default":{"default":literal}})
+    );
+    let media = &projected["paths"]["/status"]["get"]["responses"]["default"]["content"]
+        ["application/json"];
+    assert!(media.get("example").is_none());
+    assert_eq!(media["schema"]["allOf"][1], json!({"const":literal}));
+}
+
+#[test]
+fn literal_ref_fields_do_not_add_unrelated_components_to_the_public_contract() {
+    let literal = json!({"$ref":"#/components/schemas/Private","examples":["retained"]});
+    let source = json!({
+        "openapi":"3.1.0","info":{"title":"Status","version":"1"},
+        "components":{"schemas":{"Private":{"type":"string","description":"unrelated"}}},
+        "paths":{"/status":{"get":{
+            "operationId":"status", "parameters":[{"name":"kind","in":"query","schema":{
+                "enum":[literal,{"$ref":"literal value"}]
+            }}]
+        }}}
+    });
+    let projected =
+        select_public_openapi(&serde_json::to_vec(&source).unwrap(), &["status"], None).unwrap();
+    assert!(projected.get("components").is_none());
+    assert_eq!(projected["paths"], source["paths"]);
+}
+
+#[test]
+fn selected_callbacks_keep_inline_referenced_and_inherited_security() {
+    let mut source = json!({
+        "openapi":"3.1.0","info":{"title":"Notify","version":"1"},
+        "security":[{"root":[]}],
+        "paths":{"/subscribe":{"post":{
+            "operationId":"subscribe","security":[],
+            "callbacks":{
+                "ready":{"{$request.body#/ready}":{"post":{"security":[{"inline":[]}]}}},
+                "updated":{"$ref":"#/components/callbacks/updated"}
+            }
+        }}},
+        "components":{
+            "callbacks":{
+                "updated":{"{$request.body#/onUpdate}":{"$ref":"#/components/pathItems/update"}},
+                "unused":{"{$request.body#/unused}":{"post":{"security":[{"private":[]}]}}}
+            },
+            "pathItems":{"update":{
+                "put":{"security":[{"notify":["write"]}],"callbacks":{"again":{"$ref":"#/components/callbacks/updated"}}},
+                "post":{"responses":{"200":{"description":"ok"}}}
+            }},
+            "securitySchemes":{
+                "root":{"type":"http","scheme":"bearer"},
+                "inline":{"type":"http","scheme":"basic"},
+                "notify":{"type":"openIdConnect","openIdConnectUrl":"https://example.org/auth"},
+                "private":{"type":"http","scheme":"bearer"}
+            }
+        }
+    });
+    let select = |document: &Value| {
+        select_public_openapi(&serde_json::to_vec(document).unwrap(), &["subscribe"], None)
+    };
+    let projected = select(&source).unwrap();
+    assert_eq!(projected["security"], source["security"]);
+    let schemes = &projected["components"]["securitySchemes"];
+    for name in ["root", "inline", "notify"] {
+        assert_eq!(schemes[name], source["components"]["securitySchemes"][name]);
+    }
+    assert!(schemes.get("private").is_none());
+    assert!(projected["components"]["callbacks"].get("unused").is_none());
+    source["components"]["securitySchemes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("notify");
+    assert_eq!(select(&source), Err(OpenApiError::UnresolvedReference));
+    assert_eq!(
+        extract_public_openapi(&serde_json::to_vec(&source).unwrap(), CONTRACT_URL, None),
+        Err(OpenApiError::UnresolvedReference)
+    );
+}
+
+#[test]
 fn projection_keeps_scheme_and_scope_names_that_resemble_example_fields() {
     let source = json!({
         "openapi": "3.1.0",

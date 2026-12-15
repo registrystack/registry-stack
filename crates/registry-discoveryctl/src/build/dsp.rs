@@ -10,7 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oxiri::{Iri, IriRef};
+mod identities;
+
+use identities::{expand_ids, expanded_id, Resource};
 use oxjsonld::JsonLdParser;
 use oxrdf::{NamedOrBlankNode, Term};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -53,8 +55,7 @@ const DCT_CONFORMS_TO: &str = "http://purl.org/dc/terms/conformsTo";
 const ODRL_TARGET: &str = "http://www.w3.org/ns/odrl/2/target";
 
 /// RFC 3986 unreserved characters (`ALPHA / DIGIT / "-" / "." / "_" / "~"`)
-/// remain unencoded; every other UTF-8 byte is percent-encoded so an arbitrary
-/// `dataset_id` occupies exactly one path segment.
+/// remain unencoded. Every other UTF-8 byte is percent-encoded.
 const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
@@ -127,12 +128,12 @@ fn root_origin_key(url: &Url) -> Option<(&str, &str, u16)> {
     Some((url.scheme(), url.host_str()?, url.port_or_known_default()?))
 }
 
-fn encode_path_segment(dataset_id: &str) -> String {
-    match dataset_id {
-        "." => "%2E".to_owned(),
-        ".." => "%2E%2E".to_owned(),
-        other => utf8_percent_encode(other, PATH_SEGMENT_ENCODE_SET).to_string(),
+fn encode_dataset_id(dataset_id: &str) -> Result<String, BuildError> {
+    // Url::set_path normalizes even percent-encoded dot segments.
+    if !valid_identifier(dataset_id) || matches!(dataset_id, "." | "..") {
+        return Err(BuildError::Description);
     }
+    Ok(utf8_percent_encode(dataset_id, PATH_SEGMENT_ENCODE_SET).to_string())
 }
 
 /// Step 1: resolve the connector's DSP 2025-1 HTTPS base path from
@@ -319,18 +320,6 @@ fn expand_dsp_jsonld(bytes: &[u8], base_url: &str) -> Result<ExpandedGraph, Buil
     Ok(ExpandedGraph { literals, iris })
 }
 
-fn resolve_iri(base: &Iri<String>, raw: &str) -> Result<String, BuildError> {
-    let reference = IriRef::parse(raw).map_err(|_| BuildError::Description)?;
-    let resolved = base
-        .resolve(&reference)
-        .map_err(|_| BuildError::Description)?
-        .into_inner();
-    if !valid_uri_identifier(&resolved) {
-        return Err(BuildError::Description);
-    }
-    Ok(resolved)
-}
-
 #[derive(Eq, PartialEq)]
 struct ConnectorMeta {
     record_id: String,
@@ -412,18 +401,13 @@ fn resolve_optional_text(
 
 fn extract_connector(
     service_obj: &Value,
+    wire: &Value,
     origin_id: &str,
-    base_iri: &Iri<String>,
     graph: &ExpandedGraph,
     policy: &FetchUrlPolicy,
     endpoints: &DspEndpoints,
-) -> Result<(String, ConnectorMeta), BuildError> {
-    let raw_id = service_obj
-        .get("@id")
-        .and_then(Value::as_str)
-        .filter(|id| valid_identifier(id))
-        .ok_or(BuildError::Description)?;
-    let service_iri = resolve_iri(base_iri, raw_id)?;
+) -> Result<ConnectorMeta, BuildError> {
+    let service_iri = expanded_id(service_obj)?.to_owned();
     let endpoint_url = service_obj
         .get("endpointURL")
         .and_then(Value::as_str)
@@ -461,10 +445,11 @@ fn extract_connector(
     )? {
         (Some(title), lang) => (title, lang),
         (None, _) => {
-            if !valid_text(raw_id) {
-                return Err(BuildError::Description);
-            }
-            (raw_id.to_owned(), None)
+            let raw = wire["@id"]
+                .as_str()
+                .filter(|id| valid_text(id))
+                .ok_or(BuildError::Description)?;
+            (raw.to_owned(), None)
         }
     };
     let (description, description_language) = resolve_optional_text(
@@ -486,26 +471,22 @@ fn extract_connector(
         return Err(BuildError::Description);
     }
     let rec_id = record_id(origin_id, "dataServiceId", &service_iri)?;
-    Ok((
-        raw_id.to_owned(),
-        ConnectorMeta {
-            record_id: rec_id,
-            service_iri,
-            title,
-            title_language,
-            description,
-            description_language,
-            endpoint_url: endpoint_url.to_owned(),
-            endpoint_description,
-            conforms_to: conforms.into_iter().collect(),
-        },
-    ))
+    Ok(ConnectorMeta {
+        record_id: rec_id,
+        service_iri,
+        title,
+        title_language,
+        description,
+        description_language,
+        endpoint_url: endpoint_url.to_owned(),
+        endpoint_description,
+        conforms_to: conforms.into_iter().collect(),
+    })
 }
 
 fn check_offers(
     offers: &[Value],
-    dataset_id: &str,
-    base_iri: &Iri<String>,
+    dataset_iri: &str,
     graph: &ExpandedGraph,
     offer_ids_by_dataset: &mut BTreeMap<String, String>,
 ) -> Result<(), BuildError> {
@@ -522,21 +503,16 @@ fn check_offers(
         {
             return Err(BuildError::Description);
         }
-        let offer_id = obj
-            .get("@id")
-            .and_then(Value::as_str)
-            .filter(|id| valid_identifier(id))
-            .ok_or(BuildError::Description)?;
         // Relative and absolute spellings can identify the same offer, even
         // when the two enclosing datasets came from different pages.
-        let offer_iri = resolve_iri(base_iri, offer_id)?;
-        if graph.has_predicate(&offer_iri, ODRL_TARGET) {
+        let offer_iri = expanded_id(offer)?;
+        if graph.has_predicate(offer_iri, ODRL_TARGET) {
             return Err(BuildError::Description);
         }
         let owner = offer_ids_by_dataset
-            .entry(offer_iri)
-            .or_insert_with(|| dataset_id.to_owned());
-        if owner != dataset_id {
+            .entry(offer_iri.to_owned())
+            .or_insert_with(|| dataset_iri.to_owned());
+        if owner != dataset_iri {
             return Err(BuildError::Description);
         }
     }
@@ -569,14 +545,13 @@ impl CatalogAccumulator<'_> {
     }
 
     fn process_page(&mut self, page_url: &Url, body: &[u8]) -> Result<(), BuildError> {
-        let value = parse_json_strict(body).map_err(|_| BuildError::Description)?;
-        verify_dsp_contexts(&value)?;
-        if !validate_catalog_response(&value) {
+        let wire = parse_json_strict(body).map_err(|_| BuildError::Description)?;
+        verify_dsp_contexts(&wire)?;
+        if !validate_catalog_response(&wire) {
             return Err(BuildError::Description);
         }
         let graph = expand_dsp_jsonld(body, page_url.as_str())?;
-        let base_iri =
-            Iri::parse(page_url.as_str().to_owned()).map_err(|_| BuildError::Description)?;
+        let value = expand_ids(&wire, Resource::Catalog, body, page_url.as_str())?;
 
         let page_participant = value["participantId"]
             .as_str()
@@ -594,30 +569,27 @@ impl CatalogAccumulator<'_> {
             .and_then(Value::as_array)
             .filter(|services| !services.is_empty())
             .ok_or(BuildError::Description)?;
-        let mut by_raw_id = BTreeMap::new();
         let mut by_iri = BTreeMap::new();
-        for service_obj in services {
-            let (raw_id, meta) = extract_connector(
+        for (index, service_obj) in services.iter().enumerate() {
+            let meta = extract_connector(
                 service_obj,
+                &wire["service"][index],
                 self.origin_id,
-                &base_iri,
                 &graph,
                 self.policy,
                 self.endpoints,
             )?;
-            by_raw_id.insert(raw_id, (meta.service_iri.clone(), meta.record_id.clone()));
             by_iri.insert(meta.service_iri.clone(), meta.record_id.clone());
             self.register_connector(meta)?;
         }
 
         if let Some(datasets) = value.get("dataset").and_then(Value::as_array) {
-            for dataset_obj in datasets {
+            for (index, dataset_obj) in datasets.iter().enumerate() {
                 self.extract_dataset(
                     dataset_obj,
+                    &wire["dataset"][index],
                     page_participant,
-                    &base_iri,
                     &graph,
-                    &by_raw_id,
                     &by_iri,
                 )?;
             }
@@ -628,18 +600,14 @@ impl CatalogAccumulator<'_> {
     fn extract_dataset(
         &mut self,
         dataset_obj: &Value,
+        wire: &Value,
         participant_id: &str,
-        base_iri: &Iri<String>,
         graph: &ExpandedGraph,
-        page_services_by_raw_id: &BTreeMap<String, (String, String)>,
         page_services_by_iri: &BTreeMap<String, String>,
     ) -> Result<(), BuildError> {
-        let raw_dataset_id = dataset_obj
-            .get("@id")
-            .and_then(Value::as_str)
-            .filter(|id| valid_identifier(id))
-            .ok_or(BuildError::Description)?;
-        let dataset_iri = resolve_iri(base_iri, raw_dataset_id)?;
+        // DSP lookup requires the exact wire spelling, even for compact IRIs.
+        let raw_dataset_id = wire["@id"].as_str().ok_or(BuildError::Description)?;
+        let dataset_iri = expanded_id(dataset_obj)?.to_owned();
         if !self.seen_dataset_iris.insert(dataset_iri.clone()) {
             return Err(BuildError::Description);
         }
@@ -647,13 +615,7 @@ impl CatalogAccumulator<'_> {
             .get("hasPolicy")
             .and_then(Value::as_array)
             .ok_or(BuildError::Description)?;
-        check_offers(
-            offers,
-            raw_dataset_id,
-            base_iri,
-            graph,
-            &mut self.offer_ids_by_dataset,
-        )?;
+        check_offers(offers, &dataset_iri, graph, &mut self.offer_ids_by_dataset)?;
 
         let raw_distributions = dataset_obj
             .get("distribution")
@@ -661,13 +623,12 @@ impl CatalogAccumulator<'_> {
             .filter(|d| !d.is_empty())
             .ok_or(BuildError::Description)?;
         let mut distributions = Vec::with_capacity(raw_distributions.len());
-        for dist_obj in raw_distributions {
+        for (index, dist_obj) in raw_distributions.iter().enumerate() {
             let dist = self.extract_distribution(
                 dist_obj,
-                raw_dataset_id,
-                base_iri,
+                &wire["distribution"][index],
+                &dataset_iri,
                 graph,
-                page_services_by_raw_id,
                 page_services_by_iri,
             )?;
             if !distributions.contains(&dist) {
@@ -722,17 +683,15 @@ impl CatalogAccumulator<'_> {
     fn extract_distribution(
         &mut self,
         dist_obj: &Value,
-        raw_dataset_id: &str,
-        base_iri: &Iri<String>,
+        wire: &Value,
+        dataset_iri: &str,
         graph: &ExpandedGraph,
-        page_services_by_raw_id: &BTreeMap<String, (String, String)>,
         page_services_by_iri: &BTreeMap<String, String>,
     ) -> Result<DspDistributionRecord, BuildError> {
         if let Some(dist_offers) = dist_obj.get("hasPolicy").and_then(Value::as_array) {
             check_offers(
                 dist_offers,
-                raw_dataset_id,
-                base_iri,
+                dataset_iri,
                 graph,
                 &mut self.offer_ids_by_dataset,
             )?;
@@ -744,22 +703,16 @@ impl CatalogAccumulator<'_> {
             .ok_or(BuildError::Description)?;
         let (access_service_id, access_service_record_id) = match dist_obj.get("accessService") {
             Some(Value::String(ref_id)) => {
-                if let Some((iri, rec)) = page_services_by_raw_id.get(ref_id) {
-                    (iri.clone(), rec.clone())
-                } else if let Ok(resolved) = resolve_iri(base_iri, ref_id) {
-                    let rec = page_services_by_iri
-                        .get(&resolved)
-                        .ok_or(BuildError::Description)?;
-                    (resolved, rec.clone())
-                } else {
-                    return Err(BuildError::Description);
-                }
+                let rec = page_services_by_iri
+                    .get(ref_id)
+                    .ok_or(BuildError::Description)?;
+                (ref_id.clone(), rec.clone())
             }
             Some(inline @ Value::Object(_)) => {
-                let (_, meta) = extract_connector(
+                let meta = extract_connector(
                     inline,
+                    &wire["accessService"],
                     self.origin_id,
-                    base_iri,
                     graph,
                     self.policy,
                     self.endpoints,
@@ -927,10 +880,10 @@ pub async fn fetch_dsp_dataset(
 ) -> Result<FetchedDspDataset, BuildError> {
     if !registry_discovery_profile::is_valid_endpoint_url(root_url, true)
         || !valid_dsp_path(&dsp.path)
-        || !valid_identifier(dataset_id)
     {
         return Err(BuildError::Description);
     }
+    let encoded_id = encode_dataset_id(dataset_id)?;
     let root = Url::parse(root_url).map_err(|_| BuildError::Description)?;
     let policy = match declared.posture {
         Posture::Production => FetchUrlPolicy::strict(),
@@ -950,7 +903,6 @@ pub async fn fetch_dsp_dataset(
         fetch_timeout: FETCH_TIMEOUT,
     };
     let endpoints = resolve_dsp_base(&root, dsp, &fetch).await?;
-    let encoded_id = encode_path_segment(dataset_id);
     let dataset_url = append_dsp_path(&endpoints.base, &format!("/catalog/datasets/{encoded_id}"));
 
     let response = send_get(&dataset_url, JSON_ACCEPT, &fetch, MAX_DSP_RESPONSE_BYTES).await?;
@@ -983,36 +935,28 @@ fn parse_verified_dataset(
     policy: &FetchUrlPolicy,
     endpoints: &DspEndpoints,
 ) -> Result<FetchedDspDataset, BuildError> {
-    let value = parse_json_strict(body).map_err(|_| BuildError::Description)?;
-    verify_dsp_contexts(&value)?;
-    if !validate_dataset_response(&value) {
+    let wire = parse_json_strict(body).map_err(|_| BuildError::Description)?;
+    verify_dsp_contexts(&wire)?;
+    if !validate_dataset_response(&wire) {
         return Err(BuildError::Description);
     }
     let graph = expand_dsp_jsonld(body, dataset_url.as_str())?;
-    let base_iri =
-        Iri::parse(dataset_url.as_str().to_owned()).map_err(|_| BuildError::Description)?;
-
-    let returned_id = value
+    let returned_id = wire
         .get("@id")
         .and_then(Value::as_str)
         .ok_or(BuildError::Description)?;
     if returned_id != expected_dataset_id {
         return Err(BuildError::Description);
     }
-    let dataset_iri = resolve_iri(&base_iri, returned_id)?;
+    let value = expand_ids(&wire, Resource::Dataset, body, dataset_url.as_str())?;
+    let dataset_iri = expanded_id(&value)?.to_owned();
 
     let offers = value
         .get("hasPolicy")
         .and_then(Value::as_array)
         .ok_or(BuildError::Description)?;
     let mut offer_ids = BTreeMap::new();
-    check_offers(
-        offers,
-        expected_dataset_id,
-        &base_iri,
-        &graph,
-        &mut offer_ids,
-    )?;
+    check_offers(offers, &dataset_iri, &graph, &mut offer_ids)?;
 
     let raw_distributions = value
         .get("distribution")
@@ -1020,15 +964,9 @@ fn parse_verified_dataset(
         .filter(|d| !d.is_empty())
         .ok_or(BuildError::Description)?;
     let mut distributions = Vec::with_capacity(raw_distributions.len());
-    for dist_obj in raw_distributions {
+    for (index, dist_obj) in raw_distributions.iter().enumerate() {
         if let Some(dist_offers) = dist_obj.get("hasPolicy").and_then(Value::as_array) {
-            check_offers(
-                dist_offers,
-                expected_dataset_id,
-                &base_iri,
-                &graph,
-                &mut offer_ids,
-            )?;
+            check_offers(dist_offers, &dataset_iri, &graph, &mut offer_ids)?;
         }
         let format = dist_obj
             .get("format")
@@ -1040,11 +978,17 @@ fn parse_verified_dataset(
                 if !valid_identifier(ref_id) {
                     return Err(BuildError::Description);
                 }
-                (resolve_iri(&base_iri, ref_id)?, None)
+                (ref_id.clone(), None)
             }
             Some(inline @ Value::Object(_)) => {
-                let (_, meta) =
-                    extract_connector(inline, "dsp-dataset", &base_iri, &graph, policy, endpoints)?;
+                let meta = extract_connector(
+                    inline,
+                    &wire["distribution"][index]["accessService"],
+                    "dsp-dataset",
+                    &graph,
+                    policy,
+                    endpoints,
+                )?;
                 (meta.service_iri, Some(meta.endpoint_url))
             }
             _ => return Err(BuildError::Description),
@@ -1457,12 +1401,12 @@ mod tests {
 
     #[test]
     fn dataset_id_path_segment_encoding_preserves_one_segment() {
-        assert_eq!(encode_path_segment("dataset-1"), "dataset-1");
+        assert_eq!(encode_dataset_id("dataset-1").unwrap(), "dataset-1");
         assert_eq!(
-            encode_path_segment("urn:example:ds/1?a=b#c"),
+            encode_dataset_id("urn:example:ds/1?a=b#c").unwrap(),
             "urn%3Aexample%3Ads%2F1%3Fa%3Db%23c"
         );
-        assert_eq!(encode_path_segment("."), "%2E");
-        assert_eq!(encode_path_segment(".."), "%2E%2E");
+        assert!(encode_dataset_id(".").is_err());
+        assert!(encode_dataset_id("..").is_err());
     }
 }

@@ -130,8 +130,10 @@ cargo run --locked -p registry-manifest-cli -- select-openapi \
 
 Pass `--server https://adapter.example.org/govstack/registries` when you want
 to override the projected document's `servers` list with an explicit public
-endpoint URL. `select-openapi` strips `example` and `examples` recursively and
-refuses external or unresolved `$ref` pointers.
+endpoint URL. `select-openapi` removes example annotations and refuses external
+or unresolved reference pointers. It preserves literal JSON in schema
+`const`, `enum` and `default` values, including fields named `example`, `examples`
+or `$ref`. Review those values before publication.
 
 Point each `dcat:DataService` in your DCAT 3 catalog (whether rendered from a
 Manifest via `render --artifact-format dcat` or authored directly as standalone
