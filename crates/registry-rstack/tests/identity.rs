@@ -893,6 +893,57 @@ fn check_applies_the_cross_file_rules_given_facts() {
 }
 
 #[test]
+fn check_of_a_deployment_with_an_exchange_client_needs_the_session_runtime_file() {
+    let workspace = Workspace::new();
+    let deployment = workspace.deployment();
+    let mut contents = fs::read_to_string(&deployment).unwrap();
+    contents.push_str(
+        "
+sessionExchangeClients:
+  - id: portal-exchange
+    identityProvider: https://upstream.example/issuer
+    products: [breg]
+    roles: []
+",
+    );
+    fs::write(&deployment, contents).unwrap();
+    let facts = workspace.path("facts.yaml");
+    let admitted = fs::read_to_string(examples().join("identity-facts.yaml"))
+        .unwrap()
+        .replace(
+            "allowedClients:\n",
+            "allowedClients:\n  - portal-exchange\n",
+        );
+    fs::write(&facts, admitted).unwrap();
+
+    let run = workspace.rstack(
+        &[
+            "--format",
+            "json",
+            "identity",
+            "check",
+            deployment.to_str().unwrap(),
+            "--facts",
+            facts.to_str().unwrap(),
+        ],
+        None,
+    );
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    let warning = &diagnostics[0];
+    assert_eq!(warning["code"], "identity.session.runtime-not-checked");
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(warning["path"], "/sessionExchangeClients");
+    assert!(
+        warning["message"]
+            == "the Session exchange clients were not checked against a Session runtime file"
+    );
+    assert!(warning["suggestedAction"] == "Pass --session-runtime-config FILE to check them.");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
 fn check_reads_no_secret() {
     let workspace = Workspace::new();
     let deployment = workspace.deployment();
