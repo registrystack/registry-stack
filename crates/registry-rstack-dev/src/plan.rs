@@ -12,8 +12,8 @@ use registry_platform_config::service_compiler::{
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
-    Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite, Severity,
-    UniqueIdList, UniqueList,
+    Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite,
+    SecretProvider, SecretReference, Severity, UniqueIdList, UniqueList,
 };
 #[cfg(feature = "schema")]
 use registry_platform_yaml::{ExternalId, Url as PlatformUrl};
@@ -437,6 +437,16 @@ pub(super) struct Plan<Person = TestPerson> {
         schemars(schema_with = "super::connections::tcp_addresses_schema")
     )]
     pub connections: BTreeMap<LocalId, super::connections::TcpAddress>,
+    /// Source mocks keyed by connection in the sole Evidence project's local-target.yaml. Omit to use the project's own sources.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "keyed_schema::<LocalId, SourceMock>")
+    )]
+    pub source_mocks: BTreeMap<LocalId, SourceMock>,
+    /// Question to ask the sole Evidence project once the run is ready. Omit to skip the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_on_start: Option<AskOnStart>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
     /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
@@ -458,6 +468,49 @@ pub(super) struct Plan<Person = TestPerson> {
     /// Local browser preview for a composed service and one synthetic actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<super::preview::Preview>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct SourceMock {
+    /// Mock configuration inside the Evidence project, relative to dev.yaml.
+    pub config_file: PathBuf,
+}
+
+impl SourceMock {
+    /// Path to use from the root of the run's Evidence project copy.
+    pub(super) fn project_config(&self, project: &Path) -> Option<&Path> {
+        let file = self
+            .config_file
+            .strip_prefix(".")
+            .unwrap_or(&self.config_file);
+        if file.to_string_lossy().contains('\\')
+            || !file
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return None;
+        }
+        if project == Path::new(".") {
+            Some(file)
+        } else {
+            file.strip_prefix(project).ok()
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(super) struct AskOnStart {
+    /// Assertion definition in the Evidence project.
+    pub definition: LocalId,
+    /// Test subject passed to Evidence.
+    pub subject: String,
+    /// Test person declared in people.
+    #[serde(rename = "as")]
+    pub person: LocalId,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1095,6 +1148,7 @@ pub(super) fn validate_application_authority(
 #[derive(Debug, thiserror::Error)]
 #[error("dev.yaml {field}: {reason} Next: {remedy}")]
 pub(super) struct SemanticRefusal {
+    code: &'static str,
     field: String,
     reason: String,
     remedy: String,
@@ -1107,6 +1161,7 @@ impl SemanticRefusal {
         remedy: impl Into<String>,
     ) -> Self {
         Self {
+            code: "rstack.dev.invalid-plan",
             field: field.into(),
             reason: reason.into(),
             remedy: remedy.into(),
@@ -1538,7 +1593,7 @@ fn source_refusal_report(
         .unwrap_or((document, &refusal.field));
     let diagnostic = source.diagnostic_at_value(
         Severity::Error,
-        "rstack.dev.invalid-plan",
+        refusal.code,
         path,
         &refusal.reason,
         &refusal.remedy,
@@ -1925,6 +1980,85 @@ impl<Person> Plan<Person> {
         self.external_jwks_uri.as_deref()
     }
 
+    fn validate_evidence_start(&self, root: &Path) -> SemanticResult<()> {
+        if self.source_mocks.is_empty() && self.ask_on_start.is_none() {
+            return Ok(());
+        }
+        let mut projects = self
+            .products
+            .iter()
+            .filter(|entry| entry.product == Product::Evidence);
+        let (Some(entry), None) = (projects.next(), projects.next()) else {
+            return refuse(
+                if self.source_mocks.is_empty() {
+                    "/askOnStart"
+                } else {
+                    "/sourceMocks"
+                },
+                "A source mock or a question at startup requires exactly one Evidence project.",
+                "Declare one Evidence project or remove sourceMocks and askOnStart from dev.yaml.",
+            );
+        };
+        if let Some(ask) = &self.ask_on_start {
+            require(
+                self.people.contains_key(ask.person.as_str()),
+                "/askOnStart/as",
+                "The person named in askOnStart is not declared in people.",
+                "Set as to a person listed under people in dev.yaml.",
+            )?;
+        }
+        if self.source_mocks.is_empty() {
+            return Ok(());
+        }
+
+        let project = root.join(&entry.project);
+        let path = resolve_file_inside(
+            &project,
+            Path::new("local-target.yaml"),
+            "/sourceMocks",
+            "Evidence project's local-target.yaml",
+        )?;
+        let target = super::read_generated_yaml(
+            &path,
+            registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64,
+        )
+        .map_err(|_| {
+            SemanticRefusal::new(
+                "/sourceMocks",
+                "Cannot read the Evidence project's local-target.yaml.",
+                "Check that local-target.yaml is readable and contains valid YAML.",
+            )
+        })?;
+        for (connection, mock) in &self.source_mocks {
+            let field = format!("/sourceMocks/{connection}");
+            let config_field = format!("{field}/configFile");
+            let relative = mock.project_config(&entry.project).ok_or_else(|| {
+                SemanticRefusal::new(
+                    &config_field,
+                    "The source mock configuration must be inside the Evidence project.",
+                    "Set configFile to a file in that project, relative to dev.yaml.",
+                )
+            })?;
+            require_file_inside(
+                &project,
+                relative,
+                &config_field,
+                "source mock configuration",
+            )?;
+            require(
+                self.bindings
+                    .evidence_source
+                    .as_ref()
+                    .is_none_or(|binding| binding.connection != connection.as_str()),
+                &field,
+                "This connection is already wired by bindings.evidenceSource.",
+                "Remove the connection from sourceMocks or remove bindings.evidenceSource.",
+            )?;
+            validate_mock_connection(&target, connection, &field)?;
+        }
+        Ok(())
+    }
+
     fn validate_structure(
         &self,
         root: &Path,
@@ -2231,6 +2365,7 @@ impl<Person> Plan<Person> {
                 &format!("{manifest} of the product project"),
             )?;
         }
+        self.validate_evidence_start(root)?;
         if self.application.is_some() {
             require(
                 products.contains(&Product::Breg),
@@ -2837,6 +2972,69 @@ pub(super) fn issuer_url(value: &str) -> bool {
                 && url.query().is_none()
                 && url.fragment().is_none()
         })
+}
+
+fn validate_mock_connection(
+    target: &Value,
+    connection: &LocalId,
+    field: &str,
+) -> SemanticResult<()> {
+    let Some(endpoints) = target["connections"][connection.as_str()]["endpoints"]
+        .as_object()
+        .filter(|endpoints| !endpoints.is_empty())
+    else {
+        return refuse(
+            field,
+            "The Evidence target has no HTTP endpoints for this connection.",
+            "Name a connection with HTTP endpoints in the Evidence project's local-target.yaml.",
+        );
+    };
+    for endpoint in endpoints.values() {
+        if !endpoint["origin"].as_str().is_some_and(source_mock_origin) {
+            return Err(SemanticRefusal {
+                code: "rstack.dev.source-mock-target",
+                field: field.to_owned(),
+                reason: format!(
+                    "dev.yaml serves a source mock for connection {connection}, but \
+                     local-target.yaml points it away from this computer. To use that register, \
+                     delete {connection} under sourceMocks in dev.yaml. To use the mock, \
+                     set the origin back to a loopback address such as http://127.0.0.1:8081."
+                ),
+                remedy: "Choose the register or the source mock for this connection.".into(),
+            });
+        }
+        let auth = &endpoint["authentication"];
+        let supported = match auth["type"].as_str() {
+            Some("none") => true,
+            Some("static-authorization") => auth["tokenRef"].as_str().is_some_and(|token| {
+                SecretReference::parse(token)
+                    .is_ok_and(|reference| reference.provider() == SecretProvider::File)
+            }),
+            _ => false,
+        };
+        require(
+            supported,
+            field,
+            "A source mock requires static-authorization with a file token or no authentication.",
+            "In local-target.yaml use static-authorization with a secret:file/ tokenRef or type none for each endpoint.",
+        )?;
+    }
+    Ok(())
+}
+
+fn source_mock_origin(value: &str) -> bool {
+    let Ok(url) = ParsedUrl::parse(value) else {
+        return false;
+    };
+    let host = match url.host() {
+        Some(url::Host::Ipv4(ip)) if ip.is_loopback() => ip.to_string(),
+        Some(url::Host::Ipv6(ip)) if ip.is_loopback() => format!("[{ip}]"),
+        _ => return false,
+    };
+    // Compare the authored origin too: URL parsing normalizes aliases such as 127.1.
+    let origin = value.strip_suffix('/').unwrap_or(value);
+    let port = url.port().unwrap_or(80);
+    origin == format!("http://{host}") || (port != 0 && origin == format!("http://{host}:{port}"))
 }
 
 pub(super) fn numeric_loopback_endpoint(value: &str) -> bool {
@@ -4993,6 +5191,8 @@ journeys: []
 
         for authentication in [
             json!({"type": "static-authorization", "tokenRef": "secret:env/SOURCE_TOKEN"}),
+            json!({"type": "static-authorization", "tokenRef": "secret:file/../outside"}),
+            json!({"type": "static-authorization"}),
             json!({"type": "static-api-key", "valueRef": "secret:file/source-token"}),
         ] {
             endpoints["second"] =
@@ -5000,6 +5200,100 @@ journeys: []
             write_mock_target(root, &endpoints);
             check_dev_refusal(root, &dev, "/sourceMocks");
         }
+    }
+
+    #[test]
+    fn source_mocks_and_ask_on_start_round_trip_for_the_plan_directory() {
+        let project = tempfile::tempdir().unwrap();
+        let root = &canonical(&project);
+        fs::write(root.join("evidence.yaml"), "fixture").unwrap();
+        fs::write(root.join("dev-journeys.yaml"), "fixture").unwrap();
+        fs::create_dir(root.join("mocks")).unwrap();
+        fs::write(root.join("mocks/source.yaml"), "fixture").unwrap();
+        fs::write(
+            root.join("local-target.yaml"),
+            include_bytes!("../../../products/evidence/examples/standalone/local-target.yaml"),
+        )
+        .unwrap();
+        let mut snapshot = json!({
+            "issuer": "run",
+            "products": [{"product": "evidence", "project": ".", "audience": "urn:test:evidence"}],
+            "people": {"caller": {"subject": "caller", "client": "caller-client",
+                "grants": {"evidence": {"profile": "reader", "scopes": ["evidence:request"]}}}},
+            "journeyFile": "dev-journeys.yaml"
+        });
+        let plan: Plan = serde_json::from_value(snapshot.clone()).unwrap();
+        let omitted = serde_json::to_value(plan).unwrap();
+        assert!(omitted.get("sourceMocks").is_none());
+        assert!(omitted.get("askOnStart").is_none());
+
+        snapshot["sourceMocks"] =
+            json!({"synthetic-register": {"configFile": "mocks/source.yaml"}});
+        snapshot["askOnStart"] = ask_on_start();
+        let plan: Plan = serde_json::from_value(snapshot.clone()).unwrap();
+        plan.validate(root).unwrap();
+        let captured = serde_json::to_value(plan).unwrap();
+        assert_eq!(captured["sourceMocks"], snapshot["sourceMocks"]);
+        assert_eq!(captured["askOnStart"], snapshot["askOnStart"]);
+    }
+
+    #[test]
+    fn source_mocks_require_a_relative_file_inside_the_evidence_project() {
+        let project = tempfile::tempdir().unwrap();
+        let root = &canonical(&project);
+        let mut dev = evidence_dev_plan(root);
+        dev["sourceMocks"] = source_mocks();
+        write_mock_target(
+            root,
+            &json!({"register": {"origin": "http://127.0.0.1:8081", "authentication": {"type": "none"}}}),
+        );
+        std::os::unix::fs::symlink(
+            root.join("dev-journeys.yaml"),
+            root.join("age-check/mocks/link.yaml"),
+        )
+        .unwrap();
+        for path in [
+            root.join("age-check/mocks/source.yaml"),
+            PathBuf::from("age-check/mocks/link.yaml"),
+            PathBuf::from("age-check/../dev-journeys.yaml"),
+            PathBuf::from("age-check/mocks"),
+            PathBuf::from("age-check/mocks/missing.yaml"),
+        ] {
+            dev["sourceMocks"]["synthetic-register"]["configFile"] = json!(path);
+            check_dev_refusal(root, &dev, "/sourceMocks/synthetic-register/configFile");
+        }
+    }
+
+    #[test]
+    fn source_mocks_only_check_declared_connections() {
+        let project = tempfile::tempdir().unwrap();
+        let root = &canonical(&project);
+        let mut dev = evidence_dev_plan(root);
+        write_mock_target(root, &json!({}));
+        accept_dev_structure(root, &dev);
+        dev["askOnStart"] = ask_on_start();
+        accept_dev_structure(root, &dev);
+        dev["sourceMocks"] = source_mocks();
+        check_dev_refusal(root, &dev, "/sourceMocks/synthetic-register");
+
+        let target = json!({
+            "apiVersion": "id.registrystack.org/formats/evidence/target/v1alpha1",
+            "kind": "EvidenceTarget",
+            "connections": {
+                "synthetic-register": {"endpoints": {"register": {
+                    "origin": "http://127.0.0.2:8081", "authentication": {"type": "none"}
+                }}},
+                "other": {"endpoints": {"register": {
+                    "origin": "https://register.example.invalid", "authentication": {"type": "none"}
+                }}}
+            }
+        });
+        fs::write(root.join("age-check/local-target.yaml"), target.to_string()).unwrap();
+        accept_dev_structure(root, &dev);
+        dev["sourceMocks"]["other"] = dev["sourceMocks"]["synthetic-register"].clone();
+        let diagnostic = check_dev_refusal(root, &dev, "/sourceMocks/other");
+        assert_eq!(diagnostic.code, "rstack.dev.source-mock-target");
+        assert!(diagnostic.message.contains("connection other,"));
     }
 
     #[test]
@@ -5020,6 +5314,11 @@ journeys: []
             "http://localhost:8081",
             "https://127.0.0.1:8081",
             "http://127.0.0.1:8081/people",
+            "http://127.0.0.1:8081?query",
+            "http://127.0.0.1:8081#fragment",
+            "http://user@127.0.0.1:8081",
+            "http://127.1:8081",
+            "http://[::1%1]:8081",
         ] {
             endpoints["second"]["origin"] = json!(origin);
             write_mock_target(root, &endpoints);
@@ -5095,7 +5394,7 @@ journeys: []
         dev["askOnStart"] = ask_on_start();
         accept_dev_structure(root, &dev);
         dev["askOnStart"]["as"] = json!("other");
-        check_dev_refusal(root, &dev, "/askOnStart");
+        check_dev_refusal(root, &dev, "/askOnStart/as");
     }
 
     #[test]

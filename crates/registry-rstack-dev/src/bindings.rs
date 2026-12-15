@@ -2632,6 +2632,8 @@ mod tests {
             person_audience: None,
             function_identities: BTreeMap::new(),
             connections: BTreeMap::new(),
+            source_mocks: BTreeMap::new(),
+            ask_on_start: None,
             people: BTreeMap::from([
                 (
                     "producer".to_owned(),
