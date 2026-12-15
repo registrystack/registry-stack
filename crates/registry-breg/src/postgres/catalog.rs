@@ -752,6 +752,21 @@ impl ExpectedManagedCatalog {
         catalog
     }
 
+    /// The seal dates the compiler. A current engine can also install a
+    /// reproduced older package. Both inventories use the archived model.
+    pub(crate) fn for_predecessor(
+        target: &CompiledRegistry,
+        archive: &crate::package::VerifiedPredecessorPackage,
+    ) -> (Self, Option<Self>) {
+        let compiled =
+            Self::compiled(&target.with_migration_baseline_schema(archive.migration_baseline()));
+        if archive.predates_hook_retention_function() {
+            (compiled.clone().v059_predecessor(), Some(compiled))
+        } else {
+            (compiled, None)
+        }
+    }
+
     /// The v0.51 engine inventory paired with the same archived Registry
     /// model. The predecessor package's exact fingerprint checks the older
     /// columns, constraints, and indexes.
@@ -1568,6 +1583,37 @@ pub async fn verify_catalog_identity_for_catalog(
     )
     .await?;
     Ok(actual)
+}
+
+/// Only an ownership inventory mismatch can be explained by the additional
+/// hook function. Preserve the historical finding unless the entire current
+/// installation verifies, including its grants and the active fingerprint.
+pub(super) async fn verify_active_catalog<'a>(
+    client: &impl GenericClient,
+    expected: &ExpectedRegistryIdentity,
+    catalog: &'a ExpectedManagedCatalog,
+    current_installation: Option<&'a ExpectedManagedCatalog>,
+    migration_role: &SqlIdentifier,
+    runtime_role: &SqlIdentifier,
+) -> Result<&'a ExpectedManagedCatalog> {
+    use PostgresKernelError::{CatalogInvariant, SchemaFingerprintMismatch};
+
+    let verify = |inventory| {
+        verify_managed_catalog(client, expected, inventory, migration_role, runtime_role)
+    };
+    let Err(original) = verify(catalog).await else {
+        return Ok(catalog);
+    };
+    let (CatalogInvariant(MANAGED_OWNERSHIP_FINDING), Some(current)) =
+        (&original, current_installation)
+    else {
+        return Err(original);
+    };
+    match verify(current).await {
+        Ok(()) => Ok(current),
+        Err(CatalogInvariant(_) | SchemaFingerprintMismatch { .. }) => Err(original),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn verify_managed_catalog(

@@ -472,28 +472,21 @@ async fn reconcile_under_lock(
     let target = &target_package_identity(request.target_package, database_id, activation_id);
 
     let target_catalog = ExpectedManagedCatalog::compiled(request.target_package.registry());
-    let (mut active_catalog, verify_v051, predecessor_history_descriptor) =
-        match request.current_catalog {
-            ReconcileActiveCatalog::Compiled(catalog) => (catalog.clone(), false, None),
-            #[cfg(feature = "tooling")]
-            ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => {
-                let registry = request
-                    .target_package
-                    .registry()
-                    .with_migration_baseline_schema(predecessor.migration_baseline());
-                let active_catalog = ExpectedManagedCatalog::compiled(&registry);
-                let active_catalog = if predecessor.predates_hook_retention_function() {
-                    active_catalog.v059_predecessor()
-                } else {
-                    active_catalog
-                };
-                let mut history_descriptor = predecessor.history_schema_descriptor();
-                history_descriptor
-                    .package_revision
-                    .clone_from(&request.current.activation_id);
-                (active_catalog, true, Some(history_descriptor))
-            }
-        };
+    let (catalogs, verify_v051, predecessor_history_descriptor) = match request.current_catalog {
+        ReconcileActiveCatalog::Compiled(catalog) => ((catalog.clone(), None), false, None),
+        #[cfg(feature = "tooling")]
+        ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => {
+            let active_catalog = ExpectedManagedCatalog::for_predecessor(
+                request.target_package.registry(),
+                predecessor,
+            );
+            let mut history_descriptor = predecessor.history_schema_descriptor();
+            history_descriptor
+                .package_revision
+                .clone_from(&request.current.activation_id);
+            (active_catalog, true, Some(history_descriptor))
+        }
+    };
     report.target_catalog_finding = connection
         .managed_catalog_finding(
             target,
@@ -502,23 +495,28 @@ async fn reconcile_under_lock(
             request.runtime_role,
         )
         .await?;
-    report.active_catalog_finding = connection
-        .managed_catalog_finding(
+    let (catalog, current_installation) = catalogs;
+    let (mut active_catalog, finding) = connection
+        .active_catalog_finding(
             request.current,
-            &active_catalog,
+            &catalog,
+            current_installation.as_ref(),
             request.migration_role,
             request.runtime_role,
         )
         .await?;
+    report.active_catalog_finding = finding;
     // The closed inventories differ at ownership first. Any other finding
     // already proved the current ownership inventory, so the v0.51 variant
     // cannot match it.
+    let v051;
     if verify_v051 && report.active_catalog_finding == Some(MANAGED_OWNERSHIP_FINDING) {
-        active_catalog = active_catalog.v051_predecessor();
+        v051 = catalog.v051_predecessor();
+        active_catalog = &v051;
         report.active_catalog_finding = connection
             .managed_catalog_finding(
                 request.current,
-                &active_catalog,
+                active_catalog,
                 request.migration_role,
                 request.runtime_role,
             )
@@ -626,7 +624,7 @@ async fn reconcile_under_lock(
                     &target.package_digest,
                     MaintenanceTransition {
                         ledger,
-                        expected_catalog: &active_catalog,
+                        expected_catalog: active_catalog,
                         migration_role: request.migration_role,
                         runtime_role: request.runtime_role,
                     },
