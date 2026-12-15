@@ -475,7 +475,7 @@ enum IdentityCommand {
         /// Product facts file to check a deployment against. Repeat per product instance.
         #[arg(long = "facts", value_name = "FILE")]
         facts: Vec<PathBuf>,
-        /// Check Session exchange clients against this runtime file. Requires --facts.
+        /// Check Session exchange clients against this runtime file. Requires a deployment file and --facts.
         #[arg(long, value_name = "FILE")]
         session_runtime_config: Option<PathBuf>,
         /// Exit 1 when any unaccepted warning is reported.

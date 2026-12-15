@@ -1259,6 +1259,35 @@ fn check_without_a_session_runtime_still_refuses_an_invalid_client_role() {
 }
 
 #[test]
+fn check_with_a_session_runtime_requires_a_deployment_before_reading_the_runtime() {
+    let workspace = Workspace::new();
+    let facts = examples().join("identity-facts.yaml");
+    let facts = facts.to_str().unwrap();
+    let run = workspace.rstack(
+        &[
+            "--format",
+            "json",
+            "identity",
+            "check",
+            facts,
+            "--facts",
+            facts,
+            "--session-runtime-config",
+            "absent.yaml",
+        ],
+        None,
+    );
+    assert_eq!(run.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["severity"], "error");
+    assert_eq!(diagnostics[0]["code"], "config.wrong-kind");
+    assert_eq!(diagnostics[0]["path"], "/kind");
+    assert_eq!(diagnostics[0]["source"]["file"], facts);
+}
+
+#[test]
 fn check_refuses_an_explicit_unreadable_session_runtime_with_facts() {
     let workspace = exchange_workspace("");
     let run = check_exchange(

@@ -65,10 +65,15 @@ fn check_bytes(
         crate::function_caller::FORMAT,
         generate::session_receipt::FORMAT,
     ];
+    let expected = if session_runtime.is_some() {
+        Expect::one(&deployment_file::FORMAT)
+    } else {
+        Expect::new(&formats)
+    };
     let mut hook = registry_platform_config::AuthoredExpressions;
     let document = match Reader::new(file)
         .with_hook(&mut hook)
-        .read(bytes, &Expect::new(&formats))
+        .read(bytes, &expected)
     {
         Ok(document) => document,
         Err(report) => return report,
