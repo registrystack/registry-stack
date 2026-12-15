@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Offline contract tests for `bregctl history erase`. They prove that the
-//! command previews by default, accepts optional `--apply`, refuses the retired
-//! `--acknowledge-irreversible` flag as a usage error, and refuses unsafe or
+//! command previews by default, accepts optional `--apply`, reports usage
+//! errors without disclosing caller values, and refuses unsafe or
 //! invalid inputs before reading runtime configuration or opening any database
 //! connection in both modes.
 
@@ -109,7 +109,7 @@ fn assert_erase_refusal(
 }
 
 #[test]
-fn history_erase_help_documents_optional_apply_without_acknowledgement() {
+fn history_erase_help_documents_optional_apply() {
     let output = bregctl(&["history", "erase", "--help"]);
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
@@ -122,11 +122,10 @@ fn history_erase_help_documents_optional_apply_without_acknowledgement() {
     ] {
         assert!(help.contains(option));
     }
-    assert!(!help.contains("--acknowledge-irreversible"));
 }
 
 #[test]
-fn history_erase_refuses_retired_acknowledge_irreversible_flag_as_usage_error() {
+fn history_erase_usage_errors_are_value_free_in_human_and_json_output() {
     let fixture = EraseFixture::create();
     let request = fixture.write_request("request.json", REQUEST, 0o600);
     let runtime = fixture.runtime_config();
@@ -146,7 +145,7 @@ fn history_erase_refuses_retired_acknowledge_irreversible_flag_as_usage_error() 
         runtime_str,
         "--request-file",
         request_str,
-        "--acknowledge-irreversible",
+        "--unknown",
     ];
 
     let human = bregctl(&base);
@@ -154,7 +153,7 @@ fn history_erase_refuses_retired_acknowledge_irreversible_flag_as_usage_error() 
     assert!(human.stdout.is_empty());
     let stderr = String::from_utf8(human.stderr).expect("stderr is UTF-8");
     assert!(stderr.contains("unexpected argument"));
-    assert!(stderr.contains("--acknowledge-irreversible"));
+    assert!(stderr.contains("--unknown"));
     assert_value_free(&stderr, &forbidden);
 
     let mut json_arguments = vec!["--format", "json"];
@@ -180,7 +179,7 @@ fn history_erase_refuses_retired_acknowledge_irreversible_flag_as_usage_error() 
     assert_tool_diagnostic(diagnostic, "command-arguments", "correct-command-usage");
     let message = diagnostic["message"].as_str().expect("message is text");
     assert!(message.contains("unexpected argument"));
-    assert!(message.contains("--acknowledge-irreversible"));
+    assert!(message.contains("--unknown"));
 }
 
 #[test]

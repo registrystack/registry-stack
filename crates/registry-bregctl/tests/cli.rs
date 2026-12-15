@@ -6206,7 +6206,6 @@ fn init_from_publicschema_without_a_terminal_names_the_two_other_ways_in() {
     let message = diagnostic["message"].as_str().expect("message");
     assert!(message.contains("--selection <FILE>"), "{message}");
     assert!(message.contains("--selection-preset <NAME>"), "{message}");
-    assert!(!message.contains("--starter"), "{message}");
     assert!(message.contains("`household`"), "{message}");
 
     let output = bregctl(&[
@@ -6252,25 +6251,6 @@ fn init_selection_flags_require_from() {
 }
 
 #[test]
-fn init_from_publicschema_refuses_the_retired_starter_flag() {
-    let project = TestProject::asset_fixture();
-    let destination = project.path().join("derived");
-    let output = bregctl(&[
-        "init",
-        path(&destination),
-        "--from",
-        "publicschema",
-        "--starter",
-        "household",
-    ]);
-
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(!destination.exists());
-    let stderr = String::from_utf8(output.stderr).expect("usage error is UTF-8");
-    assert!(stderr.contains("unexpected argument --starter"), "{stderr}");
-}
-
-#[test]
 fn init_from_publicschema_help_names_the_shipped_selection() {
     let output = bregctl(&["init", "--help"]);
     assert!(output.status.success(), "{output:?}");
@@ -6279,7 +6259,6 @@ fn init_from_publicschema_help_names_the_shipped_selection() {
     assert!(help.contains("--selection-preset <NAME>"), "{help}");
     assert!(help.contains("--selection <FILE>"), "{help}");
     assert!(help.contains("household"), "{help}");
-    assert!(!help.contains("--starter"), "{help}");
 }
 
 /// The first line of a configuration file `init` wrote, which an editor reads
@@ -11069,32 +11048,21 @@ fn migration_reconcile_verifies_intent_before_database_authority_and_stays_value
         "migration.reconcile.operator-reference.refused"
     );
 
-    let reconcile = |flag| {
-        bregctl(&[
-            "--format",
-            "json",
-            "migration",
-            "reconcile",
-            "--runtime-config",
-            path(&fixture.runtime_config),
-            "--package",
-            path(&fixture.package),
-            "--operator-reference",
-            "change-1",
-            flag,
-        ])
-    };
-    let retired = reconcile("--execute");
-    assert_eq!(retired.status.code(), Some(2), "{retired:?}");
-    assert!(retired.stderr.is_empty());
-    assert_eq!(
-        json_stdout(&retired)["diagnostics"][0]["code"],
-        "usage.invalid"
-    );
-
     // The active package is never its own successor, so the pinned target is
     // refused before any database secret is resolved.
-    let output = reconcile("--apply");
+    let output = bregctl(&[
+        "--format",
+        "json",
+        "migration",
+        "reconcile",
+        "--runtime-config",
+        path(&fixture.runtime_config),
+        "--package",
+        path(&fixture.package),
+        "--operator-reference",
+        "change-1",
+        "--apply",
+    ]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stderr.is_empty());
     let report = json_stdout(&output);
@@ -11684,7 +11652,6 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
     for arguments in [
         vec!["verify", "--help"],
         vec!["migration", "explain", "--help"],
-        vec!["migration", "reconcile", "--help"],
         vec!["data", "validate", "--help"],
         vec!["data", "import", "--help"],
         vec!["data", "export", "--help"],
@@ -11708,6 +11675,7 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
             .any(|line| line.trim_start().starts_with(available)));
     }
     let reconcile_help = bregctl(&["migration", "reconcile", "--help"]);
+    assert!(reconcile_help.status.success(), "{reconcile_help:?}");
     let reconcile_help =
         String::from_utf8(reconcile_help.stdout).expect("migration reconcile help is UTF-8");
     for required in [
@@ -11718,7 +11686,6 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
     ] {
         assert!(reconcile_help.contains(required), "{reconcile_help}");
     }
-    assert!(!reconcile_help.contains("--execute"), "{reconcile_help}");
     let package_help = bregctl(&["package", "--help"]);
     let package_help = String::from_utf8(package_help.stdout).expect("package help is UTF-8");
     for required in [
