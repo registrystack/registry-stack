@@ -26,7 +26,8 @@ Use the test records included in the example.
 
 This example requires Registry Stack 0.60 or later.
 
-Already have `rstack`? Run `rstack install evidence` and [start the age check](#start-the-age-check).
+Already have `rstack`? Run `rstack install evidence`.
+This keeps your selected release.
 
 For a first install, run this in an empty directory.
 
@@ -34,15 +35,18 @@ For a first install, run this in an empty directory.
 curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
   bash rstack-install.sh evidence
 export PATH="$HOME/.local/bin:$PATH"
-rstack evidence --version
 ```
 
-If you see an older version, select it in the docs version picker before you continue.
 The installer checks file hashes.
 To authenticate the publisher first, follow the [release verification guide](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and run the verified installer with `--asset-dir "$PWD" evidence`.
 
+After either install, run `rstack evidence --version`.
+If the version is earlier than 0.60, stop.
+Use the documentation for that older release if the version picker lists it.
+
 {/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md;
-    crates/registry-rstack/src/install.rs; release/scripts/release_candidate.py. */}
+    crates/registry-rstack/src/install.rs, install(); release/scripts/release_candidate.py;
+    docs/site/src/data/docsets.yaml, published_archive_limit. */}
 
 ## Start the age check
 
