@@ -55,6 +55,7 @@ pub(crate) struct ReconcileLifecycleRequest<'a> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReconcileLifecycleOutcome {
     pub outcome: &'static str,
+    #[serde(rename = "applied")]
     pub executed: bool,
     pub maintenance_status: Option<String>,
     pub maintenance_target_package_digest: Option<String>,

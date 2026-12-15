@@ -186,7 +186,8 @@ impl ReconcileOutcome {
     }
 }
 
-/// What the reconciliation found, and what it did if it was told to act.
+/// The outcome and findings describe the assessment. After a committed
+/// transition, maintenance and the active package reflect the resulting state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReconcileReport {
     pub outcome: ReconcileOutcome,
@@ -614,6 +615,7 @@ async fn reconcile_under_lock(
             crate::import_authority::append_transitions(audit, superseded)
                 .await
                 .map_err(|_| ReconcileError::Unavailable)?;
+            report.active_package_digest = Some(target.package_digest.clone());
         }
         ReconcileOutcome::Revertible => {
             let entry = audit_entry(request, target, ledger, "reverted", &report)?;
@@ -655,6 +657,8 @@ async fn reconcile_under_lock(
             return Err(ReconcileError::NotExecutable(outcome));
         }
     }
+    report.maintenance_status = Some("ready".to_owned());
+    report.maintenance_target_package_digest = None;
     report.executed = true;
     Ok(report)
 }
