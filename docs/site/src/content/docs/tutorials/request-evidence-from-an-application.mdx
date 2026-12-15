@@ -78,13 +78,19 @@ Keep the directory private because `authorization.curl` contains a token.
 
 ## Request and decide in Python
 
+Stay in `age-check` and create the Python virtual environment beside it.
+On restart, `rstack dev start .` copies the project and rejects symbolic links.
+A virtual environment inside the project can contain those links.
 Install `registry-stack-client` at the version `rstack evidence --version` prints.
 
 ```sh test-skip="the gate installs the matching client wheel before replaying this page"
-python3 -m venv .venv
-. .venv/bin/activate
+python3 -m venv ../age-check-venv
+. ../age-check-venv/bin/activate
 python -m pip install "registry-stack-client==<version>"
 ```
+
+{/* Evidence: crates/registry-rstack-dev/src/evidence.rs, activate_evidence;
+    crates/registry-rstack-dev/src/products.rs, copy_project. */}
 
 Save this program as `request_adult_status.py`.
 It sends the request as `age-checker`.
