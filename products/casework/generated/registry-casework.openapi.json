@@ -19626,7 +19626,7 @@
             }
           },
           {
-            "description": "",
+            "description": "Filter by the exact queue ID. Omit to include all queues you supervise.",
             "in": "query",
             "name": "queue",
             "required": false,
@@ -19639,7 +19639,7 @@
             }
           },
           {
-            "description": "",
+            "description": "Filter by the exact review request ID before pagination.",
             "in": "query",
             "name": "requestId",
             "required": false,
@@ -19649,7 +19649,7 @@
             }
           },
           {
-            "description": "",
+            "description": "Filter by current task state before pagination. Use open for unclaimed tasks and held for claimed tasks. The decided filter also includes tasks closed without a decision. Omit state to include all states.",
             "in": "query",
             "name": "state",
             "required": false,

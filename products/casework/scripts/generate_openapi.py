@@ -171,11 +171,24 @@ def query_parameters(kind: str, schemas: dict) -> list[dict]:
         schema=schemas[kind]
         return [parameter(name,"query",value,name in schema.get("required",[])) for name,value in schema["properties"].items()]
     properties={"cursor":{"type":"string","format":"uuid"},"limit":{"type":"integer","minimum":1,"maximum":100}}
+    descriptions = {}
     if kind in ("supervision","own-decisions"): properties["queue"]=bounded_identifier()
     if kind=="supervision":
         properties["requestId"]={"type":"string","format":"uuid"}
         properties["state"]=ref("SupervisoryReviewTaskState")
-    return [parameter(name,"query",schema) for name,schema in properties.items()]
+        descriptions = {
+            "queue": "Filter by the exact queue ID. Omit to include all queues you supervise.",
+            "requestId": "Filter by the exact review request ID before pagination.",
+            "state": (
+                "Filter by current task state before pagination. Use open for unclaimed tasks "
+                "and held for claimed tasks. The decided filter also includes tasks closed "
+                "without a decision. Omit state to include all states."
+            ),
+        }
+    return [
+        parameter(name, "query", schema, description=descriptions.get(name, ""))
+        for name, schema in properties.items()
+    ]
 
 def response(schema_name: str | None = None, description="Success") -> dict:
     value={"description":description,"headers":{"traceparent":{"$ref":"#/components/headers/TraceparentHeader"}}}
