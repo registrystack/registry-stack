@@ -679,3 +679,39 @@ fn discriminator_mappings_keep_named_and_pointer_subtypes_and_check_targets() {
         );
     }
 }
+
+#[test]
+fn schema_pointers_keep_their_dialect_and_refuse_unresolved_scopes() {
+    let mut api = json!({
+        "openapi":"3.1.0","info":{"title":"Status","version":"1"},
+        "jsonSchemaDialect":"https://json-schema.org/draft/2020-12/schema",
+        "paths":{"/status":{"get":{"operationId":"status","responses":{
+            "200":{"description":"ok","content":{"application/json":{"schema":{
+                "$dynamicRef":"#/components/schemas/Envelope"
+            }}}}
+        }}}},
+        "components":{"schemas":{
+            "Envelope":{"items":{"$dynamicRef":"#/components/schemas/Payload"}},
+            "Payload":{"$id":"urn:example:payload","const":{"$dynamicRef":"data"}}
+        }}
+    });
+    let select =
+        |api: &Value| select_public_openapi(&serde_json::to_vec(api).unwrap(), &["status"], None);
+    let projected = select(&api).unwrap();
+    assert_eq!(projected["components"], api["components"]);
+    assert_eq!(projected["jsonSchemaDialect"], api["jsonSchemaDialect"]);
+    for unsupported in [
+        json!({"$dynamicRef":"#/components/schemas/Missing"}),
+        json!({"$dynamicRef":"#anchor"}),
+        json!({"$dynamicRef":"https://other.example/schema"}),
+        json!({"$id":"urn:example:scoped","items":{"$dynamicRef":"#/components/schemas/Payload"}}),
+        json!({"$id":"urn:example:scoped","items":{"$ref":"#/components/schemas/Payload"}}),
+        json!({"$recursiveRef":"#"}),
+    ] {
+        api["components"]["schemas"]["Envelope"] = unsupported;
+        assert!(select(&api).is_err());
+        assert!(
+            extract_public_openapi(&serde_json::to_vec(&api).unwrap(), CONTRACT_URL, None).is_err()
+        );
+    }
+}

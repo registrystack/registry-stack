@@ -312,7 +312,10 @@ cargo run --bin registry-manifest -- select-openapi \
 Point a `dcat:DataService` entry's `dcat:endpointDescription` at the hosted OpenAPI file.
 `select-openapi` enforces these bounds:
 
-- Local JSON file up to 4 MiB with no duplicate keys and no external or unresolved `$ref` pointers.
+- Local JSON file up to 4 MiB with no duplicate keys. Use document-local JSON pointers
+  for `$ref` and `$dynamicRef`. The command preserves `jsonSchemaDialect` and refuses
+  external or unresolved references, named anchors as targets, `$recursiveRef` and
+  references inside a schema that sets its own `$id`.
 - Inline path items and operations, distinct paths, and unique `operationId` values across the file.
 - Between 1 and 256 distinct `operationId` selections, each 1 to 128 ASCII letters, digits, dots,
   underscores, or hyphens.

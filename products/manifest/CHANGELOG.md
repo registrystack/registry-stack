@@ -49,7 +49,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   dependencies, and referenced security schemes while removing example annotations.
   Keep response links only when they point to a selected operation by ID or
   exact local path reference.
-  Include locally mapped discriminator schemas. Preserve literal schema values
+  Preserve the schema dialect and include local `$dynamicRef` pointer targets and
+  mapped discriminator schemas. Preserve literal schema values
   in `const`, `enum` and `default` and literal arguments in response links.
 
 ## [0.59.0]
