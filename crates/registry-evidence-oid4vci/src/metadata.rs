@@ -22,10 +22,11 @@
 use std::collections::BTreeMap;
 
 use registry_evidence_client::{
-    AssuranceProfile, DefinitionResponseFormat, DefinitionSubject, EvidenceClientError,
-    EvidenceDefinition, EvidenceDefinitionsDocument, ExpectedOutputDocument, SubjectBindingMode,
-    MAXIMUM_EXPECTED_OUTPUTS, MAXIMUM_HOLDER_KEYS,
+    AssuranceProfile, DefinitionDisplay, DefinitionResponseFormat, DefinitionSubject, DisplayLogo,
+    EvidenceClientError, EvidenceDefinition, EvidenceDefinitionsDocument, ExpectedOutputDocument,
+    SubjectBindingMode, MAXIMUM_EXPECTED_OUTPUTS, MAXIMUM_HOLDER_KEYS,
 };
+use registry_platform_yaml::LocalizedText;
 use serde_json::{json, Map, Value};
 
 use crate::{config::DeliveryConfig, CREDENTIAL_FORMAT};
@@ -52,6 +53,7 @@ pub struct CredentialConfiguration {
     pub configuration_revision: String,
     pub subjects: Vec<DefinitionSubject>,
     pub expected_outputs: Vec<ExpectedOutputDocument>,
+    credential_metadata: Value,
 }
 
 /// Everything derived from one Evidence definitions document.
@@ -60,6 +62,7 @@ pub struct CredentialCatalog {
     pub issued_by: String,
     pub provided_by: String,
     pub assurance_profile: AssuranceProfile,
+    issuer_display: Option<Value>,
     /// Effective holder-key ceiling reported by the backing Evidence
     /// deployment, bounded again by the requester's compile-time ceiling.
     maximum_holder_keys: usize,
@@ -105,6 +108,10 @@ impl CredentialCatalog {
             issued_by: document.issued_by.clone(),
             provided_by: document.provided_by.clone(),
             assurance_profile: document.assurance_profile,
+            issuer_display: document
+                .issuer_display
+                .as_ref()
+                .map(|issuer| Value::Array(display_entries(&issuer.label, issuer.logo.as_ref()))),
             maximum_holder_keys,
             entries,
         })
@@ -155,6 +162,7 @@ impl CredentialCatalog {
                 json!({
                     "format": CREDENTIAL_FORMAT,
                     "vct": configuration.vct,
+                    "credential_metadata": configuration.credential_metadata,
                     "cryptographic_binding_methods_supported": [JWK_BINDING, DID_JWK_BINDING],
                     "credential_signing_alg_values_supported": [ES256],
                     // An object keyed by proof type, not a list of type names.
@@ -171,6 +179,9 @@ impl CredentialCatalog {
             "authorization_servers": [issuer],
             "credential_configurations_supported": Value::Object(supported),
         });
+        if let Some(display) = &self.issuer_display {
+            metadata["display"] = display.clone();
+        }
         if self.maximum_holder_keys() > 1 {
             // The ceiling comes from authenticated Evidence discovery and is
             // pinned into each offer. It can never exceed either the backing
@@ -240,7 +251,95 @@ fn configuration_for(definition: &EvidenceDefinition) -> Option<CredentialConfig
         configuration_revision: definition.configuration_revision.clone(),
         subjects: definition.subjects.clone(),
         expected_outputs,
+        credential_metadata: credential_metadata(definition),
     })
+}
+
+fn credential_metadata(definition: &EvidenceDefinition) -> Value {
+    let style = definition.display.as_ref();
+    let mut display = display_for(
+        &definition.handle,
+        definition.label.as_ref(),
+        style.and_then(|style| style.logo.as_ref()),
+    );
+    if let Some(DefinitionDisplay {
+        background_color: Some(background),
+        text_color: Some(text),
+        ..
+    }) = style
+    {
+        for entry in &mut display {
+            entry["background_color"] = json!(background);
+            entry["text_color"] = json!(text);
+        }
+    }
+
+    // Order only the wallet descriptions. The Evidence request keeps discovery order.
+    let order = style
+        .map(|style| style.order.as_slice())
+        .unwrap_or_default();
+    let mut outputs: Vec<_> = definition.concepts.iter().collect();
+    outputs.sort_unstable_by_key(|output| {
+        let rank = order.iter().position(|name| name == &output.handle);
+        (rank.unwrap_or(order.len()), &output.handle)
+    });
+    let claims: Vec<_> = outputs
+        .into_iter()
+        .map(|output| {
+            json!({
+                "path": [output.sd_jwt_vc_claim.as_ref().unwrap_or(&output.concept)],
+                "display": display_for(&output.handle, output.label.as_ref(), None),
+            })
+        })
+        .collect();
+    json!({"display": display, "claims": claims})
+}
+
+fn display_for(
+    handle: &str,
+    label: Option<&LocalizedText>,
+    logo: Option<&DisplayLogo>,
+) -> Vec<Value> {
+    if let Some(label) = label {
+        return display_entries(label, logo);
+    }
+    // Validated definition and output handles start with an ASCII letter.
+    let mut name = handle.replace(['-', '_'], " ");
+    name[..1].make_ascii_uppercase();
+    display_entries(&LocalizedText::Plain(name), logo)
+}
+
+fn display_entries(label: &LocalizedText, logo: Option<&DisplayLogo>) -> Vec<Value> {
+    let entry = |name: &str, locale: Option<&str>| {
+        let mut entry = json!({"name": name});
+        if let Some(locale) = locale {
+            entry["locale"] = json!(locale);
+        }
+        if let Some(logo) = logo {
+            entry["logo"] = json!({"uri": logo.uri});
+            let alt_text = match &logo.alt_text {
+                Some(LocalizedText::Plain(text)) => Some(text),
+                Some(LocalizedText::Localized(texts)) => locale.and_then(|locale| {
+                    texts
+                        .iter()
+                        .find(|(tag, _)| tag.eq_ignore_ascii_case(locale))
+                        .map(|(_, text)| text)
+                }),
+                None => None,
+            };
+            if let Some(text) = alt_text {
+                entry["logo"]["alt_text"] = json!(text);
+            }
+        }
+        entry
+    };
+    match label {
+        LocalizedText::Plain(name) => vec![entry(name, None)],
+        LocalizedText::Localized(names) => names
+            .iter()
+            .map(|(locale, name)| entry(name, Some(locale)))
+            .collect(),
+    }
 }
 
 #[cfg(test)]
