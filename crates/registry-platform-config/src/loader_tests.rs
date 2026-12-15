@@ -1162,6 +1162,26 @@ mod files {
 
     #[cfg(unix)]
     #[test]
+    fn trusted_ownership_reports_both_fixes_for_a_foreign_writable_production_file() {
+        let path = Path::new("/operator's runtime.yaml");
+        let error =
+            require_trusted_entry(path, Posture::Production, 1000, 1001, 0o666, false, true)
+                .expect_err("a foreign-owned writable file is refused");
+        let diagnostic = error.deciding_diagnostic();
+        assert_eq!(diagnostic.code, "platform.runtime-config.unsafe-file");
+        let action = &diagnostic.suggested_action;
+        assert!(
+            action.contains("chown 1000 -- '/operator'\\''s runtime.yaml'"),
+            "{action}"
+        );
+        assert!(
+            action.contains("chmod go-w -- '/operator'\\''s runtime.yaml'"),
+            "{action}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn trusted_runtime_path_refuses_non_lexical_and_symbolic_paths() {
         let (_guard, root) = directory();
         let real = root.join("real");
