@@ -56,8 +56,19 @@ test('the two applications use values from the development run without parsing t
   assert.deepEqual(summary, ['Run <run-id> ready', 'evidence <evidence-url>', 'Runtime config evidence <runtime-file>']);
   const region = accessSteps.find((step) => step.captures?.[0].placeholder === '<region-headers>');
   assert.equal(accessSteps[region.runIndex].code, 'rstack dev token "<run-id>" --as region-router');
-  const allowed = accessSteps.find((step) => step.code?.includes('region-by-router.response'));
-  assert.ok(allowed.code.includes('--header "@<region-headers>"'));
+  const ask = 'rstack evidence ask residence-region --subject adult --as ';
+  const allowed = accessSteps.findIndex((step) => step.code === ask + 'region-router');
+  const denied = accessSteps.findIndex((step) => step.code === ask + 'age-checker');
+  const token = accessSteps.findIndex((step) => step.code?.startsWith('rstack dev token'));
+  assert.ok(start < allowed && allowed < denied && denied < token, 'compare both grants before handling tokens');
+  assert.equal(accessSteps[denied].exit, 1);
+
+  // The direct HTTP check is a separate request. Never send a prepared nonce twice.
+  const prepared = accessSteps.find((step) => step.code?.includes('request prepare residence-region'));
+  assert.ok(prepared.code.includes('--header "@<region-headers>"'));
+  const sends = accessSteps.filter((step) => step.code?.includes('--input .evidence/requests/region-request/request.json'));
+  assert.equal(sends.length, 1);
+  assert.ok(sends[0].code.includes('--header "@<age-headers>"'));
 });
 
 test('the local application reuses the age checker from the access tutorial', () => {
@@ -121,6 +132,11 @@ test('the application checks both the original decision and a changed payload af
   assert.match(program, /verify_retained_as_of\(context, response, decided_at\)/u);
   assert.match(program, /verify_retained_as_of\(context, json.dumps\(document\).encode\(\), decided_at\)/u);
   assert.equal(steps.find((step) => step.runIndex === replay).text, 'REPLAYED adult=true\nREFUSED signature');
+});
+
+test('requesting a fresh decision after offline replay starts with a new run and token', () => {
+  const retry = application.slice(application.indexOf('python3 replay_adult_status.py'));
+  assert.ok(retry.includes('(#use-the-age-checker)'));
 });
 
 test('the starter can issue an SD-JWT VC and refuse a changed disclosure before switching to holder binding', () => {

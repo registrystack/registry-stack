@@ -407,7 +407,9 @@ This applies to every page that touches a standard or a contract.
 
 Before editing sentences, ask what readers would lose if the page went away.
 Follow the task from the overview or a search result through the first useful outcome.
-Flag repeated setup and unnecessary prerequisites even when every command succeeds.
+Check the first handoff and the first retry after cleanup. Compare any setup the reader must write
+with the example the installer already supplies. When readers can choose between clients, check
+that each one reaches the promised result without files or state created by the other.
 
 Two reviews per change follow.
 
