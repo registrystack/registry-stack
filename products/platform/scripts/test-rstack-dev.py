@@ -476,6 +476,11 @@ def verify_evidence_alone(root, bin_dir):
     of the other products' binaries."""
     checkout = root / "alone-evidence"
     shutil.copytree(EVIDENCE, checkout)
+    # This run uses the test fixture as its own register.
+    plan_path = checkout / "dev.yaml"
+    plan = yaml.safe_load(plan_path.read_text())
+    del plan["sourceMocks"]
+    plan_path.write_text(yaml.safe_dump(plan, sort_keys=False))
     source_port = port()
     target = checkout / "local-target.yaml"
     target.write_text(
@@ -525,14 +530,15 @@ def verify_evidence_alone(root, bin_dir):
         report = dev(bin_dir, env, checkout, "start", ".")
         run = report["run_id"]
         try:
-            assert report["scenarios"][0]["result"] == "passed", report
-            assert list(report["products"]) == ["evidence"], report
-            assert report["database"] == {"mode": "none"}, report
+            assert report["scenarios"][0]["result"] == "passed"
+            assert "sourceMocks" not in report
+            assert list(report["products"]) == ["evidence"]
+            assert report["database"] == {"mode": "none"}
             headers = credential(bin_dir, env, checkout, run, "caller")
             status, body = get_body(
                 report["products"]["evidence"] + "/v1/evidence-definitions", headers
             )
-            assert status == 200 and "adult-status" in body, (status, body)
+            assert status == 200 and "adult-status" in body, status
         finally:
             stopped = dev(bin_dir, env, checkout, "stop", run)
         assert stopped["status"] == "stopped", stopped
@@ -545,19 +551,18 @@ def verify_evidence_alone(root, bin_dir):
         source.wait(timeout=10)
 
     # Discovery uses the caller's authority without reaching the synthetic
-    # data source. Run the separate authored journey after stopping the source.
-    plan_path = checkout / "dev.yaml"
-    plan = yaml.safe_load(plan_path.read_text())
+    # data source. Run only the discovery journey after stopping the source.
+    del plan["askOnStart"]
     plan["journeyFile"] = "dev-discovery-journeys.yaml"
     plan_path.write_text(yaml.safe_dump(plan, sort_keys=False))
     report = dev(bin_dir, env, checkout, "start", "--strict", ".")
     run = report["run_id"]
     try:
         [journey] = report["scenarios"]
-        assert journey["id"] == "discover-definitions" and journey["result"] == "passed", journey
+        assert journey["id"] == "discover-definitions" and journey["result"] == "passed"
         [step] = journey["steps"]
-        assert step["id"] == "list-definitions" and step["status"] == 200, step
-        assert report["database"] == {"mode": "none"}, report
+        assert step["id"] == "list-definitions" and step["status"] == 200
+        assert report["database"] == {"mode": "none"}
     finally:
         stopped = dev(bin_dir, env, checkout, "stop", run)
     assert stopped["status"] == "stopped", stopped
@@ -2200,6 +2205,11 @@ def verify_production_refusal(root, bin_dir, product):
         assert text.count(marker) == 1
         authored.write_text(text.replace(marker, "canonicalBaseIri: https://directory.example.invalid"))
     if product == "evidence":
+        # The posture checks need neither a register nor an age check.
+        plan_path = checkout / "dev.yaml"
+        plan = yaml.safe_load(plan_path.read_text())
+        del plan["sourceMocks"], plan["askOnStart"]
+        plan_path.write_text(yaml.safe_dump(plan, sort_keys=False))
         (checkout / "dev-journeys.yaml").write_text(
             "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\n"
             "kind: RStackJourneys\n"
