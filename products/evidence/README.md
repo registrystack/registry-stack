@@ -65,16 +65,23 @@ local ports. Look for the verified answer.
 Asked adult-status about adult as caller: yes (purpose age-check, signature and request binding verified)
 ```
 
-Repeat the question in the same terminal, then stop both services.
+Change the applicant to get a verified **no**.
+Then stop both services.
 
 ```sh
-rstack evidence ask adult-status --subject adult --as caller
+rstack evidence ask adult-status --subject minor --as caller
 rstack dev stop
 ```
 
-If a journey or the automatic question fails after startup, the run stays live.
-Use the run ID printed by `start` with `rstack dev status RUN_ID` and
-`rstack dev stop RUN_ID` before fixing the problem and starting again.
+If the automatic question fails after a second start, both runs can still be ready.
+Run `rstack dev status .` in `age-check` to list them. Keep the run you want.
+Use `rstack dev stop RUN_ID` for each unwanted run. When one remains,
+repeat the `rstack evidence ask` command printed by `start`.
+
+A failed journey skips `askOnStart`. For a failed journey or a failed question
+with only one run, use the ID from `start` to inspect the run with
+`rstack dev status RUN_ID`. Stop it with `rstack dev stop RUN_ID`, fix the
+problem and start again.
 
 ## Adopter tooling
 
