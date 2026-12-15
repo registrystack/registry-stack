@@ -13,7 +13,7 @@
 //! that host.
 
 use std::{
-    fs::File,
+    fs::{self, File, Metadata},
     io::Read as _,
     path::{Path, PathBuf},
 };
@@ -146,6 +146,11 @@ impl OfflineCheck {
         self
     }
 
+    fn invalid_runtime(mut self, message: &str, action: &str) -> Self {
+        self.push_deployment(Severity::Error, "evidence.runtime.invalid", message, action);
+        self
+    }
+
     /// One diagnostic about the deployment as a whole, reported against the
     /// runtime file that describes it.
     pub fn push_deployment(
@@ -253,6 +258,12 @@ pub fn check_runtime_file(
     declared: DeclaredPosture,
 ) -> OfflineCheck {
     let mut check = OfflineCheck::new(path.display().to_string());
+    if path.file_name().and_then(|name| name.to_str()) != Some(RUNTIME_DOCUMENT) {
+        return check.invalid_runtime(
+            "the runtime file must be named `runtime.yaml`",
+            "Pass --runtime-config the path to the deployment's `runtime.yaml` file.",
+        );
+    }
     // Keep symlinks and dot components visible to startup's path policy.
     let absolute = if path.is_absolute() || path.as_os_str().is_empty() {
         path.to_owned()
@@ -272,9 +283,42 @@ pub fn check_runtime_file(
         ));
         return check;
     }
-    let Ok(bytes) = read_bounded(&absolute, MAX_CONFIG_BYTES as u64) else {
+    // As at startup, check the file identity across open and read. A staged
+    // runtime can still be writable by its owner.
+    let Ok(scanned) = fs::symlink_metadata(&absolute) else {
         return check.runtime_unavailable();
     };
+    if !scanned.is_file() {
+        return check.invalid_runtime(
+            "the runtime configuration must be a regular file",
+            "Pass --runtime-config the path to a regular file named `runtime.yaml`.",
+        );
+    }
+    let Ok(file) = crate::bundle::open_no_follow(&absolute) else {
+        return check.runtime_unavailable();
+    };
+    let Ok(opened) = file.metadata() else {
+        return check.runtime_unavailable();
+    };
+    let changed = |check: OfflineCheck| {
+        check.invalid_runtime(
+            "the runtime file changed while it was being checked",
+            "Run the check again once nothing is writing to the runtime file.",
+        )
+    };
+    if !same_runtime_file(&scanned, &opened) {
+        return changed(check);
+    }
+    let Ok(bytes) = read_bounded_file(&file, MAX_CONFIG_BYTES as u64) else {
+        return check.runtime_unavailable();
+    };
+    let Ok(after) = file.metadata() else {
+        return check.runtime_unavailable();
+    };
+    let expected = after.len().min(MAX_CONFIG_BYTES as u64 + 1);
+    if !same_runtime_file(&opened, &after) || bytes.len() as u64 != expected {
+        return changed(check);
+    }
     check.files_checked = 1;
 
     let decoded = RuntimeConfig::inspect_yaml(path, &bytes, declared, environment);
@@ -1158,13 +1202,33 @@ fn source(file: &str, position: Option<Position>) -> Source {
     }
 }
 
+fn same_runtime_file(left: &Metadata, right: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if left.dev() != right.dev()
+            || left.ino() != right.ino()
+            || left.ctime() != right.ctime()
+            || left.ctime_nsec() != right.ctime_nsec()
+        {
+            return false;
+        }
+    }
+    right.is_file()
+        && left.len() == right.len()
+        && left.permissions() == right.permissions()
+        && matches!((left.modified(), right.modified()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn read_bounded(path: &Path, bound: u64) -> std::io::Result<Vec<u8>> {
+    read_bounded_file(&File::open(path)?, bound)
+}
+
 /// Read at most `bound` bytes and one more, so an oversized file is seen as
 /// oversized rather than cut to fit.
-fn read_bounded(path: &Path, bound: u64) -> std::io::Result<Vec<u8>> {
+fn read_bounded_file(file: &File, bound: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(bound.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
