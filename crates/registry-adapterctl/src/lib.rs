@@ -644,9 +644,16 @@ fn job_command(
             write_failure(&report, format, stdout, stderr).map(|()| ExitCode::from(exit))
         }
         Err(job::JobCheckFailure::Refused { diagnostics, .. }) => {
+            let exit = if diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == registry_platform_config::UNAVAILABLE_CODE)
+            {
+                OPERATIONAL_FAILURE_EXIT
+            } else {
+                DOMAIN_REFUSAL_EXIT
+            };
             let mut checked = Report::new(diagnostics);
             checked.set_files_checked(0);
-            let exit = DOMAIN_REFUSAL_EXIT;
             let envelope = json!({
                 "ok": false,
                 "command": command_name,

@@ -141,15 +141,6 @@ pub(crate) fn run(
         Some(runtime) => runtime.clone(),
         None => pack_directory.join("job-runtime.yaml"),
     };
-    if !runtime.is_file() {
-        return Err(JobCheckFailure::Io {
-            path: runtime.display().to_string(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "no runtime config was given and none sits beside the pack",
-            ),
-        });
-    }
     // Both compile forms canonicalize the runtime path. Check the operator's
     // spelling first, before a symlink or dot component can disappear.
     let absolute =
@@ -163,10 +154,8 @@ pub(crate) fn run(
         let mut diagnostics = error.diagnostics().to_vec();
         for diagnostic in &mut diagnostics {
             diagnostic.artifact = Some(registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND.to_owned());
-            if let Some(source) = &mut diagnostic.source {
-                source.file = runtime.display().to_string();
-            }
         }
+        crate::check::restore_runtime_path(&mut diagnostics, &absolute, &runtime);
         return Err(JobCheckFailure::Refused { diagnostics });
     }
     let outcome = match (&args.profile, &args.project) {
@@ -210,7 +199,8 @@ pub(crate) fn run(
             if !diagnostics.is_empty() {
                 return Err(JobCheckFailure::Refused { diagnostics });
             }
-            let mut warnings = program.warnings.clone();
+            let mut warnings = program.warnings;
+            crate::check::restore_runtime_path(&mut warnings, &absolute, &runtime);
             warnings.extend(mapping_drift(&program.job, &args.job));
             let mut annotations = Vec::new();
             for (warning, target) in mapping_unprojected(&program.job, &args.job) {
@@ -231,9 +221,12 @@ pub(crate) fn run(
                 annotations,
             })
         }
-        Err(error) => Err(JobCheckFailure::Refused {
-            diagnostics: error.diagnostics,
-        }),
+        Err(mut error) => {
+            crate::check::restore_runtime_path(&mut error.diagnostics, &absolute, &runtime);
+            Err(JobCheckFailure::Refused {
+                diagnostics: error.diagnostics,
+            })
+        }
     }
 }
 
