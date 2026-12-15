@@ -12,22 +12,82 @@ standards_referenced:
   - openapi
 ---
 
-Use the Fetch-based [TypeScript client](../typescript-clients/) in browsers and edge runtimes.
-Install `@registrystack/client` by default for pages and functions. Its generator creates typed
-clients for the registers and products in your service.
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Use `@registrystack/client-node` for Node.js services and tools that need the Rust core.
-Python applications can use `registry-stack-client`. The rest of this reference covers the
-native clients. Each product namespace has its own routes, authentication, errors, and
-verification rules.
+For Python, Node.js and Rust applications, [install the native client](#install-a-native-client).
+All three use the same Rust code to send requests, verify responses and report errors.
 
-{/* Evidence: clients/typescript/package.json; clients/typescript/README.md;
-    crates/registry-stack-client-node/package.json; release/scripts/client_registry.py, client_definition(). */}
+Try [reading and updating contacts](../../tutorials/query-breg-client/) or
+[checking someone's age](../../tutorials/request-evidence-from-an-application/) in your language.
 
-Rust is the canonical implementation. The Python and Node packages are thin bindings over it: they
-convert native values, construct the Rust client, run one method, and map the validated result or
-error. They implement no Python or JavaScript HTTP, route, authentication, Problem, redirect, retry,
-cache, or pagination policy.
+For browsers and edge functions, use the Fetch-based [TypeScript client](../typescript-clients/) (`@registrystack/client`).
+
+{/* Evidence: clients/typescript/package.json; crates/registry-stack-client-node/package.json;
+    crates/registry-stack-client-py/README.md; release/scripts/client_registry.py, client_definition(). */}
+
+## Install a native client
+
+Use the same version as the service you call.
+For a local project, run `rstack breg --version` or `rstack evidence --version`.
+Replace `<version>` with the number after `bregctl` or `evidencectl`.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
+
+In a project with Python 3.11 or later, add the package with uv.
+
+```sh
+uv add "registry-stack-client==<version>"
+```
+
+Import the product you use from `registry_client`.
+
+```python
+from registry_client import breg, evidence
+```
+
+</TabItem>
+<TabItem label="Node.js">
+
+Use Node.js 24.11 or later.
+
+```sh
+npm install "@registrystack/client-node@<version>"
+```
+
+```js
+import { breg, evidence } from '@registrystack/client-node';
+```
+
+For TypeScript, install the Node types for `Buffer` and include `"node"` in
+`compilerOptions.types` in `tsconfig.json`.
+
+```sh
+npm install --save-dev @types/node
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+Add the product crate from the matching Git tag. For an age check, use the Evidence crate.
+
+```sh
+cargo add registry-evidence-client --git https://github.com/registrystack/registry-stack --tag "v<version>"
+```
+
+```rust
+use registry_evidence_client::EvidenceClient;
+```
+
+For a register, use `registry-breg-client`. For several products, you can add the
+`registry-stack-client` crate and [import each product by name](#one-import-one-namespace-per-product).
+
+</TabItem>
+</Tabs>
+
+{/* Evidence: crates/registry-stack-client-node/package.json, crates/registry-stack-client-node/README.md,
+    crates/registry-stack-client-py/README.md, crates/registry-stack-client/Cargo.toml,
+    release/scripts/assemble-registry-client-wheel.py. */}
 
 ## Availability and compatibility
 
@@ -54,55 +114,6 @@ the exact wheel and npm tarballs for an offline install.
 
 The Rust crates have `publish = false`, stay source-only in the Registry Stack workspace, and are
 not published to crates.io.
-
-## Install a native client
-
-Read the version from the deployment's binary rather than typing it, then install that exact
-version:
-
-```sh
-python -m pip install "registry-stack-client==<version>"
-```
-
-```sh
-npm install "@registrystack/client-node@<version>"
-```
-
-The distribution installs as `registry-stack-client` and imports as `registry_client`. The two
-spellings differ, so `import registry_stack_client` raises `ModuleNotFoundError`.
-
-A TypeScript consumer of the native Node package also needs the Node type definitions, and must name them. The published
-declarations use `Buffer`, a Node.js global, and TypeScript 6 does not load installed `@types`
-packages on its own, so a project compiling against the declarations reports `TS2591` on every use
-of `Buffer` until it has both installed the package and listed it in `compilerOptions.types`:
-
-```sh
-npm install --save-dev "@types/node"
-```
-
-```json
-{
-  "compilerOptions": {
-    "types": ["node"]
-  }
-}
-```
-
-The package does not declare that dependency itself, because a JavaScript consumer does not need it.
-
-A Rust application takes the source crate from the matching release tag. `registry-stack-client` is
-the facade that re-exports the product clients under `breg`, `casework`, `discovery`,
-`evidence`<DocsetProduct product="registry-messaging">, `messaging`</DocsetProduct>, `scheduling`, and `coordinator` modules in the v0.44.0 source; a single-product application can depend on that product's crate
-directly instead.
-
-```toml
-[dependencies]
-registry-stack-client = { git = "https://github.com/registrystack/registry-stack", tag = "v<version>" }
-```
-
-{/* Evidence: crates/registry-stack-client-node/package.json, crates/registry-stack-client-node/README.md,
-    crates/registry-stack-client-py/README.md, crates/registry-stack-client/Cargo.toml,
-    release/scripts/assemble-registry-client-wheel.py */}
 
 ## One import, one namespace per product
 
@@ -406,7 +417,7 @@ is public by construction, so there is no authorisation option to set.
 | Search the catalogue | `search_services` | `search_services` | `searchServices` |
 | Search Evidence services | `search_evidence_services` | `search_evidence_services` | `searchEvidenceServices` |
 
-Only those four operations reach the network. Every selection below is local and offline.
+The operations above contact the index. You can make the selections below offline.
 
 ### Selections
 
@@ -421,9 +432,7 @@ that matched it.
 | One Evidence Type mapping alternative | `response.select_alternative(id)` | `select_evidence_alternative` and `selectEvidenceAlternative` |
 
 Rust supplies the selections as extension traits on the response, `ServiceSearchSelectionExt` and
-`EvidenceTypeResolveSelectionExt`. Python and Node expose the same four both as client methods and
-as module functions, so an application that stored a response can select from it without holding a
-client.
+`EvidenceTypeResolveSelectionExt`. In Python and Node.js, use the client methods or call the module functions on a saved response.
 
 Three local operations act on a stored selection in Python and Node:
 
@@ -561,27 +570,43 @@ an issuer requires one.
 
 ### Read a client from a profile
 
-`from_profile` and `fromProfile` read an application-owned Evidence client profile, which carries
-the base URL, a trust configuration, a contracts configuration, and the credential configuration in
-one file; each is a reference to material, never the material itself. The profile is the owner-only
-JSON document `evidencectl client profile create --output` writes. The trust configuration decides
-whether the deployment's published key set is fetched: the default `https-discovery` trust (and
-`local-loopback-discovery`) fetches and verifies against it, while `pinned-jwks` instead points to a
-reviewed local key set file. The optional second argument is a private JWK
-held in memory, for an application that reads its key from a secret manager rather than from disk.
-It is never retained by the wrapper, and profile paths and file-backed secrets are redacted from
-every error.
+[Create a client profile](../../tutorials/request-evidence-from-an-application/#create-the-client-profile)
+for your deployed service. The owner-only file `age-check-client.json` names the service URL,
+trust settings, contracts and credentials. Keep the private key separate.
+
+With `pinned-jwks`, the client reads the public keys from a file you reviewed.
+With `https-discovery` (the default) or `local-loopback-discovery`, it fetches the service's published keys.
 
 ```python
-client = evidence.EvidenceClient.from_profile("evidence-client.json")
+from registry_client.evidence import EvidenceClient
+
+client = EvidenceClient.from_profile("age-check-client.json", refuse_development_peer=True)
 ```
 
 ```js
-const client = evidence.EvidenceClient.fromProfile('evidence-client.json');
+import { evidence } from '@registrystack/client-node';
+
+const client = evidence.EvidenceClient.fromProfile('age-check-client.json', undefined, true);
 ```
 
-If you replace the pinned key file at the same path, call `client.refresh_metadata()` in Python
-or `await client.refreshMetadata()` in Node on each running client to reload the keys.
+For Rust, use the `registry-evidence-client` crate from the matching release tag.
+
+```rust
+use registry_evidence_client::{EvidenceClient, PeerPolicy};
+
+let client = EvidenceClient::from_profile_path(
+    "age-check-client.json",
+    PeerPolicy::RefuseDevelopmentPeer,
+)?;
+```
+
+In Python and Node, you can pass a private JWK from a secret manager as the second argument.
+Errors redact profile paths and file-backed secrets.
+
+If you replace the pinned key file at the same path, reload the keys on each running client.
+Use `client.refresh_metadata()` in Python, `await client.refreshMetadata()` in Node or
+`client.refresh_metadata().await?` in Rust.
+
 If the refresh fails, stop sending requests until it succeeds. The client may still have the
 previous keys cached. If you change a path or another profile setting, create a client from
 the updated profile.
@@ -592,7 +617,8 @@ Their file-based counterparts are `EvidenceClient::from_profile_path`,
 `EvidenceClient::from_profile_path_with_key`, and
 `EvidenceClient::from_profile_path_with_authorization`. Each takes the peer policy you
 choose. The transitional `_without_peer_policy` variants use `RefuseDevelopmentPeer`.
-The Node and Python profile factories use `AcceptDevelopmentPeer`.
+The Node and Python profile factories accept development peers by default.
+The examples above refuse them with the third argument in Node and `refuse_development_peer=True` in Python.
 
 {/* Evidence: crates/registry-evidence-client/src/client.rs, from_profile_without_peer_policy;
     crates/registry-evidence-client/src/client.rs, refresh_metadata, acquire_service_snapshot;
@@ -640,21 +666,40 @@ role bindings itself. Node spells it `subjectExpectations`, taking either `'acce
 
 ### One-call requests and progressive results
 
-`request` is the short path for an application configured from a profile: it names a configured handle and
-its selectors, and the client resolves the definition, prepares, sends, and verifies in one call.
+With a client loaded from a profile, call `request` with the handle and selectors for your service.
+The client resolves the definition, prepares the request and verifies the answer.
+These examples use the age check project's `adult-status` handle and synthetic `adult` record.
 
 ```python
-result = client.request("adult-status", person_id="person-123")
-print(result.values)
+result = client.request("adult-status", **{"record-id": "adult"})
 ```
 
 ```js
 const result = await client.request({
   handle: 'adult-status',
-  selectors: { personId: 'person-123' },
+  selectors: { 'record-id': 'adult' },
 });
-console.log(result.values);
 ```
+
+```rust
+use registry_evidence_client::{AudienceScopedRequest, SelectorValue};
+use std::collections::BTreeMap;
+
+let request = AudienceScopedRequest::new(
+    "adult-status",
+    BTreeMap::from([("record-id".to_owned(), SelectorValue::from("adult"))]),
+);
+let result = client.request(request).await?;
+```
+
+In Rust, match `VerifiedAudienceScopedEvidence::Assertion` or
+`VerifiedAudienceScopedEvidence::Credential` and call `values()` on the verified result.
+In Python and Node, read `result.values`.
+
+{/* Evidence: crates/registry-evidence-client/src/client.rs, request;
+    crates/registry-evidence-client/src/progressive.rs, AudienceScopedRequest, VerifiedAudienceScopedEvidence;
+    crates/registry-evidence-client-py/src/lib.rs, request;
+    crates/registry-evidence-client-node/client.d.ts, AudienceScopedRequest. */}
 
 Python takes the handle positionally or as `handle` and the selectors as keyword arguments, with
 `response_format`, `subjects`, and `binding_receipt` as named options. Node takes one
@@ -1702,7 +1747,7 @@ Deployment-defined data stays dynamic at the SDK boundary.
 
 ## Related reference
 
-- [Query a registry from Python and Node](../../tutorials/query-breg-client/) for a worked BReg run
+- [Query a registry from Python, Node.js or Rust](../../tutorials/query-breg-client/) for a worked BReg run
   against the quickstart.
 - [Request Evidence from your application](../../tutorials/request-evidence-from-an-application/) for a
   worked Evidence run.

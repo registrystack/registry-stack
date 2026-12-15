@@ -1323,6 +1323,20 @@ for (const annotation of ['test-file', 'test-append']) {
   });
 }
 
+test('the Evidence toolset supplies the native client to a downloaded application', async () => {
+  const body = '## Run the application\n\n' +
+    fence('sh test-skip="the runner supplies the release wheel"', 'uv pip install "registry-stack-client==<version>"') +
+    fence('sh', 'tar -xzf evidence-examples.tar.gz age-check-client\npython3 age-check-client/age_check.py replay');
+  await withPage(body, async ({ dir, page }) => {
+    const { code, output } = await run(['--toolset', 'evidence', page], {
+      ...(await fakeEvidenceBinaries(dir, join(dir, 'calls.log'))),
+      REGISTRY_CLIENT_PY_WHEEL: '',
+    });
+    assert.equal(code, 2, output);
+    assert.match(output, /REGISTRY_CLIENT_PY_WHEEL is unset/u);
+  });
+});
+
 test('the evidence toolset needs the client wheel as an absolute path to a file', async () => {
   await withPage('## A\n\n' + fence('sh', "python3 - <<'PY'\nimport registry_client\nPY"), async ({ dir, page }) => {
     const env = await fakeEvidenceBinaries(dir, join(dir, 'calls.log'));

@@ -1,6 +1,6 @@
 ---
-title: Query a registry from Python and Node
-description: Read, add, and change contacts in your local registry from Python and Node, run an Action and a Proposal, and handle a refusal.
+title: Query a registry from Python, Node.js or Rust
+description: Read and add contacts, change an email and handle a refusal with the native Python, Node.js or Rust client.
 next: false
 status: current
 owner: registry-docs
@@ -18,18 +18,18 @@ tutorial_test:
   after: tutorials/change-a-registry-with-an-action
 ---
 
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-Connect a Python or Node application to the Base Registry Engine (BReg) directory from
+Connect your application to the Base Registry Engine (BReg) directory from
 [Change a registry with an Action](../change-a-registry-with-an-action/).
-You'll read the contacts, add one and change an email address.
-Choose a language and follow its commands throughout. You can also run both examples against the same directory.
+Choose Python, Node.js or Rust. You'll add Ada Lovelace, change her email address and register Grace Hopper through a Proposal.
 
 <QuickstartMeta
-  outcome="A Python or Node program that reads, adds and changes contacts in your local registry."
+  outcome="Your program reads three contacts and adds two more."
   time="About 20 minutes"
-  level="Python or Node application developer"
-  prerequisites={['Python 3.11+ or Node 24.11+', { label: 'Running contacts project', href: '/tutorials/change-a-registry-with-an-action/' }]}
+  level="Application developer"
+  prerequisites={['Python 3.11+ with uv, Node.js 24.11+ or Rust 1.95+', { label: 'Running contacts project', href: '/tutorials/change-a-registry-with-an-action/' }]}
 />
 
 ## Set the registry address and editor file
@@ -80,7 +80,7 @@ Set `EDITOR_FILE` to the path it prints.
     a_token_expires_one_hour_after_issue_or_with_the_run;
     crates/registry-rstack-dev/src/lib.rs token_expiry. */}
 
-## Install the client
+## Set up the application
 
 Check which client version matches your registry.
 
@@ -92,7 +92,7 @@ rstack breg --version
 bregctl <version>
 ```
 
-Create a directory beside `contacts` for your programs.
+Create a directory beside `contacts` for your application.
 Replace `<version>` with the number after `bregctl`.
 
 ```sh
@@ -101,23 +101,23 @@ cd ../contacts-app
 version="<version>"
 ```
 
-For Python, create a virtual environment and install the client.
+## Read the contacts
+
+The program sends the editor's token and selects the
+[`directory-editor` access profile](../../reference/glossary/#access-profile).
+The profile determines which operations the editor can use.
+The program reads the registry name and version from the contract.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
+
+Create a virtual environment and install the client.
 
 ```sh
-python3 -m venv .venv
+uv venv
 . .venv/bin/activate
-python -m pip install --quiet "registry-stack-client==$version"
+uv pip install "registry-stack-client==$version"
 ```
-
-For Node, use `--prefix .` to install in `contacts-app` even inside another npm project.
-
-```sh
-npm --prefix . install "@registrystack/client-node@$version"
-```
-
-Each package carries a native build for Linux amd64, Linux arm64, and macOS arm64.
-
-## Connect to the registry
 
 Create `registry.py` for the connection each program uses.
 
@@ -137,29 +137,6 @@ client = breg.BaseRegistryClient(
 contract = client.registry_contract(access_profile=PROFILE)
 ```
 
-For Node, create `registry.mjs`.
-
-```js title="registry.mjs" test-file
-import { readFileSync } from 'node:fs';
-import { breg } from '@registrystack/client-node';
-
-export const PROFILE = 'directory-editor';
-
-const header = readFileSync(process.env.EDITOR_FILE, 'utf8').trim();
-export const client = new breg.BaseRegistryClient({
-  baseUrl: process.env.REGISTRY_URL,
-  authorization: { static: header.replace(/^Authorization: Bearer /, '') },
-});
-export const contract = await client.registryContract(PROFILE);
-```
-
-`static` sends the token unchanged with every call. `directory-editor` is the
-[access profile](../../reference/glossary/#access-profile) in `registry.yaml` that grants
-`editor` its reads and changes. The contract is what the registry publishes about itself for that
-profile: its name and version, and the operations and Actions the profile may use.
-
-## Read the contacts
-
 Create and run `read.py`.
 
 ```python title="read.py" test-file
@@ -176,7 +153,39 @@ for record in sorted(page["value"]["items"], key=lambda r: r["domainData"]["name
 python read.py
 ```
 
-For Node, create and run `read.mjs`.
+```text test-expect
+local-directory version 0.1.0
+Example contact contact@example.test
+Moving contact new@example.test
+Registered contact registered@example.test
+```
+
+</TabItem>
+<TabItem label="Node.js">
+
+Use `--prefix .` to install in `contacts-app` even inside another npm project.
+
+```sh
+npm --prefix . install "@registrystack/client-node@$version"
+```
+
+Create `registry.mjs`.
+
+```js title="registry.mjs" test-file
+import { readFileSync } from 'node:fs';
+import { breg } from '@registrystack/client-node';
+
+export const PROFILE = 'directory-editor';
+
+const header = readFileSync(process.env.EDITOR_FILE, 'utf8').trim();
+export const client = new breg.BaseRegistryClient({
+  baseUrl: process.env.REGISTRY_URL,
+  authorization: { static: header.replace(/^Authorization: Bearer /, '') },
+});
+export const contract = await client.registryContract(PROFILE);
+```
+
+Create and run `read.mjs`.
 
 ```js title="read.mjs" test-file
 import { PROFILE, client, contract } from './registry.mjs';
@@ -194,8 +203,6 @@ for (const record of page.value.items.toSorted(byName)) {
 node read.mjs
 ```
 
-Either program prints the same three contacts.
-
 ```text test-expect
 local-directory version 0.1.0
 Example contact contact@example.test
@@ -203,12 +210,53 @@ Moving contact new@example.test
 Registered contact registered@example.test
 ```
 
-The first line identifies the project in `registry.yaml`.
-The others are the three contacts from the earlier exercises.
-`contacts` is the route and `domainData` holds each Record's fields.
-The programs sort by name because the list has no guaranteed order.
+</TabItem>
+<TabItem label="Rust">
+
+Use the Rust client from the matching release tag.
+
+```sh test-skip="Rust uses the client crate from the matching release tag"
+cargo init --bin --vcs none
+cargo add registry-breg-client --git https://github.com/registrystack/registry-stack --tag "v$version"
+cargo add serde_json
+cargo add tokio --features macros,rt,time
+```
+
+Save the [contacts program](../../examples/breg-contacts.rs) as `src/main.rs`.
+Use this file for all the steps below.
+The program reads the editor token from `EDITOR_FILE` and asks for the contacts the profile allows.
+
+```rust
+let request = BRegListRequest::default().options(options);
+let page = client.list_records("contacts", &request).await?.value;
+```
+
+```sh test-skip="Rust uses the client crate from the matching release tag"
+cargo run -- read
+```
+
+```text
+local-directory version 0.1.0
+Example contact contact@example.test
+Moving contact new@example.test
+Registered contact registered@example.test
+```
+
+</TabItem>
+</Tabs>
+
+{/* Evidence: crates/registry-breg-client/src/client.rs, with_bearer_token, list_records;
+    crates/registry-breg-client/src/query.rs, BRegRecordOptions;
+    crates/registry-record/src/lib.rs, RegistryRecord; products/breg/examples/minimal/registry.yaml. */}
 
 ## Add a contact
+
+Select the create operation from the contract and add Ada Lovelace.
+Keep the identifier the program prints.
+If the request times out, retry with the same key, `add-ada-lovelace`, to avoid adding a second contact.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
 
 Create `add_contact.py`, which adds a test contact and prints its identifier.
 
@@ -224,7 +272,18 @@ created = client.create_record(
 print(created["value"]["data"]["recordId"])
 ```
 
-For Node, create `add_contact.mjs`.
+```sh
+python add_contact.py
+```
+
+```text test-excerpt test-capture
+<record-id>
+```
+
+</TabItem>
+<TabItem label="Node.js">
+
+Create `add_contact.mjs`.
 
 ```js title="add_contact.mjs" test-file
 import { PROFILE, client, contract } from './registry.mjs';
@@ -238,20 +297,6 @@ const created = await client.createRecord(
 console.log(created.value.data.recordId);
 ```
 
-Both programs select the create operation from the contract.
-They send the same request with the same idempotency key, `add-ada-lovelace`.
-You can retry after a timeout without adding a second contact.
-Run the command for your language and keep the identifier it prints.
-If you run both programs, expect the same identifier.
-
-```sh
-python add_contact.py
-```
-
-```text test-excerpt test-capture
-<record-id>
-```
-
 ```sh
 node add_contact.mjs
 ```
@@ -260,15 +305,49 @@ node add_contact.mjs
 <record-id>
 ```
 
-Read the directory again with the same client. Look for Ada's address.
+</TabItem>
+<TabItem label="Rust">
+
+The program calls `create_record` with the operation from the contract.
+
+```rust
+let request = BRegCreateRequest::new(contact("Ada Lovelace", "ada@example.test"))?;
+let key = BRegIdempotencyKey::parse("add-ada-lovelace")?;
+let created = client
+    .create_record(&create, &request, &key, BRegRecordFormat::Json)
+    .await?;
+```
+
+```sh test-skip="Rust uses the client crate from the matching release tag"
+cargo run -- add
+```
+
+</TabItem>
+</Tabs>
+
+Read the directory again and look for Ada's address.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
 
 ```sh
 python read.py
 ```
 
+</TabItem>
+<TabItem label="Node.js">
+
 ```sh
 node read.mjs
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+Run `cargo run -- read` again.
+
+</TabItem>
+</Tabs>
 
 ```text test-expect
 local-directory version 0.1.0
@@ -281,6 +360,10 @@ Registered contact registered@example.test
 ## Change an email with an Action
 
 Use the [Action](../../reference/glossary/#action) `update-contact-email` to change a contact immediately.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
+
 Create `change_email.py` to take a contact ID and a new address.
 
 ```python title="change_email.py" test-file
@@ -304,12 +387,19 @@ try:
         conditions,
     )
 except breg.BaseRegistryClientError as error:
+    if error.outcome_unknown:
+        sys.exit("Outcome unknown. Read the contacts before retrying.")
+    if not error.code:
+        raise
     sys.exit(f"refused: {error.kind} ({error.code})")
 
 print(outcome["value"])
 ```
 
-For Node, create `change_email.mjs`.
+</TabItem>
+<TabItem label="Node.js">
+
+Create `change_email.mjs`.
 
 ```js title="change_email.mjs" test-file
 import { breg } from '@registrystack/client-node';
@@ -332,10 +422,28 @@ try {
   console.log(outcome.value);
 } catch (error) {
   if (!(error instanceof breg.BaseRegistryClientError)) throw error;
+  if (error.outcomeUnknown) {
+    console.error('Outcome unknown. Read the contacts before retrying.');
+    process.exit(1);
+  }
+  if (!error.code) throw error;
   console.error(`refused: ${error.kind} (${error.code})`);
   process.exit(1);
 }
 ```
+
+</TabItem>
+<TabItem label="Rust">
+
+The program gets the target conditions from the registry and sends them with the new address.
+
+```rust
+let request = BRegActionInvocationRequest::new(&action, input, Some(&conditions))?;
+let receipt = client.invoke_action(&action, &request, &key).await?;
+```
+
+</TabItem>
+</Tabs>
 
 The registry checks that the contact still matches the target conditions before applying the change.
 If another caller edited the contact, read it again before deciding whether to retry.
@@ -343,21 +451,46 @@ The idempotency key includes the revision so each edit can have a distinct key.
 
 Replace `<record-id>` with the identifier your program printed when you added Ada.
 
+<Tabs syncKey="native-client">
+<TabItem label="Python">
+
 ```sh
 python change_email.py "<record-id>" ada@lovelace.example.test
 ```
+
+</TabItem>
+<TabItem label="Node.js">
 
 ```sh
 node change_email.mjs "<record-id>" ada@analytical.example.test
 ```
 
-In the ActionReceipt, find Ada's Record ID under `contact-email`.
-Expect revision `2` after the first change and `3` if you run both changes.
+</TabItem>
+<TabItem label="Rust">
+
+```sh test-skip="Rust uses the client crate from the matching release tag"
+cargo run -- change "<record-id>" ada@lovelace.example.test
+```
+
+</TabItem>
+</Tabs>
+
+Find Ada's record ID under `contact-email` in the receipt. The first change gives you revision `2`.
 To see a refusal, run the command for your language with an ID that does not exist.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
 
 ```sh test-exit="1"
 python change_email.py 00000000-0000-4000-8000-000000000000 someone@example.test
 ```
+
+```text test-expect
+refused: not-found (resource.not-found)
+```
+
+</TabItem>
+<TabItem label="Node.js">
 
 ```sh test-exit="1"
 node change_email.mjs 00000000-0000-4000-8000-000000000000 someone@example.test
@@ -367,13 +500,30 @@ node change_email.mjs 00000000-0000-4000-8000-000000000000 someone@example.test
 refused: not-found (resource.not-found)
 ```
 
-Both clients raise `BaseRegistryClientError`.
-Use `kind` for [error handling](../../reference/client-api/#base-registry-engine) and `code` for the registry's reason.
+</TabItem>
+<TabItem label="Rust">
+
+```sh test-skip="Rust uses the client crate from the matching release tag"
+cargo run -- change 00000000-0000-4000-8000-000000000000 someone@example.test
+```
+
+```text
+refused: not-found (resource.not-found)
+```
+
+</TabItem>
+</Tabs>
+
+The client's `BaseRegistryClientError` gives you an [error category](../../reference/client-api/#base-registry-engine) (`not-found`) and the registry's reason (`resource.not-found`).
 
 ## Register a contact through a Proposal
 
 `register-contact` opens a [Proposal](../../reference/glossary/#proposal).
 This project needs no review, so the registry applies the change automatically after submission.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
+
 Create `register.py`.
 
 ```python title="register.py" test-file
@@ -391,15 +541,32 @@ print(proposal.identifier, proposal.document["state"])
 
 submit = client.prepare_proposal(proposal, "submit", {}, "submit-grace-hopper")
 proposal = client.execute_proposal(submit)
-while proposal.document["state"] != "applied":
+for _ in range(30):
+    if proposal.document["state"] != "submitted":
+        break
     time.sleep(1)
     proposal = client.read_proposal(proposal)
+if proposal.document["state"] != "applied":
+    raise SystemExit(f"Proposal {proposal.identifier} is {proposal.document['state']}")
 
 print(proposal.document["state"], proposal.document["application"]["resultLinks"][0])
 print(proposal.document["links"]["cancel"]["availability"])
 ```
 
-For Node, create `register.mjs`.
+```sh
+python register.py
+```
+
+```text test-expect
+<proposal-id> draft
+applied {'recordId': '<record-id>', 'recordType': 'contact', 'revision': 1}
+{'available': False, 'observedRevision': 3, 'reason': 'already-applied', 'recovery': 'receipt-only'}
+```
+
+</TabItem>
+<TabItem label="Node.js">
+
+Create `register.mjs`.
 The Node client returns the Proposal document as JSON text.
 
 ```js title="register.mjs" test-file
@@ -419,29 +586,18 @@ console.log(proposal.identifier, document.state);
 const submit = client.prepareProposal(proposal, 'submit', {}, 'submit-grace-hopper');
 proposal = await client.executeProposal(submit);
 document = JSON.parse(proposal.documentJson);
-while (document.state !== 'applied') {
+for (let i = 0; i < 30 && document.state === 'submitted'; i++) {
   await setTimeout(1000);
   proposal = await client.readProposal(proposal);
   document = JSON.parse(proposal.documentJson);
+}
+if (document.state !== 'applied') {
+  throw new Error(`Proposal ${proposal.identifier} is ${document.state}`);
 }
 
 console.log(document.state, document.application.resultLinks[0]);
 console.log(document.links.cancel.availability);
 ```
-
-```sh
-python register.py
-```
-
-```text test-expect
-<proposal-id> draft
-applied {'recordId': '<record-id>', 'recordType': 'contact', 'revision': 1}
-{'available': False, 'observedRevision': 3, 'reason': 'already-applied', 'recovery': 'receipt-only'}
-```
-
-The last line explains why you can no longer cancel the Proposal.
-`receipt-only` means you can still inspect the outcome.
-If the program keeps waiting, stop it with Ctrl+C and [check the worker](../../operate/breg-monitor/#watch-the-background-workers).
 
 ```sh
 node register.mjs
@@ -462,20 +618,59 @@ applied {
 }
 ```
 
-The programs reuse the same keys, so both return the same Proposal.
-Run the read command for your language again.
+</TabItem>
+<TabItem label="Rust">
+
+The program starts a draft with `start_proposal` and submits it.
+
+```rust
+let key = BRegIdempotencyKey::parse("submit-grace-hopper")?;
+let submit = client.prepare_proposal(&draft, "submit", json!({}), &key)?;
+let mut proposal = client.execute_proposal(&submit).await?.value;
+```
+
+```sh test-skip="Rust uses the client crate from the matching release tag"
+cargo run -- register
+```
+
+Look for the Proposal ID, `draft`, then `applied` with Grace's record ID.
+
+</TabItem>
+</Tabs>
+
+The last line explains why you can no longer cancel the Proposal.
+`receipt-only` means you can still inspect the outcome.
+If the Proposal is still `submitted` after 30 checks, keep its ID and [check the worker](../../operate/breg-monitor/#watch-the-background-workers).
+
+Read the directory again.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
 
 ```sh
 python read.py
 ```
 
+</TabItem>
+<TabItem label="Node.js">
+
 ```sh
 node read.mjs
 ```
 
+</TabItem>
+<TabItem label="Rust">
+
+```sh test-skip="Rust uses the client crate from the matching release tag"
+cargo run -- read
+```
+
+</TabItem>
+</Tabs>
+
 Look for five contacts, including **Grace Hopper** with `grace@example.test`.
 Check **Ada Lovelace** against the last email change you ran.
-Python sets `ada@lovelace.example.test` and Node sets `ada@analytical.example.test`.
+Python and Rust set `ada@lovelace.example.test`. Node.js sets `ada@analytical.example.test`.
 
 {/* Evidence: `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`;
     crates/registry-breg-client-node/client.d.ts; crates/registry-breg-client/src/actions.rs;

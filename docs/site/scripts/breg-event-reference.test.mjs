@@ -230,7 +230,28 @@ test('the Action exercise runs shipped scenarios against the contacts project wi
   assert.ok(commands.includes('rstack breg list contacts --as editor'));
 });
 
-test('either client can read back the contact and exercise a refusal with its own program', () => {
+test('the contacts walkthrough keeps every language through registration and the final read', () => {
+  const tutorial = read('../src/content/docs/tutorials/query-breg-client.mdx');
+  const languages = ['Python', 'Node.js', 'Rust'];
+  const panels = [...tutorial.matchAll(/<Tabs syncKey="native-client">([\s\S]+?)<\/Tabs>/gu)];
+  assert.ok(panels.length);
+  for (const [, tabs] of panels) {
+    const labels = [...tabs.matchAll(/<TabItem label="([^"]+)">/gu)].map(([, label]) => label);
+    assert.deepEqual(labels, languages);
+  }
+  const rust = [...tutorial.matchAll(/<TabItem label="Rust">([\s\S]+?)<\/TabItem>/gu)]
+    .map(([, body]) => body).join('\n');
+  const operations = [...rust.matchAll(/cargo run -- (\w+)/gu)].map(([, op]) => op);
+  assert.deepEqual(operations, ['read', 'add', 'read', 'change', 'change', 'register', 'read']);
+  const program = read('../public/examples/breg-contacts.rs');
+  assert.ok(rust.includes('examples/breg-contacts.rs'));
+  for (const [, snippet] of rust.matchAll(/```rust\n([\s\S]+?)\n```/gu)) {
+    const lines = (code) => code.split('\n').map((line) => line.trim()).join('\n');
+    assert.ok(lines(program).includes(lines(snippet)), snippet);
+  }
+});
+
+test('the Python and Node.js programs can read back the contact and exercise a refusal with its own program', () => {
   const { steps, errors } = readJourney(read('../src/content/docs/tutorials/query-breg-client.mdx'));
   assert.deepEqual(errors, []);
   for (const [tool, extension] of [['node', 'mjs'], ['python', 'py']]) {

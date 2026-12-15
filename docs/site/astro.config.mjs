@@ -758,7 +758,7 @@ export default defineConfig({
               label: 'Call from an application',
               collapsed: true,
               items: [
-                { label: 'Check age from Python', slug: 'tutorials/request-evidence-from-an-application' },
+                { label: 'Check age from your app', slug: 'tutorials/request-evidence-from-an-application' },
                 { label: 'Request an access token', slug: 'configure/request-an-access-token' },
                 { label: 'Verify an answer and manage trust', slug: 'configure/verify-an-evidence-answer' },
               ],
@@ -823,7 +823,7 @@ export default defineConfig({
               items: [
                 { label: 'How a registry works', slug: 'explanation/configuration-defined-registry' },
                 { label: "Change a contact's email", slug: 'tutorials/change-a-registry-with-an-action' },
-                { label: 'Use Python or Node', slug: 'tutorials/query-breg-client' },
+                { label: 'Query from your app', slug: 'tutorials/query-breg-client' },
                 { label: 'Query history and corrections', slug: 'configure/breg-history' },
                 { label: 'Query geometries', slug: 'configure/breg-spatial-queries' },
               ],

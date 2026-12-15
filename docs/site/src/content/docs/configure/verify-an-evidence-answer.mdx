@@ -16,7 +16,7 @@ standards_referenced: []
 If you accept a signed answer, check who signed it and which request it answers.
 Even a valid signature can belong to an expired answer or to another application.
 
-The [Python and Node clients](../../tutorials/request-evidence-from-an-application/) handle nonces and verification.
+The [Python, Node.js and Rust clients](../../tutorials/request-evidence-from-an-application/) generate a fresh nonce and verify the answer for you.
 Choose trusted keys for your client. If you implement your own verifier, also follow the [request checks](#send-a-new-request-nonce-with-every-request).
 
 {/* Evidence: crates/registry-evidence-client/src/nonce.rs; crates/registry-evidence-client/src/prepare.rs, prepare;
@@ -64,29 +64,13 @@ Providers can [rotate their signing keys](../../tutorials/rotate-evidence-signin
 
 ## Send a new request nonce with every request
 
-Every `POST /v1/evidence` request carries a `requestNonce`. It must be:
+The native client generates `requestNonce` when you call `prepare` or `request`.
+If you send `POST /v1/evidence` yourself, each request needs a nonce that meets these rules.
 
 - 32 bytes from a cryptographically secure random source
 - encoded as unpadded base64url, which makes exactly 43 characters from `A` to `Z`, `a` to `z`,
   `0` to `9`, `-`, and `_`
 - generated again for every request, and for every item in a batch request
-
-In Python:
-
-```python
-import base64
-import secrets
-
-request_nonce = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
-```
-
-In Node:
-
-```js
-const { randomBytes } = require('node:crypto')
-
-const requestNonce = randomBytes(32).toString('base64url')
-```
 
 Keep the nonce with the request you sent, because you compare it with the answer. Do not use a UUID,
 a counter, a timestamp, or a value derived from the person or the case.

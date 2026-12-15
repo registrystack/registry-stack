@@ -178,7 +178,7 @@ Restart the project.
 rstack dev start .
 ```
 
-Keep these details for the Python example or the optional API checks.
+Keep these details for the client example or the optional API checks.
 
 ```text test-excerpt test-capture
 Run <run-id> ready
@@ -209,7 +209,7 @@ rstack evidence ask residence-region --subject adult --as age-checker
 The age checker cannot see this question. Evidence only advertises questions that the caller may ask.
 If both applications get the region, check their roles in `dev.yaml` and grants in `dev-authority.yaml` before continuing.
 
-You can [use the age checker from Python](../request-evidence-from-an-application/) now.
+You can [use the age checker from Python, Node.js or Rust](../request-evidence-from-an-application/) now.
 Leave the project running and keep the run details above.
 If you're finished, run `rstack dev stop`.
 
@@ -321,4 +321,4 @@ Production omits `failedCheck` and keeps the same `evidence.denied` code.
     products/evidence/contracts/problem-contract.yaml, development_refusal_member;
     products/evidence/reference/request-adapter/deployment-projects/CONFIG.md, requesterTags. */}
 
-Keep the project running to [check age from Python](../request-evidence-from-an-application/), or run `rstack dev stop`.
+Keep the project running to [check age from your application](../request-evidence-from-an-application/), or run `rstack dev stop`.

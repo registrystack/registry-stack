@@ -174,8 +174,11 @@ curl -s http://127.0.0.1:38080/ready
 
 ## Resolve a requirement
 
-Now play the application. It knows it must establish that a person is an adult, but not which
-provider can say so. Ask Discovery which Evidence types satisfy that requirement:
+Your application needs to check someone's age. Which providers can answer?
+Use the [Discovery client](../../reference/client-api/#discovery-operations) to find the Evidence types that meet the requirement.
+Call `resolve_evidence_types` in Python or Rust, or `resolveEvidenceTypes` in Node.js.
+
+To inspect the same result from the terminal, run the following command.
 
 ```sh
 rstack discovery api /v1/evidence-types/resolve \
@@ -232,9 +235,7 @@ The response carries the `catalogRevision` from the package step and one item. I
 The application saves a selection: the `recordId` and `bindingId` it chose, and the two revisions
 it chose under. A selection is public metadata, not a credential. Whether to trust
 `endpointUrl` is decided by the application's own Evidence configuration, and the call to it never
-passes through Discovery. The Discovery namespace of the
-[Registry Stack client](../../reference/client-api/#registry-discovery) runs these searches and
-saves selections from Rust, Node.js, or Python.
+passes through Discovery. You can [save a selection](../../reference/client-api/#selections) for later use.
 
 {/* Evidence: crates/registry-discovery-client/src/selection.rs,
     discovery_metadata_has_no_trust_or_native_io_capability. */}

@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse } from 'yaml';
+import { exampleFiles } from './generate-evidence-examples.mjs';
 import { applyEdit } from './tutorial-runner/edit.mjs';
+import { checkExcerpt } from './tutorial-runner/excerpt.mjs';
 import { frontmatter } from './tutorial-runner/gate.mjs';
 import { readJourney } from './tutorial-runner/page.mjs';
 
@@ -109,19 +111,28 @@ test('the local application reuses the age checker from the access tutorial', ()
   assert.ok(!steps.some((step) => step.kind === 'edit' || step.background));
   assert.doesNotMatch(commands, /dev start\b/u);
   assert.ok(commands.includes('--header "@<age-headers>"'));
-  assert.ok(commands.includes('python3 request_adult_status.py "<evidence-url>" "<age-headers>" .evidence/requests/age-checker'));
+  assert.ok(commands.includes('tar -xzf ../evidence-examples.tar.gz -C .. age-check-client'));
 });
 
-test('the skipped Python setup keeps the environment beside age-check without leaving the project', () => {
-  const setup = steps.find((step) => step.kind === 'skip' && step.code.includes('registry-stack-client'));
-  assert.deepEqual(setup.code.split('\n'), [
-    'python3 -m venv ../age-check-venv',
-    '. ../age-check-venv/bin/activate',
-    'python -m pip install "registry-stack-client==<version>"',
-  ]);
+test('each local example in the download uses the native client shown on the page', () => {
+  for (const [file, entry] of [
+    ['age_check.py', 'from registry_client.evidence import'],
+    ['age-check.mjs', "from '@registrystack/client-node'"],
+    ['src/main.rs', 'use registry_evidence_client::'],
+  ]) {
+    const path = 'age-check-client/' + file;
+    assert.ok(exampleFiles.includes(path), path);
+    const source = readFileSync(new URL('../../../products/evidence/examples/' + path, import.meta.url), 'utf8');
+    assert.ok(source.includes(entry), file);
+    const excerpt = steps.find((step) => step.kind === 'excerpt' && step.path === file);
+    assert.ok(excerpt, file);
+    assert.equal(checkExcerpt(excerpt.format, excerpt.text, source), null, file);
+    assert.ok(excerpt.text.includes('client.prepare(') && excerpt.text.includes('client.send(')
+      && excerpt.text.includes('client.verify('), file);
+  }
 });
 
-test('after the refusal the reader can continue with the same age checker in Python', () => {
+test('after the refusal the reader can continue with the same age checker in their application', () => {
   assert.ok(accessPage.includes('(../request-evidence-from-an-application/)'));
   const refusal = accessSteps.find((step) => step.code?.includes('region-by-age-checker.response'));
   assert.equal(refusal.exit, 1);
@@ -153,24 +164,13 @@ test('a region outside the allowed list fails the output check before the access
 test('the application checks both the original decision and a changed payload after shutdown', () => {
   const offline = application.split('## Replay the decision offline')[1];
   assert.ok(offline.split('```sh')[0].includes('](#use-the-age-checker)'));
-  const request = steps.findIndex((step) => step.code?.startsWith('python3 request_adult_status.py'));
-  const stop = steps.findIndex((step) => step.code === 'rstack dev stop');
-  const replay = steps.findIndex((step) => step.code === 'python3 replay_adult_status.py');
+  const request = steps.findIndex((step) => step.code === 'python3 age_check.py "<evidence-url>" "<age-headers>"');
+  const stop = steps.findIndex((step) => step.code?.split('\n').includes('rstack dev stop'));
+  const replay = steps.findIndex((step) => step.code === 'python3 age_check.py replay');
   assert.ok(request >= 0 && request < stop && stop < replay);
-  const program = steps.find((step) => step.path === 'replay_adult_status.py').text;
-  assert.match(program, /verify_retained_as_of\(context, response, decided_at\)/u);
-  assert.match(program, /verify_retained_as_of\(context, json.dumps\(document\).encode\(\), decided_at\)/u);
+  assert.equal(steps.find((step) => step.runIndex === request).text, 'VERIFIED adult=true');
   assert.equal(steps.find((step) => step.runIndex === replay).text, 'REPLAYED adult=true\nREFUSED signature');
-});
-
-test('requesting a fresh decision after offline replay starts with a new run and token', () => {
-  const retry = application.slice(application.indexOf('python3 replay_adult_status.py'));
-  assert.ok(retry.includes('(#use-the-age-checker)'));
-});
-
-test('retry precautions cover the optional verification output before restarting', () => {
-  const retry = application.split('python3 replay_adult_status.py')[1].split('](#use-the-age-checker)')[0];
-  assert.match(retry, /If .*`adult-status\.replayed\.json`.*move/iu);
+  assert.ok(offline.includes('(#use-the-age-checker)'));
 });
 
 test('the starter can issue an SD-JWT VC and refuse a changed disclosure before switching to holder binding', () => {

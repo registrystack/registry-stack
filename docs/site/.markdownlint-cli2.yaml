@@ -32,6 +32,8 @@ config:
       - LegendList
       - HomeLanding
       - QuickstartMeta
+      - Tabs
+      - TabItem
       - ProjectStarterSequence
       - ProjectWorkspaceJourneys
       - AuthoringConfigurationReference

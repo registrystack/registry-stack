@@ -172,8 +172,11 @@ curl -sS --fail-with-body --header @"$(headers_for administrator)" \
 
 ## Submit a ReviewRequest
 
-Save the request. It names the policy, the subject under review, and the snapshot a reviewer will
-read:
+In an application, use the [native Casework client](../../reference/client-api/#submit-and-recover-a-review).
+Calculate the submission digest with `submission_digest` in Python or Rust, or `submissionDigest` in Node.js.
+Keep the digest and the request key so you can recover the same review if the connection drops.
+
+For this terminal exercise, save the request with the policy, subject and snapshot the reviewer will see.
 
 ```json title="request.json" test-file
 {

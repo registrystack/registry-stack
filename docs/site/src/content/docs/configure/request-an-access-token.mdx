@@ -13,9 +13,9 @@ locale: en
 standards_referenced: []
 ---
 
-If your code must present a bearer access token to Registry Evidence, Base Registry Engine (BReg),
-or another Registry Stack service, you get it from the deployment's OAuth issuer with the
-client-credentials grant, authenticating with a signed client assertion instead of a secret.
+Use the native client to request an access token for your application.
+The client authenticates to the OAuth issuer with a signed assertion.
+If you use the [local development issuer](../run-a-project-with-rstack-dev/), you can use `rstack dev token` instead.
 
 ## Before you start
 
@@ -33,30 +33,26 @@ Keep the private key in a secret store, and never fall back to a client secret. 
 deployment's choice: one target may require a scope such as `evidence:request`, another may
 require none. Request exactly the scopes your deployment names.
 
-## With the Evidence client
+## With a native client
 
-A client built with `EvidenceClient.from_profile`, as in
-[Request Evidence from your application](../../tutorials/request-evidence-from-an-application/),
-needs no token code: the client profile drives the exchange. The explicit constructor takes it as
-`token=`:
+If you have a [client profile](../../tutorials/request-evidence-from-an-application/#create-the-client-profile),
+the [Python, Node.js and Rust clients](../../tutorials/request-evidence-from-an-application/)
+get a token when you request an answer.
+Your application never needs to build a signed client assertion.
 
-```python
-client = EvidenceClient(
-    base_url, trusted_jwks, revoked_key_ids,
-    token={"private_key_jwt": private_key_jwt},
-)
-```
+If you configure the client in code, pass the registered key, token endpoint,
+client identifier and issuer identifier to the [private-key JWT provider](../../reference/client-api/#token-configurations).
+Include the resource and scopes your service requires.
 
-`private_key_jwt` holds `token_endpoint`, `client_id`, `client_key`, `audience` (the issuer
-identifier, with no default), and optionally `resource` and `scopes`; the [client API reference](../../reference/client-api/#token-configurations)
-has the rest. The client builds and signs each client assertion for you.
+{/* Evidence: crates/registry-evidence-client/src/client.rs, request and from_profile_path;
+    crates/registry-evidence-client-py/src/convert.rs, private_key_jwt_provider_from_json;
+    crates/registry-evidence-client-node/client.d.ts, PrivateKeyJwtConfig. */}
 
-{/* Evidence: crates/registry-evidence-client-py/src/convert.rs, private_key_jwt_provider_from_json; crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, EvidenceClient. */}
+The [Base Registry Engine (BReg) client](../../reference/client-api/#construct-a-breg-client) can also sign the assertion for you.
 
 ## Without the client
 
-Any other caller, BReg callers included, signs a client assertion and posts this form to the token
-endpoint:
+If you implement the token exchange yourself, sign a client assertion and post this form to the token endpoint.
 
 ```text
 grant_type=client_credentials
@@ -159,7 +155,7 @@ For each service, request the resource it names and make sure the token carries 
 The canonical `PrivateKeyJwt` client provider caches only its own configured resource token and reacquires it before expiry.
 Token exchange is uncached.
 Use one provider instance per resource and scope set.
-Python exposes it as `registry_client.auth.PrivateKeyJwt`; `registry_client.breg.PrivateKeyJwt` remains the same class for compatibility.
+In Python, import `PrivateKeyJwt` from `registry_client.auth`. The BReg namespace exports the same class.
 Rust exposes it in `registry_stack_client::auth`.
 
 The provider's `resource` is the RFC 8707 resource indicator for the issued access token.

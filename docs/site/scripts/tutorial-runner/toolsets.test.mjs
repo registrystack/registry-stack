@@ -343,6 +343,8 @@ test('a journey that installs the client gets the packages served, and closing s
       'npm_config_@tutorial-fake:registry': url,
       PIP_NO_INDEX: '1',
       PIP_FIND_LINKS: packages,
+      UV_NO_INDEX: '1',
+      UV_FIND_LINKS: packages,
     });
     const project = join(root, 'project');
     await mkdir(project);
