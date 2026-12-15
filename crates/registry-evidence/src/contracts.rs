@@ -2164,6 +2164,43 @@ mod tests {
         assert!(!compiled.is_valid(&document));
     }
 
+    fn definitions_with_form(form: Value) -> Value {
+        json!({
+            "schema": "registry.evidence-definitions/v1",
+            "assuranceProfile": "production",
+            "audience": "https://client.example.test",
+            "issuedBy": "urn:example:issuer",
+            "providedBy": "https://evidence.example.test",
+            "maximumHolderBoundBatchSize": 1,
+            "definitions": [{
+                "handle": "membership",
+                "requirement": "urn:example:requirement:membership:v1",
+                "configurationRevision": format!("sha256:{}", "0".repeat(64)),
+                "kind": "information-requirement",
+                "evidenceType": "urn:example:evidence-type:membership:v1",
+                "purpose": "casework",
+                "responseFormats": ["signed-jws"],
+                "referenceFrameworks": ["urn:example:framework:v1"],
+                "subjects": [{
+                    "role": "subject",
+                    "cardinality": "one",
+                    "selector": {
+                        "profile": "person-v1",
+                        "valueOrigin": "request",
+                        "maximumAggregateBytes": 96,
+                        "fields": [{"type": "string", "name": "person_id", "minimumBytes": 1, "maximumBytes": 96}]
+                    }
+                }],
+                "concepts": [{
+                    "handle": "member",
+                    "concept": "urn:example:concept:member",
+                    "required": true,
+                    "form": form
+                }]
+            }]
+        })
+    }
+
     /// Every form is a mapping named by `type`, and each refuses what it does
     /// not declare.
     #[test]
@@ -2173,42 +2210,7 @@ mod tests {
             .should_validate_formats(true)
             .compile(&definitions_schema())
             .expect("definitions schema compiles");
-        let document = |form: Value| {
-            json!({
-                "schema": "registry.evidence-definitions/v1",
-                "assuranceProfile": "production",
-                "audience": "https://client.example.test",
-                "issuedBy": "urn:example:issuer",
-                "providedBy": "https://evidence.example.test",
-                "maximumHolderBoundBatchSize": 1,
-                "definitions": [{
-                    "handle": "membership",
-                    "requirement": "urn:example:requirement:membership:v1",
-                    "configurationRevision": format!("sha256:{}", "0".repeat(64)),
-                    "kind": "information-requirement",
-                    "evidenceType": "urn:example:evidence-type:membership:v1",
-                    "purpose": "casework",
-                    "responseFormats": ["signed-jws"],
-                    "referenceFrameworks": ["urn:example:framework:v1"],
-                    "subjects": [{
-                        "role": "subject",
-                        "cardinality": "one",
-                        "selector": {
-                            "profile": "person-v1",
-                            "valueOrigin": "request",
-                            "maximumAggregateBytes": 96,
-                            "fields": [{"type": "string", "name": "person_id", "minimumBytes": 1, "maximumBytes": 96}]
-                        }
-                    }],
-                    "concepts": [{
-                        "handle": "member",
-                        "concept": "urn:example:concept:member",
-                        "required": true,
-                        "form": form
-                    }]
-                }]
-            })
-        };
+        let document = definitions_with_form;
         for form in [
             "boolean",
             "integer",
@@ -2233,6 +2235,87 @@ mod tests {
         assert!(!compiled.is_valid(&document(list)));
         assert!(!compiled.is_valid(&document(json!({"type": "decimal"}))));
         assert!(!compiled.is_valid(&document(json!({}))));
+    }
+
+    #[test]
+    fn the_definitions_contract_accepts_display_and_refuses_unknown_display_members() {
+        let accepts = |document: &Value| {
+            definitions_contract_accepts(document).expect("definitions schema compiles")
+        };
+        let mut document = definitions_with_form(json!({"type": "structured"}));
+        document["definitions"][0]["responseFormats"] = json!(["signed-jws", "sd-jwt-vc-batch"]);
+        assert!(accepts(&document));
+
+        document["issuerDisplay"] = json!({"label": {"fr": "Registre"}});
+        document["definitions"][0]["label"] = json!("Membership");
+        document["definitions"][0]["concepts"][0]["label"] = json!({"fr": "Membre"});
+        assert!(accepts(&document));
+
+        document["issuerDisplay"] = json!({
+            "label": "Registry",
+            "logo": {"uri": "https://example.org/seal.png", "altText": "Seal"}
+        });
+        let definition = &mut document["definitions"][0];
+        definition["label"] = json!({"en": "Membership", "fr": "Adhésion"});
+        definition["display"] = json!({
+            "order": ["member"],
+            "logo": {"uri": "https://example.org/card.png?v=3", "altText": {"en": "Card"}},
+            "backgroundColor": "#12107C",
+            "textColor": "#ffffff"
+        });
+        definition["concepts"][0]["label"] = json!("Member");
+        definition["concepts"][0]["sdJwtVcClaim"] = json!("member_details");
+        assert!(accepts(&document));
+
+        for path in [
+            "/issuerDisplay",
+            "/issuerDisplay/logo",
+            "/definitions/0/display",
+            "/definitions/0/display/logo",
+        ] {
+            let mut invalid = document.clone();
+            invalid.pointer_mut(path).expect("display object")["description"] = json!("Private");
+            assert!(!accepts(&invalid), "accepted unknown member at {path}");
+        }
+
+        let mut too_many_languages = json!({});
+        for index in 0..33 {
+            too_many_languages[format!("en-{index}")] = json!("Member");
+        }
+        let logo_prefix = "https://example.org/";
+        let long_uri = format!("{logo_prefix}{}", "x".repeat(2049 - logo_prefix.len()));
+        for (path, replacement) in [
+            ("/issuerDisplay", json!({})),
+            ("/issuerDisplay/label", json!(false)),
+            (
+                "/issuerDisplay/label",
+                json!({"abcdefg-abcdefgh-abcdefgh-abcdefgh-a": "Registry"}),
+            ),
+            ("/issuerDisplay/logo", json!({"altText": "Seal"})),
+            ("/issuerDisplay/logo/uri", json!("http://example.org/seal")),
+            ("/issuerDisplay/logo/uri", json!(long_uri)),
+            ("/issuerDisplay/logo/altText", json!("")),
+            ("/definitions/0/label", json!({})),
+            ("/definitions/0/label", json!({"en_US": "Membership"})),
+            ("/definitions/0/label/en", json!(42)),
+            ("/definitions/0/label/fr", json!("x".repeat(257))),
+            ("/definitions/0/display", json!({"textColor": "#FFFFFF"})),
+            ("/definitions/0/display/order", json!(["member", "member"])),
+            ("/definitions/0/display/logo/altText", json!([])),
+            ("/definitions/0/display/backgroundColor", json!("#123")),
+            ("/definitions/0/display/textColor", json!("#GGGGGG")),
+            ("/definitions/0/concepts/0/label", too_many_languages),
+            ("/definitions/0/concepts/0/label", json!("x".repeat(257))),
+            (
+                "/definitions/0/concepts/0/sdJwtVcClaim",
+                json!("x".repeat(65)),
+            ),
+            ("/definitions/0/concepts/0/form/type", json!("boolean")),
+        ] {
+            let mut invalid = document.clone();
+            *invalid.pointer_mut(path).expect("existing member") = replacement;
+            assert!(!accepts(&invalid), "accepted invalid member at {path}");
+        }
     }
 
     #[test]
