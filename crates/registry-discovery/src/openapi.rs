@@ -535,7 +535,7 @@ fn document() -> Value {
     paths.insert(
         CATALOG_ROUTE.into(),
         search_path(
-            "Search public Evidence, DCAT 3 data service, and DSP 2025-1 connector descriptions",
+            "Search public Evidence, DCAT 3 data service, and DSP 2025-1 connector descriptions (experimental)",
             catalog_parameters(),
             JSON,
             SchemaRef::<CatalogResponse>::value(),
@@ -544,7 +544,7 @@ fn document() -> Value {
     paths.insert(
         DCAT_ROUTE.into(),
         search_path(
-            "Export matching public catalogue records as a DCAT 3 JSON-LD 1.1 named-graph dataset",
+            "Export matching public catalogue records as a DCAT 3 JSON-LD 1.1 named-graph dataset (experimental)",
             catalog_parameters(),
             JSON_LD,
             json!({
@@ -566,14 +566,14 @@ fn document() -> Value {
     paths.insert(
         PARTICIPANTS_ROUTE.into(),
         search_path(
-            "List publisher and DSP participant claims by DCAT and DSP origin, including empty origins",
+            "List publisher and DSP participant claims by DCAT and DSP origin, including empty origins (experimental)",
             query_parameters(participant_filters()),
             JSON,
             SchemaRef::<ParticipantsResponse>::value(),
         ),
     );
     let mut operations = search_path(
-        "List public operations from an operator-approved OpenAPI contract for one data service record",
+        "List public operations from an operator-approved OpenAPI contract for one data service record (experimental)",
         json!([{
             "in": "query",
             "name": "recordId",
@@ -908,6 +908,25 @@ mod tests {
     #[test]
     fn openapi_identifies_the_discovery_package_version() {
         assert_eq!(document()["info"]["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn experimental_labels_apply_only_to_public_directory_operations() {
+        let doc = document();
+        for route in [
+            CATALOG_ROUTE,
+            DCAT_ROUTE,
+            PARTICIPANTS_ROUTE,
+            OPERATIONS_ROUTE,
+            SERVICES_ROUTE,
+        ] {
+            let summary = doc["paths"][route]["get"]["summary"].as_str().unwrap();
+            assert_eq!(
+                summary.contains("(experimental)"),
+                route != SERVICES_ROUTE,
+                "{route}"
+            );
+        }
     }
 
     #[test]

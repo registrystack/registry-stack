@@ -81,6 +81,17 @@ pub enum BuildError {
          fragment or empty path segments."
     )]
     DcatEndpoint(&'static str),
+    #[error("Discovery cannot publish {0}. {1}")]
+    DcatField(&'static str, &'static str),
+    #[error(
+        "Discovery accepts up to {limit} distinct values for {0} per service.",
+        limit = registry_discovery::MAXIMUM_VALUES_PER_FIELD
+    )]
+    DcatLimit(&'static str),
+    #[error("Discovery cannot publish {0}. Supply 1 to {limit} characters without control characters.", limit = registry_discovery::MAXIMUM_TEXT_CHARACTERS)]
+    DcatText(&'static str),
+    #[error("the connector returned HTTP 404 for the requested dataset")]
+    DatasetNotFound,
     #[error("an approved Discovery origin referenced an unexpected remote JSON-LD context")]
     RemoteContext,
     #[error("an operator-approved OpenAPI contract could not be matched, fetched, or validated")]

@@ -26,6 +26,7 @@ use super::{
 use crate::project::{resolve_contract_file, ApprovedContract, ApprovedOrigin};
 
 pub(super) const ACCEPT_HEADER: &str = "application/ld+json, application/json";
+const URI_RULE: &str = "Use an absolute URI without whitespace or control characters.";
 const OPENAPI_ACCEPT_HEADER: &str = "application/openapi+json, application/json";
 
 pub(super) fn accepts_dcat_media_type(value: &HeaderValue) -> bool {
@@ -78,15 +79,18 @@ pub(super) async fn collect(
 
     for service in &doc.services {
         if !valid_uri_identifier(&service.id) {
-            return Err(BuildError::Description);
+            return Err(BuildError::DcatField("dcat:DataService @id", URI_RULE));
         }
         let rec_id = record_id(&origin.origin_id, "dataServiceId", &service.id)?;
         if !record_ids.insert(rec_id.clone()) {
-            return Err(BuildError::Description);
+            return Err(BuildError::DcatField(
+                "dcat:DataService @id",
+                "Use a distinct identifier for each service in an origin.",
+            ));
         }
-        let (title, title_language) = extract_required_text(&service.title)?;
+        let (title, title_language) = extract_required_text(&service.title, "dct:title")?;
         let (description, description_language) =
-            extract_optional_text(service.description.as_ref())?;
+            extract_optional_text(service.description.as_ref(), "dct:description")?;
         let effective_publisher =
             extract_publisher(service.publisher.as_ref().or(doc.publisher.as_ref()))?;
         let (publisher, publisher_id, publisher_language) = match effective_publisher {
@@ -114,12 +118,12 @@ pub(super) async fn collect(
         let mut conforms_set = BTreeSet::new();
         for uri in &service.conforms_to {
             if !valid_uri_identifier(uri) {
-                return Err(BuildError::Description);
+                return Err(BuildError::DcatField("dct:conformsTo", URI_RULE));
             }
             conforms_set.insert(uri.clone());
         }
         if conforms_set.len() > MAXIMUM_VALUES_PER_FIELD {
-            return Err(BuildError::Description);
+            return Err(BuildError::DcatLimit("dct:conformsTo"));
         }
         let conforms_to: Vec<String> = conforms_set.into_iter().collect();
 
@@ -127,12 +131,13 @@ pub(super) async fn collect(
         let mut serves_datasets = Vec::with_capacity(service.serves_datasets.len());
         for ds in &service.serves_datasets {
             if !valid_uri_identifier(&ds.id) {
-                return Err(BuildError::Description);
+                return Err(BuildError::DcatField("dcat:servesDataset @id", URI_RULE));
             }
             if !dataset_ids.insert(ds.id.as_str()) {
                 continue;
             }
-            let (ds_title, ds_title_language) = extract_optional_text(ds.title.as_ref())?;
+            let (ds_title, ds_title_language) =
+                extract_optional_text(ds.title.as_ref(), "dcat:servesDataset dct:title")?;
             serves_datasets.push(CatalogDatasetRef {
                 id: ds.id.clone(),
                 title: ds_title,
@@ -140,7 +145,7 @@ pub(super) async fn collect(
             });
         }
         if serves_datasets.len() > MAXIMUM_VALUES_PER_FIELD {
-            return Err(BuildError::Description);
+            return Err(BuildError::DcatLimit("dcat:servesDataset"));
         }
         serves_datasets.sort_by(|left, right| left.id.cmp(&right.id));
 
@@ -165,7 +170,12 @@ pub(super) async fn collect(
             origin_content_digest: origin.content_digest.clone(),
             origin_fetched_at: origin.fetched_at.clone(),
         };
-        validate_data_service(&record).map_err(|_| BuildError::Description)?;
+        validate_data_service(&record).map_err(|_| {
+            BuildError::DcatField(
+                "dcat:DataService",
+                "Check the service record and origin URL against the Discovery index constraints.",
+            )
+        })?;
         budget.include(&record)?;
 
         // Read OpenAPI operations ONLY when endpointDescription exactly matches
@@ -278,29 +288,39 @@ fn build_operation_set(
     Ok(set)
 }
 
-fn extract_required_text(text: &DcatLocalizedText) -> Result<(String, Option<String>), BuildError> {
+fn extract_required_text(
+    text: &DcatLocalizedText,
+    field: &'static str,
+) -> Result<(String, Option<String>), BuildError> {
     if !valid_text(&text.value) {
-        return Err(BuildError::Description);
+        return Err(BuildError::DcatText(field));
     }
-    let language = extract_language(text.language.as_deref())?;
+    let language = extract_language(text.language.as_deref(), field)?;
     Ok((text.value.clone(), language))
 }
 
 fn extract_optional_text(
     text: Option<&DcatLocalizedText>,
+    field: &'static str,
 ) -> Result<(Option<String>, Option<String>), BuildError> {
     let Some(text) = text.filter(|t| !t.value.is_empty()) else {
         return Ok((None, None));
     };
-    let (value, language) = extract_required_text(text)?;
+    let (value, language) = extract_required_text(text, field)?;
     Ok((Some(value), language))
 }
 
-fn extract_language(language: Option<&str>) -> Result<Option<String>, BuildError> {
+fn extract_language(
+    language: Option<&str>,
+    field: &'static str,
+) -> Result<Option<String>, BuildError> {
     match language {
         Some(tag) => {
             if !valid_language_tag(tag) {
-                return Err(BuildError::Description);
+                return Err(BuildError::DcatField(
+                    field,
+                    "Supply a valid language tag such as en or en-GB.",
+                ));
             }
             Ok(Some(tag.to_owned()))
         }
@@ -317,13 +337,14 @@ fn extract_publisher(
     let id = match &publisher.id {
         Some(id) => {
             if !valid_uri_identifier(id) {
-                return Err(BuildError::Description);
+                return Err(BuildError::DcatField("dct:publisher @id", URI_RULE));
             }
             Some(id.clone())
         }
         None => None,
     };
-    let (name, name_language) = extract_optional_text(publisher.name.as_ref())?;
+    let (name, name_language) =
+        extract_optional_text(publisher.name.as_ref(), "dct:publisher name")?;
     if id.is_none() && name.is_none() {
         return Ok(None);
     }
@@ -337,6 +358,27 @@ fn extract_publisher(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_publisher_and_language_have_value_free_field_errors() {
+        let publisher = DcatPublisher {
+            id: Some("private-canary".into()),
+            name: None,
+        };
+        let error = extract_publisher(Some(&publisher)).unwrap_err().to_string();
+        assert!(error.contains("dct:publisher"));
+        assert!(!error.contains("private-canary"));
+        let bad_name = DcatPublisher {
+            id: None,
+            name: Some(DcatLocalizedText {
+                value: "private-canary".into(),
+                language: Some("bad_tag".into()),
+            }),
+        };
+        let error = extract_publisher(Some(&bad_name)).unwrap_err().to_string();
+        assert!(error.contains("dct:publisher") && error.contains("language"));
+        assert!(!error.contains("private-canary") && !error.contains("bad_tag"));
+    }
 
     #[test]
     fn dcat_and_openapi_media_type_checks_allow_optional_utf8_only() {

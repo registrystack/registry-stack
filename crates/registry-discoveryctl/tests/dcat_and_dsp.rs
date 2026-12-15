@@ -587,7 +587,10 @@ origins:
 
 #[tokio::test]
 async fn dcat_package_reports_the_local_origin_and_static_reason_only() {
+    let mut oversized_title = catalog_with_endpoint("dcat:endpointURL", "https://example.org/api");
+    oversized_title["dcat:service"][0]["dct:title"] = json!("private-canary".repeat(1500));
     for (catalog, reason) in [
+        (oversized_title, "dct:title"),
         (
             json!({"@id": "urn:private-canary"}),
             "manifest.dcat.missing-or-ambiguous-catalog",
@@ -640,7 +643,12 @@ origins:
         let diagnostic = String::from_utf8(result.stderr).unwrap();
         assert!(diagnostic.contains("local-registry"), "{diagnostic}");
         assert!(diagnostic.contains(reason), "{diagnostic}");
-        if reason.starts_with("dcat:") {
+        if reason == "dct:title" {
+            assert!(
+                diagnostic.contains(&registry_discovery::MAXIMUM_TEXT_CHARACTERS.to_string()),
+                "{diagnostic}"
+            );
+        } else if reason.starts_with("dcat:") {
             assert!(diagnostic.contains("query"), "{diagnostic}");
         } else {
             assert!(diagnostic.contains("DCAT JSON-LD"), "{diagnostic}");
@@ -950,7 +958,12 @@ async fn dsp_dataset_rejects_dot_segments_before_discovery_and_preserves_other_i
                 version_response("/protocol", "2025-1"),
             );
         }
-        json_response(StatusCode::NOT_FOUND, "application/json", json!({}))
+        let status = if uri.path().ends_with("/unavailable") {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        json_response(status, "application/json", json!({}))
     });
     let (host, server) = serve(app).await;
     let base = format!("{host}/exchange/");
@@ -967,11 +980,11 @@ async fn dsp_dataset_rejects_dot_segments_before_discovery_and_preserves_other_i
     assert!(received.try_recv().is_err(), "unexpected connector request");
 
     for (id, segment) in [("...", "..."), ("%2E", "%252E"), ("a/../b", "a%2F..%2Fb")] {
-        // The fixture returns 404 for dataset requests. Inspect the actual GET target.
-        assert!(matches!(
-            fetch_dsp_dataset(&base, &cfg, id, DEVELOPMENT).await,
-            Err(BuildError::Fetch)
-        ));
+        // A missing dataset is a refusal, not an unavailable connector.
+        let err = fetch_dsp_dataset(&base, &cfg, id, DEVELOPMENT)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("404"), "{err:?}");
         assert_eq!(
             received.try_iter().collect::<Vec<_>>(),
             [
@@ -980,6 +993,41 @@ async fn dsp_dataset_rejects_dot_segments_before_discovery_and_preserves_other_i
             ]
         );
     }
+    for (root, id) in [(&*base, "unavailable"), (&*host, "unknown")] {
+        assert!(matches!(
+            fetch_dsp_dataset(root, &cfg, id, DEVELOPMENT).await,
+            Err(BuildError::Fetch)
+        ));
+    }
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_discoveryctl"))
+            .args([
+                "dsp-dataset",
+                "--root",
+                &base,
+                "--dsp-path",
+                "/protocol",
+                "--dataset-id",
+                "private-canary",
+                "--posture",
+                "development",
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "discovery.dataset.refused"
+    );
+    assert!(report.to_string().contains("Check the dataset ID"));
+    assert!(!report.to_string().contains("private-canary"));
     server.abort();
 }
 

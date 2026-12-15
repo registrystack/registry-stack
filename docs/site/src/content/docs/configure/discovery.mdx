@@ -453,7 +453,9 @@ change the requested resource.
 
 The default output summarizes the verified dataset. Use `--format json` for a versioned
 `DiscoveryCtlReport` with the metadata under `dataset`. Exit 1 means the command refused
-the input or response, 2 means invalid arguments and 3 means a local runtime, fetch or output failure.
+the input or response, 2 means invalid arguments and 3 means a local runtime, fetch or output
+failure. If the dataset lookup returns HTTP 404, the command exits with 1. Check the dataset
+ID and connector path before trying again.
 
 {/* Evidence: crates/registry-discoveryctl/src/build/dsp.rs, MAX_DSP_PAGES;
     crates/registry-discoveryctl/src/lib.rs, Command;
