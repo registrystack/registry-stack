@@ -636,6 +636,15 @@ impl Projection {
             }
 
             let Some(exchange) = exchange else {
+                // Even without a runtime, each scope-free audience needs a resource server.
+                for audience in &product_audiences {
+                    local::declare_resource_as(
+                        description,
+                        audience,
+                        &[],
+                        local::Wording::Deployment,
+                    )?;
+                }
                 continue;
             };
             let at = exchange.kind.as_str();
