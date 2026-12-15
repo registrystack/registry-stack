@@ -160,7 +160,7 @@ Removed configuration keys become refusals, never silently ignored. Pre-`1.0.0` 
 
 ## Upgrades and state
 
-Upgrades are forward-only and one release at a time: each release reads the state its immediate predecessor wrote (the last release of the previous minor line, or the previous patch on the same line), except at fresh-install baselines. **`v1.0.0` is a fresh install with no upgrade from `v0.x`.** To roll back an in-place migration, restore the pre-upgrade backup and run the previous release ([Roll back](../../operate/advanced/upgrade-and-retire/#roll-back)).
+Upgrades are forward-only and usually one release at a time: each release reads the state its immediate predecessor wrote (the last release of the previous minor line, or the previous patch on the same line), except at fresh-install baselines. **`v1.0.0` is a fresh install with no upgrade from `v0.x`.** To roll back an in-place migration, restore the pre-upgrade backup and run the previous release ([Roll back](../../operate/advanced/upgrade-and-retire/#roll-back)).
 
 - **Stateless products**: Evidence, Discovery, and Manifest carry no migrated database state (Evidence authority/audit files continue forward from `v0.49.0`).
 - **PostgreSQL-backed products**: BReg, Casework, Scheduling, Messaging, and Coordinator each migrate via `<product>ctl apply` (BReg skips rebuild/apply on releases that rebuild its sealed package to the same bytes and change no engine tables, checked by `bregctl plan` and `bregctl doctor`). Experimental surfaces keep a forward state path while shipped.
@@ -171,6 +171,7 @@ Upgrades are forward-only and one release at a time: each release reads the stat
   - `v0.45.0`: Evidence retired tagged Source forms (`evidence.project.source-acquisition-retired`, migrate via [retired Source steps](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/authoring-projects/CONFIG.md#migrate-a-retired-source-project)).
   - `v0.49.0`: Evidence fresh authority root and audit stream cutover from `v0.48.0`.
   - `v0.55.0`: BReg accepts `v0.54.0` and (one-time exception) `v0.53.0` packages directly ([v0.55.0 BReg upgrade](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550)).
+  - `v0.60.0`: BReg accepts packages sealed by `v0.58.x` or `v0.59.x` in one activation ([upgrade BReg directly to v0.60.0](../../operate/advanced/upgrade-and-retire/#upgrade-breg-directly-to-v0600)). Complete any required intermediate upgrades for other products.
   - Coordinator schema v8: replaces v7 and earlier without conversion (`coordinator.command.schema-version` refusal).
   - Casework review-only replacement and BReg native Record/Action/Proposal replacement: fresh databases without in-place conversion.
 
@@ -184,6 +185,8 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
 - **Release manifests**: from `v0.60.0`, `registry-release validate` checks structured `warnings` entries in the release manifest. Each breaking entry names its affected products, surface, migration steps, confirmation commands, and a `###` heading under `## Compatibility and upgrade` in the release note. Configuration entries also require a before-and-after example. For each product changelog, validation checks the matching version section when present, or `Unreleased` when that section is absent. If any selected section carries a `- BREAKING:` line, validation refuses a manifest with no breaking entry. The check does not match every changelog line or release-note heading one-to-one.
 
 {/* Evidence: CONTRIBUTING.md, predecessor readability and the v0.40.0 exception;
+    crates/registry-breg/src/package.rs, validate_predecessor_compiler_release;
+    crates/registry-breg/src/package/tests/predecessor_sources.rs, marked_predecessors_follow_the_forward_release_policy;
     .github/workflows/release-upgrade-rehearsal.yml;
     release/scripts/registry-release, warnings_errors, WARNINGS_SCHEMA_MINIMUM_VERSION,
     _check_breaking_notes_headings, and _check_breaking_changelogs;
