@@ -931,7 +931,7 @@ pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the pack
 pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
 
 /// Recovery for a retained database when the reader cannot identify the cause.
-pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. For a supported upgrade, start with the release that follows the one that sealed the package, either its next patch or the next minor release. Use each intervening release's tools in turn to build and activate a successor, one release at a time. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
+pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. From v0.58.x or v0.59.x, upgrade directly to v0.60.0. For earlier releases, start with the release that follows the one that sealed the package, either its next patch or the next minor release. Use each release's tools to build and activate a successor one release at a time through v0.58.0. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
 
 /// Alpha packages need the stable format conversion before later upgrades.
 pub const PREDECESSOR_ALPHA_PATH: &str = "Inspect the original package with the release line that sealed it (v0.52.x for packages sealed on that line). Follow the stable format conversion, then upgrade one release at a time. Use each intervening release's tools to build and activate a successor. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers";
@@ -1039,7 +1039,7 @@ fn predecessor_release_unsupported(major: u64, minor: u64, patch: u64) -> String
         )
     } else {
         format!(
-            "the package was sealed by BReg v{major}.{minor}.{patch}, outside this release's supported upgrade path. Only the immediate predecessor is supported. With the release that follows v{major}.{minor}.{patch}, its next patch or the next minor release, rebuild the project using `bregctl package --baseline-package <this package directory>` and activate the successor with `bregctl apply`. Repeat with each release's tools, one release at a time, up to this one. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database"
+            "the package was sealed by BReg v{major}.{minor}.{patch}, outside this release's supported upgrade path. Use the release that follows v{major}.{minor}.{patch}, its next patch or the next minor release. Rebuild the project using `bregctl package --baseline-package <this package directory>` and activate the successor with `bregctl apply`. Repeat one release at a time while the active package predates v0.58.0. From v0.58.x, upgrade directly to v0.60.0. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database"
         )
     }
 }
