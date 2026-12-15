@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Evidence under `rstack dev`: a local target for the project, its package and
 //! authority, and the loopback key set that stands in for the identity provider.
-//! Evidence keeps no database and starts no source, so a run of Evidence alone
-//! needs neither PostgreSQL nor Docker. This module is part of `products`, which
-//! owns the run's directory, tool spawning and logs.
+//! The runner serves only the source mocks declared in the plan. Evidence
+//! keeps no database, so a run of Evidence alone needs neither PostgreSQL nor
+//! Docker. This module is part of `products`, which owns the run's directory,
+//! tool spawning and logs.
 
 use std::{
     io::{Read, Write},
@@ -113,6 +114,13 @@ fn serve_jwks(mut stream: TcpStream, body: &[u8]) {
     let _ = stream.write_all(&response);
 }
 
+/// The listener stays reserved while the run generates its connection tokens.
+struct ReservedSourceMock {
+    connection: LocalId,
+    listener: TcpListener,
+    token_file: Option<PathBuf>,
+}
+
 impl ProductRunner<'_> {
     /// Prepares the project for a run and returns the runtime configuration
     /// `evidence serve` reads. The project is copied so the run never writes
@@ -190,7 +198,7 @@ impl ProductRunner<'_> {
             })
             .context("missing Evidence key endpoint")?;
         let target_file = target_dir.join("target.yaml");
-        let missing = self.point_target_at_run(
+        let (missing, mocks) = self.point_target_at_run(
             &target_file,
             (bind, &jwks_uri),
             &secrets,
@@ -207,6 +215,9 @@ impl ProductRunner<'_> {
                     secrets.join(name).as_os_str(),
                 ],
             )?;
+        }
+        for mock in mocks {
+            self.start_source_mock(mock, &entry.project, &work)?;
         }
         let target_argument = ["--target".as_ref(), target_file.as_os_str()];
         self.tool(
@@ -246,6 +257,39 @@ impl ProductRunner<'_> {
             || self.ensure_active(),
         )?;
         Ok(config)
+    }
+
+    fn start_source_mock(
+        &mut self,
+        mock: ReservedSourceMock,
+        project: &Path,
+        work: &Path,
+    ) -> Result<()> {
+        self.ensure_active()?;
+        let config = self.input.plan.source_mocks[&mock.connection]
+            .project_config(project)
+            .context("the source mock configuration must be inside the Evidence project")?;
+        let kind = RuntimeKind::SourceMock {
+            connection: mock.connection,
+            authenticated: mock.token_file.is_some(),
+        };
+        let mut command = guard::Command::isolated(
+            self.root,
+            &format!("runtime-{}", kind.name()),
+            &self.input.binaries[&Product::Evidence].tool,
+            work,
+            &BTreeMap::new(),
+        )
+        .map_err(operational)?;
+        command
+            .args(["source", "mock", "serve", "--config"])
+            .arg(config)
+            .arg("--http-addr")
+            .arg(mock.listener.local_addr()?.to_string());
+        if let Some(path) = mock.token_file {
+            command.arg("--bearer-token-file").arg(path);
+        }
+        self.start_runtime(kind, command, mock.listener, "/")
     }
 
     /// Makes the development secrets an authored target references, in the
@@ -331,7 +375,7 @@ impl ProductRunner<'_> {
     }
 
     /// Rewrites the generated target for this run and returns the names of the
-    /// development secrets its connections reference that do not exist yet.
+    /// missing development secrets and the reservations for declared mocks.
     fn point_target_at_run(
         &self,
         target_file: &Path,
@@ -339,7 +383,7 @@ impl ProductRunner<'_> {
         secrets: &Path,
         package: &Path,
         audience: &str,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Vec<ReservedSourceMock>)> {
         let mut target = read_yaml(target_file)?;
         let oidc = &mut target["authentication"]["oidc"];
         // The run issuer is the key set server's own origin: a local Evidence
@@ -357,13 +401,41 @@ impl ProductRunner<'_> {
         target["package"]["root"] = json!(package);
         target["secretProviders"]["file"]["root"] = json!(secrets);
         target["audit"]["path"] = json!(package.with_file_name("evidence-audit.jsonl"));
-        let mut references = Vec::new();
+        let mut mocks = Vec::new();
+        for connection in self.input.plan.source_mocks.keys() {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .context("reserve a loopback listener for the source mock")
+                .map_err(operational)?;
+            let origin = format!("http://{}", listener.local_addr()?);
+            let endpoints = target["connections"][connection.as_str()]["endpoints"]
+                .as_object_mut()
+                .context("missing Evidence source mock endpoints")?;
+            let mut token_file = None;
+            for endpoint in endpoints.values_mut() {
+                endpoint["origin"] = json!(origin);
+                let auth = &endpoint["authentication"];
+                if auth["type"] == "static-authorization" {
+                    let name = auth["tokenRef"]
+                        .as_str()
+                        .and_then(|reference| reference.strip_prefix("secret:file/"))
+                        .context("missing Evidence source mock file token reference")?;
+                    token_file = Some(secrets.join(name));
+                }
+            }
+            mocks.push(ReservedSourceMock {
+                connection: connection.clone(),
+                listener,
+                token_file,
+            });
+        }
+        let mut references = BTreeSet::new();
         collect_file_secrets(&target["connections"], &mut references);
         write_private(target_file, &generated_yaml(&target)?)?;
-        Ok(references
+        let missing = references
             .into_iter()
             .filter(|name| !secrets.join(name).exists())
-            .collect())
+            .collect();
+        Ok((missing, mocks))
     }
 }
 
@@ -464,11 +536,11 @@ fn set_tree_mode(path: &Path, directory_mode: u32, file_mode: u32) -> Result<()>
 }
 
 /// The names of every `secret:file/<name>` reference under `value`.
-fn collect_file_secrets(value: &Value, names: &mut Vec<String>) {
+fn collect_file_secrets(value: &Value, names: &mut BTreeSet<String>) {
     match value {
         Value::String(text) => {
             if let Some(name) = text.strip_prefix("secret:file/") {
-                names.push(name.to_owned());
+                names.insert(name.to_owned());
             }
         }
         Value::Array(items) => items
@@ -540,7 +612,7 @@ mod tests {
         let target_file = root.join("target.yaml");
         write_private(&target_file, &generated_yaml(&target).unwrap()).unwrap();
 
-        runner
+        let (missing, mocks) = runner
             .point_target_at_run(
                 &target_file,
                 (&bind, &format!("{issuer}/jwks")),
@@ -563,6 +635,32 @@ mod tests {
             endpoint["origin"] = json!(origin);
         }
         assert_eq!(actual["connections"], target["connections"]);
+        assert_eq!(mocks.len(), 1);
+        let mock = &mocks[0];
+        assert_eq!(mock.connection.as_str(), "synthetic-register");
+        assert_eq!(
+            origin,
+            format!("http://{}", mock.listener.local_addr().unwrap())
+        );
+        assert_eq!(
+            mock.token_file,
+            Some(root.join("secrets/synthetic-source-token"))
+        );
+        // Key generation refuses to overwrite an existing file.
+        assert_eq!(missing.len(), 1);
+    }
+
+    #[test]
+    fn shared_source_token_is_generated_only_once() {
+        let mut names = BTreeSet::new();
+        collect_file_secrets(
+            &json!({"endpoints": {
+                "first": {"authentication": {"tokenRef": "secret:file/source-token"}},
+                "second": {"authentication": {"tokenRef": "secret:file/source-token"}}
+            }}),
+            &mut names,
+        );
+        assert_eq!(names.len(), 1);
     }
 
     #[test]
