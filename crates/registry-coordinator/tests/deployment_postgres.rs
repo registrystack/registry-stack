@@ -1054,7 +1054,8 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     status_doc["deployment"]["databaseId"] = json!("router-test");
     fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
     let checked = local_cli(&status_path, "deployment-status", true);
-    assert_eq!(checked["status"], "checked");
+    assert_eq!(checked["status"], "complete");
+    assert_eq!(checked["outcome"], "checked");
     assert_eq!(checked["databaseId"], "router-test");
     assert_eq!(checked["workflowsDigest"], workflows_digest);
     assert_eq!(checked["workflows"], json!({"delayed-follow-up": digest}));
@@ -4713,6 +4714,19 @@ async fn plan_refuses_missing_and_wrong_product_bindings_before_reporting_instal
 
     drop(migration);
     f.stop().await;
+}
+
+#[tokio::test]
+async fn deployment_status_reports_complete_with_outcome_checked() {
+    let f = TwoFlowFixture::start().await;
+    let pin = f.pin(&f.delayed_project, "delayed");
+    let path = f.write_runtime_file("runtime.yaml", &[(DELAYED, &pin)]);
+    local_cli(&path, "apply", true);
+    let checked = local_cli(&path, "deployment-status", true);
+    f.stop().await;
+
+    assert_eq!(checked["status"], "complete");
+    assert_eq!(checked["outcome"], "checked");
 }
 
 #[tokio::test]
