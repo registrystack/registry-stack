@@ -5217,7 +5217,7 @@ fn init_from_publicschema_starter_writes_a_derived_project_that_checks_immediate
         path(&destination),
         "--from",
         "publicschema",
-        "--starter",
+        "--selection-preset",
         "household",
     ]);
 
@@ -5974,7 +5974,7 @@ fn init_from_publicschema_reports_the_derived_project_in_the_report_shape() {
         path(&destination),
         "--from",
         "publicschema",
-        "--starter",
+        "--selection-preset",
         "household",
     ]);
 
@@ -6196,15 +6196,17 @@ fn init_from_publicschema_without_a_terminal_names_the_two_other_ways_in() {
         "publicschema",
     ]);
 
-    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
     assert!(!destination.exists());
     let report: Value = serde_json::from_slice(&output.stdout).expect("failure reports JSON");
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["code"], "init.selection.missing");
     assert_eq!(diagnostic["suggestedAction"], "correct-command-usage");
     let message = diagnostic["message"].as_str().expect("message");
-    assert!(message.contains("--selection"), "{message}");
-    assert!(message.contains("--starter"), "{message}");
+    assert!(message.contains("--selection <FILE>"), "{message}");
+    assert!(message.contains("--selection-preset <NAME>"), "{message}");
+    assert!(!message.contains("--starter"), "{message}");
     assert!(message.contains("`household`"), "{message}");
 
     let output = bregctl(&[
@@ -6214,16 +6216,19 @@ fn init_from_publicschema_without_a_terminal_names_the_two_other_ways_in() {
         path(&destination),
         "--from",
         "publicschema",
-        "--starter",
+        "--selection-preset",
         "missing",
     ]);
-    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(!destination.exists());
     let report: Value = serde_json::from_slice(&output.stdout).expect("failure reports JSON");
     assert_eq!(report["diagnostics"][0]["code"], "init.starter.unknown");
-    assert!(report["diagnostics"][0]["message"]
+    let message = report["diagnostics"][0]["message"]
         .as_str()
-        .expect("message")
-        .contains("`household`"));
+        .expect("message");
+    assert!(message.contains("--selection-preset"), "{message}");
+    assert!(message.contains("`household`"), "{message}");
 }
 
 #[test]
@@ -6231,12 +6236,50 @@ fn init_selection_flags_require_from() {
     let project = TestProject::asset_fixture();
     let destination = project.path().join("derived");
 
-    let output = bregctl(&["init", path(&destination), "--starter", "household"]);
+    for (flag, value) in [
+        ("--selection", "selection.yaml"),
+        ("--selection-preset", "household"),
+    ] {
+        let output = bregctl(&["init", path(&destination), flag, value]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!destination.exists());
+        let stderr = String::from_utf8(output.stderr).expect("usage error is UTF-8");
+        assert!(
+            stderr.contains("missing required argument --from"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn init_from_publicschema_refuses_the_retired_starter_flag() {
+    let project = TestProject::asset_fixture();
+    let destination = project.path().join("derived");
+    let output = bregctl(&[
+        "init",
+        path(&destination),
+        "--from",
+        "publicschema",
+        "--starter",
+        "household",
+    ]);
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(!destination.exists());
     let stderr = String::from_utf8(output.stderr).expect("usage error is UTF-8");
-    assert!(stderr.contains("--from"), "{stderr}");
+    assert!(stderr.contains("unexpected argument --starter"), "{stderr}");
+}
+
+#[test]
+fn init_from_publicschema_help_names_the_shipped_selection() {
+    let output = bregctl(&["init", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let help = String::from_utf8(output.stdout).expect("help is UTF-8");
+    assert!(help.contains("--selection-preset <NAME>"), "{help}");
+    assert!(help.contains("--selection <FILE>"), "{help}");
+    assert!(help.contains("household"), "{help}");
+    assert!(!help.contains("--starter"), "{help}");
 }
 
 /// The first line of a configuration file `init` wrote, which an editor reads
@@ -6276,7 +6319,7 @@ fn init_from_a_model_opens_each_configuration_file_with_its_schema_modeline() {
         path(&destination),
         "--from",
         "publicschema",
-        "--starter",
+        "--selection-preset",
         "household",
     ]);
 

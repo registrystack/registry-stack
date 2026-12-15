@@ -239,7 +239,7 @@ mod pin_tests {
 }
 
 /// A ready-made selection shipped beside the snapshot, for `bregctl init
-/// --from publicschema --starter <name>`.
+/// --from publicschema --selection-preset <name>`.
 ///
 /// The crate ships the bytes only; the selection format belongs to `bregctl`,
 /// which is why a starter is not parsed here.

@@ -10,6 +10,7 @@ fn help_honours_the_global_json_format_with_the_catalog_schema() {
         vec!["bregctl", "help", "--format", "json"],
         vec!["bregctl", "--format", "json", "--help"],
         vec!["bregctl", "--format", "json", "project", "--help"],
+        vec!["bregctl", "--format", "json", "init", "--help"],
     ] {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -29,6 +30,21 @@ fn help_honours_the_global_json_format_with_the_catalog_schema() {
         let binaries = catalog["binaries"].as_array().expect("binaries array");
         assert_eq!(binaries.len(), 1, "arguments: {arguments:?}");
         assert_eq!(binaries[0]["name"], "bregctl");
+        let init = binaries[0]["subcommands"]
+            .as_array()
+            .expect("subcommands")
+            .iter()
+            .find(|command| command["name"] == "init")
+            .expect("init command");
+        let preset = init["options"]
+            .as_array()
+            .expect("init options")
+            .iter()
+            .find(|option| option["display"] == "--selection-preset <NAME>")
+            .expect("shipped selection option");
+        let description = preset["description"].as_str().expect("preset help");
+        assert!(description.contains("household"), "{description}");
+        assert!(!init.to_string().contains("--starter"), "{init}");
         // The published catalog states the symbolic-link refusal on every
         // bregctl path argument; the inline catalog is the same walker and
         // must not drift from it.
