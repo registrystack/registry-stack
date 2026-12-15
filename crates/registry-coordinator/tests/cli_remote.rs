@@ -787,14 +787,23 @@ async fn an_accepted_admission_prints_readable_fields_by_default() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(!text.trim_start().starts_with('{'), "{text}");
-    assert!(text.lines().any(|line| line == "status: waiting"), "{text}");
+    assert!(text.lines().any(|line| line == "run:"), "{text}");
+    assert!(
+        text.lines().any(|line| line == "  status: waiting"),
+        "{text}"
+    );
     assert!(!text.contains(TOKEN));
     server.verify().await;
 }
 
 const RUN: &str = "6f1d4c1e-2b7a-4c55-9a3e-1d2c3b4a5f60";
 
-async fn check_now(server: &MockServer, root: &Path, arguments: &[&str]) -> std::process::Output {
+async fn remote_json(
+    server: &MockServer,
+    root: &Path,
+    command: &'static str,
+    arguments: &[&str],
+) -> std::process::Output {
     let token = root.join("token");
     fs::write(&token, TOKEN).unwrap();
     let origin = server.uri();
@@ -804,7 +813,8 @@ async fn check_now(server: &MockServer, root: &Path, arguments: &[&str]) -> std:
         .collect::<Vec<_>>();
     tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-            .args(["--format", "json", "check-now"])
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["--format", "json", command])
             .args(arguments)
             .args(["--url", &origin, "--token-file"])
             .arg(token)
@@ -813,6 +823,78 @@ async fn check_now(server: &MockServer, root: &Path, arguments: &[&str]) -> std:
     })
     .await
     .unwrap()
+}
+
+async fn run_report(command: &'static str, answer: &Value) -> Value {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let response = ResponseTemplate::new(200).set_body_json(answer);
+    let output = if command == "start" {
+        receiver(&server, response).await;
+        start(&server, root.path()).await
+    } else {
+        let mut arguments = vec!["--run", RUN];
+        let request = if command == "status" {
+            Mock::given(method("GET")).and(path(format!("/v1/runs/{RUN}")))
+        } else {
+            production_probe(&server).await;
+            arguments.extend(["--reason-code", "incident"]);
+            Mock::given(method("POST")).and(path(format!("/v1/runs/{RUN}/{command}")))
+        };
+        request
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        remote_json(&server, root.path(), command, &arguments).await
+    };
+    server.verify().await;
+    assert!(output.status.success(), "{command}");
+    assert!(output.stderr.is_empty(), "{command}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["command"], command);
+    assert_eq!(report["status"], "complete", "{command}");
+    report
+}
+
+#[tokio::test]
+async fn a_run_read_carries_the_run_under_run_with_its_own_state_and_outcome() {
+    for (state, outcome) in [("running", None), ("finished", Some("notified"))] {
+        let run = json!({
+            "runId": RUN,
+            "workflow": "follow-up",
+            "workflowRevision": format!("sha256:{}", "0".repeat(64)),
+            "bindingDigest": format!("sha256:{}", "1".repeat(64)),
+            "step": "notify",
+            "state": state,
+            "outcome": outcome,
+            "admittedAt": "2026-10-30T10:00:00Z",
+            "deadlineAt": "2026-10-31T10:00:00Z",
+            "uncertain": false,
+            "cancelRequested": false,
+            "authoredCancelRequested": false,
+            "restoreReviewRequired": false
+        });
+        for command in ["status", "start", "cancel"] {
+            let report = run_report(command, &run).await;
+            assert_eq!(report["run"], run, "{command} {state}");
+            for key in run.as_object().unwrap().keys() {
+                assert!(report.get(key).is_none(), "{command} {state}: flat {key}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn retry_same_reports_retry_scheduled_as_its_outcome() {
+    let answer = json!({"runId": RUN, "status": "retry-scheduled"});
+    let report = run_report("retry-same", &answer).await;
+    assert_eq!(report["runId"], RUN);
+    assert_eq!(report["outcome"], "retry-scheduled");
+}
+
+async fn check_now(server: &MockServer, root: &Path, arguments: &[&str]) -> std::process::Output {
+    remote_json(server, root, "check-now", arguments).await
 }
 
 #[tokio::test]
@@ -991,7 +1073,11 @@ async fn typed_commands_refuse_a_development_peer_only_in_production() {
             let report: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(output.status.success(), success, "{arguments:?} {report}");
             if success {
-                assert_eq!(report["activationReady"], true, "{arguments:?}");
+                let answer = match arguments[0] {
+                    "status" | "cancel" => &report["run"],
+                    _ => &report,
+                };
+                assert_eq!(answer["activationReady"], true, "{arguments:?}");
             } else {
                 let diagnostic = &report["diagnostics"][0];
                 assert_eq!(
@@ -1308,7 +1394,7 @@ async fn retain_previews_by_default_and_applies_with_exact_body_in_json() {
         let stdout = String::from_utf8(output.stdout).expect(&context);
         assert!(!stdout.contains(TOKEN), "{context}: token leaked");
         let report: Value = serde_json::from_str(&stdout).expect(&context);
-        assert_retain_envelope(&report, true, "completed", &context);
+        assert_retain_envelope(&report, true, "complete", &context);
         assert_eq!(report["diagnostics"], json!([]), "{context}");
         assert_eq!(report["applied"], json!(apply), "{context}");
         assert_eq!(report[count_field], json!(3), "{context}");
