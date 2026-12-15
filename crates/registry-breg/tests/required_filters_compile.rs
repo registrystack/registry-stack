@@ -481,7 +481,9 @@ fn the_query_profile_publishes_an_empty_list_without_required_filters() {
 }
 
 #[test]
-fn required_filters_are_bounded_to_the_complete_8_kib_problem_budget() {
+fn required_filters_leave_64_bytes_in_the_client_problem_budget() {
+    use required_filters_support::MAXIMUM_FILTER_REQUIRED_BYTES;
+
     assert!(
         required_filters_support::build_exact_problem_size_fixture(100).is_err(),
         "targets smaller than the base fixture must fail cleanly instead of looping"
@@ -491,24 +493,27 @@ fn required_filters_are_bounded_to_the_complete_8_kib_problem_budget() {
         "targets above the bounded fixture capacity must fail cleanly"
     );
 
-    let largest_admitted = required_filters_support::build_exact_problem_size_fixture(
-        required_filters_support::MAXIMUM_PROBLEM_BYTES,
-    )
-    .expect("exact 8 KiB fixture builds");
+    let largest_admitted =
+        required_filters_support::build_exact_problem_size_fixture(MAXIMUM_FILTER_REQUIRED_BYTES)
+            .expect("largest admitted fixture builds");
+    assert_eq!(
+        required_filters_support::expected_problem_len(&largest_admitted.required_filters),
+        8128
+    );
     let compiled_largest = compile(&largest_admitted.project)
-        .expect("exact 8 KiB query.filter-required problem compiles");
+        .expect("8128-byte query.filter-required problem compiles");
     assert_eq!(
         list_query_profiles(&compiled_largest)["requiredFilters"],
         largest_admitted.required_filters
     );
 
     let first_excessive = required_filters_support::build_exact_problem_size_fixture(
-        required_filters_support::MAXIMUM_PROBLEM_BYTES + 1,
+        MAXIMUM_FILTER_REQUIRED_BYTES + 1,
     )
     .expect("first excessive fixture builds");
     assert_eq!(
         required_filters_support::expected_problem_len(&first_excessive.required_filters),
-        required_filters_support::MAXIMUM_PROBLEM_BYTES + 1
+        8129
     );
     let failure = compile(&first_excessive.project).expect_err("first excessive grant is refused");
     let diagnostic = failure
@@ -522,6 +527,6 @@ fn required_filters_are_bounded_to_the_complete_8_kib_problem_budget() {
         .unwrap_or_else(|| panic!("expected required-filters-too-large, got {failure:?}"));
     assert_eq!(
         diagnostic.message,
-        "requiredFilters produces a query.filter-required problem response of 8193 bytes, exceeding the 8192-byte limit"
+        "requiredFilters produces a query.filter-required problem response of 8129 bytes, exceeding the 8128-byte limit"
     );
 }

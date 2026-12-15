@@ -7,8 +7,10 @@
 
 use serde_json::{json, Value};
 
-/// The 8 KiB BReg Problem body budget enforced by compiler and client.
+/// The 8 KiB BReg client Problem body limit.
 pub const MAXIMUM_PROBLEM_BYTES: usize = 8 * 1024;
+/// The compiler leaves 64 bytes spare in the client budget.
+pub const MAXIMUM_FILTER_REQUIRED_BYTES: usize = MAXIMUM_PROBLEM_BYTES - 64;
 
 const MAX_TAIL_FIELDS: usize = 32;
 const MAX_FIELD_NAME_LEN: usize = 64;
@@ -24,18 +26,22 @@ pub struct ExactProblemSizeFixture {
 /// Independent wire length of a complete compact `400 query.filter-required`
 /// Problem carrying `required_filters` and a 32-character lowercase hex trace ID.
 pub fn expected_problem_len(required_filters: &Value) -> usize {
-    let problem = json!({
+    let problem = expected_problem(required_filters, "00000000000000000000000000000000");
+    serde_json::to_vec(&problem)
+        .expect("test query.filter-required Problem serializes")
+        .len()
+}
+
+pub fn expected_problem(required_filters: &Value, trace_id: &str) -> Value {
+    json!({
         "type": "https://id.registrystack.org/problems/registry-breg/query/filter-required",
         "title": "Bad Request",
         "status": 400,
         "detail": "The list did not carry the search criteria its access profile requires.",
         "code": "query.filter-required",
-        "traceId": "00000000000000000000000000000000",
+        "traceId": trace_id,
         "requiredFilters": required_filters,
-    });
-    serde_json::to_vec(&problem)
-        .expect("test query.filter-required Problem serializes")
-        .len()
+    })
 }
 
 /// Build a valid `BRegProject` whose `registrar` grant on `person` produces a
