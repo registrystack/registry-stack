@@ -381,6 +381,7 @@ removing those accepted invisible characters, normalizing to NFC, applying
 full Unicode case folding, and normalizing the folded result to NFC;
 equivalent labels produce a warning that names the definitions, never the
 label text.
+Where the format allows translations, a label may be one `DisplayText` value or a map from language tags to `DisplayText` values.
 *Why:* labels guide human review but bind no authority. Hidden reordering or
 indistinguishable peer labels can mislead a reviewer even when every stable
 identifier and authorization check remains correct.
