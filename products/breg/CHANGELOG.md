@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- BREAKING: `bregctl history erase`, `bregctl proposal-retention erase`,
+  `bregctl evidence-retention erase-expired`,
+  `bregctl idempotency-retention erase-expired`, and
+  `bregctl external-projection purge` now preview by default (exiting `0`
+  without erasing or purging) and act only when passed `--apply`.
+  `bregctl history erase --acknowledge-irreversible` is replaced by
+  `bregctl history erase --apply`, and `bregctl proposal-retention dry-run` is
+  removed (run `bregctl proposal-retention erase` without `--apply` instead).
+  JSON reports for all five commands now carry `applied` (`false` on preview,
+  `true` with `--apply`). **Update scripts and scheduled jobs that run these
+  commands to pass `--apply`, or they can exit `0` while erasing nothing.**
+  `bregctl proposal-retention cleanup-attachments` is unchanged and still acts
+  immediately without `--apply`.
+
 - BREAKING: Rebuilding a 0.59 project can change its compiled revision even
   when its records and actions are unchanged. Registry Manifest now omits
   the default ODRL offer from BReg's `generated/manifest/dcat.jsonld`.
@@ -93,19 +107,6 @@
   `bregctl review-recovery retry-application` also accepts retained
   `executor-unavailable` errors. Refusals still cannot extend the budget.
 
-- BREAKING: `bregctl history erase`, `bregctl proposal-retention erase`,
-  `bregctl evidence-retention erase-expired`,
-  `bregctl idempotency-retention erase-expired`, and
-  `bregctl external-projection purge` now preview by default (exiting `0`
-  without erasing or purging) and act only when passed `--apply`.
-  `bregctl history erase --acknowledge-irreversible` is replaced by
-  `bregctl history erase --apply`, and `bregctl proposal-retention dry-run` is
-  removed (run `bregctl proposal-retention erase` without `--apply` instead).
-  JSON reports for all five commands now carry `applied` (`false` on preview,
-  `true` with `--apply`). Update scripts and scheduled jobs that run these
-  commands to pass `--apply`, or they will preview and erase nothing.
-  `bregctl proposal-retention cleanup-attachments` is unchanged and still acts
-  immediately without `--apply`.
 - BREAKING: `bregctl migration reconcile --execute` is renamed to `--apply`,
   and its JSON report field `executed` is renamed to `applied` (`true` or
   `false`). Running `bregctl migration reconcile` without `--apply` remains a
