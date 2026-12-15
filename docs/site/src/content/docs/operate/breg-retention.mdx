@@ -48,8 +48,8 @@ deletions the registry has already recorded.
 A saved export or a snapshot reference is not a way back: an erased revision is gone from the
 registry, and a reference that named it can no longer be served. A package change removes nothing
 from history either. A successor that drops a field leaves the old values in every earlier
-revision, and `bregctl diff` reports each one as `diff.history.removed-values-retained`. Only
-`history erase` removes them, and it removes whole revisions of one record, not one field.
+revision, and `bregctl diff` reports each removed field as `diff.history.removed-values-retained`.
+`history erase --apply` removes whole revisions of one record, including the values of other fields.
 
 Backups, replicas, saved exports, and copies already delivered to consumers or to an external
 verifier keep their own copies. Registry erasure cannot reach them.
@@ -62,9 +62,10 @@ verifier keep their own copies. Registry erasure cannot reach them.
 
 ## Erase retained history
 
-`history erase` removes the retained revisions of one record up to a revision number. It is
-maintenance under the migration credential, not an API permission, and it does not remove the
-current record: apply your live-data removal policy separately.
+`history erase` previews how many revisions of one record the request would erase.
+`history erase --apply` removes retained revisions up to and including the revision number you give.
+Both require the migration credential, regardless of API permissions.
+The current record stays in place. Apply your live-data removal policy separately.
 
 Write the request to an owner-only file (mode `0600`), so the record identifier and the reason never
 appear in process arguments. `recordType` names the record type, and `eraseThroughRevision` is the
