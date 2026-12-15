@@ -2033,6 +2033,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.breg_contracts == 'true'
     runs-on: ubuntu-24.04
+    # Allow 30 minutes for contracts and 40 for contracts-journeys and all
+    # PostgreSQL shards, including immediate-actions.
     # Shard 2 also runs the native citizen and delegated staff journeys after PostgreSQL.
     timeout-minutes: ${{ matrix.lane == 'contracts' && 30 || 40 }}
     strategy:
