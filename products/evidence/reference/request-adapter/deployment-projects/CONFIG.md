@@ -1416,6 +1416,13 @@ authorityProfiles.*.requesterClients[]
 authorityProfiles.*.requesterTags
 authorityProfiles.*.requesterTags[]
 issuer
+issuer.display
+issuer.display.label
+issuer.display.label.*
+issuer.display.logo
+issuer.display.logo.altText
+issuer.display.logo.altText.*
+issuer.display.logo.uri
 issuer.uri
 kind
 lookups
@@ -1479,6 +1486,8 @@ requirements[].concepts[].constraints.schema
 requirements[].concepts[].constraints.schemeVersion
 requirements[].concepts[].constraints.unique
 requirements[].concepts[].handle
+requirements[].concepts[].label
+requirements[].concepts[].label.*
 requirements[].concepts[].required
 requirements[].concepts[].sdJwtVc
 requirements[].concepts[].sdJwtVc.claim
@@ -1510,6 +1519,15 @@ requirements[].derivation.selectorInputs[].role
 requirements[].disclosureGuard
 requirements[].disclosureGuard.families
 requirements[].disclosureGuard.families[]
+requirements[].display
+requirements[].display.backgroundColor
+requirements[].display.logo
+requirements[].display.logo.altText
+requirements[].display.logo.altText.*
+requirements[].display.logo.uri
+requirements[].display.order
+requirements[].display.order[]
+requirements[].display.textColor
 requirements[].evidenceType
 requirements[].existenceDisclosure
 requirements[].fixtures
@@ -1524,6 +1542,8 @@ requirements[].grantCeiling.valueOrigins
 requirements[].grantCeiling.valueOrigins[]
 requirements[].handle
 requirements[].kind
+requirements[].label
+requirements[].label.*
 requirements[].observationTimezone
 requirements[].publicCheck
 requirements[].publicCheck.checkCodeFact
