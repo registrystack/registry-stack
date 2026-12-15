@@ -164,9 +164,9 @@ To migrate an existing runtime, add `product` to each person-audience route and 
 A host-specific route can omit `product`.
 Choose one mode for each page. For example, `signIn: staff` requires a staff session and
 `public: true` admits unsigned `GET` and `HEAD`.
-A module's optional `signIns` restricts which kinds reach its browser route.
+A module's optional `signIns` restricts which kinds can call it directly or through an `asCaller` function.
 Use `signIns: []` for a service-only module that a public function reaches through `asService`.
-An empty list excludes all browser sessions.
+An empty list excludes every signed-in person, both directly and through an `asCaller` function.
 Products still decide what the person may read or change.
 
 {/* Evidence: crates/registry-session/src/config.rs ModuleConfig, PageConfig, admits;
@@ -174,6 +174,19 @@ Products still decide what the person may read or change.
     crates/registry-session/src/check.rs unsigned_public_page_and_function_do_not_inherit_the_cookie;
     crates/registry-session/src/offline.rs receipt_findings;
     crates/registry-session/README.md. */}
+
+Limit the function to the summary operations and fields that the page needs.
+Then set `directBrowserAccess: false` on the module to block direct product calls from the page.
+Keep the permitted sign-in kinds in `signIns` and declare the module in the function's `asCaller` list.
+Omitting `directBrowserAccess` keeps direct calls available to admitted sign-ins.
+Run `check` with the Session binary you will deploy.
+If it reports `config.unknown-key` for this setting, upgrade the binary before deploying the page.
+With the same sign-in, verify that the function returns only the summary.
+Verify that direct calls return `403` with `session.refused`.
+
+{/* Evidence: crates/registry-session/src/config.rs ModuleConfig, default_direct_browser_access, source_module_is_an_unknown_key_in_both_load_modes_and_postures;
+    crates/registry-session/src/check.rs decide_route, Decision;
+    crates/registry-session/tests/functions.rs a_module_can_refuse_direct_browser_calls_and_still_serve_the_same_caller. */}
 
 Module and page prefixes support two forms:
 
@@ -341,16 +354,20 @@ registry-session --runtime-config /etc/registry-session/runtime.yaml gateway env
   --checked-route breg
 ```
 
-The export records every configured module and page with its sign-in bindings. It names the
-selected BReg module for browser client generation. Routes use the longest matching prefix
-at a path segment boundary. An exact root page carries `match: exact` in the export.
+The export records every configured module and page with its browser sign-in bindings.
+A module with `directBrowserAccess: false` has an empty `signIns` list in the export.
+Select a BReg module that admits direct browser calls for browser client generation.
+Routes use the longest matching prefix at a path segment boundary.
+An exact root page carries `match: exact` in the export.
 Write sign-in names literally and keep the route paths to
 letters, digits and `/._:~-`. The selected BReg prefix omits `~` and ends with a slash.
 
-The `gatewayDigest` covers the exact Envoy JSON file bytes, including whitespace. The
-`signInDigest` covers the compact JSON object containing `modules` and `pages`, with
-object keys in lexicographic order and array order preserved. Both use SHA-256. After
-a runtime change, re-export against the assembly and use the fresh inventory.
+The `gatewayDigest` covers the exact Envoy JSON file bytes, including whitespace.
+The `signInDigest` covers the exported `modules`, `pages` and, when present, `functions`.
+The input is compact JSON with object keys in lexicographic order and array order preserved.
+Both digests use SHA-256.
+Check the runtime file for the sign-ins a restricted module admits through functions.
+After a runtime change, re-export against the assembly and use the fresh inventory.
 Deploy the checked assembly with its matching runtime file.
 Envoy and Session check live requests, and the product authorizes the operation.
 
@@ -508,7 +525,8 @@ A page on a sibling subdomain of the same domain counts as another site.
     clients/typescript/core.ts registryClientHeader;
     docs/site/src/content/docs/reference/typescript-clients.mdx createRegistryClient. */}
 
-A module call without a live session answers 401 `session.expired`.
+A module open to direct browser calls answers 401 `session.expired` without a live session.
+A module with `directBrowserAccess: false` answers 403 `session.refused` even without a session.
 The session check answers 403 `session.refused` when it rejects a route or origin.
 An unavailable check answers 503 `session.unavailable`, including the gateway's local reply when the check cannot be reached.
 If the gateway cannot reach the service on a `/session/` route, its generated local reply answers the same marked 503 problem.

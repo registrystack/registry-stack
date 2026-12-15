@@ -542,6 +542,9 @@ impl<G: Grants> Checker<G> {
         }
         let allowed = match route {
             Route::Page(_) => read,
+            // The pass door also uses module_call. Keep this restriction on
+            // the browser path, before looking up or renewing a session.
+            Route::Module(module) if !module.direct_browser_access => false,
             Route::Module(module) if read && module.source_reads.is_some() => {
                 function_entry(headers, &config.origin())
             }

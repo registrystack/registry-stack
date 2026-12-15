@@ -472,6 +472,19 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     assert_eq!(changed["modules"][1]["signIns"], json!(["reviewer"]));
     assert_ne!(changed["signInDigest"], inventory["signInDigest"]);
 
+    let restricted_module = runtime_source.replace(
+        "    prefix: /api/extension/",
+        "    prefix: /api/extension/\n    directBrowserAccess: false",
+    );
+    std::fs::write(&runtime, restricted_module).expect("restricted module");
+    let (exit, _, stderr) = verify();
+    assert_eq!(exit, 0, "{stderr}");
+    let restricted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).expect("restricted inventory")).unwrap();
+    assert_eq!(restricted["modules"][1]["signIns"], json!([]));
+    assert_eq!(restricted["modules"][0], inventory["modules"][0]);
+    assert_ne!(restricted["signInDigest"], inventory["signInDigest"]);
+
     std::fs::write(&runtime, &runtime_source).expect("restore literal test fixture");
     assert_eq!(verify().0, 0);
     assert_eq!(std::fs::read(&routes).expect("restored inventory"), first);
@@ -1071,6 +1084,11 @@ impl Drop for Container {
 #[tokio::test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 async fn pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin() {
+    root_page_and_function(true).await;
+    root_page_and_function(false).await;
+}
+
+async fn root_page_and_function(direct_browser_access: bool) {
     use axum::{extract::Request, http::StatusCode, Router};
     use std::time::Duration;
 
@@ -1105,6 +1123,12 @@ async fn pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin() {
         source_reads: true,
         edit: Box::new(move |text| {
             text.replace("prefix: /apply/", "prefix: /\n    match: exact")
+                .replace(
+                    "    product: breg\n",
+                    &format!(
+                        "    product: breg\n    directBrowserAccess: {direct_browser_access}\n"
+                    ),
+                )
                 .replace(
                     "unix:/run/registry/doors/functions.sock",
                     "unix:/tmp/root-functions.sock",
@@ -1190,6 +1214,12 @@ async fn pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin() {
             .send()
             .await
             .unwrap();
+        if body == "product" && !direct_browser_access {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(!response.headers().contains_key("authorization"));
+            assert!(!response.headers().contains_key("registry-call-pass"));
+            continue;
+        }
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert_eq!(response.text().await.unwrap(), body);
     }
@@ -3704,6 +3734,22 @@ fn gateway_inventory_lists_the_function_routes_apart() {
             .remove("match");
         assert!(!validator.is_valid(&ambiguous_root));
     }
+
+    // Session enforces a module's browser restriction even though the gateway
+    // assembly is unchanged. It cannot be selected as a browser binding.
+    let restricted = checked(functions_standalone_runtime())
+        .replace("directBrowserAccess: true", "directBrowserAccess: false");
+    std::fs::write(&runtime, restricted).expect("runtime");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--verify-assembled"])
+            .arg(&assembly)
+            .arg("--route-inventory-out")
+            .arg(&routes)
+            .args(["--checked-route", "breg"]),
+    );
+    assert_ne!(exit, 0);
+    assert!(stderr.contains("direct browser access"), "{stderr}");
 
     // The sign-in digest binds who may call a function: the same modules and
     // pages without it digest differently.

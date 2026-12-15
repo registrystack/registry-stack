@@ -14,8 +14,8 @@ use axum::{
 };
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
-    CoordinatorReason, CoordinatorReasonCode, OperatorReference, ProposalTurn, RunListQuery,
-    RunListState, StartRunRequest, Uuid,
+    CoordinatorReason, CoordinatorReasonCode, ExpectedRetry, OperatorReference, ProposalTurn,
+    RunListQuery, RunListState, StartRunRequest, Uuid,
 };
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -30,7 +30,7 @@ fn status() -> Value {
     json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false})
 }
 fn inspection() -> Value {
-    json!({"run":status(),"effects":[],"waits":[],"steps":[{"step":"notify","state":"unknown","generation":1,"attempt":1,"nextDueAt":null,"leaseExpiresAt":null,"commandPrepared":true,"uncertain":true,"receiptExpired":false,"failureCode":"response-lost","failurePath":null}],"recovery":{"retryAllowed":true,"reason":null,"operation":{"id":"submit-message","version":1,"product":"messaging","effect":"mutation","keyRequirement":"required","requiresPreparation":false,"recovery":"same-command-and-receipt","readReceipt":true}}})
+    json!({"run":status(),"effects":[],"waits":[],"steps":[{"step":"notify","state":"unknown","generation":1,"attempt":1,"nextDueAt":null,"leaseExpiresAt":null,"commandPrepared":true,"uncertain":true,"receiptExpired":false,"failureCode":"response-lost","failurePath":null}],"recovery":{"retryAllowed":true,"retryAuthorized":true,"reason":null,"operation":{"id":"submit-message","version":1,"product":"messaging","effect":"mutation","keyRequirement":"required","requiresPreparation":false,"recovery":"same-command-and-receipt","readReceipt":true}}})
 }
 type Seen = Arc<Mutex<Vec<(Method, String, Option<String>, Bytes)>>>;
 type Reply = (u16, String, String);
@@ -667,6 +667,56 @@ async fn inspection_and_reconciliation_require_one_consistent_recovery_decision(
     }
 }
 
+#[tokio::test]
+async fn inspection_preserves_optional_retry_authority_and_refuses_null() {
+    let server = Server::new(inspection()).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+
+    for (member, expected) in [
+        (None, None),
+        (Some(json!(false)), Some(false)),
+        (Some(json!(true)), Some(true)),
+    ] {
+        let mut document = inspection();
+        match member {
+            Some(member) => document["recovery"]["retryAuthorized"] = member,
+            None => {
+                document["recovery"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("retryAuthorized");
+            }
+        }
+        server.answer(200, "application/json", &document.to_string());
+        let answer = client.inspect(&token(), run).await.unwrap();
+        assert_eq!(answer.value.recovery.retry_authorized, expected);
+        assert_eq!(
+            serde_json::to_value(answer.value).unwrap()["recovery"]
+                .get("retryAuthorized")
+                .cloned(),
+            expected.map(Value::Bool)
+        );
+    }
+
+    let mut document = inspection();
+    document["recovery"]["retryAuthorized"] = Value::Null;
+    server.answer(200, "application/json", &document.to_string());
+    let error = client
+        .inspect(&token(), run)
+        .await
+        .err()
+        .expect("null retry authority was accepted");
+    assert!(matches!(
+        error,
+        CoordinatorClientError::Protocol {
+            status: 200,
+            failure: registry_coordinator_client::CoordinatorProtocolFailure::Body,
+        }
+    ));
+    assert_eq!(server.count(), 4);
+}
+
 fn effect(step: &str, state: &str) -> Value {
     json!({"step":step,"operation":inspection()["recovery"]["operation"],"operationRevision":format!("sha256:{}", "1".repeat(64)),"state":state})
 }
@@ -1113,6 +1163,84 @@ async fn listing_retry_and_cancellation_use_only_their_exact_routes() {
         seen.iter().all(|s| s.2.is_none()),
         "no key is ever invented"
     );
+}
+
+#[tokio::test]
+async fn conditional_retry_sends_the_expected_step_and_generation_once() {
+    let server = Server::new(retry_scheduled()).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    let expected = ExpectedRetry {
+        step: "notify".into(),
+        generation: 7,
+    };
+
+    let scheduled = client
+        .retry_same_if(
+            &token(),
+            run,
+            &referenced_reason(CoordinatorReasonCode::ReceiverRecovered, "CHG-4821"),
+            &expected,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(scheduled.value.run_id, run);
+    let seen = server.fixture.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, Method::POST);
+    assert_eq!(seen[0].1, format!("/deployment/v1/runs/{RUN}/retry-same"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&seen[0].3).unwrap(),
+        json!({
+            "reasonCode":"receiver-recovered",
+            "operatorReference":"CHG-4821",
+            "expected":{"step":"notify","generation":7}
+        })
+    );
+    assert!(seen[0].2.is_none());
+}
+
+#[tokio::test]
+async fn invalid_conditional_retry_expectations_are_refused_before_io() {
+    let server = Server::new(retry_scheduled()).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    for expected in [
+        ExpectedRetry {
+            step: String::new(),
+            generation: 1,
+        },
+        ExpectedRetry {
+            step: "has space".into(),
+            generation: 1,
+        },
+        ExpectedRetry {
+            step: "s".repeat(65),
+            generation: 1,
+        },
+        ExpectedRetry {
+            step: "notify".into(),
+            generation: 0,
+        },
+        ExpectedRetry {
+            step: "notify".into(),
+            generation: -1,
+        },
+    ] {
+        assert!(matches!(
+            client
+                .retry_same_if(
+                    &token(),
+                    run,
+                    &reason(CoordinatorReasonCode::ResponseLost),
+                    &expected,
+                )
+                .await,
+            Err(CoordinatorClientError::InvalidRequest { .. })
+        ));
+    }
+    assert_eq!(server.count(), 0);
 }
 
 #[tokio::test]

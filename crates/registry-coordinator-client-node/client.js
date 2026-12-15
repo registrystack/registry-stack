@@ -121,6 +121,7 @@ for (const [method, jsonIndexes] of [
   ['reconcile', [2]],
   ['list', []],
   ['retrySame', [2]],
+  ['retrySameIf', [2, 3]],
   ['cancel', [2]],
 ]) {
   CoordinatorClient.prototype[method] = function (...args) {

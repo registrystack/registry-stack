@@ -525,6 +525,29 @@ mod tests {
     }
 
     #[test]
+    fn direct_browser_access_is_an_optional_boolean_in_the_schema_and_reader() {
+        let validator = validator();
+        for (value, accepted) in [
+            ("false", true),
+            ("true", true),
+            ("'false'", false),
+            ("null", false),
+        ] {
+            let text = document().replace(
+                "    product: breg",
+                &format!("    product: breg\n    directBrowserAccess: {value}"),
+            );
+            assert_ne!(text, document());
+            assert_eq!(reader_accepts(&text), accepted, "reader: {value}");
+            assert_eq!(
+                validator.is_valid(&as_json(&text)),
+                accepted,
+                "schema: {value}"
+            );
+        }
+    }
+
+    #[test]
     fn preview_service_schema_limits_private_modules_and_keys_to_the_preview() {
         let schema = validator();
         let mut runtime = as_json(&crate::config::functions_tests::development_service_keys());

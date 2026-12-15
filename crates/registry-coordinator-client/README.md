@@ -6,7 +6,7 @@ this crate from source. The unified Node.js and Python client packages carry the
 own authorized server routes.
 
 The operations are `workflow`, `start`, `list`, `status`, `inspect`, `reconcile`,
-`retry_same`, and `cancel`. The operator routes (doctor, holds, execution
+`retry_same`, `retry_same_if`, and `cancel`. The operator routes (doctor, holds, execution
 recovery and retention) are not part of this client; `coordinatorctl` owns them.
 `workflow` discovers the permitted active input and outcome contracts under current start
 authority, including the computed `workflowRevision`, without starting a run. Admission requires
@@ -27,8 +27,8 @@ outcome unknown may have admitted a run: the caller retains the exact key,
 workflow, revision, input, and service identity in durable state before dispatch and
 recovers under that same identity. Changing the key or the verified
 issuer/subject can create another run. `workflow`, `list`, `status`, `inspect`,
-`reconcile`, `retry_same` and `cancel` send exactly once. `retry_same` and
-`cancel` take no idempotency key, so the client never resends them: after an
+`reconcile`, `retry_same`, `retry_same_if` and `cancel` send exactly once. The
+retry methods and `cancel` take no idempotency key, so the client never resends them: after an
 error that leaves the outcome unknown, read the run before asking again.
 `list` takes a limit from 1 to 100 and returns the first page of runs the
 caller may read, newest admission first. `list_page` also accepts the opaque
@@ -71,6 +71,14 @@ once a read has answered. A BReg Proposal wait or an active Casework review wait
 responses and prepared requests in protected custody.
 The reviewed Workflow declares any terminal output projection.
 
+`retry_same_if` is the conditional form for operator interfaces. It binds the
+request to the exact Coordinator step name and positive generation from the
+latest inspection, and Coordinator refuses it if either value is stale. The
+legacy `retry_same` remains available for callers that do not supply that
+freshness check. Inspection's optional `recovery.retry_authorized` member is
+absent for an older Coordinator and otherwise preserves the caller-specific
+`true` or `false`. An explicit `null` is refused as a malformed response.
+
 `coordinatorctl types --project DIRECTORY --language typescript --output FILE` and the equivalent
 `--language python` export typed Workflow wrappers over the maintained public generic clients.
 Their `start`, `get`, and `cancel` methods pin the compiled revision and check returned workflow
@@ -84,7 +92,7 @@ their explicit record-to-run correlation before displaying selected progress.
 The same holds for start input: Coordinator does not compare the identifiers a
 backend passes with its subject, so the backend authorizes them first.
 
-`reconcile`, `retry_same` and `cancel` take a `CoordinatorReason`
+`reconcile`, `retry_same`, `retry_same_if` and `cancel` take a `CoordinatorReason`
 (`OperatorReason<CoordinatorReasonCode>`): one of Coordinator's closed reason
 codes and an optional `OperatorReference` (1 to 64 ASCII letters, digits, and
 `. _ : / # -`, starting with a letter or digit; required with `other`), checked

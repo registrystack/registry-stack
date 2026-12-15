@@ -17,8 +17,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
-    CoordinatorProtocolFailure as Failure, CoordinatorReason, RetryScheduled, RunInspection,
-    RunList, RunListQuery, RunStatus, StartRunRequest, Uuid, WorkflowContract,
+    CoordinatorProtocolFailure as Failure, CoordinatorReason, ExpectedRetry, RetryScheduled,
+    RunInspection, RunList, RunListQuery, RunStatus, StartRunRequest, Uuid, WorkflowContract,
 };
 
 const MAXIMUM_REQUEST_BYTES: usize = 65_536;
@@ -164,7 +164,7 @@ impl CoordinatorClient {
         token: &BearerToken,
         workflow: &str,
     ) -> Result<CoordinatorComplete<WorkflowContract>, Error> {
-        if !valid_workflow(workflow) {
+        if !valid_identifier(workflow) {
             return Err(Error::invalid_request("the workflow identifier is invalid"));
         }
         let value: WorkflowContract = self
@@ -335,13 +335,50 @@ impl CoordinatorClient {
         run: Uuid,
         reason: &CoordinatorReason,
     ) -> Result<CoordinatorComplete<RetryScheduled>, Error> {
+        self.retry_same_request(token, run, reason_body(reason)?)
+            .await
+    }
+
+    /// Schedule the run's saved command again only if its current step and
+    /// generation still match the caller's latest inspection. This route is
+    /// sent exactly once, as [`Self::retry_same`] is.
+    pub async fn retry_same_if(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        reason: &CoordinatorReason,
+        expected: &ExpectedRetry,
+    ) -> Result<CoordinatorComplete<RetryScheduled>, Error> {
+        if !valid_identifier(&expected.step) || expected.generation <= 0 {
+            return Err(Error::invalid_request("the retry expectation is invalid"));
+        }
+        reason.check().map_err(|_| {
+            Error::invalid_request("the operator reason requires an operator reference")
+        })?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RetrySameRequest<'a> {
+            #[serde(flatten)]
+            reason: &'a CoordinatorReason,
+            expected: &'a ExpectedRetry,
+        }
+        let body = request_bytes(&RetrySameRequest { reason, expected })?;
+        self.retry_same_request(token, run, body).await
+    }
+
+    async fn retry_same_request(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        body: Vec<u8>,
+    ) -> Result<CoordinatorComplete<RetryScheduled>, Error> {
         let value: RetryScheduled = self
             .exchange(
                 token,
                 Method::POST,
                 &format!("v1/runs/{run}/retry-same"),
                 None,
-                Some(reason_body(reason)?),
+                Some(body),
             )
             .await?;
         if value.run_id != run || value.status != "retry-scheduled" {
@@ -589,10 +626,10 @@ fn keyed_attempt<T>(
     )
 }
 
-fn valid_workflow(workflow: &str) -> bool {
-    !workflow.is_empty()
-        && workflow.len() <= 64
-        && workflow
+fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }

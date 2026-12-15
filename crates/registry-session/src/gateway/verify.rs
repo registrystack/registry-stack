@@ -1061,6 +1061,11 @@ pub fn write_verified_route_inventory(
         .find(|module| module.id.as_str() == selection)
         .filter(|module| module.product == Some(ModuleProduct::Breg))
         .ok_or_else(|| standalone_refusal("Select one declared BReg product module."))?;
+    if !module.direct_browser_access {
+        return Err(standalone_refusal(
+            "Select a BReg module that allows direct browser access.",
+        ));
+    }
     let rewrite = module
         .upstream
         .as_ref()
@@ -1143,7 +1148,10 @@ pub fn write_verified_route_inventory(
         .modules
         .iter()
         .map(|module| {
-            let admitted: Vec<_> = sign_ins.iter().filter(|id| module.admits(id)).collect();
+            let admitted: Vec<_> = sign_ins
+                .iter()
+                .filter(|id| module.admits_browser(id))
+                .collect();
             let mut route =
                 json!({"id": module.id.as_str(), "prefix": module.prefix, "signIns": admitted});
             if let Some(product) = module.product {

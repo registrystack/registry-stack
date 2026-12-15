@@ -1017,7 +1017,10 @@ It also omits prepared command payloads.
   Inspection omits the field when no compatible current call is available, such as for pure steps, erased payloads, or incompatible snapshots.
   An unresolved original binding can still refuse inspection.
   BReg action invocation declares `same-command` recovery and `readReceipt: false`.
-  `retryAllowed` and `reason` describe scheduling eligibility; neither the descriptor nor that eligibility proves current product authority or the existence of an original-key receipt.
+- `recovery.retryAllowed` and `recovery.reason` describe whether Coordinator can schedule a retry.
+  The HTTP response also reports whether your profile can retry this workflow in `recovery.retryAuthorized`.
+  Older servers can omit this field. Only offer a retry when both fields are present and true.
+  Neither field proves downstream authority or the existence of an original receipt.
 
 Settled terminal history remains inspectable with its recorded binding identity after an old connection is retired.
 This requires no runnable or uncertain job and no outstanding restore review; a failed label alone does not qualify.
@@ -1025,7 +1028,7 @@ Unresolved and recoverable work still requires its original configured connectio
 
 The [Registry Coordinator overview](../../start/coordinator/#uncertain-calls-and-recovery) explains what the states mean.
 
-{/* Evidence: crates/registry-coordinator/src/http.rs List, limit, proposal, outcome, lastObservation, holdDetail;
+{/* Evidence: crates/registry-coordinator/src/http.rs List, limit, proposal, outcome, lastObservation, holdDetail, encode_inspection;
     crates/registry-coordinator/src/store.rs in-force-ambiguous;
     crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs lastObservation. */}
 
@@ -1102,6 +1105,20 @@ Scheduling hold creation, rescheduling, and cancellation have no original-result
 Scheduling hold release is unkeyed, so an ambiguous release stays held and Coordinator never replays it.
 A possibly dispatched evaluation stays held and cannot be replayed.
 Messaging acceptance is separate from delivery.
+
+When you confirm a retry over HTTP, check that both `recovery.retryAllowed` and `recovery.retryAuthorized` are true in `GET /v1/runs/{runId}/inspect`.
+Find the entry in `steps` whose `step` matches `run.step`.
+Send both values in `POST /v1/runs/{runId}/retry-same`. This example confirms generation 2 of the `notify` step.
+
+```json
+{"reasonCode":"receiver-recovered","expected":{"step":"notify","generation":2}}
+```
+
+If either value has changed, Coordinator returns `409 retry.refused`. Inspect again before deciding whether to retry.
+Omitting `expected` lets Coordinator select the current job when it receives the request.
+
+{/* Evidence: crates/registry-coordinator/src/http.rs RetrySame, expected_retry;
+    crates/registry-coordinator/tests/deployment_postgres.rs retry_confirmation_is_workflow_authorized_and_fenced_to_the_inspected_job. */}
 
 {/* Evidence: crates/registry-coordinator/src/operations.rs unkeyed_mutation, ReleaseHold;
     crates/registry-coordinator/tests/scheduling_adapter.rs unkeyed_hold_release_holds_an_ambiguous_dispatch_without_replay. */}

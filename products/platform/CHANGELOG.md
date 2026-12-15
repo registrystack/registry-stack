@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Set `directBrowserAccess: false` on a Registry Session module to keep
+  product calls behind a declared `asCaller` function. The module's sign-in
+  restrictions and the product's permissions still apply. Existing
+  configurations continue to allow direct calls as before.
+- Generated TypeScript server clients can read a BReg project's
+  caller-filtered package and action summary with `registryMetadata()`.
+  The helper is also available on a function's declared BReg caller client.
+
 ## 0.59.0
 
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to

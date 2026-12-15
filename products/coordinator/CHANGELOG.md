@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- HTTP run inspection reports the caller's workflow permission as
+  `recovery.retryAuthorized` separately from the run's `recovery.retryAllowed`.
+  To confirm the inspected job, send its `step` and `generation` together in
+  `expected` on `retry-same`. A stale confirmation returns `409 retry.refused`.
+  Rust and Python clients expose `retry_same_if` and the Node client exposes
+  `retrySameIf`. Existing requests without `expected` still work.
+
 ## 0.59.0
 
 - A Casework review producer connection can set `requestLink` with an

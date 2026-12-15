@@ -80,7 +80,7 @@ Every audience grant must be available before the service opens a session.
 Writes to modules need the page header and an exact same-origin request.
 Session refuses a module or function request whose `Sec-Fetch-Site` is `cross-site` or `same-site`, on every method, reads included.
 A page on a sibling subdomain of the same registrable domain is `same-site` and is refused like any other site.
-A module read is admitted when `Sec-Fetch-Site` is `same-origin` or `none`, or when the browser sends no `Sec-Fetch-Site` header.
+A module read passes this site check when `Sec-Fetch-Site` is `same-origin` or `none`, or when the header is absent.
 A module's `signIns` list routes kinds of sessions, but grants no product permission.
 
 {/* Evidence: crates/registry-session/src/signin.rs authorization_location, complete, open_session;
@@ -88,6 +88,20 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
     crates/registry-session/src/check.rs same_origin_page_call, decide_route, a_request_another_site_started_to_a_module_is_refused_for_every_method, the_entry_rule_holds_for_every_method;
     crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow;
     crates/registry-session/README.md. */}
+
+With `directBrowserAccess: false`, Session refuses every direct request to that module before looking up the session or renewing a token.
+The module's sign-in kinds still determine token audiences and which callers a declared `asCaller` function can represent.
+Review the function's inputs, operations and response fields to limit what a page can see.
+Product grants still apply to each call.
+
+Session refuses a second module that gives the same sign-in direct access to an overlapping path namespace on the same cluster.
+The upstream prefix is `upstream.prefixRewrite` if configured, otherwise the module prefix.
+Session compares these namespaces at path segment boundaries.
+Check distinct cluster names and routes outside Session that could expose the same data.
+
+{/* Evidence: crates/registry-session/src/config.rs ModuleConfig, audience_set, direct_browser_alias_findings, a_direct_route_cannot_overlap_a_restricted_target_for_the_same_sign_in;
+    crates/registry-session/src/check.rs decide_route, function_call;
+    crates/registry-session/tests/functions.rs a_module_can_refuse_direct_browser_calls_and_still_serve_the_same_caller. */}
 
 ### Development previews behind a proxy
 

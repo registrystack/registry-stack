@@ -28,10 +28,16 @@ recovered = client.reconcile(
 latest = client.list(operator_token, 20, None, "attention", True)
 cursor = latest["value"].get("nextCursor")
 next_page = client.list(operator_token, 20, cursor, "attention", True) if cursor else None
-retried = client.retry_same(
+current = next(
+    step for step in inspection["value"]["steps"]
+    if step["step"] == inspection["value"]["run"]["step"]
+)
+expected = {"step": current["step"], "generation": current["generation"]}
+retried = client.retry_same_if(
     operator_token,
     run_id,
     {"reasonCode": "receiver-recovered", "operatorReference": "INC-4822"},
+    expected,
 )
 cancelled = client.cancel(
     operator_token,
@@ -95,8 +101,8 @@ admission whose outcome is unknown (a timeout or broken exchange after it was
 sent, an unusable answer, or a 5xx) is resent identically under the same key up
 to `maximum_mutation_retries` times: 0 to 2, default 2, and 0 sends it once. A 4xx
 answer is never resent. `workflow`, `list`, `status`, `inspect`, `reconcile`,
-`retry_same`, and `cancel` send exactly one request; `retry_same` and `cancel`
-take no idempotency key, so after an unknown outcome read the run before
+`retry_same`, `retry_same_if`, and `cancel` send exactly one request; the retry
+methods and `cancel` take no idempotency key, so after an unknown outcome read the run before
 asking again. When the returned `CoordinatorClientError` still reports
 `outcome_unknown`, the run may have been admitted: recover by sending `start`
 again with the same service identity, key, workflow, revision, and input, because a new key can
@@ -106,7 +112,15 @@ serve is refused with 404 `workflow.not-served`, a known outcome never resent.
 `outcome_unknown` is false for a configuration or request
 defect, a connection never established, and every 4xx refusal.
 
-`reconcile`, `retry_same`, and `cancel` take a structured reason mapping
+`retry_same_if` binds acceptance to the exact Coordinator step name and
+positive generation from the caller's latest inspection. Coordinator refuses
+the request if either value is stale. The legacy `retry_same` remains
+available for callers that do not supply that freshness check. Inspection's
+optional `recovery.retryAuthorized` member is absent for an older Coordinator
+and otherwise preserves the caller-specific `True` or `False`. An explicit
+`None` is refused as a malformed response.
+
+`reconcile`, `retry_same`, `retry_same_if`, and `cancel` take a structured reason mapping
 `{"reasonCode": ..., "operatorReference": ...}` using Coordinator's closed reason
 codes and an optional `operatorReference` (1 to 64 ASCII letters, digits, and
 `. _ : / # -`, starting with a letter or digit, required when `reasonCode` is
