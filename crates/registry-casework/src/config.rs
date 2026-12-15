@@ -1712,7 +1712,7 @@ impl RuntimeConfig {
             ));
         }
         for template in templates {
-            if matches!(template.bounds, TaskGrantBounds::Breg { .. })
+            if requires_breg_status_client(&template.bounds)
                 && valid_resource_uri(&template.resource)
                 && !authority
                     .status_clients
@@ -1978,6 +1978,23 @@ const PROJECT_RULES: &[ProjectRule] = &[
 
 /// The most status clients one task authority maps.
 const MAXIMUM_STATUS_CLIENTS: usize = 64;
+
+fn requires_breg_status_client(bounds: &TaskGrantBounds) -> bool {
+    let TaskGrantBounds::Breg { permissions } = bounds else {
+        return false;
+    };
+    // BReg checks live status even for Proposal get and list. Only known
+    // Record reads can rely on the token and grant deadlines alone.
+    permissions.iter().any(|permission| {
+        permission.collection.starts_with("proposal:")
+            || permission.operations.iter().any(|operation| {
+                !matches!(
+                    operation.as_str(),
+                    "get" | "lookup" | "list" | "revisions" | "snapshot"
+                )
+            })
+    })
+}
 
 fn first(findings: Vec<RuntimeConfigError>) -> Result<(), RuntimeConfigError> {
     findings.into_iter().next().map_or(Ok(()), Err)
@@ -5035,8 +5052,8 @@ mod tests {
         assert_eq!(code, MISSING_STATUS_CLIENT_CODE);
         assert_eq!(pointer, "/taskAuthority/statusClients");
         assert!(
-            message.contains(&template_path),
-            "message must point to {template_path}: {message:?}"
+            message.contains(&template_path) && message.contains("Record reads"),
+            "message must explain the Record read exemption and point to {template_path}: {message:?}"
         );
         assert!(
             action.contains("statusClients")
@@ -5129,7 +5146,7 @@ mod tests {
                 "https://casework.example.test",
                 "urn:example:exchange",
             ],
-            "startup must refuse a BReg task template without a statusClients mapping",
+            "startup must require a mapping for an unrecognized BReg operation",
         );
     }
 
@@ -5158,7 +5175,7 @@ mod tests {
             &project,
             "facility-update",
             &forbidden,
-            "startup must refuse a BReg task template whose resource is not mapped",
+            "startup must refuse an unmapped BReg write template",
         );
 
         let config = RuntimeConfig::loader(TEST_POSTURE)
@@ -5185,21 +5202,19 @@ mod tests {
     }
 
     #[test]
-    fn breg_read_task_template_requires_a_matching_status_client_mapping() {
+    fn breg_record_reads_pass_with_or_without_a_status_client_mapping() {
         let project = task_template_project(vec![breg_task_template(
             "facility-read",
             "urn:breg:facility-registry",
-            &["get", "list"],
+            &["get", "list", "lookup", "revisions", "snapshot"],
         )]);
 
         let (_temp, uncovered_path) =
             write_task_authority_fixture(&project, &["agent-client"], json!({}), |_| {});
-        assert_uncovered_refusal(
+        assert_task_authority_passes(
             &uncovered_path,
             &project,
-            "facility-read",
-            &["urn:breg:facility-registry", "agent-client"],
-            "startup must also require statusClients coverage for BReg read templates",
+            "BReg Record reads must pass without a statusClients mapping",
         );
 
         let (_temp, covered_path) = write_task_authority_fixture(
@@ -5216,9 +5231,39 @@ mod tests {
     }
 
     #[test]
+    fn breg_mixed_permissions_and_proposal_reads_require_a_status_client_mapping() {
+        for (collection, operation) in [
+            ("action:correct-address", "invoke"),
+            ("proposal:00000000-0000-4000-8000-000000000001", "get"),
+            ("proposal:00000000-0000-4000-8000-000000000001", "list"),
+        ] {
+            let mut template =
+                breg_task_template("facility-task", "urn:breg:facility-registry", &["get"]);
+            let TaskGrantBounds::Breg { permissions } = &mut template.bounds else {
+                unreachable!()
+            };
+            permissions.push(registry_casework_core::TaskPermission {
+                collection: collection.to_owned(),
+                operations: vec![operation.to_owned()],
+            });
+            let project = task_template_project(vec![template]);
+            let (_temp, path) =
+                write_task_authority_fixture(&project, &["agent-client"], json!({}), |_| {});
+            assert_uncovered_refusal(
+                &path,
+                &project,
+                "facility-task",
+                &["urn:breg:facility-registry", "agent-client", collection],
+                "a Record read must not exempt an Action or Proposal permission",
+            );
+        }
+    }
+
+    #[test]
     fn shared_status_client_mapping_covers_multiple_breg_task_templates() {
         let project = task_template_project(vec![
             breg_task_template("facility-write", "urn:breg:facility-registry", &["update"]),
+            breg_task_template("facility-create", "urn:breg:facility-registry", &["create"]),
             breg_task_template("facility-read", "urn:breg:facility-registry", &["get"]),
         ]);
 
@@ -5256,6 +5301,11 @@ mod tests {
             breg_task_template("covered-write", "urn:breg:covered-registry", &["update"]),
             breg_task_template("facility-write", "urn:breg:facility-registry", &["update"]),
             breg_task_template("permit-read", "urn:breg:permit-registry", &["get"]),
+            breg_task_template(
+                "permit-write",
+                "urn:breg:permit-registry",
+                &["get", "patch"],
+            ),
         ]);
         let (_temp, path) = write_task_authority_fixture(
             &project,
@@ -5270,11 +5320,12 @@ mod tests {
             "covered-status",
             "agent-client",
             "taskTemplates.covered-write.resource",
+            "taskTemplates.permit-read.resource",
         ];
 
         let error = load_refused(
             &path,
-            "startup must refuse when any BReg task template resource is uncovered",
+            "startup must refuse when any BReg write template resource is uncovered",
         );
         assert!(error.in_file());
         assert_uncovered_finding(
@@ -5287,12 +5338,12 @@ mod tests {
         );
 
         let report = startup_report(&path, &error, TEST_POSTURE)
-            .expect("startup_report must report every uncovered BReg task template");
+            .expect("startup_report must report every uncovered BReg write template");
         let checked = check_runtime(&path, Some(&project), false, TEST_POSTURE);
         for diagnostics in [report.diagnostics(), checked.diagnostics.as_slice()] {
             assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
             assert_uncovered_diagnostic(&diagnostics[0], "facility-write", &forbidden);
-            assert_uncovered_diagnostic(&diagnostics[1], "permit-read", &forbidden);
+            assert_uncovered_diagnostic(&diagnostics[1], "permit-write", &forbidden);
         }
     }
 
@@ -5529,7 +5580,7 @@ pub enum RuntimeConfigError {
         action: &'static str,
     },
     #[error(
-        "taskAuthority.statusClients must map an admitted client to the resource named by casework.yaml taskTemplates.{}.resource",
+        "this BReg template is not limited to Record reads, so taskAuthority.statusClients must map an admitted client to the resource named by casework.yaml taskTemplates.{}.resource",
         template_id.as_deref().unwrap_or("TEMPLATE_ID")
     )]
     MissingTaskStatusClient { template_id: Option<String> },
