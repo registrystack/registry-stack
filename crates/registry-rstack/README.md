@@ -134,9 +134,17 @@ reaches.
 ## Develop a composed project
 
 Run a project's BReg, Casework, Evidence and Messaging services, alone or
-together, with `rstack dev start PROJECT`. Each run starts its own PostgreSQL
-in Docker unless `RSTACK_DEV_DATABASE_URL` names a server. The project's
-`dev.yaml` declares the products, test people and the journeys file it names. See [Run a project for development](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/).
+together, with `rstack dev start PROJECT`. The project's `dev.yaml` declares
+the products, test people and journeys file.
+
+The Evidence-only starter needs neither PostgreSQL nor Docker.
+If the project needs PostgreSQL, `rstack` requires Docker to run its own server
+unless you supply an administrator URL with `--database-url` or `RSTACK_DEV_DATABASE_URL`.
+
+In the project directory, `rstack dev stop` followed by `rstack dev start` keeps
+managed PostgreSQL data. To permanently delete the managed volume and state
+before restarting, name the project explicitly with `rstack dev start . --clean`.
+See [Run a project for development](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/).
 
 ## Command migration
 
