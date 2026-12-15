@@ -1,33 +1,52 @@
 # Operator activity example
 
-This independent EvidenceProject asks one fixed question: whether a source
-operator is active for facility administration. Its thin Source binding selects
-the reviewed `operator-register` Adapter pack, whose route owns the exact
-`GET /operators/{operator-id}` interaction, response normalization, unique-record
-and identity checks, and private `active`, `status`, and address-canary facts.
-The named Evidence derivation releases one Boolean. An active flag with suspended
-status yields `false`.
+Is this operator active for facility administration? The `operator-active`
+definition in [evidence.yaml](evidence.yaml) releases one Boolean. The
+[derivation](functions/derive-operator.rhai) returns `true` only when the
+record has both `active: true` and `status: active`.
 
-Copy this directory and the sibling `standalone/` directory to a writable
-workspace, preserving their relative paths. Follow the [standalone setup and
-request journey](../standalone/README.md) from the operator copy, with these
-substitutions:
+## Run the fixtures offline
 
-- Generate `.generated/secrets/operator-source-token` as the source token.
-- Start `../standalone/serve-source.py --port 8081 --token-file .generated/secrets/operator-source-token` from this project, using the source script's actual path in your copy.
-- Register the `facility-service` access profile.
-- Prepare `operator-active --client demo --purpose facility-administration --subject operator:operator-id=active --name operator`.
-- Read request, authorization, response and verification files under `.evidence/requests/operator/`.
+Use `evidencectl` and `evidence` from the same release. Run the command
+below in a fresh, writable copy of this directory. The supplied local target
+lets `evidencectl` create signing, audit and subject-binding keys on first
+use. Keep `.generated/secrets/` private.
 
-The same check, fixture, type, explain, dev, verification and package commands use
-this project's `evidence.yaml`, `local-target.yaml`, and `dev-authority.yaml`.
-The target binds the pack's `operator-register` endpoint under the
-`operator-http` connection. Synthetic operator IDs `inactive` and `suspended`
-yield `false`; `missing` and `ambiguous` are refused. The fixtures intercept that
-endpoint and exercise the exact method, path, and header alongside positive and
-false results, source failures, output bounds and private-canary protection.
+```sh
+evidencectl test . --posture development
+```
 
-A public BReg HTTP endpoint can replace the synthetic source when its reviewed
-Source contract and target connection are supplied. This integration uses that
-endpoint's public contract and credentials. Evidence does not share its runtime,
-database or write authority.
+Look for `PASS: fixtures/operator-active.yaml (9 cases)`. The command checks
+the project with `local-target.yaml` and its `dev-authority.yaml`, then runs
+[the fixture](fixtures/operator-active.yaml) without contacting a register
+or token issuer.
+
+The fixture intercepts `GET /operators/operator` with `Accept: application/json`
+and varies the response for the same synthetic ID. Compare `positive` with
+`boundary-suspended-active-flag`. Both records have `active: true`, but the
+suspended record yields `false`. A missing or ambiguous match yields
+`evidence.unavailable` without running the derivation. The remaining cases
+cover inactive status, a timeout, a missing fact, an attempt to disclose a
+private address and a set of questions that could reveal private facts.
+
+## Before making live requests
+
+This example ships no live register. Supply your own `GET /operators/{operator-id}`
+endpoint for the [operator-register pack](adapter-packs/operator-register/pack.yaml).
+[local-target.yaml](local-target.yaml) binds the `operator-register` endpoint
+under `operator-http`. Set its origin to your register and put its bearer token in
+`.generated/secrets/operator-source-token`. For one match, return JSON with
+`total: 1` and a `record` containing the matching `operator_id`, `active`,
+`status` and `address_canary`. Use `total: 0` for no match and `total: 2` for
+an ambiguous match.
+
+Follow the [deployment handoff](../../OPERATOR-CONTRACT.md) to package the
+project, install the bundle, provision runtime secrets and activate the
+compiled authority. Use development posture for this local target. It needs
+a reachable OIDC issuer and key set. The caller must meet
+the [facility-service grant](dev-authority.yaml) for `facility-administration`
+with the `evidence:request` scope and Evidence audience
+`urn:example:audience:facility-app`.
+
+A BReg source needs its own reviewed HTTP contract and credentials. Evidence
+does not share its runtime, database or write authority.
