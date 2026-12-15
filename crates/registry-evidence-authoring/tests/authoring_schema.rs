@@ -1183,6 +1183,88 @@ fn a_missing_source_passes_shape_validation_and_is_diagnosed_at_its_reference() 
 }
 
 #[test]
+fn a_label_accepts_text_or_a_language_map() {
+    let schema = schema(PROJECT_SCHEMA_FILE);
+    let mut document = yaml_as_json(NORMALIZED_PROJECT);
+    for label in [
+        serde_json::json!("Adult status"),
+        serde_json::json!({"pt-BR": "Maioridade", "ar": "بالغ\u{200f}", "en": "Adult"}),
+    ] {
+        let definition = &mut document["assertionDefinitions"]["adult-status"];
+        definition["label"] = label.clone();
+        definition["outputs"]["adult"]["label"] = label.clone();
+        assert!(schema.is_valid(&document));
+        let bytes = serde_json::to_vec(&document).unwrap();
+        let decoded = project::read_project("evidence.json", &bytes)
+            .unwrap_or_else(|report| panic!("{}", report.render_human()));
+        let project = serde_json::to_value(decoded.value).unwrap();
+        let definition = &project["assertionDefinitions"]["adult-status"];
+        assert_eq!(definition["label"], label);
+        assert_eq!(definition["outputs"]["adult"]["label"], label);
+    }
+}
+
+#[test]
+fn duplicate_label_warnings_compare_within_one_language() {
+    use serde_json::json;
+
+    for (first, second, collision) in [
+        (json!("Café"), json!("CAFE\u{301}"), Some(("", ""))),
+        (json!({"fr": "Café"}), json!({"en": "Café"}), None),
+        (json!("Café"), json!({"fr": "Café"}), None),
+        (
+            json!({"en": "Coffee", "fr": "Café"}),
+            json!({"en": "Drink", "FR": "CAFE\u{301}\u{200f}"}),
+            Some(("/fr", "/FR")),
+        ),
+    ] {
+        let mut document = project_with_boolean_outputs(2);
+        let definitions = &mut document["assertionDefinitions"];
+        definitions["adult-status"]["label"] = first.clone();
+        definitions["residence-region"]["label"] = second.clone();
+        let outputs = &mut definitions["adult-status"]["outputs"];
+        outputs["output-1"]["label"] = first;
+        outputs["output-2"]["label"] = second;
+        let bytes = serde_json::to_vec_pretty(&document).unwrap();
+        let decoded = project::read_project("evidence.json", &bytes)
+            .unwrap_or_else(|report| panic!("{}", report.render_human()));
+        let warnings = decoded.document.warnings();
+        let Some((left, right)) = collision else {
+            assert!(warnings.diagnostics().is_empty(), "{warnings:#?}");
+            continue;
+        };
+        assert_eq!(warnings.diagnostics().len(), 2, "{warnings:#?}");
+        for (code, message, original, duplicate) in [
+            (
+                "evidence.project.duplicate-assertion-label",
+                "assertion definitions `adult-status` and `residence-region` have display text that compares the same",
+                "/assertionDefinitions/adult-status/label",
+                "/assertionDefinitions/residence-region/label",
+            ),
+            (
+                "evidence.project.duplicate-output-label",
+                "assertion outputs `output-1` and `output-2` have display text that compares the same",
+                "/assertionDefinitions/adult-status/outputs/output-1/label",
+                "/assertionDefinitions/adult-status/outputs/output-2/label",
+            ),
+        ] {
+            let warning = warnings.diagnostics().iter().find(|d| d.code == code).expect(code);
+            assert_eq!(warning.severity, Severity::Warning);
+            assert_eq!(warning.message, message);
+            assert_eq!(warning.path, format!("{duplicate}{right}"));
+            assert_eq!(warning.related.len(), 1);
+            assert_eq!(warning.related[0].path, format!("{original}{left}"));
+            let source = warning.source.as_ref().unwrap();
+            let at = decoded.document.span_of(&warning.path).unwrap().start;
+            assert_eq!((source.line, source.column), (Some(at.line), Some(at.column)));
+            let related = &warning.related[0];
+            let at = decoded.document.span_of(&related.path).unwrap().start;
+            assert_eq!((related.line, related.column), (Some(at.line), Some(at.column)));
+        }
+    }
+}
+
+#[test]
 fn project_check_keeps_a_positioned_duplicate_source_label_warning() {
     let mut document = yaml_as_json(NORMALIZED_PROJECT);
     document["sources"]["person-record"]["label"] = serde_json::json!("Registry source");

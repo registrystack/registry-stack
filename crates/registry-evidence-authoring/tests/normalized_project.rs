@@ -3,7 +3,7 @@ use registry_evidence_authoring::{
     project::{self, FunctionInterface},
     selector, target,
 };
-use registry_platform_yaml::LocalId;
+use registry_platform_yaml::{read_document, Expect, LocalId, Severity};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -242,6 +242,117 @@ fn constructed_presentation_fields_share_display_text_validation() {
         assert!(findings
             .iter()
             .all(|finding| !finding.message.contains(unsafe_text)));
+    }
+}
+
+const LABEL_PARENTS: [&str; 2] = [
+    "/assertionDefinitions/active-status",
+    "/assertionDefinitions/active-status/outputs/active",
+];
+
+fn project_with_label(parent: &str, label: &Value) -> Vec<u8> {
+    let mut document = serde_json::to_value(project()).unwrap();
+    document["apiVersion"] = json!(project::PROJECT_API_VERSION);
+    document["kind"] = json!(project::PROJECT_KIND);
+    document.pointer_mut(parent).unwrap()["label"] = label.clone();
+    serde_json::to_vec_pretty(&document).unwrap()
+}
+
+fn assert_label_refusal(label: Value, suffix: &str, code: &str, message: &str) {
+    for parent in LABEL_PARENTS {
+        let bytes = project_with_label(parent, &label);
+        let report = project::read_project("evidence.json", &bytes)
+            .expect_err("the invalid label must be refused");
+        let [diagnostic] = report.diagnostics() else {
+            panic!("{}", report.render_human());
+        };
+        let path = format!("{parent}/label{suffix}");
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert_eq!(diagnostic.code, code, "{path}");
+        assert_eq!(diagnostic.path, path);
+        assert_eq!(diagnostic.message, message);
+        let document =
+            read_document("evidence.json", &bytes, &Expect::one(&project::PROJECT)).unwrap();
+        let at = if code == "evidence.project.display-text" {
+            document.span_of(&path)
+        } else {
+            document.key_span_of(&path)
+        }
+        .unwrap()
+        .start;
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!(
+            (source.line, source.column),
+            (Some(at.line), Some(at.column))
+        );
+    }
+}
+
+#[test]
+fn a_language_map_refuses_a_malformed_or_repeated_tag() {
+    for tag in [
+        "e",
+        "abcdefghi",
+        "e1",
+        "pt_BR",
+        "pt-",
+        "en-123456789",
+        "abcdefgh-abcdefgh-abcdefgh-abcdefg-h",
+        "pt-br",
+    ] {
+        assert_label_refusal(
+            json!({"pt-BR": "Primeiro", (tag): "Segundo"}),
+            &format!("/{tag}"),
+            "evidence.project.display-locale",
+            "write each language as a language tag such as en or pt-BR, once",
+        );
+    }
+}
+
+#[test]
+fn a_label_over_its_bounds_is_refused() {
+    let maximum = "é".repeat(128);
+    let over = format!("{maximum}x");
+    let languages = |count| {
+        Value::Object(
+            (1..=count)
+                .map(|index| (format!("en-{index}"), json!("A")))
+                .collect(),
+        )
+    };
+    for label in [
+        json!(over),
+        json!(""),
+        json!({}),
+        json!({"en": "Status", "fr": ""}),
+        json!({"en": "Status", "fr": over}),
+        languages(33),
+    ] {
+        assert_label_refusal(
+            label,
+            "",
+            "evidence.project.display-label",
+            "write a label of 1 to 256 bytes, in at most 32 languages",
+        );
+    }
+    for label in [
+        json!("A"),
+        json!(maximum),
+        json!({"abcdefgh-abcdefgh-abcdefgh-abcdefgh": maximum}),
+        languages(32),
+    ] {
+        for parent in LABEL_PARENTS {
+            project::read_project("evidence.json", &project_with_label(parent, &label))
+                .unwrap_or_else(|report| panic!("{}", report.render_human()));
+        }
+    }
+    for control in ['\u{202e}', '\u{2066}', '\u{2028}', '\u{feff}', '\u{fdd0}'] {
+        assert_label_refusal(
+            json!({"en": "Status", "fr": format!("private{control}marker")}),
+            "/fr",
+            "evidence.project.display-text",
+            "display text contains a character that cannot be shown safely",
+        );
     }
 }
 
