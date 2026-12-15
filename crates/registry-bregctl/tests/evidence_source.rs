@@ -220,7 +220,7 @@ fn prepare_source(state: &Path, flags: &[&str], exit: i32) -> Value {
         .output()
         .unwrap();
     assert!(output.stderr.is_empty());
-    assert_eq!(output.status.code(), Some(exit));
+    assert_eq!(output.status.code(), Some(exit), "{flags:?}");
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -341,21 +341,35 @@ fn refused_preparation(state: &Path, flags: &[&str]) -> String {
         .to_owned()
 }
 
-fn assert_recovery_command(message: &str) {
-    for part in [
-        "bregctl prepare-source",
-        "--run-id",
-        "--apply",
-        "--all-records",
-        "--client source-client",
-        "--access-profile source-reader",
-        "--lookup source-by-code",
+fn assert_recovery_command(state: &Path, flags: &[&str]) {
+    let message = refused_preparation(state, flags);
+    let unquoted = message.replace(['\'', '"', '`'], "");
+    let (_, command) = unquoted
+        .split_once("bregctl prepare-source")
+        .expect("missing recovery command");
+    assert!(command.contains(state.join("registry").to_str().unwrap()));
+    let args: Vec<_> = command
+        .split_whitespace()
+        .flat_map(|arg| arg.trim_end_matches(['.', ')', ';', ',']).split('='))
+        .collect();
+    assert!(args.contains(&"--apply"));
+    assert!(args.contains(&"--all-records"));
+    let value = |flag: &str| args.windows(2).find(|pair| pair[0] == flag).map(|p| p[1]);
+    for (flag, expected) in [
+        ("--run-id", SOURCE_RUN_ID),
+        ("--record-type", "record"),
+        ("--selector-field", "code"),
+        ("--client", "source-client"),
+        ("--access-profile", "source-reader"),
+        ("--lookup", "source-by-code"),
     ] {
-        assert!(
-            message.contains(part),
-            "missing recovery instruction {part}"
-        );
+        assert_eq!(value(flag), Some(expected), "recovery command {flag}");
     }
+    // The grant also makes the selector readable for identity verification.
+    assert!(matches!(
+        value("--readable-fields"),
+        Some("label" | "label,code" | "code,label")
+    ));
 }
 
 #[test]
@@ -363,7 +377,7 @@ fn prepare_source_pending_inspection_requires_explicit_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
     interrupted_source_run(&state);
-    assert_recovery_command(&refused_preparation(&state, &[]));
+    assert_recovery_command(&state, &[]);
 }
 
 #[test]
@@ -371,7 +385,7 @@ fn prepare_source_pending_preview_requires_explicit_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
     interrupted_source_run(&state);
-    assert_recovery_command(&refused_preparation(&state, SOURCE_SELECTION));
+    assert_recovery_command(&state, SOURCE_SELECTION);
 }
 
 #[test]
@@ -379,11 +393,35 @@ fn prepare_source_recovery_refuses_a_different_recorded_id() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
     interrupted_source_run(&state);
-    for flag in ["--lookup", "--client", "--access-profile"] {
+    for (flag, different) in [
+        ("--lookup", "different-id"),
+        ("--client", "different-id"),
+        ("--access-profile", "different-id"),
+        ("--record-type", "different-record"),
+        ("--selector-field", "registration-number"),
+        ("--readable-fields", "label,status"),
+    ] {
         let mut flags = source_apply_flags();
         let index = flags.iter().position(|arg| *arg == flag).unwrap();
-        flags[index + 1] = "different-id";
-        assert_recovery_command(&refused_preparation(&state, &flags));
+        flags[index + 1] = different;
+        assert_recovery_command(&state, &flags);
+    }
+}
+
+#[test]
+fn prepare_source_recovery_refuses_an_incomplete_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    interrupted_source_run(&state);
+    for missing in [
+        &["--record-type", "record"][..],
+        &["--selector-field", "code"],
+        &["--readable-fields", "label"],
+        &["--all-records"],
+    ] {
+        let mut flags = source_apply_flags();
+        flags.retain(|arg| !missing.contains(arg));
+        assert_recovery_command(&state, &flags);
     }
 }
 
