@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use registry_evidence_client::{DefinitionDisplay, IssuerDisplay, LocalizedText};
 use registry_evidence_verifier::{model::safe_json_integer, redacted_debug};
 use schemars::JsonSchema;
 use serde::{de, Deserialize, Deserializer, Serialize};
@@ -157,6 +158,40 @@ pub enum SdJwtVcBatchEnvelopeType {
     SdJwtVcBatchEnvelope,
 }
 
+// The shared client types carry no schema dependencies. These shapes keep
+// their nested members in the wire-model comparison in contracts.rs.
+#[derive(Serialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DisplayLogoSchema {
+    uri: String,
+    alt_text: Option<Value>,
+}
+
+#[derive(Serialize, JsonSchema, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct IssuerDisplaySchema {
+    label: Value,
+    logo: Option<DisplayLogoSchema>,
+}
+
+#[derive(Serialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DefinitionDisplaySchema {
+    order: Option<Vec<String>>,
+    logo: Option<DisplayLogoSchema>,
+    background_color: Option<String>,
+    text_color: Option<String>,
+}
+
+fn empty_display(display: &Option<DefinitionDisplay>) -> bool {
+    display.as_ref().is_none_or(|display| {
+        display.order.is_empty()
+            && display.logo.is_none()
+            && display.background_color.is_none()
+            && display.text_color.is_none()
+    })
+}
+
 /// Requester-scoped descriptions of the exact Evidence request shapes that
 /// the authenticated caller can currently invoke.
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
@@ -168,6 +203,10 @@ pub struct EvidenceDefinitions {
     pub audience: String,
     pub issued_by: String,
     pub provided_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<IssuerDisplaySchema>")]
+    #[schema(value_type = Option<IssuerDisplaySchema>)]
+    pub issuer_display: Option<IssuerDisplay>,
     /// Effective deployment ceiling for one holder-bound batch. Discovery
     /// publishes the bundle's configured value so a delivery adapter cannot
     /// advertise the wider compile-time request ceiling by mistake.
@@ -180,6 +219,14 @@ pub struct EvidenceDefinitions {
 pub struct EvidenceDefinition {
     /// Stable application-facing handle for this complete request shape.
     pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Value>")]
+    #[schema(value_type = Option<Value>)]
+    pub label: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "empty_display")]
+    #[schemars(with = "Option<DefinitionDisplaySchema>")]
+    #[schema(value_type = Option<DefinitionDisplaySchema>)]
+    pub display: Option<DefinitionDisplay>,
     pub requirement: String,
     /// The revision an assertion for this requirement carries. It covers this
     /// requirement's own configuration and artifact closure, so a relying party
@@ -246,7 +293,13 @@ pub struct EvidenceDefinitionSelector {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvidenceDefinitionConcept {
     pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Value>")]
+    #[schema(value_type = Option<Value>)]
+    pub label: Option<LocalizedText>,
     pub concept: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sd_jwt_vc_claim: Option<String>,
     pub required: bool,
     pub form: EvidenceDefinitionForm,
 }
@@ -594,9 +647,12 @@ mod tests {
             audience: "protected-discovery-audience-canary".to_owned(),
             issued_by: "protected-discovery-issuer-canary".to_owned(),
             provided_by: "protected-discovery-provider-canary".to_owned(),
+            issuer_display: None,
             maximum_holder_bound_batch_size: 4,
             definitions: vec![EvidenceDefinition {
                 handle: "protected-discovery-handle-canary".to_owned(),
+                label: None,
+                display: None,
                 requirement: "protected-discovery-requirement-canary".to_owned(),
                 configuration_revision: "protected-discovery-revision-canary".to_owned(),
                 kind: "protected-discovery-kind-canary".to_owned(),

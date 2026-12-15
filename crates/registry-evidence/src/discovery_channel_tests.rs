@@ -237,6 +237,8 @@ async fn two_channels_granted_for_different_purposes_still_refuse() {
 fn entry(channel: Option<ChannelKind>, profile: &str) -> EvidenceDefinition {
     EvidenceDefinition {
         handle: "adult-status".to_owned(),
+        label: None,
+        display: None,
         requirement: ADULT_REQUIREMENT.to_owned(),
         configuration_revision: format!("sha256:{}", "0".repeat(64)),
         kind: "criterion".to_owned(),

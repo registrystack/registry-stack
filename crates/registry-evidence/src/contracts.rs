@@ -614,6 +614,14 @@ fn definitions_schema() -> Value {
             "audience": {"type": "string", "format": "uri", "maxLength": 512},
             "issuedBy": {"type": "string", "format": "uri", "maxLength": 512},
             "providedBy": {"type": "string", "format": "uri", "maxLength": 512},
+            "issuerDisplay": {
+                "type": "object", "additionalProperties": false,
+                "required": ["label"],
+                "properties": {
+                    "label": {"$ref": "#/$defs/LocalizedText"},
+                    "logo": {"$ref": "#/$defs/display-logo"}
+                }
+            },
             "maximumHolderBoundBatchSize": {
                 "description": "The effective deployment ceiling for one holder-bound batch. A protocol adapter may advertise no larger batch than this value.",
                 "type": "integer", "minimum": 1, "maximum": MAXIMUM_HOLDER_BOUND_BATCH_SIZE
@@ -624,6 +632,35 @@ fn definitions_schema() -> Value {
             }
         },
         "$defs": {
+            "display-label": {
+                "description": "Display text of 1 to 256 UTF-8 bytes.",
+                "type": "string", "minLength": 1, "maxLength": 256,
+                "not": {"pattern": r"[\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\ufdd0-\ufdef\ufffe\uffff]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"}
+            },
+            "LocalizedText": {
+                "description": "Plain text or translations keyed by language tags that are unique without regard to case.",
+                "oneOf": [
+                    {"$ref": "#/$defs/display-label"},
+                    {
+                        "type": "object", "minProperties": 1, "maxProperties": 32,
+                        "propertyNames": {"pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$", "maxLength": 35},
+                        "additionalProperties": {"$ref": "#/$defs/display-label"}
+                    }
+                ]
+            },
+            "display-logo": {
+                "type": "object", "additionalProperties": false,
+                "required": ["uri"],
+                "properties": {
+                    "uri": {
+                        "description": "Public HTTPS logo URL without user information. A query is allowed.",
+                        "type": "string", "format": "uri", "maxLength": 2048,
+                        "pattern": r"^[Hh][Tt][Tt][Pp][Ss]://[^/?#@\u005C\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+([/?#][^\u005C\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*)?$"
+                    },
+                    "altText": {"$ref": "#/$defs/LocalizedText"}
+                }
+            },
+            "display-color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
             "definition": {
                 "type": "object", "additionalProperties": false,
                 "required": [
@@ -632,6 +669,21 @@ fn definitions_schema() -> Value {
                 ],
                 "properties": {
                     "handle": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,127}$"},
+                    "label": {"$ref": "#/$defs/LocalizedText"},
+                    "display": {
+                        "type": "object", "additionalProperties": false,
+                        "dependentRequired": {"backgroundColor": ["textColor"], "textColor": ["backgroundColor"]},
+                        "properties": {
+                            "order": {
+                                "description": "Preferred output handles in display order. Remaining outputs follow in handle order.",
+                                "type": "array", "maxItems": 16, "uniqueItems": true,
+                                "items": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,127}$"}
+                            },
+                            "logo": {"$ref": "#/$defs/display-logo"},
+                            "backgroundColor": {"$ref": "#/$defs/display-color"},
+                            "textColor": {"$ref": "#/$defs/display-color"}
+                        }
+                    },
                     "requirement": {"type": "string", "format": "uri", "maxLength": 512},
                     "configurationRevision": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
                     "kind": {"enum": ["criterion", "information-requirement", "constraint"]},
@@ -770,9 +822,16 @@ fn definitions_schema() -> Value {
             "concept": {
                 "type": "object", "additionalProperties": false,
                 "required": ["handle", "concept", "required", "form"],
+                "if": {"properties": {"form": {"properties": {"type": {"const": "structured"}}}}},
+                "else": {"not": {"required": ["sdJwtVcClaim"]}},
                 "properties": {
                     "handle": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,127}$"},
+                    "label": {"$ref": "#/$defs/LocalizedText"},
                     "concept": {"type": "string", "format": "uri", "maxLength": 512},
+                    "sdJwtVcClaim": {
+                        "description": "Claim name replacing the concept URI for a projected structured value.",
+                        "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+                    },
                     "required": {"type": "boolean"},
                     "form": {
                         "oneOf": [
@@ -1353,6 +1412,10 @@ fn openapi_document(
         "EvidenceDefinitions",
         definitions,
         &[
+            ("display-label", "DisplayLabel"),
+            ("LocalizedText", "LocalizedText"),
+            ("display-logo", "DisplayLogo"),
+            ("display-color", "DisplayColor"),
             ("definition", "EvidenceDefinition"),
             ("alternative", "EvidenceDefinitionAlternative"),
             ("subject", "EvidenceDefinitionSubject"),
@@ -2238,9 +2301,25 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test reads the published definitions contract, not operator configuration"
+    )]
     fn the_definitions_contract_accepts_display_and_refuses_unknown_display_members() {
+        let schema: Value = serde_norway::from_slice(include_bytes!(
+            "../../../products/evidence/contracts/definitions.schema.yaml"
+        ))
+        .expect("definitions contract parses");
+        let published = JSONSchema::options()
+            .with_draft(Draft::Draft202012)
+            .should_validate_formats(true)
+            .compile(&schema)
+            .expect("published definitions contract compiles");
         let accepts = |document: &Value| {
-            definitions_contract_accepts(document).expect("definitions schema compiles")
+            let valid =
+                definitions_contract_accepts(document).expect("definitions schema compiles");
+            assert_eq!(valid, published.is_valid(document));
+            valid
         };
         let mut document = definitions_with_form(json!({"type": "structured"}));
         document["definitions"][0]["responseFormats"] = json!(["signed-jws", "sd-jwt-vc-batch"]);
@@ -2266,6 +2345,12 @@ mod tests {
         definition["concepts"][0]["label"] = json!("Member");
         definition["concepts"][0]["sdJwtVcClaim"] = json!("member_details");
         assert!(accepts(&document));
+        assert_model_shape::<EvidenceDefinitions>(
+            "EvidenceDefinitions",
+            &definitions_schema(),
+            true,
+        )
+        .expect("discovery model and contract agree");
 
         for path in [
             "/issuerDisplay",
@@ -2299,6 +2384,7 @@ mod tests {
             ("/definitions/0/label", json!({"en_US": "Membership"})),
             ("/definitions/0/label/en", json!(42)),
             ("/definitions/0/label/fr", json!("x".repeat(257))),
+            ("/definitions/0/label/fr", json!("x\u{202e}")),
             ("/definitions/0/display", json!({"textColor": "#FFFFFF"})),
             ("/definitions/0/display/order", json!(["member", "member"])),
             ("/definitions/0/display/logo/altText", json!([])),
@@ -2316,6 +2402,16 @@ mod tests {
             *invalid.pointer_mut(path).expect("existing member") = replacement;
             assert!(!accepts(&invalid), "accepted invalid member at {path}");
         }
+    }
+
+    #[test]
+    fn discovery_omits_empty_display() {
+        let mut document = definitions_with_form(json!({"type": "boolean"}));
+        document["definitions"][0]["display"] = json!({"order": []});
+        let definitions: EvidenceDefinitions =
+            serde_json::from_value(document).expect("empty display reads");
+        let wire = serde_json::to_value(definitions).expect("definitions serialize");
+        assert!(wire["definitions"][0].get("display").is_none());
     }
 
     #[test]
