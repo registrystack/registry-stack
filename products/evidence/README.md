@@ -48,27 +48,41 @@ contracts and authoring schemas are reproduced by their documented generators.
 
 ## Start a development run
 
-Set `STARTER` to the absolute path of the reviewed
-[standalone Evidence starter](examples/standalone/). Its assertion journey reads a
-synthetic HTTP source. Run the following commands in the same shell.
+With the Evidence component installed in `rstack` 0.60 or later, start in an
+empty directory. The [standalone starter](examples/standalone/) includes a test
+register and a caller authorized to ask whether an applicant is at least 18.
 
 ```sh
-evidencectl init ./evidence --profile local --template-dir "$STARTER"
-python3 ./evidence/serve-source.py --port 8081 &
-SOURCE_PID=$!
-trap 'kill "$SOURCE_PID" 2>/dev/null' EXIT
-curl --fail --silent --show-error --retry 10 --retry-connrefused http://127.0.0.1:8081/healthz
-rstack dev start ./evidence
+rstack evidence init age-check
+cd age-check
+rstack dev start
 ```
 
-Keep the shell open while the run needs the source. Stop the run before closing the shell.
+The run starts Evidence and the test register from `mocks/source.yaml` on free
+local ports. Look for the verified answer.
+
+```text
+Asked adult-status about adult as caller: yes (purpose age-check, signature and request binding verified)
+```
+
+Repeat the question in the same terminal, then stop both services.
+
+```sh
+rstack evidence ask adult-status --subject adult --as caller
+rstack dev stop
+```
+
+If a journey or the automatic question fails after startup, the run stays live.
+Use the run ID printed by `start` with `rstack dev status RUN_ID` and
+`rstack dev stop RUN_ID` before fixing the problem and starting again.
 
 ## Adopter tooling
 
-Start with the runnable [standalone HTTP project](examples/standalone/README.md)
-or [operator activity project](examples/operator-active/README.md). They cover
-normalized authoring, complete access grants, local setup, signed requests,
-independent offline verification and a deployment handoff.
+The [standalone HTTP project](examples/standalone/README.md) covers normalized
+authoring, complete access grants, local setup, signed assertions, independent
+offline verification and a deployment handoff. The
+[operator activity project](examples/operator-active/) has its own fixtures and
+requires a separate operator register for live requests.
 
 `evidencectl` uses one `evidence.yaml` EvidenceProject and a separate
 EvidenceTarget that declares the deployment's connections, authentication, keys,
