@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Common CLI output mechanics. Products own payloads and failure decisions.
 
+pub mod junit;
+
 use std::io::{self, Write};
 
 pub use registry_platform_config::ExplicitSettingLine;

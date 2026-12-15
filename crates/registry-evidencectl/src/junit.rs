@@ -257,14 +257,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escaping_covers_markup_quotes_and_forbidden_controls() {
-        assert_eq!(
-            escape("a<b>&\"c\"'d'\u{1}\n"),
-            "a&lt;b&gt;&amp;&quot;c&quot;&apos;d&apos;\n"
-        );
-    }
-
-    #[test]
     fn case_results_read_the_trace_cases_in_order() {
         let trace = serde_json::json!({
             "passed": false,
