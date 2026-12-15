@@ -5,9 +5,9 @@
 //!
 //! `generate thunderid` delegates configuration interpretation and issuer
 //! selection to each product's public `generate identity-facts` command.
-//! It stages the facts in a private scratch directory and hands them with the
-//! operator's deployment file to `registry-thunderid-tooling`. No secret
-//! value is read, passed in an argument, or printed.
+//! It stages generated facts in a private scratch directory and passes them
+//! alongside supplied facts and the deployment file to `registry-thunderid-tooling`.
+//! No secret value is read, passed in an argument, or printed.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -278,11 +278,12 @@ pub(crate) struct BregInspection<'a> {
     pub(crate) production: bool,
 }
 
-/// Run each selected product's facts command, then generate. `resolve`
-/// names the tool of the selected release for a product; every lease it
-/// returns is held until generation has finished.
+/// Add each selected product's facts to the supplied files, then generate.
+/// `resolve` names the tool of the selected release for a product. Every
+/// lease it returns is held until generation has finished.
 pub(crate) fn generate_thunderid(
     options: &GenerateOptions,
+    mut facts: Vec<PathBuf>,
     resolve: &dyn Fn(&ProductSpec) -> Result<Option<DrivenTool>, Failure>,
     hosted: impl FnOnce(&[PathBuf], Option<BregInspection<'_>>) -> Result<Summary, Failure>,
 ) -> Result<Summary, Failure> {
@@ -320,7 +321,6 @@ pub(crate) fn generate_thunderid(
                 "cannot create a private scratch directory: {error}"
             ))
         })?;
-    let mut facts = Vec::new();
     let mut breg = None;
     for (input, tool) in options.inputs.iter().zip(&tools) {
         let file = scratch

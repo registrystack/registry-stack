@@ -486,9 +486,10 @@ enum IdentityCommand {
 enum IdentityTarget {
     /// Generate ThunderID configuration into a new directory.
     ///
-    /// Runs each selected product's own `generate identity-facts` command and
-    /// merges the facts with the deployment file. Select every product that
-    /// admits tokens from the issuer with its flags. Supported services are
+    /// Include every product instance that admits tokens from the issuer.
+    /// Use product flags to run a product's own `generate identity-facts`
+    /// command once per product, or pass its output with --facts. You can
+    /// combine both sources in one deployment. Supported services are
     /// Base Registry Engine (BReg), Casework, Evidence, Messaging, Scheduling,
     /// Document Store, Render, Adapter, Coordinator, Evidence OID4VCI, both
     /// Evidence OID4VP roles, Base Registry Engine MCP and Registry MCP.
@@ -503,6 +504,9 @@ struct ThunderidArguments {
     /// New directory to write; an existing path is refused.
     #[arg(long, value_name = "DIR")]
     output: PathBuf,
+    /// Product identity facts file. Repeat for each additional instance.
+    #[arg(long, value_name = "FILE")]
+    facts: Vec<PathBuf>,
     /// Default issuer entry id for the selected products. Without an id,
     /// each product must have exactly one issuer entry.
     #[arg(long, value_name = "ID")]
@@ -1400,8 +1404,8 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 target: IdentityTarget::Thunderid(arguments),
             } => {
                 let inputs = arguments.inputs();
-                if inputs.is_empty() {
-                    return Err("select at least one product with its project and configuration flags, for example --breg-project and --breg-runtime-config".into());
+                if inputs.is_empty() && arguments.facts.is_empty() {
+                    return Err("select at least one product with its project and configuration flags, for example --breg-project and --breg-runtime-config, or pass a product's identity facts with --facts".into());
                 }
                 let options = GenerateOptions {
                     deployment: arguments.deployment.clone(),
@@ -1415,6 +1419,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 };
                 let summary = identity::generate_thunderid(
                     &options,
+                    arguments.facts.clone(),
                     &|product| driven_tool(&cli, product),
                     |facts, breg| hosted_identity(&cli, &options, facts, breg),
                 )?;
