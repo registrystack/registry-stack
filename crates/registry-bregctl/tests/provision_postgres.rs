@@ -64,7 +64,7 @@ fn ctl_ok(arguments: &[&std::ffi::OsStr]) -> Value {
 
 /// A project with one record type. A spatial project adds a polygon field,
 /// which makes the generated schema need PostGIS.
-fn project(root: &Path, spatial: bool) {
+fn project(root: &Path, spatial: bool) -> Value {
     let mut fields = vec![json!({
         "id": "owner", "type": "string", "required": true,
         "maximumLength": 80, "classification": "internal"
@@ -131,6 +131,7 @@ fn project(root: &Path, spatial: bool) {
         serde_norway::to_string(&journeys).unwrap(),
     )
     .unwrap();
+    journeys
 }
 
 /// One deployment directory, the issuer its tokens come from, and the
@@ -748,6 +749,78 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
             .contains("registry_record_timer_generations_due_idx"),
         "{doctor:#}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn junit_reports_the_passing_journey_and_the_failing_list_step() {
+    let mut deployment = Deployment::new().await;
+    let root = deployment.path("project");
+    let mut journeys = project(&root, false);
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let mut run = |name: &str| {
+        let database = format!("breg_junit_{name}_{}", deployment.suffix);
+        deployment.databases.push(database.clone());
+        let runtime = deployment.write_runtime(name, &database, &empty_package, &free_address());
+        let (code, _) = deployment.provision(&runtime, None);
+        assert_eq!(code, 0, "provision the {name} rehearsal");
+        let receipt = deployment.path(&format!("{name}-receipt.json"));
+        let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["test", "--format", "junit"])
+            .arg(&root)
+            .arg("--runtime-config")
+            .arg(runtime)
+            .arg("--credentials")
+            .arg(deployment.path("credentials.yaml"))
+            .arg("--output")
+            .arg(&receipt)
+            .output()
+            .unwrap();
+        (output, receipt)
+    };
+
+    let (passed, receipt) = run("passing");
+    assert_eq!(passed.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&passed.stderr).contains("Fixture run passed. 1 journey."));
+    assert!(
+        passed.stdout
+            == br#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bregctl test" tests="1" failures="0" errors="0">
+  <testsuite name="tests/journeys.yaml" tests="1" failures="0" errors="0" skipped="0">
+    <testcase classname="tests/journeys.yaml" name="provision-proof"/>
+  </testsuite>
+</testsuites>
+"#
+    );
+    let receipt: Value = serde_json::from_slice(&std::fs::read(receipt).unwrap()).unwrap();
+    assert_eq!(receipt["successfulJourneyIds"], json!(["provision-proof"]));
+
+    journeys["journeys"][0]["steps"][0]["expect"]["count"] = json!(1);
+    std::fs::write(
+        root.join("tests/journeys.yaml"),
+        serde_norway::to_string(&journeys).unwrap(),
+    )
+    .unwrap();
+
+    let (failed, receipt) = run("failing");
+    assert_eq!(failed.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("test.step.failed"));
+    assert!(stderr.contains("journeys[0].steps[0]"));
+    assert!(
+        failed.stdout
+            == br#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bregctl test" tests="1" failures="1" errors="0">
+  <testsuite name="tests/journeys.yaml" tests="1" failures="1" errors="0" skipped="0">
+    <testcase classname="tests/journeys.yaml" name="journeys[0].steps[0]">
+      <failure message="the fixture expectation did not match"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+"#
+    );
+    assert!(!receipt.try_exists().unwrap());
 }
 
 /// `provision` over the rehearsal and the serving database, `test` and
