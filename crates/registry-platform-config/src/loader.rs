@@ -1114,6 +1114,13 @@ fn require_trusted_entry(
         Posture::Production => 0o022,
         Posture::Development => 0o002,
     };
+    let forbidden = if root_sticky { 0 } else { mode & mask };
+    let unsafe_write = match forbidden {
+        0 => None,
+        0o022 => Some(("others", "go-w")),
+        0o002 => Some(("others", "o-w")),
+        _ => Some(("its group", "g-w")),
+    };
     let entry = path.display();
     let shell_path = || format!("'{}'", entry.to_string().replace('\'', "'\\''"));
     if owner != 0 && owner != effective_user {
@@ -1122,22 +1129,23 @@ fn require_trusted_entry(
         } else {
             ", or move the file under a directory that root or the runtime user owns"
         };
+        let shell_path = shell_path();
+        let message = format!("`{entry}` is owned by another user");
+        let command = format!("`chown {effective_user} -- {shell_path}`");
+        let (message, command) = match unsafe_write {
+            Some((who, permission)) => (
+                format!("{message} and is writable by {who}"),
+                format!("{command} then `chmod {permission} -- {shell_path}`"),
+            ),
+            None => (message, command),
+        };
         return Err(RuntimeConfigError::file_level(
             CODE_UNSAFE_FILE,
-            format!("`{entry}` is owned by another user"),
-            format!(
-                "Run `chown {effective_user} -- {}` (you may need `sudo`){alternative}.",
-                shell_path()
-            ),
+            message,
+            format!("Run {command} (you may need `sudo`){alternative}."),
         ));
     }
-    let forbidden = mode & mask;
-    if !root_sticky && forbidden != 0 {
-        let (who, permission) = match forbidden {
-            0o022 => ("others", "go-w"),
-            0o002 => ("others", "o-w"),
-            _ => ("its group", "g-w"),
-        };
+    if let Some((who, permission)) = unsafe_write {
         let shell_path = shell_path();
         let action = if permission == "g-w" && !last {
             format!("Run `chmod g-w -- {shell_path}`, or declare development with `--posture development` if this is a development machine.")
