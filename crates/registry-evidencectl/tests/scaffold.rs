@@ -19,11 +19,87 @@ mod executable;
 const OPENAPI: &str = "# retained comment\r\nopenapi: 3.1.0\r\ninfo:\r\n  title: Records\r\n  version: 1.0.0\r\npaths: {}\r\n";
 
 #[test]
-fn bare_init_names_both_authoring_inputs_and_writes_nothing() {
+fn bare_init_creates_the_editable_standalone_example_without_replacing_edits() {
+    let workspace = TempDir::new().expect("temporary directory");
+    let init = || {
+        Command::new(env!("CARGO_BIN_EXE_evidencectl"))
+            .current_dir(workspace.path())
+            .args(["init", "age-check"])
+            .output()
+            .expect("running evidencectl init")
+    };
+    let output = init();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(output.stderr.is_empty());
+    let printed = stdout(&output);
+    assert!(printed.contains("rstack dev start"));
+    assert!(!printed.contains("python"));
+    assert!(!printed.contains("another terminal"));
+
+    let project = workspace.path().join("age-check");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone");
+    for relative in generated_files(&example) {
+        if relative.starts_with('.') && relative != ".gitignore" {
+            continue;
+        }
+        let copied = fs::read(project.join(&relative))
+            .unwrap_or_else(|error| panic!("reading {relative}: {error}"));
+        assert!(
+            copied == fs::read(example.join(&relative)).unwrap(),
+            "{relative}"
+        );
+    }
+    assert!(project
+        .join(".generated/secrets/signing-p256-public.jwk.json")
+        .is_file());
+    assert_eq!(
+        fs::metadata(project.join("serve-source.py"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111,
+        0
+    );
+    assert_editor_schema_mappings(&project);
+
+    let document = project.join("evidence.yaml");
+    fs::write(&document, b"# local edit\n").expect("edit project");
+    let refused = init();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert!(stderr(&refused).contains("error[evidence.init.refused]"));
+    assert_eq!(fs::read(document).unwrap(), b"# local edit\n");
+    assert_no_staging_directories(workspace.path());
+}
+
+#[test]
+fn bare_init_preserves_the_local_json_report() {
     let workspace = TempDir::new().expect("temporary directory");
     let project = workspace.path().join("project");
-    let output = evidencectl(&["init", path(&project)]);
+    let output = evidencectl(&["--format", "json", "init", path(&project)]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["command"], "init");
+    assert_eq!(report["status"], "complete");
+    assert_eq!(report["outcome"], "created");
+    assert_eq!(report["profile"], "local");
+    assert_eq!(report["project"], path(&project));
+    assert!(project.join("dev.yaml").is_file());
+}
 
+#[test]
+fn explicit_starter_requires_the_local_profile_before_writing() {
+    let workspace = TempDir::new().expect("temporary directory");
+    let project = workspace.path().join("project");
+    let starter = write_local_starter(workspace.path());
+    let output = evidencectl(&["init", path(&project), "--starter", path(&starter)]);
+
+    assert_safe_usage_failure(&output);
+    assert!(!project.exists());
+
+    let output = evidencectl(&["init", path(&project), "--profile", "local"]);
     assert_safe_usage_failure(&output);
     assert!(!project.exists());
 }

@@ -161,6 +161,13 @@ fn an_undeclared_command_is_still_refused() {
 }
 
 #[test]
+fn init_help_distinguishes_the_standalone_example_from_explicit_authoring() {
+    let help = evidencectl(&["init", "--help"]);
+    assert!(help.contains("standalone"), "{help}");
+    assert!(help.contains("--profile local"), "{help}");
+}
+
+#[test]
 fn standard_check_option_is_clear_in_help() {
     let check = evidencectl(&["check", "--help"]);
     assert!(check.contains("--deny-warnings"), "{check}");

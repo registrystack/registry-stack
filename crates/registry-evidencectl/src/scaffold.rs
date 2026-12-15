@@ -1,9 +1,8 @@
 //! Minimal Evidence project authoring from OpenAPI, a local starter, or a SQLite extract.
 //!
-//! `new` retains an API description for a later question-authoring step, or
-//! creates a runnable synthetic starter around one fixed statement. The
-//! starter is an editable example, not a deployment policy or production
-//! extract.
+//! `init` creates the editable standalone example by default. Explicit sources
+//! retain an API description for later authoring or create a synthetic starter.
+//! These examples carry no deployment policy or production extract.
 
 use std::{
     fs,
@@ -52,7 +51,7 @@ pub enum AuthoringTransport {
 #[derive(Debug, Args)]
 #[command(group(
     ArgGroup::new("authoring_source")
-        .required(true)
+        .requires("profile")
         .multiple(false)
         .args(["openapi", "transport", "template_dir"])
 ))]
@@ -72,8 +71,8 @@ pub struct NewArgs {
     #[arg(long, value_name = "DIR", conflicts_with_all = ["openapi", "transport"])]
     pub template_dir: Option<PathBuf>,
 
-    /// Explicit development profile for local authoring.
-    #[arg(long, value_enum, required = true)]
+    /// Pass --profile local with --openapi, --transport or --starter.
+    #[arg(long, value_enum, requires = "authoring_source")]
     pub profile: Option<AuthoringProfile>,
 }
 
@@ -95,17 +94,17 @@ fn create(
     let source = match (
         args.openapi.as_deref(),
         args.transport,
-        args.template_dir.as_deref(),
+        args.starter.as_deref(),
     ) {
-        (Some(openapi), None, None) => AuthoringSource::OpenApi(openapi),
-        (None, Some(AuthoringTransport::SqliteExtract), None) => AuthoringSource::SqliteExtract,
-        (None, None, Some(template_dir)) => AuthoringSource::Starter(template_dir),
-        (None, None, None) => bail!(
-            "pass --openapi <path-or-https-url> for API authoring, --transport sqlite-extract for extract authoring, or --template-dir <dir> for a local project template"
-        ),
-        _ => bail!("--openapi, --transport, and --template-dir cannot be used together"),
+        (Some(openapi), None, None) => Some(AuthoringSource::OpenApi(openapi)),
+        (None, Some(AuthoringTransport::SqliteExtract), None) => {
+            Some(AuthoringSource::SqliteExtract)
+        }
+        (None, None, Some(starter)) => Some(AuthoringSource::Starter(starter)),
+        (None, None, None) => None,
+        _ => bail!("--openapi, --transport, and --starter cannot be used together"),
     };
-    if args.profile.is_none() {
+    if let (Some(source), None) = (source, &args.profile) {
         bail!(
             "{} authoring requires the explicit development profile `--profile local`",
             source.label()
@@ -114,20 +113,17 @@ fn create(
 
     validate_new_destination(&args.directory)?;
     let parent = destination_parent(&args.directory)?;
-    let retained_openapi = match source {
-        AuthoringSource::OpenApi(openapi) => {
+    let (retained_openapi, mut starter_files) = match source {
+        Some(AuthoringSource::OpenApi(openapi)) => {
             let source = suggest::fetch::spec_source(openapi)?;
             let (_, document) = suggest::load::open_retained(&source)?;
-            Some(document)
+            (Some(document), Vec::new())
         }
-        AuthoringSource::SqliteExtract => None,
-        AuthoringSource::Starter(_) => None,
+        Some(AuthoringSource::SqliteExtract) => (None, Vec::new()),
+        None => (None, standalone_files()),
+        Some(AuthoringSource::Starter(starter)) => (None, collect_starter_files(starter)?),
     };
-    let mut starter_files = match source {
-        AuthoringSource::Starter(starter) => collect_starter_files(starter)?,
-        AuthoringSource::OpenApi(_) | AuthoringSource::SqliteExtract => Vec::new(),
-    };
-    if let (Some("init"), AuthoringSource::Starter(starter)) = (report, &source) {
+    if let (Some("init"), Some(AuthoringSource::Starter(starter))) = (report, &source) {
         let starter = plain_directory(starter, "starter directory")?;
         let mut bytes = starter_files.iter().map(|file| file.contents.len()).sum();
         for name in ["projections", "schemas"] {
@@ -185,21 +181,22 @@ fn create(
         .with_context(|| format!("staging the project in {}", parent.display()))?;
     let staged_root = staging.path();
 
-    write_new_file(
-        &staged_root.join(".gitignore"),
-        b".generated/secrets/\n.evidence/\n",
-        0o644,
-    )?;
-    // A project a reader can edit needs a page naming what was written and what
-    // comes next, and the two authoring paths leave different things standing:
-    // the starter is a working example, the retained description is an empty
-    // frame around one operation not yet selected.
-    if !matches!(source, AuthoringSource::Starter(_))
-        || !starter_files
+    if let Some(source) = source {
+        write_new_file(
+            &staged_root.join(".gitignore"),
+            b".generated/secrets/\n.evidence/\n",
+            0o644,
+        )?;
+        // A project a reader can edit needs a page naming what was written and what
+        // comes next, and the two authoring paths leave different things standing:
+        // the starter is a working example, the retained description is an empty
+        // frame around one operation not yet selected.
+        if !starter_files
             .iter()
             .any(|file| file.relative == Path::new("README.md"))
-    {
-        write_new_file(&staged_root.join("README.md"), source.readme(), 0o644)?;
+        {
+            write_new_file(&staged_root.join("README.md"), source.readme(), 0o644)?;
+        }
     }
     if let Some(document) = retained_openapi.as_ref() {
         write_new_file(
@@ -217,7 +214,7 @@ fn create(
         fs::create_dir_all(path.parent().expect("starter file has a parent"))?;
         write_new_file(&path, &file.contents, 0o644)?;
     }
-    if !supplied_normalized_starter {
+    if let (Some(source), false) = (source, supplied_normalized_starter) {
         write_normalized_starter(staged_root, source)?;
     }
 
@@ -252,6 +249,14 @@ fn create(
         ))?;
         return Ok(ExitCode::SUCCESS);
     }
+    let Some(source) = source else {
+        println!(
+            "Created the editable standalone Evidence example in {}",
+            args.directory.display()
+        );
+        println!("Run `rstack dev start` from that directory.");
+        return Ok(ExitCode::SUCCESS);
+    };
     println!(
         "Created an editable {} authoring project in {}",
         source.label(),
@@ -383,6 +388,23 @@ fn validate_new_destination(path: &Path) -> anyhow::Result<()> {
 struct StarterFile {
     relative: PathBuf,
     contents: Vec<u8>,
+}
+
+// Only reviewed inputs belong in the binary. Never walk a developer's copy
+// of the example, which may contain local credentials or generated output.
+fn standalone_files() -> Vec<StarterFile> {
+    macro_rules! files {
+        ($($path:literal),+ $(,)?) => {
+            vec![$(StarterFile {
+                relative: PathBuf::from($path),
+                contents: include_bytes!(concat!(
+                    "../../../products/evidence/examples/standalone/", $path
+                )).to_vec(),
+            }),+]
+        };
+    }
+
+    include!("../templates/standalone-files.in")
 }
 
 fn collect_starter_files(root: &Path) -> Result<Vec<StarterFile>> {
