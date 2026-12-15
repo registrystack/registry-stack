@@ -16,50 +16,38 @@ tutorial_test:
   after: tutorials/first-evidence-assertion
 ---
 
-import QuickstartMeta from '../../../components/QuickstartMeta.astro';
+The benefits office needs the applicant's region to route a claim.
+You can return the region without giving the office a street address.
 
-In about ten minutes you will ask the project from [Your first assertion](../first-evidence-assertion/)
-which region a synthetic person lives in, and read `north` from a verified response. Then you will
-see why no other answer could have come back: the project lists every value the answer may take.
+Use the running project from [the age check](../first-evidence-assertion/).
+In `standalone`, keep the run ID, Evidence URL and runtime file path from `rstack dev start` handy.
 
-<QuickstartMeta
-  outcome="A verified residence-region assertion carrying one declared value."
-  time="About 10 minutes"
-  level="Local development with synthetic data"
-  prerequisites={['The project, source, and run left going by Your first assertion']}
-/>
-
-For the local commands in this tutorial, declare development in your shell.
-`rstack dev` sets this value for the processes it starts.
-
-```sh
+```sh test-cwd="standalone"
 export REGISTRY_STACK_POSTURE=development
 ```
 
 ## Request the region
 
-Work in `first-evidence-assertion/adult-status`, where the source and the run from
-Your first assertion are still going, in the terminal that holds its `run_id`, `evidence_url`,
-`runtime_config` and `headers_for`. Prepare a request for the `residence-region` assertion
-definition:
+Copy the login command for `caller` from the startup output.
 
-In a new terminal, read the run back from `run.json` and redefine the helper that fetches a token
-header file:
-
-```sh test-cwd="first-evidence-assertion/adult-status"
-run_id="$(jq -r .run_id run.json)"
-evidence_url="$(jq -r .products.evidence run.json)"
-runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
-headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
-}
+```sh
+rstack dev token "<run-id>" --as caller
 ```
 
-```sh test-cwd="first-evidence-assertion/adult-status"
-rstack evidence request prepare --definition residence-region \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
+```text test-excerpt test-capture
+  evidence headers <caller-file>
+```
+
+Use the path after `evidence headers` for `<caller-file>`.
+Keep the file private.
+
+Prepare a request for the same applicant.
+
+```sh
+rstack evidence request prepare residence-region \
+  --evidence-url "<evidence-url>" \
+  --header "@<caller-file>" \
+  --runtime-config "<runtime-file>" \
   --purpose residence-check \
   --subject subject:record-id=adult \
   --name residence-region
@@ -71,12 +59,12 @@ Prepared verification context: .evidence/requests/residence-region/verification.
 Prepared authorization: .evidence/requests/residence-region/authorization.curl
 ```
 
-Send the request, then verify the response before reading it:
+Send the request and verify the answer.
 
 ```sh
 rstack evidence api /v1/evidence \
-  --url "$evidence_url" \
-  --header @"$(headers_for caller)" \
+  --url "<evidence-url>" \
+  --header "@<caller-file>" \
   --input .evidence/requests/residence-region/request.json \
   --accept application/jose+json \
   --output residence-region.jws.json
@@ -89,21 +77,19 @@ rstack evidence verify residence-region.jws.json \
 VERIFIED
 ```
 
-```sh
-jq '.supportedValues' residence-region.verified.json
-```
+Open `residence-region.verified.json`.
+The only value in `supportedValues` is `north`.
 
-```json test-expect
-[
-  {
-    "providesValueFor": "urn:example:concept:residence-region:v1",
-    "value": "north"
-  }
-]
+```json test-excerpt="residence-region.verified.json"
+{
+  "supportedValues": [
+    {
+      "providesValueFor": "urn:example:concept:residence-region:v1",
+      "value": "north"
+    }
+  ]
+}
 ```
-
-The source holds a birth date and a private address beside the region; the assertion carries
-only `north`.
 
 {/* Evidence: products/evidence/examples/standalone/serve-source.py, residence_region, address_canary. */}
 
@@ -174,7 +160,7 @@ access profile, for a deployment. The run reads this file through `local-target.
     valueOrigin: request
 ```
 
-Leave the source and the run going; the next tutorial continues with them.
+Leave both services running for the next exercise.
 
 {/* Evidence: products/evidence/examples/standalone/evidence.yaml, assertionDefinitions.residence-region.grantCeiling;
     products/evidence/examples/standalone/dev-authority.yaml, accessProfiles.standalone-service;

@@ -1,6 +1,7 @@
 ---
 title: Query a registry from Python and Node
 description: Read, add, and change contacts in your local registry from Python and Node, run an Action and a Proposal, and handle a refusal.
+next: false
 status: current
 owner: registry-docs
 source_repos:
@@ -19,11 +20,10 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-In about twenty minutes you will have a handful of short programs, in Python and in Node, that
-read the contacts you added in [Create your first registry](../first-breg/) and
-[Change a registry with an Action](../change-a-registry-with-an-action/), add one, change one,
-and register one more. Each step shows both languages: follow the one your
-application uses, or run both against the same registry.
+Connect a Python or Node application to the Base Registry Engine (BReg) directory from
+[Change a registry with an Action](../change-a-registry-with-an-action/).
+You'll read the contacts, add one and change an email address.
+Choose one language or run both examples against the same directory.
 
 <QuickstartMeta
   outcome="Python and Node programs that read, add, and change contacts in your local registry through the Registry Stack client."
@@ -32,22 +32,22 @@ application uses, or run both against the same registry.
   prerequisites={['Python 3.11 or later, or Node 24.11 or later', 'The running registry from Change a registry with an Action']}
 />
 
-## Get a token for your programs
+## Set the registry address and editor file
 
-In the project directory, find the run's address and request a token for the `editor` test caller.
-Put both where your programs will read them:
+Open a terminal in `contacts`.
+Use the BReg address and editor file path from the run you just started.
+Keep the file private. Your programs read it directly.
+Keep the quotes around each value.
 
-```sh test-cwd="tutorial-work/project"
-RUN="$(awk '$1 == "Run" {print $2}' dev-run.txt)"
-export REGISTRY_URL="$(awk '$1 == "breg" {print $2}' dev-run.txt)"
-EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
-export REGISTRY_TOKEN="$(sed 's/^Authorization: Bearer //' "$EDITOR_HEADERS")"
+```sh test-cwd="contacts"
+export REGISTRY_URL="<breg-url>"
+export EDITOR_FILE="<editor-file>"
 ```
 
-`dev-run.txt` is the report that `rstack dev start` printed in the last tutorial.
 The token expires after one hour or when the run expires, whichever comes first.
-If a program returns status 401 because your token expired, request a fresh token while the run
-is still active.
+If the token expires, your program gets a `401`.
+Request another token with `rstack dev token "<run-id>" --as editor` while the registry is running.
+Set `EDITOR_FILE` to the path it prints.
 
 {/* Evidence: crates/registry-rstack-dev/src/issuer.rs token_expiry,
     a_token_expires_one_hour_after_issue_or_with_the_run;
@@ -55,13 +55,23 @@ is still active.
 
 ## Install the client
 
-The client's version must match the registry's, so read it from `breg` rather than typing it.
-Make a directory beside the project for your programs and install the client there:
+Check which client version matches your registry.
+
+```sh
+rstack breg --version
+```
+
+```text test-excerpt test-capture
+bregctl <version>
+```
+
+Create a directory beside `contacts` for your programs.
+Replace `<version>` with the number after `bregctl`.
 
 ```sh
 mkdir ../contacts-app
 cd ../contacts-app
-version="$(rstack breg --version | awk '{print $2}')"
+version="<version>"
 ```
 
 For Python, in a virtual environment:
@@ -86,14 +96,16 @@ Every program starts the same way, so put that in one file. Create `registry.py`
 
 ```python title="registry.py" test-file
 import os
+from pathlib import Path
 
 from registry_client import breg
 
 PROFILE = "directory-editor"
 
+header = Path(os.environ["EDITOR_FILE"]).read_text().strip()
 client = breg.BaseRegistryClient(
     base_url=os.environ["REGISTRY_URL"],
-    authorization={"static": os.environ["REGISTRY_TOKEN"]},
+    authorization={"static": header.removeprefix("Authorization: Bearer ")},
 )
 contract = client.registry_contract(access_profile=PROFILE)
 ```
@@ -101,13 +113,15 @@ contract = client.registry_contract(access_profile=PROFILE)
 Or, for Node, `registry.mjs`:
 
 ```js title="registry.mjs" test-file
+import { readFileSync } from 'node:fs';
 import { breg } from '@registrystack/client-node';
 
 export const PROFILE = 'directory-editor';
 
+const header = readFileSync(process.env.EDITOR_FILE, 'utf8').trim();
 export const client = new breg.BaseRegistryClient({
   baseUrl: process.env.REGISTRY_URL,
-  authorization: { static: process.env.REGISTRY_TOKEN },
+  authorization: { static: header.replace(/^Authorization: Bearer /, '') },
 });
 export const contract = await client.registryContract(PROFILE);
 ```
@@ -210,11 +224,10 @@ under the same key again, after a timeout or a crash, and the registry returns t
 already created instead of adding a second one. Run the program and keep the identifier:
 
 ```sh
-contact_id="$(python add_contact.py)"
-echo "$contact_id"
+python add_contact.py
 ```
 
-```text test-expect
+```text test-excerpt test-capture
 <record-id>
 ```
 
@@ -305,8 +318,10 @@ the change only if the contact still matches them, so two programs changing the 
 once cannot overwrite each other unseen. The idempotency key includes the contact's revision: a
 retry of this change reuses it, and the next change gets a new one.
 
+Replace `<record-id>` with the identifier your program printed when you added Ada.
+
 ```sh
-python change_email.py "$contact_id" ada@lovelace.example.test
+python change_email.py "<record-id>" ada@lovelace.example.test
 ```
 
 ```text test-expect
@@ -314,7 +329,7 @@ python change_email.py "$contact_id" ada@lovelace.example.test
 ```
 
 ```sh
-node change_email.mjs "$contact_id" ada@analytical.example.test
+node change_email.mjs "<record-id>" ada@analytical.example.test
 ```
 
 ```text test-expect

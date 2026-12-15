@@ -41,9 +41,9 @@ export REGISTRY_STACK_POSTURE=development
 
 ## Check the relationship definition
 
-In `first-evidence-assertion/adult-status`, run the relationship fixture on its own:
+In `standalone`, run the relationship fixture on its own:
 
-```sh test-cwd="first-evidence-assertion/adult-status"
+```sh test-cwd="standalone"
 rstack evidence test . \
   --target local-target.yaml \
   --fixture fixtures/legal-parent-relationship.yaml
@@ -76,46 +76,57 @@ the parent list never enters the assertion.
 
 ## Request and verify the relationship
 
-Prepare one request with both roles, send it, verify the response, and read it:
-
-In a new terminal, read the run back from `run.json` and redefine the helper that fetches a token
-header file:
-
-```sh test-cwd="first-evidence-assertion/adult-status"
-run_id="$(jq -r .run_id run.json)"
-evidence_url="$(jq -r .products.evidence run.json)"
-runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
-headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
-}
-```
+Copy the login command for `caller` from the startup output.
 
 ```sh
-rstack evidence request prepare --definition legal-parent-relationship \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
+rstack dev token "<run-id>" --as caller
+```
+
+```text test-excerpt test-capture
+  evidence headers <caller-file>
+```
+
+Use the path after `evidence headers` for `<caller-file>`.
+Keep the file private.
+
+Use the Evidence URL and runtime file from the same run to request the relationship.
+
+```sh
+rstack evidence request prepare legal-parent-relationship \
+  --evidence-url "<evidence-url>" \
+  --header "@<caller-file>" \
+  --runtime-config "<runtime-file>" \
   --purpose relationship-check \
   --subject child:record-id=child \
   --subject candidate-parent:record-id=parent \
   --name legal-parent-relationship
 rstack evidence api /v1/evidence \
-  --url "$evidence_url" \
-  --header @"$(headers_for caller)" \
+  --url "<evidence-url>" \
+  --header "@<caller-file>" \
   --input .evidence/requests/legal-parent-relationship/request.json \
   --accept application/jose+json \
   --output legal-parent.jws.json
 rstack evidence verify legal-parent.jws.json \
   --context .evidence/requests/legal-parent-relationship/verification.json \
   --output legal-parent.verified.json
-jq -c '.subjects[], .supportedValues[]' legal-parent.verified.json
 ```
 
 ```text test-excerpt
 VERIFIED
-{"binding":"urn:evidence:subject:<binding>","role":"child"}
-{"binding":"urn:evidence:subject:<binding>","role":"candidate-parent"}
-{"providesValueFor":"urn:example:concept:legal-parent-relationship:v1","value":true}
+```
+
+Open `legal-parent.verified.json` and check the two subjects and the answer.
+
+```json test-excerpt="legal-parent.verified.json"
+{
+  "subjects": [
+    { "binding": "urn:evidence:subject:<binding>", "role": "child" },
+    { "binding": "urn:evidence:subject:<binding>", "role": "candidate-parent" }
+  ],
+  "supportedValues": [
+    { "providesValueFor": "urn:example:concept:legal-parent-relationship:v1", "value": true }
+  ]
+}
 ```
 
 Each role carries its own [subject binding](../../reference/glossary/#subject-binding), an opaque value scoped to your audience
@@ -126,10 +137,10 @@ Each role carries its own [subject binding](../../reference/glossary/#subject-bi
 Leave out the candidate parent, and `request prepare` refuses before it writes anything:
 
 ```sh test-exit="1"
-rstack evidence request prepare --definition legal-parent-relationship \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
+rstack evidence request prepare legal-parent-relationship \
+  --evidence-url "<evidence-url>" \
+  --header "@<caller-file>" \
+  --runtime-config "<runtime-file>" \
   --purpose relationship-check \
   --subject child:record-id=child \
   --name missing-candidate-parent
@@ -142,10 +153,10 @@ evidencectl: subject inputs must match the definition's complete role set
 Give the `child` role twice, and it refuses again:
 
 ```sh test-exit="1"
-rstack evidence request prepare --definition legal-parent-relationship \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
+rstack evidence request prepare legal-parent-relationship \
+  --evidence-url "<evidence-url>" \
+  --header "@<caller-file>" \
+  --runtime-config "<runtime-file>" \
   --purpose relationship-check \
   --subject child:record-id=child \
   --subject child:record-id=parent \
@@ -160,10 +171,10 @@ evidencectl: subject inputs must contain each selected profile field exactly onc
 Swap the two values. The request is complete, but the source holds no parent set for `parent`:
 
 ```sh
-rstack evidence request prepare --definition legal-parent-relationship \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
+rstack evidence request prepare legal-parent-relationship \
+  --evidence-url "<evidence-url>" \
+  --header "@<caller-file>" \
+  --runtime-config "<runtime-file>" \
   --purpose relationship-check \
   --subject child:record-id=parent \
   --subject candidate-parent:record-id=child \
@@ -172,19 +183,17 @@ rstack evidence request prepare --definition legal-parent-relationship \
 
 ```sh test-exit="1"
 rstack evidence api /v1/evidence \
-  --url "$evidence_url" \
-  --header @"$(headers_for caller)" \
+  --url "<evidence-url>" \
+  --header "@<caller-file>" \
   --input .evidence/requests/swapped-relationship/request.json \
   --accept application/jose+json \
   --output swapped-relationship.json
 ```
 
-```sh
-jq -r .code swapped-relationship.json
-```
+Read the error code in `swapped-relationship.json`.
 
-```text test-expect
-evidence.unavailable
+```json test-excerpt="swapped-relationship.json"
+{ "code": "evidence.unavailable" }
 ```
 
 Registry Evidence returns `evidence.unavailable` for any subject it cannot resolve, so the refusal

@@ -505,7 +505,8 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     // which every docset publishes.
     const docsetBreg = docsetSidebar.find((item) => item.label === 'Base Registry Engine');
     assert.ok(docsetBreg, id);
-    assert.equal(docsetBreg.items.some((item) => item.label === 'Citizen chat assistant'), hasBregServices, id);
+    const connections = docsetBreg.items.find((item) => item.label === 'Connect other services');
+    assert.equal(connections.items.some((item) => item.slug === 'configure/breg-mcp'), hasBregServices, id);
     // The BReg facility API is published by the current docset and by release
     // docsets from v0.42.0 onward, archived or not.
     assert.equal(hasBregOpenApi, id === 'latest' || id === 'v0.42.0' || id === 'v0.44.0' || id === 'v0.48.0' || id === 'v0.49.0', id);
@@ -762,7 +763,7 @@ test('requires at most two groups to reach a hand-authored page', () => {
 
 test('keeps consumer and wallet-provider guidance in separate Evidence groups', () => {
   const evidence = section('Registry Evidence');
-  const consumer = evidence.items.find((item) => item.label === 'Use from applications');
+  const consumer = evidence.items.find((item) => item.label === 'Call from an application');
   const wallet = evidence.items.find((item) => item.label === 'Wallet delivery');
   assert.ok(consumer, 'Evidence must provide an application-consumer entry point');
   assert.ok(wallet, 'Evidence must provide a separate wallet-provider entry point');
@@ -779,9 +780,8 @@ test('keeps consumer and wallet-provider guidance in separate Evidence groups', 
     'configure/evidence-oid4vp',
   ]);
   assert.equal(evidence.items[1].slug, 'tutorials/first-evidence-assertion');
-  assert.equal(evidence.items[2].slug, 'explanation/how-evidence-works');
-  assert.equal(evidence.items[3].label, 'Tutorials', 'the tutorials continue the first assertion');
-  assert.equal(evidence.items[4], consumer, 'consumer entry point follows the tutorials it builds on');
+  assert.equal(evidence.items[2].label, 'Choose what to share');
+  assert.equal(evidence.items[3], consumer, 'consumer entry point follows the examples it builds on');
 });
 
 test('seats generated product references directly below Reference without losing leaf attributes', () => {
@@ -946,12 +946,12 @@ test('keeps the BReg guide and references in one adoption path', () => {
     breg,
     [
       "slug: 'tutorials/first-breg'",
+      "label: 'Work with records'",
       "slug: 'tutorials/preview-a-breg-service'",
-      "label: 'Tutorials'",
-      "label: 'Author a registry'",
+      "label: 'Design a register'",
       "label: 'Deploy and operate'",
-      "label: 'Use from applications'",
-      "label: 'Compose'",
+      "label: 'Call from an application'",
+      "label: 'Connect other services'",
       "slug: 'reference/breg-configuration'",
     ],
     'Base Registry Engine',
@@ -959,16 +959,8 @@ test('keeps the BReg guide and references in one adoption path', () => {
   const overview = readFileSync(resolve(siteRoot, 'src/content/docs/start/breg-quickstart.mdx'), 'utf8');
   assert.match(overview, /\]\(\.\.\/\.\.\/tutorials\/preview-a-breg-service\/\)/u);
 
-  // The homepage names the doors into the path, not every room: the overview,
-  // the first tutorial, the deployment page, and the tutorial
-  // an application developer arrives for. Requiring every BReg slug there
-  // produced an eleven-link wall that read as a feature list, not a way in.
-  for (const slug of [
-    'start/breg-quickstart',
-    'tutorials/first-breg',
-    'operate/breg',
-    'tutorials/query-breg-client',
-  ]) {
+  // The homepage offers a choice and a single exercise. Deeper tasks belong in the product section.
+  for (const slug of ['start/breg-quickstart', 'tutorials/first-breg']) {
     const escaped = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(
       homepageSource,
@@ -978,15 +970,73 @@ test('keeps the BReg guide and references in one adoption path', () => {
   }
 });
 
-test('reads the first BReg tutorial development files from the scaffold', () => {
+test('opens Evidence and BReg with one decision and one exercise each', () => {
+  for (const [label, overview, exercise, followUp] of [
+    ['Registry Evidence', 'start/evidence-quickstart', 'tutorials/first-evidence-assertion', 'connect-an-institution-source'],
+    ['Base Registry Engine', 'start/breg-quickstart', 'tutorials/first-breg', 'review-breg-changes-in-casework'],
+  ]) {
+    const entries = section(label).items;
+    assert.deepEqual(entries.filter((item) => item.slug).map((item) => item.slug), [overview, exercise]);
+    const start = readFileSync(resolve(siteRoot, 'src/content/docs/' + overview + '.mdx'), 'utf8');
+    assert.match(start, /^prev: false$/m, 'a product overview cannot inherit a different product as its previous page');
+    assert.match(start, /^next: false$/m, 'the first exercise is already linked from the introduction');
+    assert.ok(start.includes('](../../' + exercise + '/)'));
+    assert.ok(start.includes('](../../tutorials/' + followUp + '/)'));
+    const first = readFileSync(resolve(siteRoot, 'src/content/docs/' + exercise + '.mdx'), 'utf8');
+    const component = label === 'Registry Evidence' ? 'evidence' : 'breg';
+    const install = first.split('## Install Registry Stack')[1].split('\n## ')[0];
+    assert.ok(install.includes('rstack install ' + component), 'keep existing components');
+    assertOrdered(install, [
+      'curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&',
+      'bash rstack-install.sh ' + component,
+      'rstack ' + component + ' --version',
+    ], component + ' install');
+    assert.ok(install.includes('/release/VERIFY.md'), 'offer independent verification');
+    assert.match(first, /^next: false$/m, 'avoid sending readers to a competing sidebar destination');
+  }
+});
+
+test('avoids competing next steps in Evidence and BReg tutorials', () => {
+  for (const product of ['Registry Evidence', 'Base Registry Engine']) {
+    const entries = [...topLevelSection(configSource, product).matchAll(/slug: '([^']+)'/g)].map((m) => m[1]);
+    for (const [i, slug] of entries.entries()) {
+      if (!slug.startsWith('tutorials/')) continue;
+      const source = readFileSync(resolve(siteRoot, 'src/content/docs/' + slug + '.mdx'), 'utf8');
+      const next = source.match(/^## Next\n+\[.+?\]\(([^)]+)\)/m)?.[1];
+      if (!next || /^next: false$/m.test(source)) continue;
+      const target = new URL(next, 'https://example.org/' + slug + '/').pathname;
+      assert.equal(target, '/' + entries[i + 1] + '/', slug + ' points to two different next pages');
+    }
+  }
+});
+
+test('first exercises follow human CLI output without parsing run reports', () => {
+  for (const [slug, service, caller] of [
+    ['first-evidence-assertion', 'evidence', 'caller'],
+    ['first-breg', 'breg', 'editor'],
+  ]) {
+    const source = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/' + slug + '.mdx'), 'utf8');
+    const { steps, errors } = readJourney(source);
+    assert.deepEqual(errors, []);
+    const commands = steps.filter(({ kind }) => kind === 'run').map(({ code }) => code).join('\n');
+    assert.doesNotMatch(commands, /\b(?:awk|jq|tee|sed|headers_for)\b|--format json|\$\(/);
+    assertOrdered(commands, ['rstack dev start .', 'rstack dev token "<run-id>" --as ' + caller, 'rstack ' + service + ' api'], slug);
+    const captured = steps.flatMap((step) => step.captures ?? []).map((item) => item.placeholder);
+    assert.ok(captured.includes('<run-id>'));
+    assert.ok(captured.includes('<' + service + '-url>'));
+  }
+});
+
+test('uses the generated BReg project unchanged to compare two readers', () => {
   const firstBreg = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/first-breg.mdx'), 'utf8');
   const { steps, errors } = readJourney(firstBreg);
   assert.deepEqual(errors, []);
-  const devFiles = steps.filter(({ path }) => path === 'dev.yaml' || path === 'dev-journeys.yaml');
-  assert.deepEqual(devFiles.map(({ kind, path }) => [kind, path]), [
-    ['excerpt', 'dev.yaml'],
-    ['excerpt', 'dev-journeys.yaml'],
-  ]);
+  assert.ok(!steps.some(({ kind }) => ['edit', 'file'].includes(kind)));
+  const commands = steps.filter(({ kind }) => kind === 'run').map(({ code }) => code).join('\n');
+  assertOrdered(commands, ['rstack breg init', 'rstack dev start', '--as editor', '--as foreign-editor'], 'BReg first run');
+  const results = steps.filter(({ kind }) => kind === 'excerpt').map(({ text }) => text);
+  assert.ok(results.some((result) => result.includes('Example contact')));
+  assert.ok(results.some((result) => result.includes('"items": []')));
 });
 
 // Both runtime products ask an adopter for infrastructure before they serve
@@ -1009,12 +1059,12 @@ test('keeps operating requirements in each product Deploy group, not in Start', 
   assertOrdered(
     evidence,
     [
-      "label: 'Prove and deploy'",
+      "label: 'Test and deploy'",
       "slug: 'tutorials/prove-an-evidence-project'",
       "slug: 'tutorials/build-and-deploy-evidence-project'",
       "slug: 'operate/evidence-audit'",
     ],
-    'Registry Evidence Prove and deploy group',
+    'Registry Evidence Test and deploy group',
   );
   // Base Registry Engine states its requirements at the top of Deploy and
   // serve, so that page opens its Deploy and operate group; the separate
@@ -1137,10 +1187,10 @@ test('organizes Registry Evidence tasks without publishing the obsolete Relay co
       // The first hands-on tutorial sits beside the overview, so opening the
       // product section reveals both starting points.
       "slug: 'tutorials/first-evidence-assertion'",
-      "label: 'Tutorials'",
-      "label: 'Use from applications'",
+      "label: 'Choose what to share'",
+      "label: 'Call from an application'",
       "label: 'Connect a source'",
-      "label: 'Prove and deploy'",
+      "label: 'Test and deploy'",
       "label: 'Wallet delivery'",
       // Reference a reader opens with the deployment in front of them, so it
       // ends this section instead of starting a Reference lookup.

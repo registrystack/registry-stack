@@ -1,6 +1,6 @@
 ---
-title: Registry Evidence overview
-description: What a caller gets from Registry Evidence, what you define and run to answer it, what it refuses, and when another product fits better.
+title: Registry Evidence
+description: Answer a question from your existing records without giving another service the whole record.
 status: current
 owner: registry-docs
 source_repos:
@@ -9,52 +9,37 @@ last_reviewed: "2026-08-21"
 doc_type: explanation
 locale: en
 standards_referenced: []
+prev: false
+next: false
 ---
 
-If another service needs to check something your institution's records settle, such as whether a
-person is an adult, [Registry Evidence](../../reference/glossary/#evidence-gateway) lets you answer
-that one question without sharing the record.
+A benefits office asks your civil registry, "Is this applicant 18 or older?"
+With Registry Evidence, you can send a signed yes or no and keep the date of birth private.
 
-## What a caller gets
+[Try the age check with test data →](../../tutorials/first-evidence-assertion/)
 
-The caller names a fixed question by its [Requirement URI](../../reference/glossary/#requirement),
-such as `urn:example:requirement:adult-status:v1`, and the subject it is about. It gets back an
-[assertion](../../reference/glossary/#assertion): a signed answer it can verify offline, carrying
-only the values the question declares. Asked whether a person is an adult, Registry Evidence reads
-a birth date from your system and returns `true`; the date stays with you.
+## What does the office learn?
 
-A Requirement URI is minted by the body whose mandate defines the question, often the consuming
-programme or a sector authority. Registry Evidence validates the URI but does not allocate it.
+You [set the rules](../../reference/evidence-configuration/) for who can ask each question and why.
+Evidence reads your records and signs the answer.
+The office can check the signature offline.
 
-## What you define and run
+If the register finds no match or more than one, the answer is unavailable.
+The office cannot infer the applicant's age from a missing record.
+It still decides who qualifies for benefits.
 
-You write an [Evidence project](../../reference/glossary/#evidence-project), kept in version
-control: the questions, the fixed reads of your own systems that answer them, and synthetic cases
-that prove each answer offline. `evidencectl` checks and packages it. `evidence` serves it, signs
-each answer, records who asked in an audit trail, and refuses any caller, purpose, or value the
-project does not declare. [How Evidence works](../../explanation/how-evidence-works/) explains each
-part and each refusal.
+## Use your own records
+
+- [Connect an existing API](../../tutorials/connect-an-institution-source/) or [use a SQLite extract](../../tutorials/connect-a-sqlite-extract/).
+- [Return a region without disclosing an address](../../tutorials/return-a-governed-value/).
+- [Limit which questions an application can ask](../../tutorials/control-who-can-request-evidence/).
+- [Request and verify an answer from your application](../../tutorials/request-evidence-from-an-application/).
+
+Need to keep and update the records themselves?
+Start with [Base Registry Engine](../breg-quickstart/).
 
 {/* Evidence: products/evidence/examples/standalone/evidence.yaml, assertionDefinitions;
-    crates/registry-evidencectl/src/check.rs;
+    products/evidence/examples/standalone/dev-authority.yaml;
     crates/registry-evidence/src/runtime.rs, AuditPhase::AccessAttempt and AuditPhase::DisclosureRelease;
-    crates/registry-evidence/src/problem.rs, NotAuthorized and EvidenceNotAvailable. */}
-
-## When it is not the right product
-
-If the other service needs the record itself, or needs to change it, hold the record in
-[Base Registry Engine](../breg-quickstart/) and give that service an access profile there. If you
-need credentials with a lifecycle, such as revocation, look elsewhere: an SD-JWT VC answer from
-Registry Evidence is one more encoding of the same signed answer, with no lifecycle behind it.
-
-{/* Evidence: products/evidence/contracts/sd-jwt-vc-profile.yaml. */}
-
-## Where to start
-
-[Your first assertion](../../tutorials/first-evidence-assertion/) installs the tools, runs the
-example project over a synthetic source, and verifies one signed answer in about fifteen minutes.
-[How Evidence works](../../explanation/how-evidence-works/) gives the model behind it.
-
-## Next
-
-- [Your first assertion](../../tutorials/first-evidence-assertion/)
+    crates/registry-evidence/src/problem.rs, NotAuthorized and EvidenceNotAvailable;
+    crates/registry-evidencectl/src/verify.rs. */}

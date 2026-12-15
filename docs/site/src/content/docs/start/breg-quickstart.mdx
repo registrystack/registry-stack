@@ -1,6 +1,6 @@
 ---
-title: Base Registry Engine overview
-description: What Base Registry Engine does, the three tutorials every reader starts with, and where an author, an operator, or an application developer goes next.
+title: Base Registry Engine
+description: Build a register with an API, keep a history of changes and control which records each person can see.
 status: current
 owner: registry-docs
 source_repos:
@@ -9,74 +9,39 @@ last_reviewed: "2026-10-17"
 doc_type: explanation
 locale: en
 standards_referenced: []
+prev: false
+next: false
 ---
 
-If your institution holds a registry, or must create one, [Base Registry Engine (BReg)](../../reference/glossary/#base-registry-engine) can hold it
-with your own Record types and your own rules about who may read and change what. Three short
-tutorials take you from nothing to a registry running on your machine, changed through an Action
-your project declares, and called from Python or Node.
+You keep a list of health facilities in a spreadsheet.
+Each district needs to update its own entries.
+A supervisor must approve address changes.
 
-## What you work with
+Base Registry Engine (BReg) stores your records in PostgreSQL, keeps their history and gives your applications an API.
+You define the [fields and access rules](../../reference/breg-configuration/) in YAML.
 
-You describe your registry in a [project](../../reference/glossary/#registry-project): a few YAML
-files you keep in version control. The project declares the
-[Record types](../../reference/glossary/#record-type) the registry holds, the
-[Actions](../../reference/glossary/#action) that change them, and the
-[access profiles](../../reference/glossary/#access-profile) that say who may read or change which
-fields and rows. BReg has no built-in business, person, or facility model: a Record type exists
-because your project declares it.
+[Try it with one contact and two districts →](../../tutorials/first-breg/)
 
-`bregctl` checks a project, tests it, and packages it. `breg` serves the package over HTTP from a
-PostgreSQL database it owns. Tokens come from your own OpenID Connect provider; BReg verifies them
-and issues none. [How a registry works](../../explanation/configuration-defined-registry/) explains
-what exists at runtime and how you inspect it.
+## Which changes need approval?
 
-{/* Evidence: products/breg/README.md; crates/registry-breg/src/contract.rs, RegistryProject and RegistryModule;
-    products/breg/contracts/package-layout.yaml; crates/registry-breg/src/access.rs;
-    crates/registry-breg/src/auth.rs, RegistryAuthenticator. */}
+In the [facility example](../../configure/breg/#start-from-the-facility-template), registering a facility takes effect immediately.
+An address correction waits for another staff member to approve it.
 
-## Start here, whatever your role
+For that second step, [connect Registry Casework](../../tutorials/review-breg-changes-in-casework/).
+Your application supplies the review screen.
+Casework records the decision.
+BReg checks the facility is still active and unchanged before applying the correction.
 
-1. [Create your first registry](../../tutorials/first-breg/): start a small contact
-   directory on your machine and create a Record in it. To begin from a published data model
-   instead, [Derive a registry from PublicSchema](../../tutorials/derive-a-registry-from-publicschema/)
-   does the same with PublicSchema's people and households.
-2. [Change a registry with an Action](../../tutorials/change-a-registry-with-an-action/): run the
-   two Actions the project declares, one that changes a Record at once and one that creates a
-   [Proposal](../../reference/glossary/#proposal) the registry applies afterwards, and read what
-   the registry returns for each.
-3. [Query a registry from Python and Node](../../tutorials/query-breg-client/): read Records,
-   invoke an Action, and take a Proposal through to applied from an application with the client
-   packages.
+## Build your service
 
-All three run on your machine with Docker and test data. Tokens, access profiles, and the audit
-journal stay on, so the local registry checks each request the way a deployed one does.
+- [Preview a registration form in your browser](../../tutorials/preview-a-breg-service/).
+- [Control which rows and fields staff can see](../../configure/breg-access/).
+- [Run the register on your own infrastructure](../../operate/breg/).
 
-{/* Evidence: crates/registry-rstack-dev/src/lib.rs, start(); crates/registry-bregctl/src/starters.rs;
-    products/breg/examples/minimal/registry.yaml. */}
+Already have a register and only need to answer questions about it?
+Use [Registry Evidence](../evidence-quickstart/).
 
-## Then follow your role
-
-- **You build applications on a registry.** Keep the
-  [preview a business registration service](../../tutorials/preview-a-breg-service/) to submit a
-  test registration from your browser. Keep the
-  [client reference](../../reference/breg-client-capabilities/) open, then
-  [send registry events to a webhook](../../tutorials/send-registry-events-to-a-webhook/) to
-  connect the registry to the systems around it.
-- **You run the registry.** [Deploy a registry](../../operate/breg/) takes a project to a
-  package, a provisioned database, and a running service.
-- **You design the registry.** [Extend a registry with a module](../../tutorials/extend-a-registry-with-a-module/)
-  adds a field to the tutorial registry; then [Author a registry project](../../configure/breg/)
-  covers Record types, fields, access profiles, and Actions for your own data.
-
-## Where the product stops
-
-BReg keeps its Records in its own database; it is not a proxy over data held elsewhere. To answer
-a question from a source you already run, without copying its data, use
-[Registry Evidence](../evidence-quickstart/).
-
-{/* Evidence: products/breg/README.md; crates/registry-breg/src/postgres/mutation.rs. */}
-
-## Next
-
-- [Create your first registry](../../tutorials/first-breg/)
+{/* Evidence: products/breg/README.md; products/breg/examples/facility/registry.yaml, correct-address;
+    products/casework/examples/canonical-review/casework.yaml, facility-address-review;
+    crates/registry-breg/src/contract.rs, RegistryProject;
+    crates/registry-breg/src/access.rs; crates/registry-breg/src/postgres/mutation.rs. */}
