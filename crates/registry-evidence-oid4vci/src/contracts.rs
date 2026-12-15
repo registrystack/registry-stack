@@ -443,7 +443,10 @@ fn schemas() -> Value {
         "DisplayLogo": {
             "type": "object", "additionalProperties": false, "required": ["uri"],
             "properties": {
-                "uri": {"type": "string", "format": "uri", "maxLength": 2048},
+                "uri": {
+                    "type": "string", "format": "uri", "maxLength": 2048,
+                    "pattern": r"^[Hh][Tt][Tt][Pp][Ss]://[^/?#@\u005C\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+([/?#][^\u005C\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*)?$"
+                },
                 "alt_text": display_text
             }
         },
@@ -931,6 +934,32 @@ mod tests {
         for path in [json!([]), json!(["output", "field"])] {
             issuer.pointer_mut(&claim).expect("claim")["path"] = path;
             assert!(!schema.is_valid(&issuer), "a path names exactly one claim");
+        }
+    }
+
+    #[test]
+    fn final_logo_uri_matches_the_governed_definitions_contract() {
+        let openapi = openapi_document();
+        let uri = &openapi["components"]["schemas"]["DisplayLogo"]["properties"]["uri"];
+        let schema = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .should_validate_formats(true)
+            .compile(uri)
+            .expect("Final logo URI schema");
+        assert!(schema.is_valid(&json!("https://example.org/logo.png?v=2")));
+        assert!(!schema.is_valid(&json!("http://example.org/logo.png")));
+        assert!(!schema.is_valid(&json!("https://user@example.org/logo.png")));
+
+        let definitions = registry_platform_yaml::Reader::new("definitions.schema.yaml")
+            .scan(include_bytes!(
+                "../../../products/evidence/contracts/definitions.schema.yaml"
+            ))
+            .expect("definitions schema parses")
+            .expect("definitions schema is present")
+            .to_json_value();
+        let governed = &definitions["$defs"]["display-logo"]["properties"]["uri"];
+        for key in ["type", "format", "maxLength", "pattern"] {
+            assert_eq!(uri[key], governed[key], "logo URI {key}");
         }
     }
 
