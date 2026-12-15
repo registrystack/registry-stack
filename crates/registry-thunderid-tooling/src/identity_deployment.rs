@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_yaml::{
-    ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader,
-    RemovedKey, SecretProvider, SecretReference, Severity,
+    escape_pointer_segment, ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect,
+    FormatSpec, LocalId, Reader, RemovedKey, SecretProvider, SecretReference, Severity,
 };
 use serde::{Deserialize, Serialize};
 
@@ -337,6 +337,10 @@ pub struct IdentityDeployment {
     /// (an absolute URI). Omitted: every product keeps its own audience.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person_audience: Option<String>,
+    /// Local names for the audiences stated in product identity facts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(with = "BTreeMap<LocalId, String>"))]
+    pub audiences: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<User>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -546,6 +550,33 @@ fn check_application<'a>(
 
 fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic> {
     let mut found = Vec::new();
+    let mut names_by_audience = BTreeMap::new();
+    for (name, audience) in &deployment.audiences {
+        let other = names_by_audience.insert(audience, name);
+        let at = if LocalId::new(name).is_err() {
+            Document::diagnostic_at_key
+        } else if !crate::validate::valid_resource_uri(audience) || other.is_some() {
+            Document::diagnostic_at_value
+        } else {
+            continue;
+        };
+        let mut diagnostic = at(
+            document,
+            Severity::Error,
+            "identity.deployment.invalid-audiences",
+            &format!("/audiences/{}", escape_pointer_segment(name)),
+            "an audiences entry is not a local identifier naming an absolute URI, or two names give one audience",
+            "Write each entry as name: audience, with the audience the product's identity facts state, and each audience once.",
+        );
+        if let Some(other) = other {
+            document.add_related_value(
+                &mut diagnostic,
+                &format!("/audiences/{}", escape_pointer_segment(other)),
+                "the same audience is named here",
+            );
+        }
+        found.push(diagnostic);
+    }
     let mut error = |pointer: &str, code: &str, message: &str, action: &str| {
         found.push(document.diagnostic_at_value(Severity::Error, code, pointer, message, action));
     };
