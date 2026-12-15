@@ -108,6 +108,15 @@ test('the local application reuses the age checker from the access tutorial', ()
   assert.ok(commands.includes('python3 request_adult_status.py "<evidence-url>" "<age-headers>" .evidence/requests/age-checker'));
 });
 
+test('the skipped Python setup keeps the environment beside age-check without leaving the project', () => {
+  const setup = steps.find((step) => step.kind === 'skip' && step.code.includes('registry-stack-client'));
+  assert.deepEqual(setup.code.split('\n'), [
+    'python3 -m venv ../age-check-venv',
+    '. ../age-check-venv/bin/activate',
+    'python -m pip install "registry-stack-client==<version>"',
+  ]);
+});
+
 test('after the refusal the reader can continue with the same age checker in Python', () => {
   assert.ok(accessPage.includes('(../request-evidence-from-an-application/)'));
   const refusal = accessSteps.find((step) => step.code?.includes('region-by-age-checker.response'));
