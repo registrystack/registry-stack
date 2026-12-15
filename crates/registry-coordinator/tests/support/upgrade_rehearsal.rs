@@ -962,23 +962,24 @@ pub(crate) fn verify_retain_step_result(
             None
         }
         RetainExpectation::V059ErasedZero => Some((
+            "completed",
             [None, None, None, Some(&z)],
             "expected old erase report with erased=0",
         )),
         RetainExpectation::PreviewZero => Some((
+            "complete",
             [Some(&f), Some(&t), Some(&z), None],
             "expected applied=false, dryRun=true, eligible=0",
         )),
         RetainExpectation::AppliedZero => Some((
+            "complete",
             [Some(&t), None, None, Some(&z)],
             "expected applied=true and erased=0",
         )),
     };
-    if let Some((want, msg)) = completed {
+    if let Some((status, want, msg)) = completed {
         check(
-            report["status"].as_str() == Some("completed")
-                && diagnostics.is_empty()
-                && fields == want,
+            report["status"].as_str() == Some(status) && diagnostics.is_empty() && fields == want,
             msg,
         )?;
     }
@@ -1709,7 +1710,8 @@ impl RehearsalState<'_> {
         let clean_status = self
             .current
             .cli(self.v4_runtime_path, "deployment-status", true);
-        assert_eq!(clean_status["status"], "checked");
+        assert_eq!(clean_status["status"], "complete");
+        assert_eq!(clean_status["outcome"], "checked");
         assert!(clean_status["heldRuns"].as_array().unwrap().is_empty());
 
         let current_reapplied = RunningService::start(
@@ -2062,7 +2064,8 @@ pub(crate) async fn run_v059_to_current_real_binaries_rehearsal() {
         (v3_uncertain.id, v3_revision.as_str(), "definition.abi"),
     ];
     let checked = current.cli(&v4_runtime_path, "deployment-status", true);
-    assert_eq!(checked["status"], "checked");
+    assert_eq!(checked["status"], "complete");
+    assert_eq!(checked["outcome"], "checked");
     assert_held_runs_reported(
         checked["heldRuns"].as_array().expect("heldRuns"),
         &expected_held_v3,

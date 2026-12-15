@@ -459,12 +459,10 @@ fn validate_offline_report(
             )
         }
     };
-    let status = if !success {
-        "domain-refusal"
-    } else if product == Product::Coordinator && command == "generate" {
-        "generated"
-    } else {
+    let status = if success {
         "complete"
+    } else {
+        "domain-refusal"
     };
     let command = match (product, command) {
         (Product::Casework, "generate") => "generate-identity-facts",
