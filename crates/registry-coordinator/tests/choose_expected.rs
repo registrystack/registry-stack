@@ -369,7 +369,8 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
         String::from_utf8_lossy(&tested.stdout)
     );
     let report: Value = serde_json::from_slice(&tested.stdout).unwrap();
-    assert_eq!(report["status"], "passed");
+    assert_eq!(report["status"], "complete");
+    assert_eq!(report["outcome"], "passed");
     assert_eq!(report["passed"], 2);
     assert_eq!(report["failed"], 0);
     assert_eq!(report["fixtures"][0]["path"], json!(["route", "high"]));
