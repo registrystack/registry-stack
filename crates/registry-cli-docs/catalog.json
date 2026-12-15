@@ -16919,6 +16919,20 @@
               "environment": null
             },
             {
+              "display": "--format <FORMAT>",
+              "description": "Write a human-readable summary or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
               "display": "--posture <POSTURE>",
               "description": "Declared posture: development or production. Unset means production",
               "always_required": false,
@@ -16929,7 +16943,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

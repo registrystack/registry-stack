@@ -120,11 +120,6 @@ fn dataset_schema() -> &'static JSONSchema {
     SCHEMA.get_or_init(|| compile_schema(DATASET_SCHEMA_RAW))
 }
 
-fn catalog_error_schema() -> &'static JSONSchema {
-    static SCHEMA: OnceLock<JSONSchema> = OnceLock::new();
-    SCHEMA.get_or_init(|| compile_schema(CATALOG_ERROR_SCHEMA_RAW))
-}
-
 pub(super) fn validate_version_response(value: &Value) -> bool {
     version_schema().is_valid(value)
 }
@@ -135,10 +130,6 @@ pub(super) fn validate_catalog_response(value: &Value) -> bool {
 
 pub(super) fn validate_dataset_response(value: &Value) -> bool {
     dataset_schema().is_valid(value)
-}
-
-pub(super) fn validate_catalog_error(value: &Value) -> bool {
-    catalog_error_schema().is_valid(value)
 }
 
 /// Offline JSON-LD document loader serving only the two pinned DSP 2025-1 contexts.
@@ -301,7 +292,7 @@ mod tests {
             }]
         })));
 
-        assert!(validate_catalog_error(&json!({
+        assert!(compile_schema(CATALOG_ERROR_SCHEMA_RAW).is_valid(&json!({
             "@context": [DSP_CONTEXT],
             "@type": "CatalogError",
             "code": "400"

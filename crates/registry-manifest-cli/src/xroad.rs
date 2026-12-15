@@ -12,6 +12,7 @@ use registry_manifest_core::{
     openapi::{extract_public_openapi, MAX_OPENAPI_BYTES},
     sha256_uri,
 };
+use registry_platform_yaml::{Diagnostic, Report};
 use reqwest::Url;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -21,6 +22,21 @@ type Result<T> = std::result::Result<T, Failure>;
 
 fn refuse(message: &str) -> Failure {
     Failure::Refused(message.to_owned())
+}
+
+// A POST may have taken effect even if no response reached us. Keep this
+// distinct from a refusal before any writes and never advise a blind retry.
+fn write_failure(reason: &str) -> Failure {
+    Failure::Diagnostics {
+        report: Report::new(vec![Diagnostic::error(
+            "manifest.xroad.write-unverified",
+            "",
+            reason,
+            "Inspect the Connector service, endpoints and grants. Review a fresh diff before applying again.",
+        )]),
+        exit: 4,
+        sentence: "X-Road registration may be incomplete.",
+    }
 }
 
 #[derive(Serialize)]
@@ -276,11 +292,12 @@ pub(super) fn run(matches: &ArgMatches) -> Result<()> {
     }
     for change in &changes {
         admin.create(change)?;
-        let verified = state::read(&admin, &plan).map_err(|_| {
-            refuse("Cannot verify the write. Inspect the service state and grants, then run diff again.")
+        let verified = state::read(&admin, &plan).map_err(|failure| match failure {
+            Failure::Refused(reason) => write_failure(&reason),
+            _ => write_failure("Cannot verify the write."),
         })?;
         if !current.advanced_by(change, &verified) {
-            return Err(refuse("The Connector state changed unexpectedly. Inspect the partial result and run diff again."));
+            return Err(write_failure("The Connector state changed unexpectedly."));
         }
         current = verified;
     }
@@ -289,7 +306,8 @@ pub(super) fn run(matches: &ArgMatches) -> Result<()> {
         "subsystem": plan.subsystem,
         "serviceCode": plan.service_code,
         "approvedDigest": approval,
-        "applied": changes.len(),
+        "applied": true,
+        "changesApplied": changes.len(),
         "verified": current,
         "changes": plan.changes(&current)
     }))

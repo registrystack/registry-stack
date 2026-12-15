@@ -297,7 +297,7 @@ async fn read_directory(
         let query = query.as_deref().unwrap_or("");
         let bytes = match read {
             DirectoryRead::Catalog => {
-                bounded_json_bytes(maximum_response_bytes, &directory.search_catalog(query)?)?
+                bounded_json_bytes(maximum_response_bytes, &directory.catalog_services(query)?)?
             }
             DirectoryRead::Dcat => {
                 let catalog = directory.search_catalog(query)?;

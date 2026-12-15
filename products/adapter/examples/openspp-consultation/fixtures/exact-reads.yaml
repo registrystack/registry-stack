@@ -129,3 +129,87 @@ entries:
       type: problem
       class: upstream.malformed
       code: https://govstack.global/problems/digital-registries/bad-gateway
+  - facadeRequest:
+      operation: retrieve
+      path: /v1/collections/individuals/records/SPP-001
+    upstream:
+      - request:
+          endpoint: openspp
+          tokenRequest: true
+          method: POST
+          path: /api/v2/spp/oauth/token
+        response:
+          status: 200
+          body:
+            access_token: synthetic-replay-token
+            token_type: Bearer
+            expires_in: 300
+      - request:
+          endpoint: openspp
+          method: GET
+          path: /api/v2/spp/Individual/urn:openspp:vocab:id-type%23test_national_id%7CSPP-001
+          query: _elements=active
+        response:
+          status: 403
+          body:
+            detail: PRIVATE-CANARY-403
+    expected:
+      type: problem
+      class: upstream.http
+      code: https://govstack.global/problems/digital-registries/bad-gateway
+  - facadeRequest:
+      operation: retrieve
+      path: /v1/collections/individuals/records/SPP-001
+    upstream:
+      - request:
+          endpoint: openspp
+          tokenRequest: true
+          method: POST
+          path: /api/v2/spp/oauth/token
+        response:
+          status: 200
+          body:
+            access_token: synthetic-replay-token
+            token_type: Bearer
+            expires_in: 300
+      - request:
+          endpoint: openspp
+          method: GET
+          path: /api/v2/spp/Individual/urn:openspp:vocab:id-type%23test_national_id%7CSPP-001
+          query: _elements=active
+        response:
+          status: 404
+          body:
+            detail: PRIVATE-CANARY-404
+    expected:
+      type: problem
+      class: upstream.http
+      code: https://govstack.global/problems/digital-registries/bad-gateway
+  - facadeRequest:
+      operation: retrieve
+      path: /v1/collections/individuals/records/SPP-001
+    upstream:
+      - request:
+          endpoint: openspp
+          tokenRequest: true
+          method: POST
+          path: /api/v2/spp/oauth/token
+        response:
+          status: 200
+          body:
+            access_token: synthetic-replay-token
+            token_type: Bearer
+            expires_in: 300
+      - request:
+          endpoint: openspp
+          method: GET
+          path: /api/v2/spp/Individual/urn:openspp:vocab:id-type%23test_national_id%7CSPP-001
+          query: _elements=active
+        response:
+          status: 409
+          body:
+            detail: PRIVATE-CANARY-409
+    expected:
+      type: problem
+      class: upstream.http
+      code: https://govstack.global/problems/digital-registries/bad-gateway

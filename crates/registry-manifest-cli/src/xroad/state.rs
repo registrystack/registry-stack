@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Match only the requested disabled REST registration. X-Road creates one
-//! wildcard on registration. It must exist and have no service-wide grants.
+//! wildcard on registration. Neither the service nor any endpoint may have grants.
 use super::{admin::Admin, refuse, Failure, Plan, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -150,7 +150,7 @@ pub(super) fn read(admin: &Admin, plan: &Plan) -> Result<State> {
                 "Service-wide access exists. Review wildcard grants separately in X-Road.",
             ));
         }
-        for id in state.endpoints.values() {
+        for id in state.wildcard.iter().chain(state.endpoints.values()) {
             if !admin
                 .list(&format!("/api/v1/endpoints/{id}/service-clients"))?
                 .is_empty()

@@ -129,6 +129,24 @@ impl Directory {
 
     /// Search public catalogue projections without changing Evidence selection semantics.
     pub fn search_catalog(&self, raw_query: &str) -> Result<CatalogResponse<'_>, QueryError> {
+        self.catalog_records(raw_query, true)
+    }
+
+    /// The JSON directory lists services only. Datasets count toward the
+    /// record bound only when the JSON-LD export includes them.
+    #[cfg(feature = "server")]
+    pub(crate) fn catalog_services(
+        &self,
+        raw_query: &str,
+    ) -> Result<CatalogResponse<'_>, QueryError> {
+        self.catalog_records(raw_query, false)
+    }
+
+    fn catalog_records(
+        &self,
+        raw_query: &str,
+        include_datasets: bool,
+    ) -> Result<CatalogResponse<'_>, QueryError> {
         let mut kinds = CatalogFilters::default();
         let filters = parse_filters(raw_query, Some(&mut kinds))?;
         let all = !kinds.evidence && !kinds.data_service && !kinds.dsp_connector;
@@ -166,7 +184,7 @@ impl Directory {
                 }
             }
         }
-        if all || kinds.dsp_connector {
+        if include_datasets && (all || kinds.dsp_connector) {
             for dataset in &self.index.dsp_datasets {
                 let service_id_matches = filters.service_id.is_empty()
                     || filters.service_id.iter().any(|expected| {

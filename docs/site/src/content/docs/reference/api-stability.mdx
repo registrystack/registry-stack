@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-12-02"
+last_reviewed: "2026-12-15"
 doc_type: reference
 locale: en
 standards_referenced: []
@@ -51,6 +51,12 @@ the reference wins.
 | Registry Coordinator | [`workflow.yaml`, `runtime.yaml`, and `fixtures/*.yaml`](../coordinator-configuration/) | [Coordinator API](../apis/registry-coordinator/) |
 | Registry Discovery | [Origins, evidence-type mappings, and runtime file](../../configure/discovery/) | [`GET /v1/participants`, `GET /v1/catalog` and `GET /v1/catalog.jsonld`](../../configure/discovery/#find-a-data-service), [`GET /v1/operations`](../../configure/discovery/#inspect-a-published-operation), [`GET /v1/services` and `POST /v1/evidence-types/resolve`](../../tutorials/publish-and-consume-discovery-index/#resolve-a-requirement) |
 | Registry Manifest | [`registry-manifest/v1` metadata documents](../../products/registry-manifest/reference/) | None |
+
+For Registry Discovery in 0.60, treat the `dcat-jsonld` and `dsp-2025-1` origins,
+their `contracts` and `dsp` settings, the participants, catalogue, JSON-LD and operations
+routes, and `discoveryctl dsp-dataset` as experimental. The table describes the planned
+1.0 scope. Follow the [catalogue guide](../../configure/discovery/#add-a-dcat-or-dsp-catalogue)
+for the current limits.
 
 Registry Evidence's promised configuration is the compiled bundle and its runtime file. The
 authored files `evidencectl` compiles into a bundle, `EvidenceProject`, `EvidenceTarget`, and

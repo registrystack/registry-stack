@@ -17,7 +17,13 @@ rstack adapter compile "$example/project.yaml" --pack "$pack" --check
 rstack adapter fixtures replay "$example/project.yaml" --pack "$pack" --fixtures "$example/fixtures/exact-reads.yaml"
 ```
 
-The three cases intercept six upstream exchanges. The [generated OpenAPI](generated/openapi.json)
+The six cases intercept twelve upstream exchanges. Replay checks that source
+403, 404, 409 and a mismatched identifier all map to the same 502 problem code.
+The [HTTP test](../../../../crates/registry-adapter/tests/consultation_builtin_served.rs)
+also compares the response bodies apart from the trace ID and checks that
+private upstream details stay out of the response, journal and error log.
+
+The [generated OpenAPI](generated/openapi.json)
 describes Retrieve and Lookup under `/govstack/registries`. An approved caller can use
 `POST /v1/collections/individuals/lookup` with this synthetic request.
 

@@ -26,13 +26,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   omits `policies.jsonld`, `policies/`, the `policies` and `policy_documents`
   keys in `index.json`, and the `policies` item in `.well-known/api-catalog`
   when no dataset declares a policy (cleaning stale policy files on
-  re-publication). Migration from v0.59.0: author an explicit `policy` block
-  with real permissions, prohibitions, or constraints on any dataset that
-  intends to publish ODRL terms; update downstream readers of `index.json` and
-  `.well-known/api-catalog` to treat `policies` and `policy_documents` as
-  optional; and regenerate and republish rendered DCAT, BRegDCAT-AP, CPSV-AP,
-  and BReg packages in an empty staging directory. Replace the complete
-  publication so retired profile files cannot carry forward old offers.
+  re-publication). An absent offer makes no statement about terms and grants
+  no access. Migrate from 0.59 in this order.
+
+  1. Upgrade readers of `index.json` and `.well-known/api-catalog` to accept
+     missing `policies` and `policy_documents` and absent policy files.
+  2. Author explicit `policy` blocks only for datasets with approved terms.
+     Regenerate DCAT, BRegDCAT-AP and CPSV-AP in an empty staging directory.
+     Republish the complete bundle to retire any old offers.
+  3. Rebuild affected [BReg packages](../breg/CHANGELOG.md) and review the
+     changed compiled revisions. Update approved pins and dependent source
+     exports. Rebuild and verify any Discovery package before activating it.
 
 - Added an offline, bounded DCAT 3 JSON-LD catalog reader
   (`registry_manifest_core::dcat_reader::parse_dcat_catalog`) and

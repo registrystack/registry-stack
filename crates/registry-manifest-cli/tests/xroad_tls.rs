@@ -25,7 +25,7 @@ const PRIVATE: &str = "private-admin-response";
 #[tokio::test]
 async fn approval_is_required_for_exactly_two_writes_then_the_diff_is_empty() {
     let mut server = Admin::start().await;
-    let plan = server.run(None, true).await;
+    let plan = server.run(None, 0).await;
     assert!(server.requests > 0);
     assert_eq!(plan["changes"].as_array().unwrap().len(), 2);
     assert!(server.writes.is_empty());
@@ -34,47 +34,73 @@ async fn approval_is_required_for_exactly_two_writes_then_the_diff_is_empty() {
     let path = server.dir.path().join("openapi.json");
     let original = fs::read_to_string(&path).unwrap();
     fs::write(&path, format!("{original}\n")).unwrap();
-    server.run(Some(digest), false).await;
+    server.run(Some(digest), 1).await;
     assert!(server.writes.is_empty());
 
     fs::write(path, original).unwrap();
-    server.run(Some(digest), true).await;
+    let applied = server.run(Some(digest), 0).await;
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["changesApplied"], 2);
     assert_eq!(server.writes, [DESCRIPTIONS, ENDPOINTS]);
-    let done = server.run(None, true).await;
+    let done = server.run(None, 0).await;
     assert_eq!(done["changes"], json!([]));
     let no_change = done["approvalDigest"].as_str().unwrap();
-    assert_eq!(server.run(Some(no_change), true).await["applied"], 0);
+    let noop = server.run(Some(no_change), 0).await;
+    assert_eq!(noop["applied"], true);
+    assert_eq!(noop["changesApplied"], 0);
     server.endpoint_grant = true;
-    server.run(None, false).await;
-    server.run(Some(no_change), false).await;
+    server.run(None, 1).await;
+    server.run(Some(no_change), 1).await;
     assert_eq!(server.writes.len(), 2);
 }
 
 #[tokio::test]
 async fn partial_failure_requires_review_of_the_remaining_change_and_refuses_grants() {
     let mut server = Admin::start().await;
-    let initial = server.run(None, true).await;
+    let initial = server.run(None, 0).await;
     let digest = initial["approvalDigest"].as_str().unwrap();
     server.reject_endpoint = true;
-    server.run(Some(digest), false).await;
+    server.run(Some(digest), 4).await;
     assert_eq!(server.writes, [DESCRIPTIONS, ENDPOINTS]);
 
     server.reject_endpoint = false;
-    server.run(Some(digest), false).await;
-    let remaining = server.run(None, true).await;
+    server.run(Some(digest), 1).await;
+    let remaining = server.run(None, 0).await;
     assert_eq!(remaining["changes"], json!([initial["changes"][1]]));
     let retry = remaining["approvalDigest"].as_str().unwrap();
     assert_ne!(retry, digest);
 
     server.grant = true;
-    server.run(None, false).await;
-    server.run(Some(retry), false).await;
+    server.run(None, 1).await;
+    server.run(Some(retry), 1).await;
     assert_eq!(server.writes.len(), 2);
 
     server.grant = false;
-    server.run(Some(retry), true).await;
+    server.run(Some(retry), 0).await;
     assert_eq!(server.writes, [DESCRIPTIONS, ENDPOINTS, ENDPOINTS]);
-    assert_eq!(server.run(None, true).await["changes"], json!([]));
+    assert_eq!(server.run(None, 0).await["changes"], json!([]));
+}
+
+#[tokio::test]
+async fn enabled_description_or_wildcard_grant_stops_apply_after_creation() {
+    for enabled in [true, false] {
+        let mut server = Admin::start().await;
+        let initial = server.run(None, 0).await;
+        server.enabled = enabled;
+        server.wildcard_grant = !enabled;
+        server.run(initial["approvalDigest"].as_str(), 4).await;
+        server.run(None, 1).await;
+        assert_eq!(server.writes, [DESCRIPTIONS]);
+    }
+}
+
+#[tokio::test]
+async fn lost_post_response_requires_inspection_without_automatic_retry() {
+    let mut server = Admin::start().await;
+    let initial = server.run(None, 0).await;
+    server.lose_response = true;
+    server.run(initial["approvalDigest"].as_str(), 4).await;
+    assert_eq!(server.writes, [DESCRIPTIONS]);
 }
 
 #[tokio::test]
@@ -82,14 +108,14 @@ async fn writable_admin_trust_or_exposed_key_stops_before_connecting() {
     let mut server = Admin::start().await;
     let ca = server.dir.path().join("ca.pem");
     fs::set_permissions(&ca, fs::Permissions::from_mode(0o666)).unwrap();
-    server.run(None, false).await;
+    server.run(None, 1).await;
     fs::set_permissions(&ca, fs::Permissions::from_mode(0o644)).unwrap();
     fs::set_permissions(
         server.dir.path().join("key"),
         fs::Permissions::from_mode(0o644),
     )
     .unwrap();
-    server.run(None, false).await;
+    server.run(None, 1).await;
     assert_eq!(server.requests, 0);
 }
 
@@ -97,13 +123,13 @@ async fn writable_admin_trust_or_exposed_key_stops_before_connecting() {
 async fn untrusted_tls_sends_no_http_and_redirects_are_never_followed() {
     let mut server = Admin::start().await;
     server.trust_ca = false;
-    server.run(None, false).await;
+    server.run(None, 1).await;
     assert!(server.tls_rejected);
     assert_eq!(server.requests, 0);
 
     server.trust_ca = true;
     server.redirect = true;
-    server.run(None, false).await;
+    server.run(None, 1).await;
     assert_eq!(server.requests, 1);
     assert!(server.writes.is_empty());
 }
@@ -116,6 +142,9 @@ struct Admin {
     tls_rejected: bool,
     redirect: bool,
     reject_endpoint: bool,
+    enabled: bool,
+    lose_response: bool,
+    wildcard_grant: bool,
     grant: bool,
     endpoint_grant: bool,
     endpoint_created: bool,
@@ -175,6 +204,9 @@ impl Admin {
             tls_rejected: false,
             redirect: false,
             reject_endpoint: false,
+            enabled: false,
+            lose_response: false,
+            wildcard_grant: false,
             grant: false,
             endpoint_grant: false,
             endpoint_created: false,
@@ -183,7 +215,7 @@ impl Admin {
         }
     }
 
-    async fn run(&mut self, approval: Option<&str>, success: bool) -> Value {
+    async fn run(&mut self, approval: Option<&str>, exit: i32) -> Value {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_registry-manifest"));
         cmd.current_dir(self.dir.path())
             .env_clear()
@@ -232,12 +264,17 @@ impl Admin {
             assert!(!text.contains(KEY) && !text.contains(PRIVATE));
         }
         assert_eq!(
-            output.status.success(),
-            success,
+            output.status.code(),
+            Some(exit),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        if success {
+        if exit == 4 {
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("Inspect the Connector") && error.contains("fresh diff"));
+            assert!(output.stdout.is_empty());
+        }
+        if exit == 0 {
             serde_json::from_slice(&output.stdout).unwrap()
         } else {
             Value::Null
@@ -277,6 +314,10 @@ impl Admin {
         let method = parts.next().unwrap();
         let path = parts.next().unwrap();
         let (status, body) = self.route(method, path, &bytes);
+        if method == "POST" && self.lose_response {
+            io.shutdown().await.unwrap();
+            return;
+        }
         let response = format!(
             "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.to_string().len()
@@ -305,7 +346,7 @@ impl Admin {
         }
         let description = json!({
             "id":"71","client_id":CLIENT,"type":"REST","url":URL,
-            "disabled":true,"disabled_notice":PRIVATE,"refreshed_at":"2026-01-01T00:00:00.000Z",
+            "disabled":!self.enabled,"disabled_notice":PRIVATE,"refreshed_at":"2026-01-01T00:00:00.000Z",
             "services":[{"id":SERVICE,"client_id":CLIENT,"service_description_id":"71",
                 "service_code":"status","full_service_code":"status","url":URL,
                 "timeout":60,"ssl_auth":true,"endpoints":endpoints}]
@@ -316,9 +357,16 @@ impl Admin {
             ("GET", "/api/v1/endpoints/20/service-clients") if self.endpoint_grant => {
                 ("200 OK", json!([{"id":PRIVATE}]))
             }
-            ("GET", DESCRIPTIONS | CLIENTS | "/api/v1/endpoints/20/service-clients") => {
-                ("200 OK", json!([]))
+            ("GET", "/api/v1/endpoints/19/service-clients") if self.wildcard_grant => {
+                ("200 OK", json!([{"id":PRIVATE}]))
             }
+            (
+                "GET",
+                DESCRIPTIONS
+                | CLIENTS
+                | "/api/v1/endpoints/19/service-clients"
+                | "/api/v1/endpoints/20/service-clients",
+            ) => ("200 OK", json!([])),
             ("POST", DESCRIPTIONS) => {
                 let input: Value = serde_json::from_slice(bytes).unwrap();
                 assert_eq!(

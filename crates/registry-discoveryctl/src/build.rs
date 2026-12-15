@@ -11,6 +11,7 @@ use registry_discovery::{
     INDEX_FILE, INDEX_KIND, MAXIMUM_INDEX_BYTES, MAXIMUM_PACKAGE_BYTES, MAXIMUM_PACKAGE_DEPTH,
     MAXIMUM_PACKAGE_FILES, MAXIMUM_SERVICES, PACKAGE_COMMAND,
 };
+use registry_manifest_core::dcat_reader::DcatReadError;
 use registry_platform_config::{
     write_package, DeclaredPosture, PackageError, PackageLimits, Posture, PostureReport,
     VerifiedPackage,
@@ -58,6 +59,8 @@ pub enum BuildError {
     Project(#[from] ProjectError),
     #[error("an approved Discovery origin could not be fetched safely")]
     Fetch,
+    #[error("the Discovery dataset runtime could not start")]
+    DatasetRuntime,
     #[error(
         "an approved Discovery origin requires authentication; public Discovery only consumes \
          unauthenticated catalog endpoints"
@@ -71,6 +74,13 @@ pub enum BuildError {
     DevelopmentPeer,
     #[error("an approved Discovery origin returned an invalid public description")]
     Description,
+    #[error("[{code}] {0}", code = .0.code())]
+    Dcat(#[from] DcatReadError),
+    #[error(
+        "Discovery cannot publish {0}. Supply a public HTTPS URL without credentials, query, \
+         fragment or empty path segments."
+    )]
+    DcatEndpoint(&'static str),
     #[error("an approved Discovery origin referenced an unexpected remote JSON-LD context")]
     RemoteContext,
     #[error("an operator-approved OpenAPI contract could not be matched, fetched, or validated")]
@@ -116,8 +126,14 @@ pub(super) enum PackageFailure {
 
 impl PackageFailure {
     fn category(self) -> BuildError {
-        match self {
+        let error = match self {
             Self::Build(error) | Self::Origin { source: error, .. } => error,
+        };
+        // Library consumers handle forbidden remote contexts across both
+        // profiles. The CLI also has the DCAT reader's specific diagnostic.
+        match error {
+            BuildError::Dcat(DcatReadError::RemoteContextNotAllowed) => BuildError::RemoteContext,
+            other => other,
         }
     }
 }

@@ -105,6 +105,7 @@ cargo run --bin registry-manifest -- render \
 
 `dcat`, `bregdcat-ap`, and `cpsv-ap` emit `odrl:hasPolicy` only for datasets that declare a
 `policy` block. Omitting `datasets[].policy` never generates a default `odrl:Offer`.
+A missing offer leaves the terms unspecified and grants no permission.
 
 Render a Core Public Service Vocabulary Application Profile (CPSV-AP) service catalogue:
 
@@ -309,6 +310,11 @@ cargo run --bin registry-manifest -- select-openapi \
   --server https://adapter.example.org/govstack/registries > /tmp/status.openapi.json
 ```
 
+Review the whole output before publishing. Selected operations and their dependencies can
+keep `x-` extensions, descriptions, path parameters and source server URLs. Check for internal
+names, examples in free text and private routing information. Remove sensitive fields from
+the source and rerun the command. Set `--server` to override the selected API's base URL.
+
 Point a `dcat:DataService` entry's `dcat:endpointDescription` at the hosted OpenAPI file.
 `select-openapi` enforces these bounds:
 
@@ -339,6 +345,8 @@ cargo run --bin registry-manifest -- validate-dcat \
 `validate-dcat` checks that all `@context` definitions are inline, refusing remote context URLs
 and `@import`. It validates `@base` and enforces 1 MiB input size and 64 JSON nesting levels.
 Expansion is capped at 100,000 quads, 1,024 services, and 4,096 datasets.
+Discovery checks publication and deployment rules separately during packaging. For example,
+a valid IRI with a query string cannot serve as a Discovery endpoint or contract URL.
 
 On success, human output prints the validated path, `services`, `datasets`, `publisher_claim`,
 and `has_policy_claims`. Pass `--format json` for a `ManifestCtlReport` carrying `serviceCount`,

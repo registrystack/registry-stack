@@ -120,6 +120,24 @@ pub enum DcatReadError {
     CollectionBoundExceeded,
 }
 
+impl DcatReadError {
+    /// Stable diagnostic code shared by offline validators and package builders.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::TooLarge => "manifest.dcat.too-large",
+            Self::InvalidJson => "manifest.dcat.invalid-json",
+            Self::RemoteContextNotAllowed => "manifest.dcat.remote-context-not-allowed",
+            Self::UnsupportedBase => "manifest.dcat.unsupported-base",
+            Self::InvalidJsonLd => "manifest.dcat.invalid-jsonld",
+            Self::ExpansionBoundExceeded => "manifest.dcat.expansion-bound-exceeded",
+            Self::MissingOrAmbiguousCatalog => "manifest.dcat.missing-or-ambiguous-catalog",
+            Self::InvalidCatalogStructure => "manifest.dcat.invalid-catalog-structure",
+            Self::CollectionBoundExceeded => "manifest.dcat.collection-bound-exceeded",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum SubjectKey {
     Named(String),

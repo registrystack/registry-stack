@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- BREAKING: Rebuilding a 0.59 project can change its compiled revision even
+  when its records and actions are unchanged. Registry Manifest now omits
+  the default ODRL offer from BReg's `generated/manifest/dcat.jsonld`.
+  First upgrade readers to accept missing policy files and index members.
+  Republish any standalone Manifest bundles from an empty staging directory.
+  Recompile affected BReg packages, review the generated catalogue and
+  publish the complete replacement. Update approved revision and digest
+  pins, including downstream source exports, before activation. An absent
+  offer conveys no permission. See the [Manifest migration](../manifest/CHANGELOG.md).
+
 ## 0.59.0
 
 - BREAKING: Before upgrading `breg-review`, raise `session.maximumSessions` to
