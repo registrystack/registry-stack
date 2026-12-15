@@ -202,3 +202,33 @@ test('the client tutorial ends the contacts run after the last request', () => {
   assert.ok(stop > tutorial.lastIndexOf('python read.py'));
   assert.doesNotMatch(tutorial.slice(stop), /--clean/);
 });
+
+test('the Action exercise runs shipped scenarios against the contacts project without editing or restarting it', () => {
+  const { steps, errors } = readJourney(read('../src/content/docs/tutorials/change-a-registry-with-an-action.mdx'));
+  assert.deepEqual(errors, []);
+  const commands = steps.filter(({ kind }) => kind === 'run').map(({ code }) => code);
+  assert.ok(!steps.some(({ kind }) => ['edit', 'append', 'file'].includes(kind)));
+  assert.doesNotMatch(commands.join('\n'), /dev (?:start|stop|token)\b/u);
+  const { scenarios } = JSON.parse(read('../../../products/breg/examples/minimal/examples/scenarios.json'));
+  for (const action of ['update-contact-email', 'register-contact']) {
+    const example = scenarios.find(({ steps }) => steps.some((step) => step.action === action));
+    assert.ok(commands.includes('rstack breg examples run ' + example.id + ' --run-id "<run-id>"'));
+  }
+  assert.ok(commands.includes('rstack breg list contacts --as editor'));
+});
+
+test('either client can read back the contact and exercise a refusal with its own program', () => {
+  const { steps, errors } = readJourney(read('../src/content/docs/tutorials/query-breg-client.mdx'));
+  assert.deepEqual(errors, []);
+  for (const [tool, extension] of [['node', 'mjs'], ['python', 'py']]) {
+    const runs = steps.filter(({ kind, code }) => kind === 'run' && code.startsWith(tool + ' '));
+    const add = runs.findIndex(({ code }) => code === tool + ' add_contact.' + extension);
+    const change = runs.findIndex(({ code }) => code.startsWith(tool + ' change_email.' + extension));
+    assert.ok(add >= 0 && change > add);
+    const readBack = ({ code }) => code === tool + ' read.' + extension;
+    assert.ok(runs.slice(add + 1, change).some(readBack), tool + ' readback');
+    const refusal = runs.find(({ code, exit }) => exit === 1 && code.startsWith(tool + ' change_email.' + extension));
+    assert.ok(refusal, tool + ' refusal');
+    assert.ok(runs.slice(runs.indexOf(refusal) + 1).some(readBack), tool + ' final readback');
+  }
+});

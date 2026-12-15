@@ -1,6 +1,6 @@
 ---
 title: Change a registry with an Action
-description: Change a contact's email at once with one Action, create a contact through a Proposal with another, and read what the registry returns for each.
+description: Compare an immediate email change with a registration that starts as a draft. Run both examples in the contacts project.
 next: false
 status: current
 owner: registry-docs
@@ -19,320 +19,106 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-In [the two-district example](../first-breg/), both officers searched the directory.
-Now use Base Registry Engine (BReg) to change an email address and register another contact.
-The email changes immediately.
-The registration starts as a draft that the editor submits for BReg to apply.
+In the [two-district example](../first-breg/), you searched for a contact in Base Registry Engine (BReg).
+Now change an email address and register a new contact.
+The email changes immediately. The registration starts as a draft.
 
 <QuickstartMeta
-  outcome="One contact changed through an immediate Action and one created through a Proposal, with the registry's answer to each checked."
-  time="About 10 minutes"
-  level="Local evaluation only"
-  prerequisites={['The running two-district example']}
+  outcome="Three contacts in the editor’s district, including one with a new email address."
+  time="About five minutes"
+  level="Local development with synthetic data"
+  prerequisites={['The running contacts project']}
 />
 
-## Return to your project
+## Find the running register
 
-Open a terminal in `contacts`.
-Stop the running register.
-Stopping keeps your contact.
-When you restart, BReg skips the first journey and runs the two you add here.
+In `contacts`, find the run you started in the first exercise.
 
 ```sh test-cwd="contacts"
-rstack dev stop
+rstack dev status .
 ```
 
-```text test-expect
-Run <run-id> stopped
+```text test-excerpt test-capture
+  Run <run-id> ready
 ```
 
-## Read the two Actions
-
-Besides creating and editing Records field by field, a project can declare an
-[Action](../../reference/glossary/#action): a named change with typed inputs and a fixed list of
-effects. Open `registry.yaml` and find `actions`:
-
-```yaml title="registry.yaml" test-excerpt="registry.yaml"
-actions:
-  update-contact-email:
-    label: Update contact email
-    description: Replace one contact's email address as soon as the Action is invoked.
-    execution:
-      mode: immediate
-    inputs:
-      - id: contact
-        apiName: contactId
-        type: reference
-        target: contact
-        required: true
-        classification: internal
-      - id: email
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 254
-        classification: internal
-    plan:
-      type: fixed
-      effects:
-        - id: contact-email
-          target:
-            fromInput: contact
-          operation: patch
-          set:
-            email:
-              fromInput: email
-```
-
-`update-contact-email` takes a contact and an email address. Its `plan` is its
-[Action Plan](../../reference/glossary/#action-plan): the one effect it has, a patch of that contact's
-`email`. `execution: {mode: immediate}` means the registry makes the change in the same request
-that invokes the Action.
-
-```yaml title="registry.yaml" test-excerpt="registry.yaml"
-  register-contact:
-    label: Register contact
-    description: Create one contact through a Proposal that applies on submit without external review.
-    execution:
-      mode: proposal
-      proposal:
-        review:
-          type: none
-        retention:
-          mode: retain
-```
-
-`register-contact` creates a contact, but in `proposal` mode. Starting it creates a
-[Proposal](../../reference/glossary/#proposal): a draft the caller can edit, submit, or cancel,
-which the registry keeps. `review: {type: none}` means nobody has to approve it, so the registry
-applies it once it is submitted.
-
-The access profile grants each Action separately. A caller may invoke `update-contact-email` only on
-contacts in its own jurisdiction:
-
-```yaml title="registry.yaml" test-excerpt="registry.yaml"
-      actions:
-        - action: update-contact-email
-          operations: [invoke]
-          targets:
-            - recordType: contact
-              rowBoundaries:
-                - field: jurisdiction
-                  claim: jurisdiction
-                  operator: equals
-          results: [contact-email]
-```
+Use the ID between `Run` and `ready` for `<run-id>` below.
+If you stopped the register, run `rstack dev start` and use the ID it prints.
 
 ## Change a contact's email
 
-An immediate Action asks the registry which state of the contact the change is based on, then
-sends the change with that condition. A journey does both. Add the `update-contact-email` journey
-to the end of `dev-journeys.yaml`. It creates a contact with the email `old@example.test`, and
-changes it with the Action:
-
-```yaml title="dev-journeys.yaml" test-append
-  - id: update-contact-email
-    steps:
-      - id: create-contact
-        product: breg
-        as: editor
-        method: POST
-        path: /v1/records/contacts
-        headers:
-          Idempotency-Key: create-moving-contact
-        body:
-          data:
-            name: Moving contact
-            email: old@example.test
-            jurisdiction: zone-a
-        expect:
-          status: 201
-        capture:
-          contact:
-            type: pointer
-            pointer: /data/recordId
-      - id: read-conditions
-        product: breg
-        as: editor
-        method: POST
-        path: /v1/actions/update-contact-email/target-conditions
-        body:
-          input:
-            contactId: "{{contact}}"
-        expect:
-          status: 200
-        capture:
-          contactCondition:
-            type: pointer
-            pointer: /preconditions/contactId/ifMatch
-      - id: invoke
-        product: breg
-        as: editor
-        method: POST
-        path: /v1/actions/update-contact-email
-        headers:
-          Idempotency-Key: update-contact-email
-        body:
-          input:
-            contactId: "{{contact}}"
-            email: new@example.test
-          preconditions:
-            contactId:
-              ifMatch: "{{contactCondition}}"
-        expect:
-          status: 200
-          json:
-            /action: update-contact-email
-            /results/contact-email/revision: 2
-```
-
-The `invoke` step expects the registry's answer to the Action: an
-[ActionReceipt](../../reference/glossary/#action). An ActionReceipt names the Action, gives this
-change an `applicationId`, and lists, for each effect in the Plan, the Record it changed and that
-Record's new revision. Revision `2` is the contact after the change.
-
-## Register a contact through a Proposal
-
-Add the `register-contact` journey to the end of the file. It takes the Proposal through three
-steps as `editor`: start it, submit it, and read it until the registry has applied it.
-
-```yaml title="dev-journeys.yaml" test-append
-  - id: register-contact
-    steps:
-      - id: start
-        product: breg
-        as: editor
-        method: POST
-        path: /v1/actions/register-contact/proposals
-        headers:
-          Idempotency-Key: start-registration
-        body:
-          input:
-            name: Registered contact
-            email: registered@example.test
-            jurisdiction: zone-a
-        expect:
-          status: 201
-          json:
-            /state: draft
-        capture:
-          proposal:
-            type: pointer
-            pointer: /id
-          draftEtag:
-            type: header
-            header: etag
-      - id: submit
-        product: breg
-        as: editor
-        method: POST
-        path: "/v1/proposals/{{proposal}}/submit"
-        headers:
-          If-Match: "{{draftEtag}}"
-          Idempotency-Key: submit-registration
-        body: {}
-        expect:
-          status: 200
-          json:
-            /state: submitted
-      - id: inspect
-        product: breg
-        as: editor
-        method: GET
-        path: "/v1/proposals/{{proposal}}"
-        expect:
-          status: 200
-          json:
-            /state: applied
-        poll:
-          maximumWaitMilliseconds: 10000
-          pollIntervalMilliseconds: 500
-```
-
-Starting the Proposal creates a draft that is the caller's turn to work on, and the journey
-expects `state: draft`. Submitting it freezes the inputs. Because no review is required, the
-registry schedules the application itself, after its answer to the submit. The last step reads the
-Proposal until its state is `applied`.
-
-## Run the journeys
-
-Check the plan.
+An [Action](../../reference/glossary/#action) is a change you name and define in `registry.yaml`.
+Run the example that creates **Moving contact** and calls `update-contact-email` as the editor.
 
 ```sh
-rstack dev check .
+rstack breg examples run update-contact-email --run-id "<run-id>"
 ```
 
-```text test-expect
-Development plan is valid
-0 errors, 0 warnings in 1 file
-```
-
-Start the registry again.
-
-```sh
-rstack dev start .
-```
-
-Use the new run ID and BReg address in the remaining commands.
-Look for these lines in the output.
-
-```text test-excerpt test-capture
-Run <run-id> ready
-  breg <breg-url>
-```
-
-```text test-excerpt
-Journey directory-contact skipped
-Journey update-contact-email passed
-Journey register-contact passed
-```
-
-The first journey was skipped because the kept database already holds its contact, and both new
-journeys passed. Their steps expected the registry's own answers, so the Action's receipt
-and the applied Proposal were checked as the journey ran.
-
-## Read the new contact
-
-Request a fresh token for the new run.
-
-```sh
-rstack dev token "<run-id>" --as editor
-```
-
-```text test-excerpt test-capture
-breg headers <editor-file>
-```
-
-List the contacts as `editor`. Replace `<editor-file>` with the private file path and keep the `@`.
-Do not share the file or paste its contents.
-
-```sh
-rstack breg api /v1/records/contacts \
-  --url "<breg-url>" \
-  --header "@<editor-file>"
-```
-
-The list holds three contacts: the one from the first tutorial, the one the Action changed, and the
-one the Proposal created. The registry's record of the Proposal's result looks like this:
+The `invoke` result records the change. Look for revision `2`.
+The example then reads the contact back. Under `read-contact`, check the new address.
 
 ```json test-excerpt
 {
   "domainData": {
-    "email": "registered@example.test",
+    "email": "new@example.test",
     "jurisdiction": "zone-a",
-    "name": "Registered contact"
+    "name": "Moving contact"
   },
   "recordId": "<record-id>",
-  "revisionId": "1"
+  "revisionId": "2"
 }
 ```
 
-The registry is still running with three contacts. The next tutorial reads and changes these
-contacts from Python and Node.
+The example reads the contact's revision and asks BReg to apply the change only if that revision still matches.
+If someone else edits the record in the meantime, read their change before trying again.
 
-{/* Evidence: products/breg/examples/minimal/registry.yaml;
-    products/breg/examples/minimal/dev-journeys.yaml; crates/registry-rstack-dev/src/lib.rs. */}
+{/* Evidence: products/breg/examples/minimal/examples/inputs/email-update.json;
+    products/breg/examples/minimal/examples/scenarios.json, update-contact-email;
+    crates/registry-bregctl/src/examples.rs, execute. */}
 
-## Next
+## Register a contact through a Proposal
 
-[Query a registry from Python and Node](../query-breg-client/)
+Run the second example as the same editor.
+
+```sh
+rstack breg examples run register-contact --run-id "<run-id>"
+```
+
+This Action creates a draft [Proposal](../../reference/glossary/#proposal).
+The example submits the draft and waits for the change to take effect.
+This register requires no reviewer, so BReg applies the change automatically.
+
+Under `inspect`, look for the final state.
+
+```json test-excerpt
+{
+  "actionId": "register-contact",
+  "state": "applied"
+}
+```
+
+If a run was interrupted, repeat the same command with the inputs unchanged.
+BReg resumes the saved attempt. Use `--new-attempt` only if you want a separate registration.
+
+{/* Evidence: products/breg/examples/minimal/registry.yaml, register-contact;
+    products/breg/examples/minimal/examples/inputs/registration.json;
+    products/breg/examples/minimal/examples/scenarios.json, register-contact;
+    crates/registry-bregctl/src/examples.rs, run_example. */}
+
+## Read the new contact
+
+```sh
+rstack breg list contacts --as editor
+```
+
+You should see **Example contact**, **Moving contact** with `new@example.test` and **Registered contact** with `registered@example.test`.
+
+Open `examples/scenarios.json` to see the steps each command ran.
+To define your own changes, see [Actions and Proposals](../../configure/breg-actions/).
+
+Leave the register running to [use it from Python or Node](../query-breg-client/).
+If you're finished, run `rstack dev stop`.
+
+{/* Evidence: products/breg/examples/minimal/dev-journeys.yaml;
+    crates/registry-rstack-dev/src/lib.rs;
+    crates/registry-bregctl/src/lib.rs. */}
