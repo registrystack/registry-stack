@@ -6,7 +6,7 @@ use registry_platform_yaml::{
     ApiVersion, AuthoredDisplayText, AuthoredId, BoundedU64, Decoded, Diagnostic, DisplayText,
     Document, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, LocalizedText,
     LocalizedTextError, ProjectIdentity, Reader, Refusal, RemovedKey, Report, ScalarHook,
-    ScalarSite, Severity, UniqueList,
+    ScalarSite, Severity, UniqueList, Url,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -191,6 +191,9 @@ pub struct AssertionDefinition {
     /// Stable references use the identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<LocalizedText>,
+    /// Optional wallet presentation for this definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<DefinitionDisplay>,
     /// Human explanation for authors and reviewers; excluded from behavior revisions.
     #[serde(
         default,
@@ -239,6 +242,41 @@ pub struct AssertionDefinition {
     /// activates it. Declaring it grants nothing by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_check: Option<PublicCheck>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(extend("dependentRequired" = {
+    "backgroundColor": ["textColor"], "textColor": ["backgroundColor"]
+})))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DefinitionDisplay {
+    /// List each preferred output once. Remaining outputs follow in name order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true, "maxItems" = MAX_OUTPUTS_PER_ASSERTION)))]
+    pub order: Option<Vec<LocalId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<DisplayLogo>,
+    /// Card background, paired with textColor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = "^#[0-9A-Fa-f]{6}$")))]
+    pub background_color: Option<String>,
+    /// Card text, paired with backgroundColor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = "^#[0-9A-Fa-f]{6}$")))]
+    pub text_color: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DisplayLogo {
+    /// Public HTTPS URL without a user name or password. A query is allowed.
+    #[cfg_attr(feature = "schema", schemars(with = "Url", extend("pattern" = "^[Hh][Tt][Tt][Pp][Ss]://")))]
+    pub uri: String,
+    /// Plain text or translations in languages used by the accompanying label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<LocalizedText>,
 }
 
 /// The public certificate check's view of one assertion definition: where the
@@ -721,7 +759,7 @@ pub fn read_project(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceProject>
         .decode::<EvidenceProject>(bytes, &Expect::one(&PROJECT))?;
     let integrity = project_integrity_diagnostics(&mut decoded);
     let mut findings = validate_project_without_id_collisions(&decoded.value);
-    findings.extend(check_localized_labels(
+    findings.extend(check_project_display(
         &decoded.value,
         Some(&mut decoded.document),
     ));
@@ -1007,7 +1045,7 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
 
 pub fn validate_project(project: &EvidenceProject) -> Vec<Finding> {
     let mut findings = validate_project_without_id_collisions(project);
-    findings.extend(check_localized_labels(project, None));
+    findings.extend(check_project_display(project, None));
     findings.extend(project_id_collision_findings(project));
     findings
 }
@@ -1840,7 +1878,7 @@ fn validate_project_display_text(project: &EvidenceProject) -> Vec<Finding> {
 
 const UNSAFE_DISPLAY_TEXT: &str = "display text contains a character that cannot be shown safely";
 
-fn check_localized_labels(
+fn check_project_display(
     project: &EvidenceProject,
     document: Option<&mut Document>,
 ) -> Vec<Finding> {
@@ -1848,34 +1886,31 @@ fn check_localized_labels(
 
     let mut findings = Vec::new();
     let mut warnings = Vec::new();
-    let mut check =
-        |groups: &mut LabelGroups, id: &LocalId, label: &LocalizedText, path: FieldPath| {
-            if let Err(error) = label.validate() {
-                findings.push(label_finding(document.as_deref(), path, error));
-                return;
+    let check = |groups: &mut LabelGroups, id: &LocalId, label: &LocalizedText, path: FieldPath| {
+        if let Err(error) = label.validate() {
+            return Some(label_finding(document.as_deref(), path, error));
+        }
+        document.as_deref()?;
+        let pointer = path.to_json_pointer();
+        match label {
+            LocalizedText::Plain(text) => {
+                groups
+                    .entry(None)
+                    .or_default()
+                    .push((id.to_string(), text.clone(), pointer))
             }
-            if document.is_none() {
-                return;
-            }
-            let pointer = path.to_json_pointer();
-            match label {
-                LocalizedText::Plain(text) => {
+            LocalizedText::Localized(translations) => {
+                for (tag, text) in translations {
+                    let segment = registry_platform_yaml::escape_pointer_segment(tag);
                     groups
-                        .entry(None)
+                        .entry(Some(tag.to_ascii_lowercase()))
                         .or_default()
-                        .push((id.to_string(), text.clone(), pointer))
-                }
-                LocalizedText::Localized(translations) => {
-                    for (tag, text) in translations {
-                        let segment = registry_platform_yaml::escape_pointer_segment(tag);
-                        groups
-                            .entry(Some(tag.to_ascii_lowercase()))
-                            .or_default()
-                            .push((id.to_string(), text.clone(), format!("{pointer}/{segment}")));
-                    }
+                        .push((id.to_string(), text.clone(), format!("{pointer}/{segment}")));
                 }
             }
-        };
+        }
+        None
+    };
 
     let mut definitions = LabelGroups::new();
     for (id, definition) in &project.assertion_definitions {
@@ -1883,13 +1918,26 @@ fn check_localized_labels(
             .key("assertionDefinitions")
             .map_key(id.to_string());
         if let Some(label) = &definition.label {
-            check(&mut definitions, id, label, base.clone().key("label"));
+            findings.extend(check(
+                &mut definitions,
+                id,
+                label,
+                base.clone().key("label"),
+            ));
         } else if document.is_some() {
             definitions.entry(None).or_default().push((
                 id.to_string(),
                 definition.question.clone(),
                 base.clone().key("question").to_json_pointer(),
             ));
+        }
+        if let Some(display) = &definition.display {
+            display.validate(
+                definition,
+                document.as_deref(),
+                base.clone().key("display"),
+                &mut findings,
+            );
         }
         let mut outputs = LabelGroups::new();
         for (name, output) in &definition.outputs {
@@ -1899,7 +1947,7 @@ fn check_localized_labels(
                     .key("outputs")
                     .map_key(name.to_string())
                     .key("label");
-                check(&mut outputs, name, label, path);
+                findings.extend(check(&mut outputs, name, label, path));
             }
         }
         if let Some(document) = document.as_deref() {
@@ -1929,7 +1977,97 @@ fn check_localized_labels(
     findings
 }
 
-fn label_finding(
+impl DefinitionDisplay {
+    fn validate(
+        &self,
+        definition: &AssertionDefinition,
+        document: Option<&Document>,
+        at: FieldPath,
+        findings: &mut Vec<Finding>,
+    ) {
+        if let Some(order) = &self.order {
+            let mut seen = BTreeSet::new();
+            if order
+                .iter()
+                .any(|name| !definition.outputs.contains_key(name) || !seen.insert(name))
+            {
+                findings.push(Finding::new(
+                    at.clone().key("order"),
+                    "display-order",
+                    "display.order must name outputs of this definition, each once",
+                ));
+            }
+        }
+        if let Some(logo) = &self.logo {
+            logo.validate(
+                document,
+                definition.label.as_ref(),
+                at.clone().key("logo"),
+                findings,
+            );
+        }
+        let background = self.background_color.as_deref();
+        let text = self.text_color.as_deref();
+        for (field, color, other) in [
+            ("backgroundColor", background, text),
+            ("textColor", text, background),
+        ] {
+            let Some(color) = color else { continue };
+            let valid = color.strip_prefix('#').is_some_and(|hex| {
+                hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+            if other.is_none() || !valid {
+                findings.push(Finding::new(
+                    at.clone().key(field),
+                    "display-color",
+                    "write backgroundColor and textColor together, each as # followed by six hexadecimal digits",
+                ));
+            }
+        }
+    }
+}
+
+impl DisplayLogo {
+    pub(crate) fn validate(
+        &self,
+        document: Option<&Document>,
+        label: Option<&LocalizedText>,
+        at: FieldPath,
+        findings: &mut Vec<Finding>,
+    ) {
+        // Check the shared URL rules here so even malformed URLs get the logo diagnostic.
+        if !Url::new(&self.uri).is_ok_and(|url| url.is_https()) {
+            findings.push(Finding::new(
+                at.clone().key("uri"),
+                "display-logo",
+                "write the logo as an https URL without a user name or password",
+            ));
+        }
+        let Some(alt) = &self.alt_text else {
+            return;
+        };
+        let path = at.key("altText");
+        if let Err(error) = alt.validate() {
+            findings.push(label_finding(document, path, error));
+        } else if let LocalizedText::Localized(translations) = alt {
+            let covered = match label {
+                Some(LocalizedText::Localized(names)) => translations
+                    .keys()
+                    .all(|tag| names.keys().any(|name| name.eq_ignore_ascii_case(tag))),
+                _ => false,
+            };
+            if !covered {
+                findings.push(Finding::new(
+                    path,
+                    "display-translation",
+                    "translate altText only into the languages of the label beside it",
+                ));
+            }
+        }
+    }
+}
+
+pub(crate) fn label_finding(
     document: Option<&Document>,
     path: FieldPath,
     error: LocalizedTextError<'_>,
