@@ -502,6 +502,70 @@ mod tests {
     }
 
     #[test]
+    fn pointing_the_target_at_the_run_rewrites_only_the_declared_connection_origin() {
+        let run = tempfile::tempdir().unwrap();
+        let root = run.path();
+        let bind = format!("{}:8080", Ipv4Addr::LOCALHOST);
+        let issuer = format!("http://{}:8082", Ipv4Addr::LOCALHOST);
+        let audience = "urn:test:evidence";
+        let input: RunInput = serde_json::from_value(json!({
+            "run_id": "0123456789abcdef0123456789abcdef",
+            "project": root,
+            "ttl_seconds": 300,
+            "plan": {
+                "issuer": issuer,
+                "products": [{"product": "evidence", "project": ".", "audience": audience}],
+                "people": {},
+                "journeyFile": "dev-journeys.yaml",
+                "sourceMocks": {"synthetic-register": {"configFile": "mocks/source.yaml"}}
+            },
+            "schema_people": [],
+            "casework_principals": {},
+            "binaries": {}
+        }))
+        .unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner = ProductRunner::new(Arc::new(input), root, &terminate).unwrap();
+        let mut target = read_yaml(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/evidence/examples/standalone/local-target.yaml"),
+        )
+        .unwrap();
+        let connections = &mut target["connections"];
+        connections["other"] = connections["synthetic-register"].clone();
+        let endpoints = &mut connections["synthetic-register"]["endpoints"];
+        endpoints["lookup"] = endpoints["register"].clone();
+        endpoints["lookup"]["origin"] = json!(format!("http://{}:8083", Ipv4Addr::LOCALHOST));
+        endpoints["lookup"]["attemptTimeoutMilliseconds"] = json!(500);
+        let target_file = root.join("target.yaml");
+        write_private(&target_file, &generated_yaml(&target).unwrap()).unwrap();
+
+        runner
+            .point_target_at_run(
+                &target_file,
+                (&bind, &format!("{issuer}/jwks")),
+                &root.join("secrets"),
+                &root.join(PACKAGE_DIRECTORY),
+                audience,
+            )
+            .unwrap();
+
+        let actual = read_yaml(&target_file).unwrap();
+        let origin = actual["connections"]["synthetic-register"]["endpoints"]["register"]["origin"]
+            .as_str()
+            .unwrap();
+        assert!(is_loopback_run_issuer(origin));
+        assert_ne!(origin, issuer);
+        assert_ne!(origin, format!("http://{bind}"));
+        for name in ["register", "lookup"] {
+            let endpoint = &mut target["connections"]["synthetic-register"]["endpoints"][name];
+            assert_ne!(endpoint["origin"], origin);
+            endpoint["origin"] = json!(origin);
+        }
+        assert_eq!(actual["connections"], target["connections"]);
+    }
+
+    #[test]
     fn an_authored_target_reads_the_run_issuer_claims() {
         let mut oidc = authored_oidc();
         let issuer = "http://127.0.0.1:36001";
