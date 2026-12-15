@@ -42,19 +42,23 @@ asks the question again and verifies the signed answer. Look for this line.
 Asked adult-status about adult as caller: yes (purpose age-check, signature and request binding verified)
 ```
 
-Repeat the question, then change the applicant to get a verified **no**.
-The caller receives the answer without the birth date. The last command
-stops both Evidence and the register.
+Change the applicant to get a verified **no** without disclosing the birth date.
+Then stop both services.
 
 ```sh
-rstack evidence ask adult-status --subject adult --as caller
 rstack evidence ask adult-status --subject minor --as caller
 rstack dev stop
 ```
 
-If a journey fails, the run skips `askOnStart`. If either step fails after
-the run is ready, use the printed run ID with `rstack dev status RUN_ID` and
-`rstack dev stop RUN_ID` before fixing the problem and restarting.
+If the automatic question fails after a second start, both runs can still be ready.
+Run `rstack dev status .` in `age-check` to list them. Keep the run you want.
+Use `rstack dev stop RUN_ID` for each unwanted run. When one remains,
+repeat the `rstack evidence ask` command printed by `start`.
+
+A failed journey skips `askOnStart`. For a failed journey or a failed question
+with only one run, use the ID from `start` to inspect the run with
+`rstack dev status RUN_ID`. Stop it with `rstack dev stop RUN_ID`, fix the
+problem and start again.
 
 ## Use your own register
 

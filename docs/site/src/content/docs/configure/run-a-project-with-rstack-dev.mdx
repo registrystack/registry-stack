@@ -23,33 +23,38 @@ binding, isolation and recovery.
 
 ## Preview a browser service
 
-Copy either maintained example, `medical-renewal` or `business-registration`, from
-`products/platform/examples/service-previews/` in the matching Stack source.
+Choose `medical-renewal` or `business-registration`.
 Install Node.js 24, Docker, and the matching `rstack`, `breg`, and `bregctl` components.
 Run `rstack install session` to add the session service.
 Both examples run functions. See [Preview function isolation](#preview-function-isolation)
 for when the local runner uses a sandbox and what that means for your run credentials.
 
 The examples use Base Registry Engine (BReg) to store their Records.
-Place the client tarball that matches the starter lock beside `package-lock.json`.
-Name it `registry-preview-client.tgz` and run `npm ci` in the starter directory.
-If npm reports an integrity error, use the tarball delivered with that lock.
+For a delivered example, keep `package-lock.json` and `registry-preview-client.tgz` together.
+If you're working from source, the example locks pin client 0.54.0.
+For 0.60.0, follow the [staging instructions](https://github.com/registrystack/registry-stack/blob/main/products/platform/examples/service-previews/README.md)
+to pair the client archive with its lock in a clean copy of the example.
+Run `npm ci` in the example directory. If integrity verification fails, restore the matching pair.
 
-From the directory that holds your service project, run:
+From the parent directory, start your example. Substitute `./business-registration` if you chose it.
 
 ```sh test-skip="requires the matching client release and a local Docker engine"
 rstack dev start ./medical-renewal
-rstack dev status RUN_ID
-rstack dev stop RUN_ID --clean
 ```
 
 Open the loopback application URL from `start`. The medical example renews one synthetic
 licence. The business example creates a synthetic Record in its own database.
 Choose the test person on the sign-in page. Select **Sign in** to return to the service.
 Use a private window or a separate browser profile to sign in as another person at the same address.
-Use the run ID from the same output in `status` and `stop`.
-Use `rstack dev status ./medical-renewal` to list the project's live runs and their IDs.
-The `--clean` flag permanently removes that example's managed development data.
+
+When you're finished, find the run ID in the `start` output or list runs with
+`rstack dev status ./medical-renewal` (or `rstack dev status ./business-registration`).
+Run `rstack dev stop RUN_ID` to keep your data.
+To permanently delete the project's managed data, use `rstack dev stop RUN_ID --clean` instead.
+
+{/* Evidence: products/platform/examples/service-previews/medical-renewal/package-lock.json;
+    products/platform/examples/service-previews/business-registration/package-lock.json;
+    clients/typescript/package.json; products/platform/scripts/prepare-service-preview-locks.mjs. */}
 
 Write the inventory and its functions in `service.yaml`, and select the test actor, initial page
 and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and set
@@ -1444,7 +1449,7 @@ rstack dev stop "$RUN"
 ```
 
 Success is `Run RUN_ID stopped`. Stop and TTL expiry remove run-scoped resources.
-Add `--clean` to stop and delete the managed volume and project state.
+To permanently delete the managed volume and project state, run `rstack dev stop RUN_ID --clean`.
 
 ### Preview a lookup-only directory
 
@@ -1697,20 +1702,22 @@ Most projects need neither.
 
 ## When a run fails
 
-If the run is ready but the age check fails, the services can still be running.
-Look for this message with your run ID.
+If you start the same Evidence project twice, the automatic question can fail because
+`rstack evidence ask` needs exactly one live run. Both runs can be ready even though
+the second `start` exits 1. Run `rstack dev status .` in the project directory to list them.
+Keep the run you want and use `rstack dev stop RUN_ID` for each unwanted run.
+When one remains, repeat the `rstack evidence ask` command printed by `start`.
 
-```text wrap
-Run <RUN_ID> is still running. Inspect it with rstack dev status <RUN_ID>, stop it with rstack dev stop <RUN_ID>, then fix the problem and run rstack dev start.
-```
+If the automatic question fails with just one run, inspect it with `rstack dev status RUN_ID`.
+Stop it with `rstack dev stop RUN_ID`, fix the problem and run `rstack dev start` again.
 
-A failed journey is different from a startup failure. `start` exits 1 but prints the normal run
+A failed journey skips `askOnStart`. `start` exits 1 but prints the normal run
 report, with the failed step and its reason. With the global `--format json` option, its
 `schema_version` is `registry.rstack.dev.v1` and its `status` is `ready`. The report has
 `scenarios[*].result`, with at least one `failed`, and `scenarioDigest` (`sha256:<hex>`) identifies
 the exact file bytes captured at start. The services keep running, and `rstack dev status RUN_ID`
-repeats the results and digest, so use the run ID to inspect the products and logs before you stop
-the run.
+repeats the results and digest. Inspect the products and logs, then stop the failed run
+with `rstack dev stop RUN_ID`. Fix the failed step before restarting.
 
 Other refusals and failures print `rstack dev: MESSAGE` on standard error. With `--format json`, the
 report is one object on standard output with `schema_version` `registry.rstack.error.v1` and
@@ -1750,6 +1757,7 @@ fields.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs dispatch_dev;
     crates/registry-rstack-dev/src/lib.rs CLEANUP_BUDGET, lost-supervisor, registry.rstack.error.v1;
+    crates/registry-rstack/tests/dev_run.rs a_second_start_in_one_project_ends_with_the_stop_and_ask_again_line;
     crates/registry-rstack-dev/src/journey.rs JOURNEY_ATTEMPT_LIMIT. */}
 
 ## Use an issuer you run
@@ -2051,8 +2059,10 @@ bindings:
 Choose a `trustedProducers` entry that admits the authored policy and source namespace.
 Use that producer's exact issuer or set `issuer: run` with `runIssuerBinding` on `bregReviewAuthority`.
 Casework keeps the issuer on active reviews and staffing. With `issuer: run`, a restart that keeps its managed data reuses the saved issuer address and generates a new signing key. Sign in again at the new run's preview address, or request a new CLI token.
-If the saved port is in use, free it and start again. `rstack dev start PROJECT --clean` deletes kept data and chooses a new issuer address.
-For retained Casework staffing from a version that did not save the run issuer port, use `--clean` once after saving any data you need.
+If the saved port is in use, free it and start again to keep your data.
+If you need a new issuer address or your version never saved the port for retained Casework staffing,
+save any data you need first. The next command permanently deletes the project's managed data.
+Run `rstack dev start PROJECT --clean` once.
 Omit `externalJwksUri` with abbreviated review bindings so both products trust the key that signs the run's machine tokens.
 Set each `identity` to a test person whose role grants the matching access profile.
 The BReg review binding's test person must also use the subject pinned by the selected Casework producer.
@@ -2230,7 +2240,7 @@ member's `subject` to `{{run.signInSubject.esignet-reviewer.reviewer}}`.
 Other references must name an earlier capture.
 The runner reads and validates the file during `check` and `start`, then snapshots its content before execution, so edits after `start` do not alter that run.
 Journeys execute in file order and each gets fresh captures.
-A journey that succeeded against kept state, including a read-only journey, runs again only after it changes or you clear the state with `--clean`.
+A journey that succeeded against kept state, including a read-only journey, runs again only after it changes or you permanently discard that state with `rstack dev start PROJECT --clean`.
 
 BReg's `tests/journeys.yaml` holds native schema tests. The runner exercises those tests before the registry starts.
 
@@ -2588,7 +2598,9 @@ preview's browser journey runs this binding with the real Casework and Coordinat
 Coordinator refuses, with 401, a completion that the run key did not sign, and the run keeps
 waiting until Casework sends the officer's decision.
 A live Coordinator run binds the connection's address, and the Casework origin changes with
-each start. Let a waiting Coordinator run finish, or start with `--clean`, before you start again.
+each start. Let a waiting Coordinator run finish before restarting.
+Only if you can discard the waiting run and permanently delete the project's managed data,
+run `rstack dev start PROJECT --clean`.
 
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs coordinatorReviewProducer,
     the_coordinator_review_producer_renders_both_sides_with_one_run_key,
@@ -2693,19 +2705,21 @@ The runner then rotates the retained login passwords and verifies both logins be
 The next start skips unchanged journeys that previously passed.
 {/* Evidence: crates/registry-rstack-dev/src/database.rs provision_verified, rotate_retained_passwords, verify_logins;
     crates/registry-platform-provision/src/execute.rs probe_is_satisfied. */}
-Use `rstack dev stop RUN_ID --clean` to delete the managed volume and project state, even after a normal stop or TTL expiry.
-Use `rstack dev start PROJECT --clean` to delete them before starting.
-Both commands permanently delete the project's local development data.
+Both commands below permanently delete the project's managed volume and project state.
+Use `rstack dev stop RUN_ID --clean` even after a normal stop or TTL expiry,
+or `rstack dev start PROJECT --clean` to start fresh.
 When you supply a PostgreSQL server, stop and TTL expiry also drop the run's databases and roles, including the `breg_bbox_` role of a spatial BReg run.
 
 If the connected Docker daemon reports a different ID from the one saved in project state, the runner refuses to start.
-Switch back to the original Docker context to keep using its volume, or start with `--clean` to discard the saved project state and start fresh on the current daemon.
+Switch back to the original Docker context to keep using its volume.
+To discard the saved project state and start fresh on the current daemon, run `rstack dev start PROJECT --clean`.
 
 If the volume is missing and the daemon check passes, the runner moves the previous project state to `<state dir>.orphaned-<timestamp>` beside the project state directory and reports the path.
 The runner leaves that folder for you to inspect. To remove it, delete the reported folder yourself once you no longer need its keys and audit journals.
 
 If a recorded project key is missing, startup refuses and names its path.
-Restore the original key from a backup, or use `--clean` to discard the kept data.
+Restore the original key from a backup to keep your data.
+To permanently discard the data and start fresh, run `rstack dev start PROJECT --clean`.
 When the project first needs a new key, the runner creates it and reports its path.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs check_daemon, orphan_project_state, orphanedState;
@@ -2765,7 +2779,9 @@ For a run on a server by address, use an administrator URL for the same PostgreS
 `--database-url` defaults to `RSTACK_DEV_DATABASE_URL`, as for `start`.
 Recovery checks the recorded cluster identifier and maintenance database before dropping any resources.
 It waits for the process guards to finish, then drops the databases and roles and removes the run directory.
-If the managed PostgreSQL container is gone, recovery removes the run directory and lists any remaining rehearsal databases and roles in `recovered.notDropped`. Run `rstack dev start PROJECT --clean` to clear them.
+If the managed PostgreSQL container is gone, recovery removes the run directory and lists any remaining rehearsal databases and roles in `recovered.notDropped`.
+Review that list before clearing the objects. A clean start permanently deletes all the project's retained development data.
+If you can discard it all, run `rstack dev start PROJECT --clean`.
 If any other step fails, the report gives the reason and the resources you can check before retrying.
 
 An abrupt machine restart can stop a guard before it writes its completed cleanup receipt.
