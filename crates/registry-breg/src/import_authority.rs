@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::contract::Operation;
 use crate::history_maintenance::{lock_registry, HistoryMaintenanceError};
+use crate::migration::operator_reference_is_well_formed;
 use crate::model::CompiledRegistry;
 use crate::postgres::{
     verify_catalog_identity_for_catalog, verify_migration_role, ConnectionConfig,
@@ -48,7 +49,6 @@ pub const MAX_IMPORT_AUTHORITY_ITEMS: i64 = 9_007_199_254_740_991;
 pub const MAX_LISTED_IMPORT_AUTHORITIES: i64 = 100;
 
 const MAX_IDENTIFIER_BYTES: usize = 256;
-const MAX_OPERATOR_REFERENCE_BYTES: usize = 512;
 const MAX_REASON_BYTES: usize = 1024;
 
 const AUDIT_SCHEMA: &str = "breg-import-authority-audit/v2";
@@ -695,7 +695,7 @@ fn validate_open(request: &ImportAuthorityOpenRequest<'_>) -> Result<(), ImportA
         || request.input_digests.len() > MAX_PINNED_INPUT_DIGESTS
         || digests.len() != request.input_digests.len()
         || !request.input_digests.iter().all(|digest| is_digest(digest))
-        || !bounded_text(request.operator_reference, MAX_OPERATOR_REFERENCE_BYTES)
+        || !operator_reference_is_well_formed(request.operator_reference)
         || !bounded_text(request.reason, MAX_REASON_BYTES)
     {
         return Err(ImportAuthorityError::InvalidInput);
@@ -704,7 +704,7 @@ fn validate_open(request: &ImportAuthorityOpenRequest<'_>) -> Result<(), ImportA
 }
 
 fn validate_close(request: &ImportAuthorityCloseRequest<'_>) -> Result<(), ImportAuthorityError> {
-    if !bounded_text(request.operator_reference, MAX_OPERATOR_REFERENCE_BYTES)
+    if !operator_reference_is_well_formed(request.operator_reference)
         || !bounded_text(request.reason, MAX_REASON_BYTES)
     {
         return Err(ImportAuthorityError::InvalidInput);
@@ -1208,9 +1208,172 @@ mod tests {
         request.reason = "";
         assert!(validate_open(&request).is_err());
         let mut request = open_request(&none);
-        let long = "o".repeat(MAX_OPERATOR_REFERENCE_BYTES + 1);
+        let long = "o"
+            .repeat(registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
         request.operator_reference = &long;
         assert!(validate_open(&request).is_err());
+    }
+
+    #[test]
+    fn open_and_close_enforce_shared_operator_reference_grammar() {
+        use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+        use crate::migration::tests::{invalid_operator_references, max_valid_operator_reference};
+
+        const CANARY: &str = "import-lib-canary-6e4a";
+        const FREE_TEXT_REASON: &str = "approved bulk migration; café ticket #42 with free text and more than 64 bytes of context";
+        assert!(FREE_TEXT_REASON.len() > MAXIMUM_OPERATOR_REFERENCE_CHARS);
+
+        let none: Vec<String> = Vec::new();
+        let authority_id = Uuid::from_u128(1);
+        let max_valid = max_valid_operator_reference();
+        let mut max_reason = FREE_TEXT_REASON.to_owned();
+        max_reason.push_str(&"x".repeat(MAX_REASON_BYTES - max_reason.len()));
+        assert_eq!(max_reason.len(), MAX_REASON_BYTES);
+
+        let validate_both = |operator_reference, reason| {
+            let mut open = open_request(&none);
+            open.operator_reference = operator_reference;
+            open.reason = reason;
+            let close = ImportAuthorityCloseRequest {
+                authority_id,
+                operator_reference,
+                reason,
+            };
+            (open.validate(), close.validate())
+        };
+
+        for (operator_reference, reason) in [
+            ("a", FREE_TEXT_REASON),
+            ("Z", FREE_TEXT_REASON),
+            ("7", FREE_TEXT_REASON),
+            ("A.b_c:d/e#f-g", FREE_TEXT_REASON),
+            (max_valid.as_str(), max_reason.as_str()),
+        ] {
+            let (open, close) = validate_both(operator_reference, reason);
+            assert_eq!(open, Ok(()), "{operator_reference:?}");
+            assert_eq!(close, Ok(()), "{operator_reference:?}");
+        }
+
+        let mut invalid_references = invalid_operator_references(CANARY);
+        invalid_references.extend([
+            format!("{CANARY} "),
+            format!(".{CANARY}"),
+            format!("{CANARY}@1"),
+        ]);
+        for invalid in &invalid_references {
+            let (open, close) = validate_both(invalid, FREE_TEXT_REASON);
+            for error in [
+                open.expect_err("invalid open operator reference is refused"),
+                close.expect_err("invalid close operator reference is refused"),
+            ] {
+                assert_eq!(error, ImportAuthorityError::InvalidInput, "{invalid:?}");
+                let rendered = format!("{error:?} {error}");
+                assert!(!rendered.contains(CANARY), "{rendered}");
+            }
+        }
+
+        let over_reason = "r".repeat(MAX_REASON_BYTES + 1);
+        for invalid_reason in ["", "line\nbreak", over_reason.as_str()] {
+            let (open, close) = validate_both(max_valid.as_str(), invalid_reason);
+            assert_eq!(
+                open,
+                Err(ImportAuthorityError::InvalidInput),
+                "{invalid_reason:?}"
+            );
+            assert_eq!(
+                close,
+                Err(ImportAuthorityError::InvalidInput),
+                "{invalid_reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn operator_references_preserves_keyed_activation_scoped_hash() {
+        use crate::migration::tests::MaintenanceFixture;
+
+        const VALUE: &str = "Ops.2026_12:inc/5#42-A";
+        const REASON: &str = "approved bulk migration; ticket #42";
+
+        let fixture = MaintenanceFixture::new("import-authority", 0x65);
+        assert!(matches!(
+            operator_references(
+                fixture.unkeyed_audit.profile(),
+                &fixture.first.activation_id,
+                VALUE,
+                REASON,
+            ),
+            Err(ImportAuthorityError::InvalidInput)
+        ));
+
+        let hash = |activation_id: &str, operator_reference: &str, reason: &str| {
+            operator_references(
+                fixture.keyed_audit.profile(),
+                activation_id,
+                operator_reference,
+                reason,
+            )
+            .expect("operator references hash")
+        };
+
+        let references = hash(&fixture.first.activation_id, VALUE, REASON);
+        assert_eq!(
+            references.operator_reference,
+            fixture.expected_hash(OPERATOR_REFERENCE_DOMAIN, VALUE)
+        );
+        assert_eq!(
+            references.reason_reference,
+            fixture.expected_hash(REASON_REFERENCE_DOMAIN, REASON)
+        );
+        assert!(
+            references.operator_reference.starts_with("hmac-sha256:")
+                && !references.operator_reference.contains(VALUE)
+        );
+        assert_ne!(
+            references.operator_reference,
+            hash(&fixture.second.activation_id, VALUE, REASON).operator_reference
+        );
+        assert_ne!(
+            references.operator_reference,
+            hash(
+                &fixture.first.activation_id,
+                &VALUE.to_ascii_lowercase(),
+                REASON
+            )
+            .operator_reference
+        );
+        let same_text = hash(&fixture.first.activation_id, VALUE, VALUE);
+        assert_ne!(same_text.operator_reference, same_text.reason_reference);
+
+        let now = Utc::now();
+        let authority = ImportAuthority {
+            authority_id: Uuid::from_u128(10),
+            entity_id: "enrollment".to_owned(),
+            profile_id: "loader".to_owned(),
+            operation: "create".to_owned(),
+            max_items: 10,
+            committed_items: 0,
+            input_digests: Vec::new(),
+            activation_id: Uuid::from_u128(1),
+            opened_at: now,
+            expires_at: now + chrono::Duration::days(1),
+            status: ImportAuthorityStatus::Open,
+            closed_at: None,
+        };
+        let entry = audit_record(
+            ImportAuthorityStatus::Open,
+            &authority,
+            &fixture.first.activation_id,
+            Some(&references),
+        );
+        assert_eq!(entry["operatorReference"], references.operator_reference);
+        assert_eq!(entry["reasonReference"], references.reason_reference);
+        let rendered = entry.to_string();
+        assert!(!rendered.contains(VALUE) && !rendered.contains(REASON));
+
+        let projected = serde_json::to_string(&authority).expect("authority serializes");
+        assert!(!projected.contains("operatorReference") && !projected.contains("reasonReference"));
     }
 
     #[test]

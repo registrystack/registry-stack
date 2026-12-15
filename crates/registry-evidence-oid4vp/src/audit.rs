@@ -10,7 +10,8 @@ use registry_platform_audit::{
     AuditDestination, AuditError, AuditKeyHasher, AuditProfile, AuditRequest, AuditUnavailable,
     AuditWriter,
 };
-use serde_json::{json, Map, Value};
+use registry_platform_httpsec::TraceId;
+use serde_json::{Map, Value};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -76,42 +77,35 @@ impl SessionAudit {
         policy_id: &str,
         principal: &Principal,
         qualify_by_issuer: bool,
+        trace_id: Option<&TraceId>,
     ) -> Result<Pending, AuditFailure> {
-        let mut record = Map::from_iter([
-            ("operation".to_owned(), Value::from("session_creation")),
-            ("outcome".to_owned(), Value::from("attempted")),
-            ("policy".to_owned(), Value::from(policy_id)),
-        ]);
+        let mut extra = Map::new();
         let scope = if qualify_by_issuer {
             principal.issuer.as_str()
         } else {
             ""
         };
         if let Some(client) = principal.client.as_deref() {
-            record.insert(
+            extra.insert(
                 "clientPseudonym".to_owned(),
                 Value::from(self.pseudonym(CLIENT_CLASS, scope, client)?),
             );
         }
         if let Some(subject) = principal.subject.as_deref() {
-            record.insert(
+            extra.insert(
                 "subjectPseudonym".to_owned(),
                 Value::from(self.pseudonym(SUBJECT_CLASS, scope, subject)?),
             );
         }
-        let request = self
-            .writer
-            .begin(
-                OID4VP_AUDIT_SCHEMA,
-                audit_ref,
-                Value::Object(record),
-                json!({"operation":"session_creation","outcome":"unfinished"}),
-            )
-            .await?;
-        Ok(Pending {
-            request,
-            operation: "session_creation",
-        })
+        self.begin_plain(
+            "session_creation",
+            audit_ref,
+            Some(policy_id),
+            None,
+            extra,
+            trace_id,
+        )
+        .await
     }
 
     /// Begin serving a request object before it is signed or released.
@@ -119,20 +113,17 @@ impl SessionAudit {
         &self,
         audit_ref: &str,
         policy_id: &str,
+        trace_id: Option<&TraceId>,
     ) -> Result<Pending, AuditFailure> {
-        let request = self
-            .writer
-            .begin(
-                OID4VP_AUDIT_SCHEMA,
-                audit_ref,
-                json!({"operation":"request_fetch","outcome":"attempted","policy":policy_id}),
-                json!({"operation":"request_fetch","outcome":"unfinished"}),
-            )
-            .await?;
-        Ok(Pending {
-            request,
-            operation: "request_fetch",
-        })
+        self.begin_plain(
+            "request_fetch",
+            audit_ref,
+            Some(policy_id),
+            None,
+            Map::new(),
+            trace_id,
+        )
+        .await
     }
 
     /// Begin accepting a wallet's presentation. The presentation itself is
@@ -141,6 +132,7 @@ impl SessionAudit {
         &self,
         audit_ref: &str,
         policy_id: &str,
+        trace_id: Option<&TraceId>,
     ) -> Result<Pending, AuditFailure> {
         self.begin_plain(
             "response_acceptance",
@@ -148,6 +140,7 @@ impl SessionAudit {
             Some(policy_id),
             None,
             Map::new(),
+            trace_id,
         )
         .await
     }
@@ -159,6 +152,7 @@ impl SessionAudit {
         audit_ref: &str,
         policy_id: &str,
         category: &'static str,
+        trace_id: Option<&TraceId>,
     ) -> Result<Pending, AuditFailure> {
         self.begin_plain(
             "wallet_error",
@@ -166,6 +160,7 @@ impl SessionAudit {
             Some(policy_id),
             Some(category),
             Map::new(),
+            trace_id,
         )
         .await
     }
@@ -176,6 +171,7 @@ impl SessionAudit {
         audit_ref: &str,
         policy_id: &str,
         category: &'static str,
+        trace_id: Option<&TraceId>,
     ) -> Result<(), AuditFailure> {
         self.begin_plain(
             "response_refusal",
@@ -183,6 +179,7 @@ impl SessionAudit {
             Some(policy_id),
             None,
             Map::new(),
+            trace_id,
         )
         .await?
         .finish(category)
@@ -198,6 +195,7 @@ impl SessionAudit {
         policy_id: Option<&str>,
         reader: &Principal,
         qualify_by_issuer: bool,
+        trace_id: Option<&TraceId>,
     ) -> Result<Pending, AuditFailure> {
         let mut extra = Map::new();
         let scope = if qualify_by_issuer {
@@ -211,7 +209,7 @@ impl SessionAudit {
                 Value::from(self.pseudonym(CLIENT_CLASS, scope, client)?),
             );
         }
-        self.begin_plain("evidence_read", audit_ref, policy_id, None, extra)
+        self.begin_plain("evidence_read", audit_ref, policy_id, None, extra, trace_id)
             .await
     }
 
@@ -221,9 +219,9 @@ impl SessionAudit {
         audit_ref: &str,
         policy_id: Option<&str>,
         category: Option<&'static str>,
-        extra: Map<String, Value>,
+        mut record: Map<String, Value>,
+        trace_id: Option<&TraceId>,
     ) -> Result<Pending, AuditFailure> {
-        let mut record = extra;
         record.extend([
             ("operation".to_owned(), Value::from(operation)),
             ("outcome".to_owned(), Value::from("attempted")),
@@ -234,16 +232,23 @@ impl SessionAudit {
         if let Some(category) = category {
             record.insert("category".to_owned(), Value::from(category));
         }
+        if let Some(trace_id) = trace_id {
+            record.insert("traceId".to_owned(), Value::from(trace_id.as_str()));
+        }
         let request = self
             .writer
             .begin(
                 OID4VP_AUDIT_SCHEMA,
                 audit_ref,
                 Value::Object(record),
-                json!({"operation": operation, "outcome": "unfinished"}),
+                outcome_record(operation, "unfinished", trace_id),
             )
             .await?;
-        Ok(Pending { request, operation })
+        Ok(Pending {
+            request,
+            operation,
+            trace_id: trace_id.cloned(),
+        })
     }
 
     fn pseudonym(&self, class: &str, scope: &str, value: &str) -> Result<String, AuditFailure> {
@@ -253,18 +258,38 @@ impl SessionAudit {
     }
 }
 
+fn outcome_record(
+    operation: &'static str,
+    outcome: &'static str,
+    trace_id: Option<&TraceId>,
+) -> Value {
+    let mut record = Map::from_iter([
+        ("operation".to_owned(), Value::from(operation)),
+        ("outcome".to_owned(), Value::from(outcome)),
+    ]);
+    if let Some(trace_id) = trace_id {
+        record.insert("traceId".to_owned(), Value::from(trace_id.as_str()));
+    }
+    Value::Object(record)
+}
+
 /// An operation whose terminal outcome is still owed. Dropping it records
 /// `unfinished`, which covers timeout, cancellation, and early return.
 pub struct Pending {
     request: AuditRequest,
     operation: &'static str,
+    trace_id: Option<TraceId>,
 }
 
 impl Pending {
     /// Record the terminal outcome.
     pub async fn finish(mut self, outcome: &'static str) -> Result<(), AuditFailure> {
         self.request
-            .respond(json!({"operation": self.operation, "outcome": outcome}))
+            .respond(outcome_record(
+                self.operation,
+                outcome,
+                self.trace_id.as_ref(),
+            ))
             .await?;
         Ok(())
     }
@@ -309,7 +334,13 @@ mod tests {
                 client: Some("client".to_owned()),
             };
             audit
-                .begin_session_creation(&format!("session-{index}"), "policy", &principal, qualify)
+                .begin_session_creation(
+                    &format!("session-{index}"),
+                    "policy",
+                    &principal,
+                    qualify,
+                    None,
+                )
                 .await
                 .unwrap()
                 .finish("created")
@@ -321,6 +352,7 @@ mod tests {
                     Some("policy"),
                     &principal,
                     qualify,
+                    None,
                 )
                 .await
                 .unwrap()
@@ -329,9 +361,15 @@ mod tests {
                 .unwrap();
         }
         let text = std::fs::read_to_string(journal).unwrap();
-        let records: Vec<Value> = text
+        let all_entries: Vec<Value> = text
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for entry in &all_entries {
+            assert!(entry["record"].get("traceId").is_none());
+        }
+        let records: Vec<Value> = all_entries
+            .into_iter()
             .filter(|entry: &Value| entry["record"]["clientPseudonym"].is_string())
             .collect();
         assert_eq!(records.len(), 6);
@@ -349,6 +387,143 @@ mod tests {
             assert_eq!(records[0]["record"]["clientPseudonym"], client);
             assert_eq!(records[0]["record"]["subjectPseudonym"], subject);
             assert_eq!(records[1]["record"]["clientPseudonym"], client);
+        }
+    }
+
+    #[tokio::test]
+    async fn trace_id_is_optional_and_carried_on_completed_and_unfinished_pairs() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = directory.path().join("audit.jsonl");
+        let destination = AuditDestination::from_settings(
+            AuditDestinationKind::File,
+            Some(journal.clone()),
+            None,
+            None,
+        )
+        .unwrap();
+        let writer = AuditWriter::open(destination, Posture::Production)
+            .await
+            .unwrap();
+        let audit = SessionAudit::with_writer(writer.clone(), vec![7; 48]).unwrap();
+        let principal = Principal {
+            issuer: "https://issuer.invalid".to_owned(),
+            subject: Some("person".to_owned()),
+            client: Some("client".to_owned()),
+        };
+        let trace_a = TraceId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let trace_b = TraceId::parse("fedcba9876543210fedcba9876543210").unwrap();
+
+        audit
+            .begin_session_creation("ref-create", "policy", &principal, false, Some(&trace_a))
+            .await
+            .unwrap()
+            .finish("created")
+            .await
+            .unwrap();
+        let unfinished_traced = audit
+            .begin_request_fetch("ref-fetch-unfinished", "policy", Some(&trace_b))
+            .await
+            .unwrap();
+        drop(unfinished_traced);
+        let unfinished_untraced = audit
+            .begin_response_acceptance("ref-accept-unfinished", "policy", None)
+            .await
+            .unwrap();
+        drop(unfinished_untraced);
+        audit
+            .begin_wallet_error("ref-error", "policy", "access_denied", Some(&trace_a))
+            .await
+            .unwrap()
+            .finish("access_denied")
+            .await
+            .unwrap();
+        audit
+            .record_response_refusal("ref-refusal", "policy", "decryption", Some(&trace_b))
+            .await
+            .unwrap();
+        audit
+            .begin_evidence_read(
+                "ref-read",
+                Some("policy"),
+                &principal,
+                false,
+                Some(&trace_a),
+            )
+            .await
+            .unwrap()
+            .finish("delivered_and_consumed")
+            .await
+            .unwrap();
+
+        writer.wait_for_detached_entries();
+        let entries: Vec<Value> = std::fs::read_to_string(journal)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(entries.len(), 12);
+
+        for (audit_ref, operation, outcome, expected_trace) in [
+            (
+                "ref-create",
+                "session_creation",
+                "created",
+                Some(trace_a.as_str()),
+            ),
+            (
+                "ref-fetch-unfinished",
+                "request_fetch",
+                "unfinished",
+                Some(trace_b.as_str()),
+            ),
+            (
+                "ref-accept-unfinished",
+                "response_acceptance",
+                "unfinished",
+                None,
+            ),
+            (
+                "ref-error",
+                "wallet_error",
+                "access_denied",
+                Some(trace_a.as_str()),
+            ),
+            (
+                "ref-refusal",
+                "response_refusal",
+                "decryption",
+                Some(trace_b.as_str()),
+            ),
+            (
+                "ref-read",
+                "evidence_read",
+                "delivered_and_consumed",
+                Some(trace_a.as_str()),
+            ),
+        ] {
+            let pair: Vec<&Value> = entries
+                .iter()
+                .filter(|entry| entry["correlation"] == audit_ref)
+                .collect();
+            assert_eq!(pair.len(), 2, "{audit_ref}");
+            assert_eq!(pair[0]["phase"], "request");
+            assert_eq!(pair[1]["phase"], "response");
+            assert_eq!(pair[0]["record"]["outcome"], "attempted");
+            assert_eq!(pair[1]["record"]["outcome"], outcome);
+            for entry in pair {
+                let record = entry["record"].as_object().unwrap();
+                assert_eq!(
+                    record.get("operation").and_then(Value::as_str),
+                    Some(operation)
+                );
+                assert_eq!(
+                    record.get("traceId").and_then(Value::as_str),
+                    expected_trace
+                );
+                if expected_trace.is_none() {
+                    assert!(!record.contains_key("traceId"));
+                }
+            }
         }
     }
 }

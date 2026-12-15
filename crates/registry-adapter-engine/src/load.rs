@@ -2044,6 +2044,16 @@ audit: {retentionDays: 90}
             let (text, pointer) = if removed.path == "endpoints.*.caBundleRef" {
                 (RUNTIME_PREFIX.replace("endpoints: []\n", "endpoints:\n  - endpoint: tracker\n    baseUrl: https://tracker.example.test\n    caBundleRef: secret:file/legacy-ca.pem\n"),
                  "/endpoints/0/caBundleRef".to_owned())
+            } else if let Some(member) = removed.path.strip_prefix("database.") {
+                (
+                    RUNTIME_PREFIX.replace(
+                        "database: {runtimeUrlRef: 'secret:env/DB', migrationUrlRef: 'secret:env/DB'}\n",
+                        &format!(
+                            "database:\n  runtimeUrlRef: secret:env/DB\n  migrationUrlRef: secret:env/DB\n  {member}: legacy\n"
+                        ),
+                    ),
+                    format!("/database/{member}"),
+                )
             } else {
                 let (prefix, member) = removed.path.rsplit_once('.').unwrap_or(("", removed.path));
                 let fragment = if prefix.is_empty() {
@@ -2058,11 +2068,94 @@ audit: {retentionDays: 90}
             };
             write_test_runtime(&runtime, text);
             let Err(LoadError::Runtime(message)) = read_runtime(&runtime, default_posture()) else {
-                panic!("expected runtime refusal");
+                panic!("expected runtime refusal for {}", removed.path);
             };
-            assert!(message.contains("config.removed-key"), "{message}");
-            assert!(message.contains(&pointer), "{message}");
-            assert!(message.contains(removed.replacement), "{message}");
+            assert!(
+                message.contains("config.removed-key"),
+                "engine load refusal missing config.removed-key for {}",
+                removed.path
+            );
+            assert!(
+                message.contains(&pointer),
+                "engine load refusal missing pointer for {}",
+                removed.path
+            );
+            assert!(
+                message.contains(removed.replacement),
+                "engine load refusal missing replacement guidance for {}",
+                removed.path
+            );
+        }
+    }
+
+    #[test]
+    fn engine_load_refuses_the_retired_database_plaintext_key() {
+        let directory = private_fixture_directory().unwrap();
+        let runtime = directory
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("runtime.yaml");
+        let valid_oidc = "oidc:\n  issuers:\n    primary: {issuer: 'https://primary.example.test', audience: primary-api, allowedClients: [primary-client]}\n";
+
+        write_test_runtime(
+            &runtime,
+            format!("{RUNTIME_PREFIX}{valid_oidc}store:\n  testOnlyPlaintext: true\n"),
+        );
+        let Err(LoadError::Runtime(message)) = read_runtime(&runtime, default_posture()) else {
+            panic!("store block on facade runtime must be refused");
+        };
+        assert!(
+            message.contains("config.unknown-key")
+                && message.contains(" /store\n")
+                && !message.contains("config.removed-key")
+                && !message.contains("store.transport"),
+            "facade runtime must reject store as unknown key at /store without mislabeling"
+        );
+
+        let canary = "SYNTHETIC_FACADE_ENGINE_CANARY";
+        for (label, transport, scalar) in [
+            (
+                "loopback/canary",
+                "  transport: loopback-plaintext\n",
+                canary,
+            ),
+            ("omitted/true", "", "true"),
+        ] {
+            let text = format!(
+                "{}{valid_oidc}",
+                RUNTIME_PREFIX.replace(
+                    "database: {runtimeUrlRef: 'secret:env/DB', migrationUrlRef: 'secret:env/DB'}\n",
+                    &format!(
+                        "database:\n  runtimeUrlRef: secret:env/DB\n  migrationUrlRef: secret:env/DB\n{transport}  testOnlyPlaintext: {scalar}\n"
+                    ),
+                )
+            );
+            let line = text
+                .lines()
+                .position(|entry| entry.starts_with("  testOnlyPlaintext:"))
+                .expect("retired key line")
+                + 1;
+            write_test_runtime(&runtime, text);
+            let Err(LoadError::Runtime(message)) = read_runtime(&runtime, default_posture()) else {
+                panic!("{label}: expected runtime refusal");
+            };
+            let position = format!("{}:{line}:3", runtime.display());
+            assert!(
+                !message.contains(canary) && !message.contains("store."),
+                "{label}: refusal leaked canary or mislabeled store path"
+            );
+            for expected in [
+                "config.removed-key",
+                "/database/testOnlyPlaintext",
+                "database.transport",
+                position.as_str(),
+            ] {
+                assert!(
+                    message.contains(expected),
+                    "{label}: refusal missing {expected}"
+                );
+            }
         }
     }
 

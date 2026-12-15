@@ -88,12 +88,23 @@ rstack breg connection use pilot
 rstack breg api /v1/records/contacts
 ```
 
-The selection belongs to that product and project. An explicit `--connection` or
-`--url` selects the connection for one invocation. Scripts can name `--connection pilot`
+To select or use a project from another working directory, pass the project directory as the
+optional trailing `PROJECT` argument:
+
+```sh
+rstack breg connection use pilot ./project
+rstack breg api /v1/records/contacts ./project
+```
+
+`PROJECT` selects which project's saved default connection to use or update. When `PROJECT` is
+omitted, both commands start the product-marker search in the current directory and walk ancestor
+directories. The selection belongs to that product and project. On `api`, an explicit `--url` or
+`--connection` skips project lookup for one invocation. Scripts can name `--connection pilot`
 explicitly. Settings live in `$XDG_CONFIG_HOME/registrystack/connections.yaml`, or
 `~/.config/registrystack/connections.yaml` when `XDG_CONFIG_HOME` is unset.
 
-{/* Evidence: crates/registry-cli-api/src/connection.rs, select and store_path;
+{/* Evidence: crates/registry-cli-api/src/connection.rs, select, resolve_saved, and store_path;
+    crates/registry-cli-api/src/project.rs, find_project and product_marker;
     crates/registry-cli-api/src/api.rs, resolve_connection. */}
 
 ## Send a request body

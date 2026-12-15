@@ -21,6 +21,24 @@
   support Retrieve and Lookup by external identifier. The example exposes only
   `active` in the Record's data. Synthetic fixtures cover the source exchanges.
 
+- BREAKING: Align `adapterctl` with platform CLI conventions (`CFG-CLI-1`,
+  `CFG-CLI-4`, `CFG-DIAG-4`). Rename `--runtime` to `--runtime-config` on
+  `check`, `job check`, and `verify --live`, and rename `--project` to
+  `--project-file` (still paired with `--profile`, pass both or neither) on
+  `job check`. Neither old flag keeps an alias, and passing `--runtime` or
+  `--project` exits `2` without reading or writing files. Every
+  `adapterctl --format json` report adds the top-level `version` member holding
+  the displayed `adapterctl` CLI version, and `adapterctl payments check-pack`
+  moves the provider pack version from `version` to `packVersion` (beside
+  `packId`) so it does not collide with the top-level CLI `version` member.
+  Update strict JSON parsers to accept the top-level `version` member, and
+  update scripts or parsers reading `payments check-pack` output from `version`
+  to `packVersion`. The server binaries `adapter` and `adapter-job` are
+  unchanged. Updated commands:
+  `adapterctl check <PROJECT> --runtime-config <RUNTIME_FILE>`,
+  `adapterctl job check <PACK> <JOB> --runtime-config <RUNTIME_FILE> --profile <PROFILE_FILE> --project-file <PROJECT_FILE>`,
+  and `adapterctl verify --live <PROJECT> --runtime-config <RUNTIME_FILE>`.
+
 ## 0.59.0
 
 - BREAKING: The Registry Adapter facade refuses an access token that carries

@@ -19,6 +19,7 @@ use registry_breg_client::{
     BRegIdempotencyKey, BRegProblemCode, BRegReleaseStatus, BaseRegistryClient,
     BaseRegistryClientConfig, BaseRegistryClientError, StaticToken, TransportKind, Uuid,
 };
+use registry_platform_httpsec::TraceContext;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use url::Url;
@@ -250,6 +251,12 @@ async fn a_timed_out_mutation_is_resent_identically_under_the_same_key() {
 
 #[tokio::test]
 async fn a_5xx_answer_is_resent_and_the_later_result_returned() {
+    let parent =
+        HeaderValue::from_static("00-11111111111111111111111111111111-2222222222222222-00");
+    let mut inbound = HeaderMap::new();
+    inbound.insert("traceparent", parent.clone());
+    inbound.insert("tracestate", HeaderValue::from_static("vendor=fixture"));
+    let trace = TraceContext::from_inbound(&inbound).expect("valid inbound trace");
     for unavailable in [
         Answer::Problem(BRegProblemCode::ServiceUnavailable, None),
         Answer::Problem(BRegProblemCode::ActionEvidenceFailed, None),
@@ -257,12 +264,16 @@ async fn a_5xx_answer_is_resent_and_the_later_result_returned() {
         Answer::Json(StatusCode::BAD_GATEWAY, r#"{"edge":true}"#),
     ] {
         let (address, script, server) = serve(&[unavailable, Answer::Published]).await;
-        let published = publish(&client(config(&address)))
+        let client = client(config(&address)).with_trace_context(Some(&trace));
+        let published = publish(&client)
             .await
             .expect("the resend settles the publication");
         assert_eq!(published.value.as_bytes(), PUBLISHED.as_bytes());
         let observations = script.observations();
         assert_eq!(observations.len(), 2);
+        let headers = &observations[0].headers;
+        assert!(headers.get_all("traceparent").iter().eq([&parent]));
+        assert!(!headers.contains_key("tracestate"));
         assert_identical_resends(&observations);
         server.abort();
     }

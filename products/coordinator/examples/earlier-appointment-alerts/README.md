@@ -53,7 +53,7 @@ bregctl generate schemas \
   products/coordinator/examples/earlier-appointment-alerts/source-registry \
   --output /new/record-contracts
 messagingctl generate templates \
-  --project products/coordinator/examples/earlier-appointment-alerts/notices \
+  products/coordinator/examples/earlier-appointment-alerts/notices \
   --output /new/notices.contract.json
 coordinatorctl check \
   products/coordinator/examples/earlier-appointment-alerts --explain

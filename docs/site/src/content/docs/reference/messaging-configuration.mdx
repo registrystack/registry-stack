@@ -177,7 +177,7 @@ Definite failures retry with jittered exponential backoff. Uncertain sends (incl
 - **Templates (`templates/<id>/<version>/`)**: closed `template.yaml` (`kind: MessagingTemplate`, up to 32 locales, email parts `subject`/`text`/optional `html`, SMS part `text`), self-contained JSON Schema 2020-12 `schema.json`, optional `sample.json` (renders all locales during `check`), and `<locale>/<part>.j2` (max 64 KiB each).
 - **Template sandbox**: loader-less Jinja (no `include`, `import`, `extends`, macros, built-in filters/globals, or I/O). Missing or null values fail render. Only `date` and `number(decimals)` filters exist. Ceilings: 512 bytes subject (newlines stripped), 64 KiB text (control characters stripped), 256 KiB HTML (mandatory auto-escaping). Undeclared locales fail `422 template.locale-unavailable`.
 
-Build write-once packages with `messagingctl package PROJECT --output DIRECTORY` (excluding runtime config and secrets). Use `--project` while authoring and `--package` for built output.
+Build write-once packages with `messagingctl package PROJECT --output DIRECTORY` (excluding runtime config and secrets). Use `check PROJECT` and `preview TEMPLATE VERSION PROJECT` while authoring and `--package` for built output.
 
 {/* Evidence: crates/registry-messaging/src/dispatch.rs, rate_per_second;
     crates/registry-messaging-core/src/problem.rs, TEMPLATE_LOCALE_UNAVAILABLE_PROBLEM;

@@ -16,6 +16,50 @@
   Messaging rejects `Registry-Acting-For` or `Registry-Acting-For-Actor` with
   `403 acting-for.unsupported` even without a verifier. A verified party
   without either header returns `400 call-context.invalid`.
+- BREAKING: The optional `--operator-reference` flag on `messagingctl apply`
+  now enforces the shared 1 to 64 character ASCII identifier grammar and exits
+  `2` during argument parsing without repeating rejected values. Replace spaced
+  or non-conforming values such as `--operator-reference "change 1234"` with an
+  identifier such as `--operator-reference CHANGE-1234` and keep descriptions
+  in your change record. Existing ledger rows, audit entries, keyed-hash
+  storage, and `--backup` rules remain unchanged. See
+  [Deploy Registry Messaging](../../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package)
+  for the full grammar, original-record guidance, and backup limits.
+
+- BREAKING: `messagingctl check`, `messagingctl preview`, and
+  `messagingctl generate templates` take the editable project directory as the
+  last positional argument `PROJECT` instead of `--project` (CFG-CLI-1). Passing
+  `--project` now exits 2 (`usage.invalid`). `--package DIRECTORY` and
+  `--runtime-config FILE` remain unchanged on `check` and `preview`, and
+  `--output FILE` remains required on `generate templates`. Migration: pass the
+  project directory as the last positional argument instead of `--project`:
+  `messagingctl check ./notices`,
+  `messagingctl check ./notices --runtime-config FILE` (or
+  `messagingctl check --runtime-config FILE ./notices`),
+  `messagingctl preview TEMPLATE VERSION ./notices --locale LOCALE --data FILE`,
+  and `messagingctl generate templates ./notices --output FILE`.
+
+- BREAKING: `messagingctl package PROJECT` now requires exactly one of
+  `--output DIRECTORY` or `--dry-run` (mutually exclusive). Passing both flags
+  or omitting both now exits 2 (`usage.invalid`). A `--dry-run` run writes
+  nothing, omits `output` from its JSON report while preserving `dryRun: true`
+  and the identical `projectDigest` under the same `--revision`, and prints
+  `dry run: <project> (no package written)` in human mode. Write runs keep
+  `output` and `dryRun: false`. Migration: remove `--output DIRECTORY` from
+  `messagingctl package PROJECT --output DIRECTORY --dry-run` calls (run
+  `messagingctl package PROJECT --dry-run` instead) and check `dryRun` rather
+  than `output` when reading dry-run JSON reports.
+
+- `messagingctl retention erase-expired` without `--apply` now keeps only the
+  cutoff and due counts on standard output in human text mode and writes
+  `Preview only. Nothing was erased. Pass --apply to erase.` as the final line
+  on standard error (CFG-CLI-2), replacing the previous stdout line
+  `run again with --apply to erase`. Exit status `0`, `--apply` output,
+  `--format json` (`applied: false` with empty standard error), failure output,
+  and message actions are unchanged. Migration: update scripts or wrappers that
+  read human preview output to expect counts on stdout and the preview notice
+  on stderr, or switch to `--format json` and check `applied`. Pass `--apply`
+  to erase expired data rather than preview it.
 
 ## 0.59.0
 

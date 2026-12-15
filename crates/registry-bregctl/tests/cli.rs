@@ -11023,6 +11023,212 @@ fn migration_reconcile_verifies_intent_before_database_authority_and_stays_value
 }
 
 #[test]
+fn apply_and_migration_reconcile_enforce_shared_operator_reference_grammar() {
+    const GUIDANCE: [&str; 6] = [
+        "--operator-reference",
+        "starting with an ASCII letter or digit",
+        "1 to 64 ASCII characters",
+        ". _ : / # -",
+        "OPS-1042",
+        "free text",
+    ];
+    const CANARY: &str = "op-ref-canary-7f3a";
+
+    let fixture =
+        RuntimePackageFixture::production(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 1)));
+    let missing_config = fixture
+        .runtime_config
+        .with_file_name("missing-runtime.yaml");
+    let missing_package = fixture.package.with_file_name("missing-package");
+    let mismatched_digest = format!("sha256:{}", "0".repeat(64));
+    assert_ne!(fixture.package_digest, mismatched_digest);
+
+    let invoke =
+        |format: &str, command: &[&str], config: &Path, pkg: &Path, extra: &[&str], value: &str| {
+            let attached = format!("--operator-reference={value}");
+            let mut args = vec!["--format", format];
+            args.extend_from_slice(command);
+            args.extend(["--runtime-config", path(config), "--package", path(pkg)]);
+            args.extend_from_slice(extra);
+            if value.starts_with('-') {
+                args.push(attached.as_str());
+            } else {
+                args.extend(["--operator-reference", value]);
+            }
+            bregctl(&args)
+        };
+
+    let max_valid = format!("A.b_c:d/e#f-{}", "9".repeat(64 - 12));
+    assert_eq!(max_valid.len(), 64);
+    for (command, extra, expected_code) in [
+        (
+            &["apply", "--initial"][..],
+            &["--expected-digest", mismatched_digest.as_str()][..],
+            "apply.package.digest-mismatch",
+        ),
+        (
+            &["migration", "reconcile"][..],
+            &[][..],
+            "migration.reconcile.package.refused",
+        ),
+    ] {
+        let output = invoke(
+            "json",
+            command,
+            &fixture.runtime_config,
+            &fixture.package,
+            extra,
+            &max_valid,
+        );
+        assert_eq!(output.status.code(), Some(1), "{expected_code}: {output:?}");
+        assert!(output.stderr.is_empty(), "{expected_code}: {output:?}");
+        assert_eq!(
+            json_stdout(&output)["diagnostics"][0]["code"],
+            expected_code
+        );
+    }
+
+    let over_max = format!("A{CANARY}{}", "9".repeat(64 - CANARY.len()));
+    assert_eq!(over_max.len(), 65);
+    let invalid_cases = [
+        ("65-char", over_max),
+        ("internal-space", format!("change {CANARY}")),
+        ("lead-hyphen", format!("-{CANARY}")),
+        ("lead-space", format!(" {CANARY}")),
+        ("non-ascii", format!("{CANARY}-é")),
+    ];
+
+    for (command, expected_code) in [
+        (
+            &["apply", "--initial"][..],
+            "apply.operator-reference.refused",
+        ),
+        (
+            &["migration", "reconcile"][..],
+            "migration.reconcile.operator-reference.refused",
+        ),
+    ] {
+        for (case, value) in &invalid_cases {
+            let output = invoke(
+                "json",
+                command,
+                &missing_config,
+                &missing_package,
+                &[],
+                value,
+            );
+            assert_eq!(output.status.code(), Some(1), "{expected_code} {case}");
+            assert!(output.stderr.is_empty(), "{expected_code} {case}");
+            let report = json_stdout(&output);
+            let diagnostic = &report["diagnostics"][0];
+            assert_eq!(diagnostic["code"], expected_code, "{case}");
+            assert_eq!(diagnostic["path"], "operatorReference", "{case}");
+            let message = diagnostic["message"].as_str().expect("message text");
+            assert!(
+                GUIDANCE.iter().all(|part| message.contains(part)),
+                "{expected_code} {case}: {message}"
+            );
+            assert!(!message.contains(';'), "{expected_code} {case}: {message}");
+            assert!(
+                !message.replace(". _ : / # -", "").contains(':'),
+                "{expected_code} {case}: {message}"
+            );
+            if expected_code == "apply.operator-reference.refused" {
+                for fragment in ["keyed", "hash", "apply again", "Nothing was changed"] {
+                    assert!(
+                        message.contains(fragment),
+                        "{expected_code} {case} missing {fragment}: {message}"
+                    );
+                }
+            }
+            assert!(
+                !String::from_utf8_lossy(&output.stdout).contains(CANARY),
+                "{expected_code} {case}"
+            );
+            if matches!(*case, "65-char" | "internal-space") {
+                let human = invoke(
+                    "human",
+                    command,
+                    &missing_config,
+                    &missing_package,
+                    &[],
+                    value,
+                );
+                assert_eq!(human.status.code(), Some(1), "{expected_code} {case}");
+                assert!(human.stdout.is_empty(), "{expected_code} {case}");
+                let stderr = String::from_utf8_lossy(&human.stderr);
+                let normalized_stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(
+                    GUIDANCE.iter().all(|part| normalized_stderr.contains(part))
+                        && !stderr.contains(CANARY),
+                    "{expected_code} {case} (human): {stderr}"
+                );
+            }
+        }
+    }
+
+    // Reconcile, timer, and import-authority share the exact same grammar
+    // diagnostic message while apply keeps its distinct keyed-audit guidance.
+    let invalid_reference = format!("change {CANARY}");
+    let reconcile_output = invoke(
+        "json",
+        &["migration", "reconcile"],
+        &missing_config,
+        &missing_package,
+        &[],
+        &invalid_reference,
+    );
+    let reconcile_message = json_stdout(&reconcile_output)["diagnostics"][0]["message"]
+        .as_str()
+        .expect("reconcile message")
+        .to_owned();
+    let timer_output = bregctl(&[
+        "--format",
+        "json",
+        "timer",
+        "retry",
+        "--runtime-config",
+        path(&missing_config),
+        "--occurrence-id",
+        "00000000-0000-4000-8000-000000000001",
+        "--expected-attempt-count",
+        "0",
+        "--operator-reference",
+        &invalid_reference,
+        "--reason",
+        "retry after outage",
+    ]);
+    assert_eq!(timer_output.status.code(), Some(1));
+    assert_eq!(
+        json_stdout(&timer_output)["diagnostics"][0]["message"].as_str(),
+        Some(reconcile_message.as_str())
+    );
+    let import_output = bregctl(&[
+        "--format",
+        "json",
+        "import-authority",
+        "open",
+        "--runtime-config",
+        path(&missing_config),
+        "--record-type",
+        "widget",
+        "--profile",
+        "loader",
+        "--max-items",
+        "10",
+        "--operator-reference",
+        &invalid_reference,
+        "--reason",
+        "approved bulk load",
+    ]);
+    assert_eq!(import_output.status.code(), Some(1));
+    assert_eq!(
+        json_stdout(&import_output)["diagnostics"][0]["message"].as_str(),
+        Some(reconcile_message.as_str())
+    );
+}
+
+#[test]
 fn field_encryption_preflight_refuses_a_package_that_does_not_succeed_the_active_package() {
     let fixture = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
     let preflight = |package: &Path| {

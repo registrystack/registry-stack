@@ -1017,7 +1017,7 @@ struct ApplyArgs {
     #[arg(long = "backup", value_name = "BINDING_PATH=BINDING_FILE")]
     backups: Vec<String>,
 
-    /// Operator change reference, at most 512 bytes, recorded as a keyed hash in the activation ledger and audit.
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash in the activation ledger and audit.
     #[arg(long, value_name = "REFERENCE")]
     operator_reference: Option<String>,
 
@@ -1349,7 +1349,7 @@ struct ImportAuthorityOpenArgs {
     #[arg(long = "input-sha256", value_name = "SHA256")]
     input_sha256: Vec<String>,
 
-    /// Operator change reference recorded as a keyed hash.
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash.
     #[arg(long, value_name = "REFERENCE")]
     operator_reference: String,
 
@@ -1371,7 +1371,7 @@ struct ImportAuthorityCloseArgs {
     #[arg(long, value_name = "UUID")]
     authority_id: String,
 
-    /// Operator change reference recorded as a keyed hash.
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash.
     #[arg(long, value_name = "REFERENCE")]
     operator_reference: String,
 
@@ -1883,7 +1883,7 @@ struct MigrationReconcileArgs {
     #[arg(long, value_name = "ABSOLUTE_DIRECTORY")]
     package: PathBuf,
 
-    /// Operator change reference recorded as a keyed hash when applying the transition.
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash when applying the transition.
     #[arg(long, value_name = "REFERENCE")]
     operator_reference: String,
 
@@ -3443,6 +3443,7 @@ where
                     &args.file,
                     format.is_json(),
                     args.deny_warnings,
+                    registry_platform_buildinfo::DISPLAY_VERSION,
                 ) {
                     Ok(code) => ExitCode::from(code),
                     Err(error) => {
@@ -4889,6 +4890,8 @@ fn review_recovery_failure(command: &'static str, error: ReviewRecoveryCliError)
     }
 }
 
+pub(crate) const OPERATOR_REFERENCE_GRAMMAR_MESSAGE: &str = "--operator-reference must be 1 to 64 ASCII characters (letters, digits, and . _ : / # -), starting with an ASCII letter or digit. Pass an identifier such as OPS-1042 and keep free text in the change or ticket record";
+
 fn import_authority_failure(
     command: &'static str,
     error: ImportAuthorityCliError,
@@ -4922,11 +4925,20 @@ fn import_authority_failure(
             DiagnosticArtifact::ImportAuthority,
             SuggestedAction::CorrectImportAuthorityRequest,
         ),
+        ImportAuthorityCliError::OperatorReference => (
+            diagnostic(
+                "import-authority.request.invalid",
+                "importAuthority",
+                OPERATOR_REFERENCE_GRAMMAR_MESSAGE,
+            ),
+            DiagnosticArtifact::ImportAuthority,
+            SuggestedAction::CorrectImportAuthorityRequest,
+        ),
         ImportAuthorityCliError::Authority(ImportAuthorityError::InvalidInput) => (
             diagnostic(
                 "import-authority.request.invalid",
                 "importAuthority",
-                "the request is out of bounds: the entity, profile, operator reference, and reason must be present and free of control characters, the volume at least one, and each pinned input digest 64 lowercase hexadecimal characters, named once, at most 16",
+                "the entity, profile, and reason must be present, bounded, and free of control characters. The volume must be at least one, and each pinned input digest must be 64 lowercase hexadecimal characters, named once, at most 16",
             ),
             DiagnosticArtifact::ImportAuthority,
             SuggestedAction::CorrectImportAuthorityRequest,
@@ -8435,7 +8447,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             registry_breg::migration::MigrationError::OperatorReference => (
                 "apply.operator-reference.refused",
                 "operatorReference",
-                "--operator-reference must be 1 to 512 bytes without control characters, and the runtime audit profile must be keyed to record its hash: correct the reference or the audit profile and apply again. Nothing was changed",
+                "--operator-reference must be 1 to 64 ASCII characters (letters, digits, and . _ : / # -), starting with an ASCII letter or digit. Pass an identifier such as OPS-1042 and keep free text in the change or ticket record. The runtime audit profile must be keyed to record its hash. Correct the reference or audit profile and apply again. Nothing was changed",
                 DiagnosticArtifact::RuntimeConfiguration,
                 SuggestedAction::CorrectRuntimeConfiguration,
             ),
@@ -9045,7 +9057,7 @@ fn reconcile_lifecycle_failure(error: ReconcileLifecycleError) -> FailureReport 
         ReconcileLifecycleError::OperatorReference => (
             "migration.reconcile.operator-reference.refused",
             "operatorReference",
-            "the operator reference must be present, bounded, and free of control characters",
+            OPERATOR_REFERENCE_GRAMMAR_MESSAGE,
             DiagnosticArtifact::CommandArguments,
             SuggestedAction::CorrectCommandUsage,
         ),
@@ -21074,7 +21086,9 @@ fn apply_reports_a_refused_operator_reference_without_repeating_it() {
     assert_eq!(diagnostic.path, "operatorReference");
     for fragment in [
         "--operator-reference",
-        "512 bytes",
+        "1 to 64",
+        "ASCII",
+        ". _ : / # -",
         "keyed",
         "Nothing was changed",
     ] {
@@ -21082,6 +21096,281 @@ fn apply_reports_a_refused_operator_reference_without_repeating_it() {
             diagnostic.message.contains(fragment),
             "{fragment}: {}",
             diagnostic.message
+        );
+    }
+    assert!(!diagnostic.message.contains("512 bytes"));
+
+    let reconcile = reconcile_lifecycle_failure(ReconcileLifecycleError::OperatorReference);
+    let reconcile_diag = &reconcile.diagnostics[0];
+    assert_eq!(
+        reconcile_diag.code,
+        "migration.reconcile.operator-reference.refused"
+    );
+    assert_eq!(reconcile_diag.path, "operatorReference");
+    for fragment in ["1 to 64", "ASCII", ". _ : / # -"] {
+        assert!(
+            reconcile_diag.message.contains(fragment),
+            "{fragment}: {}",
+            reconcile_diag.message
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn operator_reference_diagnostics_share_concise_guidance_and_simplify_import_invalid_input() {
+    let reconcile = reconcile_lifecycle_failure(ReconcileLifecycleError::OperatorReference);
+    let reconcile_message = reconcile.diagnostics[0].message.as_str();
+
+    let import_open = import_authority_failure(
+        "import-authority open",
+        ImportAuthorityCliError::OperatorReference,
+    );
+    let import_close = import_authority_failure(
+        "import-authority close",
+        ImportAuthorityCliError::OperatorReference,
+    );
+    assert_eq!(import_open.diagnostics[0].message, reconcile_message);
+    assert_eq!(import_close.diagnostics[0].message, reconcile_message);
+
+    for timer_args in [
+        vec![
+            "bregctl",
+            "--format",
+            "json",
+            "timer",
+            "retry",
+            "--runtime-config",
+            "/registry/missing-timer-runtime.yaml",
+            "--occurrence-id",
+            "00000000-0000-4000-8000-000000000001",
+            "--expected-attempt-count",
+            "0",
+            "--operator-reference",
+            "bad reference",
+            "--reason",
+            "retry after outage",
+        ],
+        vec![
+            "bregctl",
+            "--format",
+            "json",
+            "timer",
+            "pause",
+            "--runtime-config",
+            "/registry/missing-timer-runtime.yaml",
+            "--expected-control-epoch",
+            "1",
+            "--operator-reference",
+            "bad reference",
+            "--reason",
+            "maintenance pause",
+        ],
+        vec![
+            "bregctl",
+            "--format",
+            "json",
+            "timer",
+            "resume",
+            "--runtime-config",
+            "/registry/missing-timer-runtime.yaml",
+            "--expected-control-epoch",
+            "1",
+            "--operator-reference",
+            "bad reference",
+            "--reason",
+            "maintenance resume",
+        ],
+    ] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = run_from(timer_args, &mut stdout, &mut stderr);
+        assert_ne!(exit, ExitCode::SUCCESS);
+        assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+        let report: serde_json::Value =
+            serde_json::from_slice(&stdout).expect("timer failure JSON");
+        assert_eq!(
+            report["diagnostics"][0]["message"].as_str(),
+            Some(reconcile_message)
+        );
+    }
+
+    for fragment in [
+        "--operator-reference",
+        "starting with an ASCII letter or digit",
+        "1 to 64 ASCII characters",
+        ". _ : / # -",
+        "OPS-1042",
+        "free text",
+    ] {
+        assert!(
+            reconcile_message.contains(fragment),
+            "{fragment}: {reconcile_message}"
+        );
+    }
+    assert!(!reconcile_message.contains(';'), "{reconcile_message}");
+    assert!(
+        !reconcile_message.replace(". _ : / # -", "").contains(':'),
+        "{reconcile_message}"
+    );
+
+    let apply = apply_lifecycle_failure(ApplyLifecycleError::Apply(
+        registry_breg::migration::MigrationError::OperatorReference,
+    ));
+    let apply_message = apply.diagnostics[0].message.as_str();
+    assert_ne!(apply_message, reconcile_message);
+    for fragment in [
+        "--operator-reference",
+        "starting with an ASCII letter or digit",
+        "1 to 64 ASCII characters",
+        ". _ : / # -",
+        "OPS-1042",
+        "free text",
+        "keyed",
+        "hash",
+        "apply again",
+        "Nothing was changed",
+    ] {
+        assert!(
+            apply_message.contains(fragment),
+            "{fragment}: {apply_message}"
+        );
+    }
+    assert!(!apply_message.contains(';'), "{apply_message}");
+    assert!(
+        !apply_message.replace(". _ : / # -", "").contains(':'),
+        "{apply_message}"
+    );
+
+    let invalid_input = import_authority_failure(
+        "import-authority open",
+        ImportAuthorityCliError::Authority(
+            registry_breg::import_authority::ImportAuthorityError::InvalidInput,
+        ),
+    );
+    let invalid_input_message = invalid_input.diagnostics[0].message.as_str();
+    for fragment in [
+        "entity",
+        "profile",
+        "reason",
+        "control characters",
+        "volume",
+        "64 lowercase hexadecimal",
+        "16",
+    ] {
+        assert!(
+            invalid_input_message.contains(fragment),
+            "{fragment}: {invalid_input_message}"
+        );
+    }
+    assert!(
+        !invalid_input_message.contains("--operator-reference"),
+        "{invalid_input_message}"
+    );
+    assert!(
+        !invalid_input_message.contains(';'),
+        "{invalid_input_message}"
+    );
+    assert!(
+        !invalid_input_message.contains(':'),
+        "{invalid_input_message}"
+    );
+}
+
+#[cfg(test)]
+pub(crate) mod operator_reference_fixtures {
+    pub(crate) fn max_valid_operator_reference() -> String {
+        let value = format!("A.b_c:d/e#f-{}", "9".repeat(64 - 12));
+        assert_eq!(value.len(), 64);
+        value
+    }
+
+    pub(crate) fn invalid_operator_references(canary: &str) -> Vec<String> {
+        let over_max = format!("A{canary}{}", "9".repeat(64 - canary.len()));
+        assert_eq!(over_max.len(), 65);
+        vec![
+            String::new(),
+            over_max,
+            "r".repeat(512),
+            format!("change {canary}"),
+            format!(" {canary}"),
+            format!("-{canary}"),
+            format!("{canary}-é"),
+            format!("{canary}\n1"),
+            format!("{canary}\u{0}1"),
+        ]
+    }
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    pub(crate) struct RequestFileFixture {
+        _dir: tempfile::TempDir,
+        pub(crate) missing_config: std::path::PathBuf,
+        pub(crate) request_file: std::path::PathBuf,
+    }
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    impl RequestFileFixture {
+        pub(crate) fn new() -> Self {
+            let dir = tempfile::tempdir().expect("temporary directory");
+            let root = std::fs::canonicalize(dir.path()).expect("canonical directory");
+            Self {
+                missing_config: root.join("missing-runtime.yaml"),
+                request_file: root.join("request.json"),
+                _dir: dir,
+            }
+        }
+
+        pub(crate) fn write_owner_only(&self, bytes: &[u8]) {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            std::fs::write(&self.request_file, bytes).expect("request file writes");
+            std::fs::set_permissions(&self.request_file, std::fs::Permissions::from_mode(0o600))
+                .expect("owner-only permissions");
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn apply_lifecycle_enforces_shared_operator_reference_grammar_before_runtime_config() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let (missing_config, missing_package) = (
+        directory.path().join("missing-runtime.yaml"),
+        directory.path().join("missing-package"),
+    );
+    let run_with = |operator_reference| {
+        apply_lifecycle::run(
+            DEFAULT_POSTURE,
+            ApplyLifecycleRequest {
+                runtime_config: &missing_config,
+                package: &missing_package,
+                initial: true,
+                backups: &[],
+                operator_reference,
+                expected_digest: None,
+                expected_database_id: None,
+            },
+        )
+    };
+
+    let max_valid = operator_reference_fixtures::max_valid_operator_reference();
+    for valid in [None, Some(max_valid.as_str())] {
+        assert!(
+            matches!(run_with(valid), Err(ApplyLifecycleError::RuntimeConfig(_))),
+            "{valid:?}"
+        );
+    }
+    let over_max = format!("A{}", "9".repeat(64));
+    assert_eq!(over_max.len(), 65);
+    for invalid in ["", over_max.as_str(), "change 1", "-change-1", "change-é"] {
+        assert!(
+            matches!(
+                run_with(Some(invalid)),
+                Err(ApplyLifecycleError::Apply(
+                    registry_breg::migration::MigrationError::OperatorReference
+                ))
+            ),
+            "{invalid:?}"
         );
     }
 }

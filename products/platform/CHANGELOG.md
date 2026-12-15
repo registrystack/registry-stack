@@ -227,6 +227,72 @@
   checks the mapped database identity. Use `postgres.js` if SNI routing depends
   on the database name. `tcp` connections are unchanged (`{ host, port }`).
 
+- BREAKING: Custom Rust providers built against `registry-mcp-edge` must add
+  `trace: Option<&TraceContext>` to `Provider::list_tools` and update direct
+  calls, `Invocation` literals and exhaustive patterns. Use `None` without
+  inbound context. See [Upgrade a Rust provider](../../crates/registry-mcp-edge/README.md#upgrade-a-rust-provider).
+  Runtime configuration stays unchanged.
+- Before upgrading either MCP gateway or BReg Review, allow optional
+  `record.traceId` on both request and response entries in the existing
+  [v1 audit journals](https://docs.registrystack.org/configure/breg-mcp/#trace-ids-in-the-audit-journal).
+
+- BREAKING: The shared `api` and `connection use` commands in `bregctl`,
+  `caseworkctl`, `coordinatorctl`, `discoveryctl`, `evidencectl`,
+  `messagingctl`, and `schedulingctl` (and the equivalent `rstack <product>`
+  forms) move `--project` to an optional trailing positional `PROJECT`
+  argument (`CFG-CLI-1`). Passing `--project` exits `2` with no compatibility
+  alias. `PROJECT` selects which project's saved default connection to use or
+  update. Omitting `PROJECT` starts the product-marker search in the current
+  directory and walks ancestor directories. On `api`, explicit `--url` or
+  `--connection` skips project lookup. Migration: replace
+  `<ctl> api <PATH> --project <PROJECT>` with `<ctl> api <PATH> [PROJECT]`
+  and `<ctl> connection use <NAME> --project <PROJECT>` with
+  `<ctl> connection use <NAME> [PROJECT]`. Check: run `<ctl> api --help` and
+  `<ctl> connection use --help` and confirm `[PROJECT]` is shown without
+  `--project`.
+
+- BREAKING: `rstack update` renames `--preview` to `--dry-run` with no
+  compatibility alias (`--preview` now exits `2`), and its
+  `registry.rstack.update.v1` JSON report renames `preview` to `dryRun`
+  (`true` for `--dry-run`, `false` for a default update). `schema_version`,
+  remaining fields, default update behavior, read-only preview without an
+  exclusive mutation lock, and release integrity checks are unchanged.
+  Migration: replace `--preview` with `--dry-run` and read `dryRun` instead
+  of `preview` in JSON consumers. Example: change
+  `rstack update --release vX.Y.Z --preview` (JSON `"preview": true`) to
+  `rstack update --release vX.Y.Z --dry-run` (JSON `"dryRun": true`).
+  Checks: run `rstack update --help` (confirm `--dry-run`, no `--preview`)
+  and `rstack --format json update --release vX.Y.Z --dry-run` (confirm
+  exit `0`, `"dryRun": true`, `"activated": false`).
+
+- Release manifests from `v0.60.0` validate structured `warnings` entries in
+  `registry-release validate`, `validate-current`, `validate-current-ci`, and
+  `prepare`. Every entry requires `code`, `classification`, and `detail`
+  (non-breaking gate entries allow only those three fields). Breaking
+  (`breaking-*`) entries additionally require affected `products`, `surface`,
+  imperative `action` steps, `check` confirmation commands, a `notes` value
+  matching a `###` heading under `## Compatibility and upgrade` in
+  `release/notes/v<version>.md`, and a before-and-after `example` when
+  `surface` is `configuration`. For each `products/*/CHANGELOG.md`, both
+  validation and `registry-release draft-notes` read the matching version
+  section exclusively when present, and fall back to `Unreleased` (plain or
+  bracketed) only when that version section is absent. Validation refuses a
+  manifest with no `breaking-*` entry when any selected section contains a
+  `- BREAKING:` line, while leaving manifests before `v0.60.0` unchanged.
+  `draft-notes` lists matching committed `- BREAKING:` lines under its
+  compatibility TODO and labels fallback entries as `from Unreleased`.
+
+- PostgreSQL configuration loaders now report `config.removed-key` instead of
+  `config.unknown-key` for the `testOnlyPlaintext` key removed in `v0.56.0`.
+  `/database/testOnlyPlaintext` applies to BReg, Casework, Scheduling,
+  Messaging, Document Store, Coordinator, Adapter facade runtime files, and
+  `evidencectl` store provisioning files. `/store/testOnlyPlaintext` applies
+  to Adapter ingestion job runtime files. Each value-free diagnostic reports
+  the source file, line, and column and directs operators to remove the key.
+  Leave `database.transport` (`store.transport` for Adapter jobs) unset or set
+  to `verified-tls` to keep the unchanged verified TLS default. Use
+  `loopback-plaintext` only for loopback or Unix-socket connections.
+
 ## 0.59.0
 
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to

@@ -68,6 +68,11 @@ fn assert_envelope(stdout: &[u8], report: &Value, exit: ExitCode) {
         "id.registrystack.org/formats/adapter/ctl-report/v1alpha1"
     );
     assert_eq!(report["kind"], "AdapterCtlReport");
+    assert_eq!(
+        report["version"],
+        registry_platform_buildinfo::DISPLAY_VERSION,
+        "{text}"
+    );
     assert!(report["command"].as_str().is_some_and(|c| !c.is_empty()));
     assert!(report["status"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(report["ok"], json!(exit == ExitCode::SUCCESS), "{text}");
@@ -522,7 +527,7 @@ fn a_constant_send_drives_the_double_and_passes() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -567,7 +572,7 @@ fn an_answer_outside_the_declared_range_refuses() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -604,7 +609,7 @@ fn a_transport_failure_is_an_operational_failure() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -633,7 +638,7 @@ fn production_https_refuses_a_loopback_origin() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -662,7 +667,7 @@ fn configured_private_ca_drives_a_real_https_probe() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -702,7 +707,7 @@ fn check_and_live_verify_refuse_plaintext_before_reading_the_ca() {
     for mut arguments in [vec!["check"], vec!["verify", "--live"]] {
         arguments.extend([
             project.as_str(),
-            "--runtime",
+            "--runtime-config",
             runtime_path.to_str().unwrap(),
         ]);
         let (exit, report, stderr) = run_json(&arguments);
@@ -734,7 +739,7 @@ fn approved_anonymous_https_verifies_tls_without_authentication_headers() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -770,7 +775,7 @@ fn approved_anonymous_https_refuses_an_untrusted_certificate() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -797,7 +802,7 @@ fn an_untrusted_private_ca_is_rejected_before_an_http_request() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -828,7 +833,7 @@ fn an_https_redirect_is_returned_without_fallthrough() {
         "verify",
         "--live",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
 
@@ -841,24 +846,67 @@ fn an_https_redirect_is_returned_without_fallthrough() {
     assert!(redirect_target.requests().is_empty());
 }
 
+/// The retired `--runtime` flag on `verify --live` is refused with exit 2
+/// and no value leakage (CFG-CHANGE-1, CFG-SEC-3).
+#[test]
+fn verify_live_refuses_retired_runtime_flag() {
+    let project = fixture_dir().join("project.yaml");
+    let sentinel = "sentinel-verify-runtime-7f3a9c";
+    let missing = format!("/nonexistent/{sentinel}.yaml");
+    let (exit, report, stderr) = run_json(&[
+        "verify",
+        "--live",
+        project.to_str().unwrap(),
+        "--runtime",
+        &missing,
+    ]);
+    assert_eq!(exit, ExitCode::from(2), "{report}");
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(report["command"], "usage", "{report}");
+    assert_eq!(report["status"], "usage-error", "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["code"], "adapterctl.usage-invalid",
+        "{report}"
+    );
+    assert_eq!(
+        report["diagnostics"][0]["message"], "unexpected argument --runtime",
+        "{report}"
+    );
+    let rendered = report.to_string();
+    assert!(
+        !rendered.contains(sentinel),
+        "refusal must not repeat file path values: {rendered}"
+    );
+}
+
 /// The command refuses its own misuse through the usage exit.
 #[test]
 fn verify_requires_the_live_flag_and_a_runtime() {
     let (_root_a, project_a) = workspace("http://127.0.0.1:9", "U1", "U1");
     let runtime_a = Path::new(&project_a).parent().unwrap().join("runtime.yaml");
 
-    let (exit, report, _stderr) = run_json(&[
+    let (exit, report, stderr) = run_json(&[
         "verify",
         &project_a,
-        "--runtime",
+        "--runtime-config",
         runtime_a.to_str().unwrap(),
     ]);
     assert_eq!(exit, ExitCode::from(2));
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     assert_eq!(report["command"], "usage");
+    assert_eq!(
+        report["diagnostics"][0]["message"], "missing required argument --live",
+        "{report}"
+    );
 
-    let (exit, report, _stderr) = run_json(&["verify", "--live", &project_a]);
+    let (exit, report, stderr) = run_json(&["verify", "--live", &project_a]);
     assert_eq!(exit, ExitCode::from(2));
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     assert_eq!(report["command"], "usage");
+    assert_eq!(
+        report["diagnostics"][0]["message"], "missing required argument --runtime-config",
+        "{report}"
+    );
 }
 
 #[test]
@@ -881,7 +929,13 @@ fn verify_accepts_and_lists_insecure_issuer_http_only_in_development() {
         (&["--posture", "development"][..], 0, "warning"),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_adapterctl"))
-            .args(["--format=json", "verify", "--live", &project, "--runtime"])
+            .args([
+                "--format=json",
+                "verify",
+                "--live",
+                &project,
+                "--runtime-config",
+            ])
             .arg(&runtime)
             .args(flags)
             .env_remove("REGISTRY_STACK_POSTURE")

@@ -15,6 +15,7 @@ use registry_evidence_verifier::{
     verifier::ExpectedSubjectDocument,
     EVIDENCE_REQUEST_BATCH_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_SCHEMA_V1,
 };
+use registry_platform_httpsec::TraceContext;
 use registry_platform_httputil::{
     read_bounded, retry_after_seconds, validate_response_headers, ExchangeAuthorization,
     FetchUrlPolicy, ResponseHeaderError,
@@ -105,9 +106,10 @@ enum Credential {
 
 /// A relying party's connection to one Evidence deployment.
 pub struct EvidenceClient {
-    config: EvidenceClientConfig,
+    config: Arc<EvidenceClientConfig>,
     http: reqwest::Client,
     progressive: Option<Arc<ProgressiveClientState>>,
+    trace: Option<TraceContext>,
 }
 
 impl std::fmt::Debug for EvidenceClient {
@@ -327,6 +329,19 @@ impl VerifiedEvidence {
 }
 
 impl EvidenceClient {
+    /// Scope a client to one synchronous request. Pass the validated inbound
+    /// context for correlation only, or `None` to omit it. Keep the original
+    /// client for later requests. OAuth and profile metadata fetches stay untraced.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            config: Arc::clone(&self.config),
+            http: self.http.clone(),
+            progressive: self.progressive.clone(),
+            trace: trace.cloned(),
+        }
+    }
+
     /// Build a client for one deployment.
     ///
     /// The configuration must pin a key set. A configuration built by
@@ -437,7 +452,8 @@ impl EvidenceClient {
         config.validate()?;
         let http = build_client(&config)?;
         Ok(Self {
-            config,
+            config: Arc::new(config),
+            trace: None,
             http,
             progressive: Some(Arc::new(ProgressiveClientState {
                 profile,
@@ -572,13 +588,7 @@ impl EvidenceClient {
             state.profile.verification.clock_skew_seconds,
         )?;
         let matched = request.binding_receipt.is_some();
-        let client = EvidenceClient::new(EvidenceClientConfig::new(
-            self.config.base_url.clone(),
-            Arc::clone(&snapshot.token_provider),
-            snapshot.jwks.clone(),
-            Vec::new(),
-            self.config.peer_policy,
-        ))?;
+        let client = self.snapshot_client(&snapshot.token_provider, &snapshot.jwks)?;
         let prepared = client
             .prepare(spec)?
             .with_channel_policy(request.channel_policy.clone())?;
@@ -633,13 +643,7 @@ impl EvidenceClient {
                 .maximum_assertion_lifetime_seconds,
             state.profile.verification.clock_skew_seconds,
         )?;
-        let client = EvidenceClient::new(EvidenceClientConfig::new(
-            self.config.base_url.clone(),
-            Arc::clone(&snapshot.token_provider),
-            snapshot.jwks.clone(),
-            Vec::new(),
-            self.config.peer_policy,
-        ))?;
+        let client = self.snapshot_client(&snapshot.token_provider, &snapshot.jwks)?;
         let prepared = client
             .prepare(spec)?
             .with_channel_policy(request.channel_policy.clone())?;
@@ -691,14 +695,25 @@ impl EvidenceClient {
         &self,
         service: &ProgressiveServiceSnapshot,
     ) -> Result<EvidenceDefinitionsDocument, EvidenceClientError> {
-        let temporary = EvidenceClient::new(EvidenceClientConfig::new(
+        self.snapshot_client(&service.token_provider, &service.jwks)?
+            .discover()
+            .await
+    }
+
+    fn snapshot_client(
+        &self,
+        token_provider: &Arc<dyn TokenProvider>,
+        jwks: &JwksDocument,
+    ) -> Result<Self, EvidenceClientError> {
+        let mut client = Self::new(EvidenceClientConfig::new(
             self.config.base_url.clone(),
-            Arc::clone(&service.token_provider),
-            service.jwks.clone(),
+            Arc::clone(token_provider),
+            jwks.clone(),
             Vec::new(),
             self.config.peer_policy,
         ))?;
-        temporary.discover().await
+        client.trace = self.trace.clone();
+        Ok(client)
     }
 
     async fn progressive_service_snapshot(
@@ -1012,7 +1027,8 @@ impl EvidenceClient {
         config.validate()?;
         let http = build_client(&config)?;
         Ok(Self {
-            config,
+            config: Arc::new(config),
+            trace: None,
             http,
             progressive: None,
         })
@@ -1462,13 +1478,20 @@ impl EvidenceClient {
         request: reqwest::RequestBuilder,
         credential: Credential,
     ) -> Result<reqwest::Response, EvidenceClientError> {
-        let request = match credential {
+        let mut request = match credential {
             Credential::Required => {
                 let token = self.config.token_provider.bearer_token().await?;
                 request.header(AUTHORIZATION, token.authorization_header_value())
             }
             Credential::None => request,
         };
+        // Only fixed deployment endpoints use this exchange. Metadata discovery
+        // can reach an external issuer and uses a separate transport.
+        if let Some(trace) = &self.trace {
+            let mut headers = HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
+        }
         request
             .send()
             .await
@@ -1590,6 +1613,14 @@ pub struct NonVerifyingEvidenceClient {
 }
 
 impl NonVerifyingEvidenceClient {
+    /// Scope discovery and issuance to one request as in [`EvidenceClient::with_trace_context`].
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            inner: self.inner.with_trace_context(trace),
+        }
+    }
+
     /// Build a non-verifying client for one deployment.
     ///
     /// The configuration must be one built by
@@ -4011,6 +4042,116 @@ mod tests {
         let rendered = format!("{response:?}");
         assert!(!rendered.contains("canary"), "{rendered}");
         assert!(rendered.contains("body_bytes"), "{rendered}");
+    }
+
+    fn inbound_trace(value: &'static str) -> registry_platform_httpsec::TraceContext {
+        let mut headers = HeaderMap::new();
+        headers.insert(TRACEPARENT_HEADER, HeaderValue::from_static(value));
+        headers.insert("tracestate", HeaderValue::from_static("vendor=fixture"));
+        registry_platform_httpsec::TraceContext::from_inbound(&headers).expect("valid fixture")
+    }
+
+    fn assert_forwarded(request: &wiremock::Request, expected: Option<&str>) {
+        let mut values = request.headers.get_all(TRACEPARENT_HEADER).iter();
+        assert!(values.next().map(HeaderValue::as_bytes) == expected.map(str::as_bytes));
+        assert!(values.next().is_none());
+        assert!(!request.headers.contains_key("tracestate"));
+    }
+
+    async fn mount_definitions(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/v1/evidence-definitions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header(TRACEPARENT_HEADER, TRACEPARENT)
+                    .set_body_raw(
+                        definitions_json(EVIDENCE_DEFINITIONS_SCHEMA_V1),
+                        JSON_MEDIA_TYPE,
+                    ),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn trace_forwarding_is_isolated_across_concurrent_discovery_and_issuance() {
+        const OTHER: &str = "00-11111111111111111111111111111111-2222222222222222-00";
+        let server = MockServer::start().await;
+        mount_definitions(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/evidence"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header(TRACEPARENT_HEADER, TRACEPARENT)
+                    .set_body_raw(
+                        serde_json::json!({
+                            "schema": SD_JWT_VC_BATCH_SCHEMA_V1,
+                            "type": "SdJwtVcBatchEnvelope",
+                            "credentials": ["fixture~"],
+                        })
+                        .to_string(),
+                        EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE,
+                    ),
+            )
+            .mount(&server)
+            .await;
+        let client = non_verifying_client(&server.uri());
+        let prepared = client
+            .prepare_holder_bound(holder_bound_spec(EvidenceResponseFormat::SdJwtVcBatch))
+            .unwrap();
+        let catalog = client.with_trace_context(Some(&inbound_trace(TRACEPARENT)));
+        let issuance = client.with_trace_context(Some(&inbound_trace(OTHER)));
+        let (definitions, batch) = tokio::join!(
+            catalog.discover(),
+            issuance.send_holder_bound_batch(&prepared)
+        );
+        definitions.expect("discovery succeeds");
+        assert_eq!(batch.expect("issuance succeeds").count(), 1);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert_forwarded(
+                request,
+                Some(if request.method == Method::GET {
+                    TRACEPARENT
+                } else {
+                    OTHER
+                }),
+            );
+        }
+        client
+            .discover()
+            .await
+            .expect("unscoped discovery succeeds");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_forwarded(&requests[2], None);
+    }
+
+    #[tokio::test]
+    async fn trace_forwarding_reaches_profile_discovery_but_skips_oauth_and_metadata() {
+        let server = MockServer::start().await;
+        mount_progressive_discovery(&server, "").await;
+        mount_definitions(&server).await;
+        let client = key_holding_progressive_client(&server)
+            .with_trace_context(Some(&inbound_trace(TRACEPARENT)));
+        let mut service = client
+            .progressive_service_snapshot(client.progressive_state().unwrap())
+            .await
+            .unwrap();
+        // The metadata fixture publishes an empty set. Pin usable synthetic keys
+        // before constructing the verifying client for definitions.
+        service.jwks = signed_evidence().trusted_jwks;
+        client
+            .discover_published_definitions(&service)
+            .await
+            .expect("discovery succeeds");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 5);
+        for request in &requests {
+            let product = request.url.path() == "/v1/evidence-definitions";
+            assert_forwarded(request, product.then_some(TRACEPARENT));
+        }
     }
 
     fn holder_bound_spec(response_format: EvidenceResponseFormat) -> HolderBoundRequestSpec {

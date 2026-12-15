@@ -70,7 +70,7 @@ fn job_store_reuses_the_shared_transport_rule() {
     let file = root.join("job-db");
     std::fs::write(&file, "postgresql://test@10.0.0.5/job").unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let resolver = SecretResolver::new([SecretProvider::File], root).unwrap();
+    let resolver = SecretResolver::new([SecretProvider::File], root.clone()).unwrap();
     let envelope = RuntimeEnvelope { api_version, kind };
 
     let parsed = RuntimeConfigLoader::new(envelope, development)
@@ -114,15 +114,70 @@ fn job_store_reuses_the_shared_transport_rule() {
         "the store refusal names database.transport instead of store.transport"
     );
 
-    let retired = yaml("loopback-plaintext", "  testOnlyPlaintext: true\n");
-    let error = production
-        .parse_str::<JobRuntimeConfig>(&retired, |_| None)
-        .unwrap_err();
-    assert!(error
-        .diagnostics()
-        .iter()
-        .any(|finding| finding.code == "config.unknown-key"
-            && finding.path == "/store/testOnlyPlaintext"));
+    let write_private = |path: &std::path::Path, text: String| {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+
+    let facade_database_path = root.join("facade-database-runtime.yaml");
+    write_private(
+        &facade_database_path,
+        format!(
+            "apiVersion: {api_version}\nkind: {kind}\nid: lane-test\nendpoints: []\ndatabase:\n  testOnlyPlaintext: true\n"
+        ),
+    );
+    let error = JobRuntimeConfig::load(&facade_database_path).unwrap_err();
+    assert!(
+        error
+            .diagnostics()
+            .iter()
+            .any(|finding| finding.code == "config.unknown-key" && finding.path == "/database")
+            && error.diagnostics().iter().all(|finding| {
+                finding.code != "config.removed-key"
+                    && !finding.suggested_action.contains("database.transport")
+            }),
+        "job runtime must reject database at /database without mislabeling a removed key"
+    );
+
+    let retired_path = root.join("retired-runtime.yaml");
+    let canary = "SYNTHETIC_JOB_STORE_CANARY";
+    for (label, transport, scalar) in [
+        (
+            "loopback/canary",
+            "  transport: loopback-plaintext\n",
+            canary,
+        ),
+        ("omitted/true", "", "true"),
+    ] {
+        let text = format!(
+            "apiVersion: {api_version}\nkind: {kind}\nid: lane-test\nendpoints: []\nstore:\n  runtimeUrlRef: secret:env/JOB_DB\n{transport}  testOnlyPlaintext: {scalar}\n"
+        );
+        let expected_line = text.lines().count();
+        write_private(&retired_path, text);
+        let error = JobRuntimeConfig::load_in_posture(&retired_path, development).unwrap_err();
+        let rendered = format!("{error:?} {error}");
+        assert!(!rendered.contains(canary), "{label}: canary leaked");
+        let finding = error
+            .diagnostics()
+            .iter()
+            .find(|finding| finding.path == "/store/testOnlyPlaintext")
+            .unwrap_or_else(|| panic!("{label}: missing /store/testOnlyPlaintext diagnostic"));
+        assert!(
+            finding.code == "config.removed-key"
+                && finding.suggested_action.contains("store.transport")
+                && finding.source.as_ref().is_some_and(|source| {
+                    source.line == Some(expected_line) && source.column == Some(3)
+                }),
+            "{label}: unexpected removed-key diagnostic code, guidance, or source position"
+        );
+        assert!(
+            [canary, "database."].iter().all(|forbidden| {
+                !finding.message.contains(forbidden)
+                    && !finding.suggested_action.contains(forbidden)
+            }),
+            "{label}: diagnostic leaked canary or mislabeled database path"
+        );
+    }
 }
 
 #[cfg(all(feature = "job-file", feature = "signed-coordinator-event"))]
@@ -217,11 +272,165 @@ fn job_check_enforces_and_lists_the_posture() {
         report["posture"],
         serde_json::json!({"value": "production", "source": "default"})
     );
-    std::fs::write(&runtime, format!("{yaml}{destination}store:\n  runtimeUrlRef: secret:env/JOB_DB\n  transport: loopback-plaintext\n  testOnlyPlaintext: true\n")).unwrap();
-    let output = run(None, None);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    for expected in ["config.unknown-key", "/store/testOnlyPlaintext"] {
-        assert!(stderr.contains(expected), "{stderr}");
+    let canary = "SYNTHETIC_JOB_CLI_CANARY";
+    for (label, transport, scalar) in [
+        ("omitted/false", "", "false"),
+        (
+            "loopback/canary",
+            "  transport: loopback-plaintext\n",
+            canary,
+        ),
+    ] {
+        let text = format!(
+            "{yaml}{destination}store:\n  runtimeUrlRef: secret:env/JOB_DB\n{transport}  testOnlyPlaintext: {scalar}\n"
+        );
+        let expected_line = text.lines().count();
+        std::fs::write(&runtime, text).unwrap();
+        let output = run(None, None);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            output.status.code() == Some(1) && stdout.is_empty(),
+            "{label}: expected exit 1 with empty stdout"
+        );
+        assert!(
+            !stdout.contains(canary) && !stderr.contains(canary) && !stderr.contains("database."),
+            "{label}: refusal leaked canary or mislabeled database path"
+        );
+        let position = format!("{}:{expected_line}:3", runtime.display());
+        for expected in [
+            "config.removed-key",
+            "/store/testOnlyPlaintext",
+            "store.transport",
+            position.as_str(),
+        ] {
+            assert!(
+                stderr.contains(expected),
+                "{label}: stderr missing {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn job_init_store_refuses_the_retired_plaintext_key() {
+    use registry_adapter_engine::job_sources::JobRuntimeConfig;
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const CANARY: &str = "SYNTHETIC_JOB_INIT_STORE_CANARY";
+    const SQL_TOKENS: [&str; 6] = [
+        "CREATE TABLE",
+        "CREATE ROLE",
+        "CREATE DATABASE",
+        "ALTER TABLE",
+        "GRANT ",
+        "INSERT INTO",
+    ];
+    const RUNTIME_ENV: &str = "UNAVAILABLE_JOB_INIT_STORE_RUNTIME_URL";
+    const MIGRATION_ENV: &str = "UNAVAILABLE_JOB_INIT_STORE_MIGRATION_URL";
+
+    let base_yaml = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/adapter/fixtures/corpus/base-job/job-runtime.yaml"),
+    )
+    .expect("read base job runtime fixture");
+    let directory = private_fixture_directory().expect("private fixture directory");
+    let runtime = directory
+        .path()
+        .canonicalize()
+        .expect("canonical fixture directory")
+        .join("runtime.yaml");
+    let production = DeclaredPosture {
+        posture: Posture::Production,
+        source: PostureSource::Default,
+    };
+
+    for (label, store_body, retired_line) in [
+        (
+            "split-role/omitted/false",
+            format!(
+                "store:\n  runtimeUrlRef: secret:env/{RUNTIME_ENV}\n  migrationUrlRef: secret:env/{MIGRATION_ENV}\n"
+            ),
+            "  testOnlyPlaintext: false\n".to_owned(),
+        ),
+        (
+            "single-role/loopback/canary",
+            format!(
+                "store:\n  runtimeUrlRef: secret:env/{RUNTIME_ENV}\n  transport: loopback-plaintext\n"
+            ),
+            format!("  testOnlyPlaintext: {CANARY}\n"),
+        ),
+    ] {
+        // Control: the same fixture with unavailable secret refs loads cleanly
+        // under trusted ownership before adding the retired key.
+        let control_text = format!("{base_yaml}{store_body}");
+        std::fs::write(&runtime, &control_text).expect("write control runtime fixture");
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600))
+            .expect("private runtime fixture permissions");
+        assert!(
+            JobRuntimeConfig::load_trusted(&runtime, production).is_ok(),
+            "{label}: control fixture must load before adding the retired key"
+        );
+
+        let retired_text = format!("{control_text}{retired_line}");
+        let expected_line = retired_text.lines().count();
+        std::fs::write(&runtime, &retired_text).expect("write retired runtime fixture");
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600))
+            .expect("private runtime fixture permissions");
+
+        let output = Command::new(env!("CARGO_BIN_EXE_adapter-job"))
+            .arg("init-store")
+            .arg("--runtime")
+            .arg(&runtime)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env_remove(RUNTIME_ENV)
+            .env_remove(MIGRATION_ENV)
+            .output()
+            .expect("execute adapter-job init-store");
+        let Ok(stdout) = std::str::from_utf8(&output.stdout) else {
+            panic!("{label}: stdout must be UTF-8");
+        };
+        let Ok(stderr) = std::str::from_utf8(&output.stderr) else {
+            panic!("{label}: stderr must be UTF-8");
+        };
+
+        assert!(
+            output.status.code() == Some(1) && stdout.is_empty(),
+            "{label}: expected exit 1 with empty stdout"
+        );
+        for forbidden in [
+            CANARY,
+            "database.",
+            "config.unknown-key",
+            "posture declared",
+            "could not connect",
+            "migration failed",
+            "split-role initialization",
+            "secret resolver",
+        ]
+        .into_iter()
+        .chain(SQL_TOKENS)
+        {
+            assert!(
+                !stdout.contains(forbidden) && !stderr.contains(forbidden),
+                "{label}: init-store refusal leaked SQL, synthetic input, or a wrong failure path"
+            );
+        }
+
+        let position = format!("{}:{expected_line}:3", runtime.display());
+        for expected in [
+            "adapter-job: the runtime config was refused:",
+            "config.removed-key",
+            "/store/testOnlyPlaintext",
+            "`testOnlyPlaintext` is no longer accepted",
+            "store.transport",
+            position.as_str(),
+        ] {
+            assert!(
+                stderr.contains(expected),
+                "{label}: stderr missing expected diagnostic contract text"
+            );
+        }
     }
 }

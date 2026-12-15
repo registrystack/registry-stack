@@ -463,6 +463,116 @@ with status 1, so run it under a restarting supervisor and monitor workers via
     crates/registry-platform-httputil/src/lib.rs, PeerPolicy;
     crates/registry-bregctl/src/data_lifecycle.rs. */}
 
+### Operator references across BReg commands
+
+The `bregctl` operator commands that take a change or ticket record identifier share one grammar.
+Values must be 1 to 64 ASCII characters matching `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`. A value
+starts with an ASCII letter or digit, followed only by ASCII letters, digits, `.`, `_`, `:`, `/`,
+`#`, or `-`, with no spaces, control characters, non-ASCII characters, or trimming.
+
+The input form and whether the value is optional depend on the command:
+
+- `bregctl apply` takes `--operator-reference` as an optional flag, records `null` when omitted,
+  requires a keyed audit profile when supplied, and refuses non-conforming values with
+  `apply.operator-reference.refused`.
+- `bregctl migration reconcile` requires `--operator-reference` and refuses non-conforming values
+  with `migration.reconcile.operator-reference.refused`.
+- `bregctl timer retry`, `bregctl timer pause`, and `bregctl timer resume` require
+  `--operator-reference` and refuse non-conforming values with `timer.operation.refused`.
+- `bregctl import-authority open` and `bregctl import-authority close` require
+  `--operator-reference` and refuse non-conforming values with `import-authority.request.invalid`.
+- `bregctl history erase`, `bregctl history rebaseline`, and `bregctl field-encryption erase-history`
+  take a required `operatorReference` JSON member inside an owner-only (`0600`) JSON `--request-file`
+  and refuse non-conforming values with `history.erase.request.refused`,
+  `history.rebaseline.request.refused`, and `field-encryption.erase-history.request.refused`.
+
+Each command validates the reference before loading the runtime configuration file or connecting
+to PostgreSQL. A non-conforming value exits `1`, and the refusal does not repeat the rejected value.
+Argument parsing errors, such as omitting a required `--operator-reference` flag or passing an
+unquoted spaced value, exit `2` without repeating values passed to `--operator-reference` or
+`--reason`.
+
+If a script or request file passed a spaced value, replace it with an identifier and keep any
+description in your change record or in `reason` where supported:
+
+- Replace `--operator-reference "change 1234"` with `--operator-reference CHG-1234`.
+- Replace `"operatorReference": "change 1234"` with `"operatorReference": "CHG-1234"`.
+
+BReg stores a supplied operator reference only as an activation-scoped keyed hash. The audit key
+computes it and `activationId` scopes it, so the same reference produces a different hash on each
+activation and cannot be reversed. The audit schemas (`breg-activation-audit/v1`,
+`breg-migration-reconcile-audit/v3`, `breg-timer-operator-audit/v1`,
+`breg-import-authority-audit/v2`, `breg-history-erasure-audit/v4`,
+`breg-history-rebaseline-audit/v3`, and `breg-field-encryption-audit/v3`) write that keyed hash
+under `operatorReference`.
+PostgreSQL persists the keyed hash only for `bregctl apply` in
+`registry_internal.registry_migrations` (`operator_reference_hash`) and for
+`bregctl import-authority open` in `registry_internal.registry_import_authorities`
+(`operator_reference`).
+The other commands (including `bregctl import-authority close`) record the keyed hash in the audit
+journal only. CLI reports, including `bregctl status`, omit the operator reference and its hash.
+Neither PostgreSQL nor the audit journal stores the original text, so read the original reference
+from your external change or ticket record.
+Existing database rows and historical audit entries remain intact and readable.
+
+`--backup` stays separate from `--operator-reference`.
+`bregctl plan` and `bregctl apply` take `--backup <backupBindingPath>=<binding file>` for owner-only
+(`0600`) backup binding JSON files validated for digest, size, and 31-day age and stored in
+`backup_references`.
+`--reason` on `timer` and `import-authority` commands, and JSON `reason` in `history erase` and
+`field-encryption erase-history` request files, also stay separate from `operatorReference`.
+Each `reason` accepts 1 to 1024 bytes of free text without control characters (spaces are allowed).
+It is stored only as a keyed hash under `reasonReference` in audit, and under `reason_reference`
+in `registry_internal.registry_import_authorities` for `bregctl import-authority open`.
+
+{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
+    MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
+    crates/registry-breg/src/migration.rs, operator_reference_is_well_formed(),
+    operator_reference_hash(), ACTIVATION_AUDIT_SCHEMA,
+    operator_reference_is_well_formed_enforces_shared_grammar, and
+    operator_reference_hash_preserves_keyed_activation_scoped_hash;
+    crates/registry-breg/src/postgres/migration_ledger.rs, operator_reference_hash;
+    crates/registry-breg/src/migration_reconcile.rs, MIGRATION_RECONCILE_AUDIT_SCHEMA,
+    operator_reference();
+    crates/registry-breg/src/timer_operator.rs, TIMER_OPERATOR_AUDIT_SCHEMA, MAX_REASON_BYTES,
+    retry_and_control_enforce_shared_operator_reference_grammar;
+    crates/registry-breg/src/import_authority.rs, AUDIT_SCHEMA, MAX_REASON_BYTES,
+    operator_references(), open_and_close_enforce_shared_operator_reference_grammar, and
+    operator_references_preserves_keyed_activation_scoped_hash;
+    crates/registry-breg/src/history_erasure.rs, HISTORY_ERASURE_AUDIT_SCHEMA, MAX_REASON_BYTES,
+    validate_request_enforces_shared_operator_reference_grammar;
+    crates/registry-breg/src/history_rebaseline.rs, HISTORY_REBASELINE_AUDIT_SCHEMA,
+    rebaseline_operator_reference(), validate_request_enforces_shared_operator_reference_grammar,
+    and rebaseline_operator_reference_preserves_keyed_activation_scoped_hash;
+    crates/registry-breg/src/field_encryption_backfill.rs, FIELD_ENCRYPTION_AUDIT_SCHEMA,
+    MAX_REASON_BYTES, lifecycle_operator_references(),
+    validate_request_enforces_shared_operator_reference_grammar, and
+    lifecycle_operator_references_preserves_keyed_activation_scoped_hash;
+    crates/registry-bregctl/src/lib.rs, OPERATOR_REFERENCE_GRAMMAR_MESSAGE, HASHED_VALUE_OPTIONS,
+    DOMAIN_REFUSAL_EXIT, USAGE_EXIT, ApplyArgs, MigrationReconcileArgs, ImportAuthorityOpenArgs,
+    ImportAuthorityCloseArgs, HistoryEraseArgs, HistoryRebaselineArgs,
+    FieldEncryptionEraseHistoryArgs,
+    apply_reports_a_refused_operator_reference_without_repeating_it,
+    operator_reference_diagnostics_share_concise_guidance_and_simplify_import_invalid_input, and
+    apply_lifecycle_enforces_shared_operator_reference_grammar_before_runtime_config;
+    crates/registry-bregctl/src/apply_lifecycle.rs;
+    crates/registry-bregctl/src/reconcile_lifecycle.rs, validate_operator_reference();
+    crates/registry-bregctl/src/history_erasure_lifecycle.rs,
+    erasure_request_file_enforces_shared_operator_reference_grammar;
+    crates/registry-bregctl/src/history_rebaseline_lifecycle.rs,
+    rebaseline_request_file_enforces_shared_operator_reference_grammar;
+    crates/registry-bregctl/src/field_encryption_lifecycle.rs,
+    erase_request_file_enforces_shared_operator_reference_grammar;
+    crates/registry-bregctl/src/timer_operator_lifecycle.rs;
+    crates/registry-bregctl/src/import_authority_lifecycle.rs;
+    crates/registry-bregctl/tests/cli.rs,
+    apply_and_migration_reconcile_enforce_shared_operator_reference_grammar and
+    usage_errors_never_repeat_a_rejected_operator_reference;
+    crates/registry-bregctl/tests/timer_operator_cli.rs,
+    timer_mutations_enforce_shared_operator_reference_grammar_before_runtime_config;
+    crates/registry-bregctl/tests/import_authority.rs,
+    open_and_close_enforce_shared_operator_reference_grammar_before_runtime_config. */}
+
 ## Operate Record timers
 
 Projects granting Record timers add an operator surface using the runtime configuration and

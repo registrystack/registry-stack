@@ -80,6 +80,8 @@ Use a downstream audience distinct from the gateway resource and an exchange cli
 
 The generic service uses audit schema `registry-mcp.tool-call/v1`, event
 `mcp.tool_call` and pseudonym namespaces `mcp.principal` and `mcp.client`.
+Allow optional `record.traceId` on both `request` and `response` in
+[both gateways' journals](https://docs.registrystack.org/configure/breg-mcp/#trace-ids-in-the-audit-journal).
 Audit searches spanning the conversion must account for both namespaces. Keep
 the same audit hash key and BReg service/provider identities to preserve retry
 correlation. `BREG_MCP_LOG` applies only to the compatibility binary; use
@@ -140,8 +142,8 @@ They cannot choose an origin, credential, profile or operation.
 The response must use the declared success status, match the pinned output schema,
 and carry the Adapter's 32-character lowercase hexadecimal request identifier.
 Profile problems and the protocol's typed 412/503 problems retain their separate schemas.
-Each service keeps its own request identity: the gateway retains its audit correlation
-locally, and returns the Adapter's request identifier as `traceId`.
+The tool result's `traceId` comes from the Adapter's `x-registry-request-id`.
+Use the gateway's local `correlation` to pair audit entries.
 Redirects, automatic pagination and automatic retries are disabled.
 
 The non-personal declaration is an operator constraint, not a data classifier or a personal-data grant.

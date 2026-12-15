@@ -56,8 +56,9 @@ invariants:
       permits explicit plaintext only over a Unix socket or loopback, and
       refuses the retired test-only key during decoding.
     refusal: >-
-      Refuse the configuration with config.unknown-key at
-      /database/testOnlyPlaintext before attempting a connection.
+      Refuse the configuration with config.removed-key at
+      /database/testOnlyPlaintext, naming database.transport as the
+      replacement, before attempting a connection.
     negativeTest:
       path: crates/registry-documents/src/config.rs
       name: runtime_refuses_the_retired_plaintext_key

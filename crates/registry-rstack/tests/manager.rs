@@ -494,8 +494,8 @@ fn update_without_an_active_installation_is_a_domain_refusal() {
     let fixture = Fixture::new();
     let target_release = next_release();
 
-    for preview in [true, false] {
-        let error = update(&fixture.manager_options(), &target_release, preview).unwrap_err();
+    for dry_run in [true, false] {
+        let error = update(&fixture.manager_options(), &target_release, dry_run).unwrap_err();
         assert_eq!(error.class, ManagerErrorClass::Domain);
         assert!(error.message.contains("no installation is selected"));
     }
@@ -762,14 +762,35 @@ fn update_preview_reports_dependency_changes_without_mutation() {
     let target_release = next_release();
     fixture.write_release(&target_release, true, true);
 
-    let report = update(&fixture.manager_options(), &target_release, true).unwrap();
+    // Hold a shared lock on `.mutation.lock` and bound the wait so a regression
+    // to taking an exclusive mutation lock fails quickly instead of deadlocking.
+    let shared_lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fixture.install_root.join(".mutation.lock"))
+        .unwrap();
+    fs2::FileExt::lock_shared(&shared_lock).unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let options = fixture.manager_options();
+    let target_for_worker = target_release.clone();
+    let worker = std::thread::spawn(move || {
+        sender
+            .send(update(&options, &target_for_worker, true))
+            .expect("dry-run update receiver dropped before receiving outcome");
+    });
+    let outcome = receiver.recv_timeout(std::time::Duration::from_secs(5));
+    drop(shared_lock);
+    let report = outcome
+        .expect("dry-run update must not wait for an exclusive mutation lock")
+        .unwrap();
+    worker.join().unwrap();
 
     assert_eq!(report.current_release, current_release());
     assert_eq!(report.target_release, target_release);
     assert_eq!(report.components, vec!["breg", "evidence"]);
     assert_eq!(report.added_components, vec!["breg"]);
     assert!(report.download_bytes > 0);
-    assert!(report.preview);
+    assert!(report.dry_run);
     assert!(!report.activated);
     assert_eq!(report.generation, None);
     assert_eq!(
@@ -805,7 +826,7 @@ fn update_preview_of_the_selected_release_reports_no_download() {
     assert_eq!(report.components, vec!["evidence"]);
     assert!(report.added_components.is_empty());
     assert_eq!(report.download_bytes, 0);
-    assert!(report.preview);
+    assert!(report.dry_run);
     assert!(!report.activated);
     assert_eq!(report.generation, None);
     assert_eq!(
@@ -833,7 +854,7 @@ fn update_activates_complete_target_release_with_installed_set_and_new_dependenc
     assert_eq!(report.components, vec!["breg", "evidence"]);
     assert_eq!(report.added_components, vec!["breg"]);
     assert!(report.activated);
-    assert!(!report.preview);
+    assert!(!report.dry_run);
     let current = fixture.store().acquire_current().unwrap();
     assert_eq!(current.generation().name(), report.generation.unwrap());
     let selection = read_selection(current.path()).unwrap();
@@ -981,4 +1002,123 @@ fn corrupt_target_payload_preserves_current_release() {
             .name(),
         before_name
     );
+}
+
+#[test]
+fn update_cli_dry_run_and_default_reports_serialize_dry_run_and_preserve_generation() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&["evidence"]);
+    let active_gen = || {
+        fixture
+            .store()
+            .acquire_current()
+            .unwrap()
+            .generation()
+            .name()
+            .to_owned()
+    };
+    let before = active_gen();
+    let (current, target) = (current_release(), next_release());
+    fixture.write_release(&target, true, true);
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .args([
+                "--install-root",
+                fixture.install_root.to_str().unwrap(),
+                "--bin-dir",
+                fixture.bin_dir.to_str().unwrap(),
+                "--asset-dir",
+                fixture.assets.to_str().unwrap(),
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let update_json = |args: &[&str], code: i32| -> serde_json::Value {
+        let mut full = vec!["--format", "json", "update"];
+        full.extend_from_slice(args);
+        let out = run(&full);
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let check_report = |r: &serde_json::Value, dry_run: bool, activated: bool, generation| {
+        assert_eq!(r["schema_version"], "registry.rstack.update.v1");
+        assert_eq!(r["generation"], generation);
+        assert_eq!(r["dryRun"], json!(dry_run));
+        assert_eq!(r["activated"], json!(activated));
+        assert!(r.get("preview").is_none(), "{r}");
+    };
+    let check_error = |args: &[&str], code: i32, class: &str, needle: &str| {
+        let r = update_json(args, code);
+        assert_eq!(r["error"]["class"], class);
+        assert!(
+            r["error"]["message"].as_str().unwrap().contains(needle),
+            "{r}"
+        );
+    };
+
+    let dry_run = update_json(&["--release", &target, "--dry-run"], 0);
+    check_report(&dry_run, true, false, json!(null));
+    assert_eq!(dry_run["current_release"], current);
+    assert_eq!(dry_run["target_release"], target);
+    assert_eq!(dry_run["components"], json!(["breg", "evidence"]));
+    assert_eq!(dry_run["added_components"], json!(["breg"]));
+    assert!(dry_run["download_bytes"].as_u64().unwrap() > 0);
+
+    let human = run(&["update", "--release", &target, "--dry-run"]);
+    assert!(
+        human.status.success() && human.stderr.is_empty(),
+        "{human:?}"
+    );
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "Preview update from {current} to {target} with 2 component(s), "
+        )) && text.contains("; added: breg"),
+        "{text}"
+    );
+
+    check_error(
+        &["--release", "v0.43.0", "--dry-run"],
+        1,
+        "domain",
+        "downgrade",
+    );
+    assert_eq!(active_gen(), before);
+    assert_eq!(
+        fs::read_dir(fixture.store().generations_dir())
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let applied = update_json(&["--release", &target], 0);
+    let active = active_gen();
+    assert_ne!(active, before);
+    check_report(&applied, false, true, json!(active));
+
+    for (args, is_dry_run, gen_value) in [
+        (&["--release", target.as_str()][..], false, json!(active)),
+        (
+            &["--release", target.as_str(), "--dry-run"][..],
+            true,
+            json!(null),
+        ),
+    ] {
+        let r = update_json(args, 0);
+        check_report(&r, is_dry_run, false, gen_value);
+        assert_eq!(r["download_bytes"], json!(0));
+    }
+
+    let manifest = format!("registry-stack-{target}-release-manifest.json");
+    fs::write(fixture.assets.join(manifest), b"corrupt").unwrap();
+    check_error(
+        &["--release", &target, "--dry-run"],
+        3,
+        "operational",
+        "checksum mismatch",
+    );
+    assert_eq!(active_gen(), active);
 }

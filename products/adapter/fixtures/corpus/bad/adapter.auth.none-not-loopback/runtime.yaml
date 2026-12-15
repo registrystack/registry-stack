@@ -1,11 +1,11 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/runtime/runtime.v1alpha1.schema.json
 #
 # Bad-corpus member adapter.auth.none-not-loopback, runtime half: checked with
-# --runtime runtime.yaml. The runtime binding must be refused with
+# --runtime-config runtime.yaml. The runtime binding must be refused with
 # exactly adapter.auth.none-not-loopback. The runtime binding carries the defect.
 #
 # Refuse with:
-#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.auth.none-not-loopback/project.yaml --runtime runtime.yaml
+#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.auth.none-not-loopback/project.yaml --runtime-config runtime.yaml
 apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
 id: case-deployment

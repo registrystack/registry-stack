@@ -99,6 +99,16 @@ pub const REMOVED_OIDC_JWKS_SOURCE_KIND: RemovedKey = RemovedKey {
     replacement: "Write `authentication.oidc.jwksSource.type` with the same value.",
 };
 
+/// The retired plaintext boolean the shared database block replaced with
+/// `transport`, for a runtime or operator file whose database block sits at
+/// `database`.
+pub const REMOVED_DATABASE_TEST_ONLY_PLAINTEXT: RemovedKey = RemovedKey {
+    path: "database.testOnlyPlaintext",
+    replacement: "Remove `database.testOnlyPlaintext`. Omit `database.transport` (or set it to \
+                  `verified-tls`) for the verified TLS default, or set `database.transport` to \
+                  `loopback-plaintext` for loopback or Unix-socket connections.",
+};
+
 /// Codes of the refusals the loader reports itself, before the reader runs
 /// (CFG-DIAG-3).
 const CODE_PATH: &str = "platform.runtime-config.path";

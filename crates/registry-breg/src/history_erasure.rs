@@ -27,6 +27,7 @@ use crate::history_maintenance::{
     set_local_timeouts, verify_ready_identity, HistoryMaintenanceError,
 };
 use crate::idempotency::{tombstone_erased_cached_responses, IdempotencyError};
+use crate::migration::operator_reference_is_well_formed;
 use crate::postgres::{
     verify_migration_role, ConnectionConfig, ExpectedRegistryIdentity, PostgresKernelError,
     RegistryLockKey, SqlIdentifier,
@@ -35,7 +36,6 @@ use crate::postgres::{
 pub use crate::history_maintenance::HistoryMaintenanceTimeouts as HistoryErasureTimeouts;
 
 const MAX_ENTITY_ID_BYTES: usize = 256;
-const MAX_OPERATOR_REFERENCE_BYTES: usize = 512;
 const MAX_REASON_BYTES: usize = 1024;
 pub(crate) const MAX_ERASURE_REVISIONS: i64 = 10_000;
 const AUDIT_OPERATION_ID: &str = "history-erasure-maintenance";
@@ -891,9 +891,7 @@ fn validate_request<A>(
         || request.target.entity_id.len() > MAX_ENTITY_ID_BYTES
         || request.target.entity_id.chars().any(char::is_control)
         || request.target.erase_through_revision <= 0
-        || request.operator_reference.is_empty()
-        || request.operator_reference.len() > MAX_OPERATOR_REFERENCE_BYTES
-        || request.operator_reference.chars().any(char::is_control)
+        || !operator_reference_is_well_formed(request.operator_reference)
         || request.reason.is_empty()
         || request.reason.len() > MAX_REASON_BYTES
         || request.reason.chars().any(char::is_control)
@@ -1015,5 +1013,96 @@ mod tests {
             validate_request(&keyed_request, keyed_request.audit),
             Ok(())
         );
+    }
+
+    fn request<'a>(
+        fixture: &'a crate::migration::tests::MaintenanceFixture,
+        operator_reference: &'a str,
+        reason: &'a str,
+    ) -> HistoryErasureRequest<'a> {
+        HistoryErasureRequest {
+            expected: &fixture.first,
+            migration_role: &fixture.migration_role,
+            lock_key: fixture.lock_key,
+            timeouts: fixture.timeouts,
+            audit: &fixture.keyed_audit,
+            operator_reference,
+            reason,
+            target: RecordHistoryErasureTarget::new("membership", Uuid::from_u128(2), 1),
+        }
+    }
+
+    #[test]
+    fn validate_request_enforces_shared_operator_reference_grammar() {
+        use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+        use crate::migration::tests::{
+            invalid_operator_references, max_valid_operator_reference, MaintenanceFixture,
+        };
+
+        const CANARY: &str = "erasure-lib-canary-3c1a";
+        const FREE_TEXT_REASON: &str = "approved retention request; ticket #42 with free text and more than 64 bytes of context";
+        assert!(FREE_TEXT_REASON.len() > MAXIMUM_OPERATOR_REFERENCE_CHARS);
+
+        let fixture = MaintenanceFixture::new("erasure", 0x71);
+        let max_valid = max_valid_operator_reference();
+        let valid = request(&fixture, &max_valid, FREE_TEXT_REASON);
+        assert_eq!(validate_request(&valid, valid.audit.profile()), Ok(()));
+        let unkeyed = HistoryErasureRequest {
+            audit: &fixture.unkeyed_audit,
+            ..request(&fixture, &max_valid, FREE_TEXT_REASON)
+        };
+        assert_eq!(
+            validate_request(&unkeyed, unkeyed.audit.profile()),
+            Err(HistoryErasureError::InvalidInput)
+        );
+
+        for invalid in invalid_operator_references(CANARY) {
+            let refused = request(&fixture, &invalid, FREE_TEXT_REASON);
+            let error = validate_request(&refused, refused.audit.profile())
+                .expect_err("invalid operator reference is refused");
+            assert_eq!(error, HistoryErasureError::InvalidInput, "{invalid:?}");
+            let rendered = format!("{error:?} {error}");
+            assert!(!rendered.contains(CANARY), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn erasure_references_preserves_keyed_activation_scoped_operator_hash() {
+        use crate::migration::tests::MaintenanceFixture;
+
+        const VALUE: &str = "Ops.2026_12:inc/1#42-A";
+        const REASON: &str = "approved retention request; ticket #42";
+
+        let fixture = MaintenanceFixture::new("erasure", 0x71);
+        let req = request(&fixture, VALUE, REASON);
+        let references = erasure_references(&req).expect("erasure references hash");
+        assert_eq!(
+            references.operator,
+            fixture.expected_hash("breg-history-erasure-operator-v1", VALUE)
+        );
+        assert!(references.operator.starts_with("hmac-sha256:"));
+        assert!(!references.operator.contains(VALUE));
+        assert_ne!(
+            references.operator,
+            erasure_references(&HistoryErasureRequest {
+                expected: &fixture.second,
+                ..request(&fixture, VALUE, REASON)
+            })
+            .expect("second activation hashes")
+            .operator
+        );
+        assert_ne!(
+            references.operator,
+            erasure_references(&request(&fixture, &VALUE.to_ascii_lowercase(), REASON))
+                .expect("case-different reference hashes")
+                .operator
+        );
+
+        let entry = history_erasure_request_entry(&req).expect("request entry builds");
+        assert_eq!(entry.record()["operatorReference"], references.operator);
+        assert_eq!(entry.record()["reasonReference"], references.reason);
+        let rendered = entry.record().to_string();
+        assert!(!rendered.contains(VALUE) && !rendered.contains(REASON));
     }
 }

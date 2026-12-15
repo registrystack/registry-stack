@@ -197,9 +197,17 @@ finds its key still spent and the first receipt gone, so the page answers
   session before the store's bound is checked, so signing in again and again
   cannot fill the store: one person takes at most three of the
   `maximumSessions` slots. A full store answers a `sessions-exhausted` page.
-- The audit stream records a `request` before each admitted sign-in, read,
+- The `registry-breg-review-audit/v1` stream records a `breg-review` event
+  in a `request` before each admitted sign-in, read,
   submit, and sign-out and a correlated `response` with its outcome. An
-  interrupted or uncertain operation records `unfinished`. It names people
+  interrupted or uncertain operation records `unfinished`. When an audited
+  request carries one valid W3C version 00 `traceparent` header, both its `request` and
+  `response` entries (including `refused` and `unfinished`) record that
+  trace identifier as optional `record.traceId`. Absent, duplicate or malformed
+  headers omit it. Pair entries by [local correlation](https://docs.registrystack.org/configure/breg-mcp/#trace-ids-in-the-audit-journal).
+  The page generates no fallback trace, never persists
+  span identifiers or raw trace headers, and never reflects `traceparent` or
+  `tracestate`. It names people
   and the client only by keyed pseudonyms and never holds a token, cookie,
   CSRF value, record value, or network address. When the stream cannot accept
   a request entry, the page refuses the operation. When it cannot accept a

@@ -101,7 +101,7 @@ starter_digest=$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["pr
 # digest the runtime configuration above reported.
 "$messagingctl_bin" --format json init "$work/init" >/dev/null
 diff -r "$starter" "$work/init"
-"$messagingctl_bin" --format json check --project "$work/init" >/dev/null
+"$messagingctl_bin" --format json check "$work/init" >/dev/null
 "$messagingctl_bin" package "$work/init" --output "$work/installed" >/dev/null
 report=$("$messagingctl_bin" --format json check --package "$work/installed")
 python3 - "$report" "$starter_digest" <<'PY'

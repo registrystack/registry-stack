@@ -74,7 +74,7 @@ const MIDDLE_PACKAGE: &str = "3b0c7a52-5d1e-4f6a-8b9c-0d1e2f3a4b02";
 const CURRENT_PACKAGE: &str = "3b0c7a52-5d1e-4f6a-8b9c-0d1e2f3a4b03";
 const RECORD_CANARY: &str = "018feaa0-68f9-4a45-b9e3-58436df07af7";
 const REASON_CANARY: &str = "source reason must not enter maintenance audit";
-const OPERATOR_CANARY: &str = "operator secret must not enter maintenance audit";
+const OPERATOR_CANARY: &str = "ERASURE-OP.2026_12:ops/1#0123456789abcdef0123456789abcdef0123456";
 
 #[test]
 fn history_erasure_fixture_has_an_encrypted_structured_field() {
@@ -1852,6 +1852,123 @@ async fn erasure_refuses_more_than_ten_thousand_actual_target_revisions() {
     database.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn erasure_and_field_encryption_refuse_invalid_operator_reference_before_database_work() {
+    use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+    const CANARY: &str = "pg-erasure-op-canary-8e4c";
+
+    let database = TestDatabase::create(4).await;
+    let (mut migration, migration_task) = database.connect_migration().await;
+    let registry = compiled_registry();
+    let expected = install_ready_history_registry(&database, &mut migration, &registry).await;
+    let lock_key = RegistryLockKey::derive(&expected.package_id).expect("lock key derives");
+    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x77; 32].into())
+        .expect("test owns a keyed audit profile");
+    let keyed_audit = database.audit(audit_profile);
+    let unkeyed_audit = database.audit(AuditProfile::unkeyed_dev_only());
+    let timeouts =
+        HistoryErasureTimeouts::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+    let record_id = Uuid::parse_str(RECORD_CANARY).unwrap();
+
+    let over_max = format!(
+        "A{CANARY}{}",
+        "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - CANARY.len())
+    );
+    assert_eq!(over_max.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+    let invalid_cases = [
+        String::new(),
+        over_max,
+        "r".repeat(512),
+        format!("change {CANARY}"),
+        format!(" {CANARY}"),
+        format!("-{CANARY}"),
+        format!("{CANARY}-é"),
+        format!("{CANARY}\n1"),
+    ];
+    for (operator_reference, audit) in invalid_cases
+        .iter()
+        .map(|value| (value.as_str(), &keyed_audit))
+        .chain(std::iter::once((OPERATOR_CANARY, &unkeyed_audit)))
+    {
+        let erasure_error = erase_record_history(
+            &mut migration,
+            HistoryErasureRequest {
+                expected: &expected,
+                migration_role: &database.migration_role,
+                lock_key,
+                timeouts,
+                audit,
+                operator_reference,
+                reason: REASON_CANARY,
+                target: RecordHistoryErasureTarget::new(ENTITY, record_id, 1),
+            },
+        )
+        .await
+        .expect_err("invalid operator reference is refused for history erasure");
+        assert_eq!(
+            erasure_error,
+            HistoryErasureError::InvalidInput,
+            "{operator_reference:?}"
+        );
+        assert!(
+            !format!("{erasure_error:?} {erasure_error}").contains(CANARY),
+            "{erasure_error:?}"
+        );
+
+        let field_encryption_error = erase_field_encryption_history(
+            &mut migration,
+            FieldEncryptionHistoryErasureRequest {
+                expected: &expected,
+                migration_role: &database.migration_role,
+                lock_key,
+                timeouts,
+                audit,
+                operator_reference,
+                reason: REASON_CANARY,
+                registry: &registry,
+            },
+        )
+        .await
+        .expect_err("invalid operator reference is refused for field-encryption erase-history");
+        assert_eq!(
+            field_encryption_error,
+            FieldEncryptionHistoryErasureError::InvalidInput,
+            "{operator_reference:?}"
+        );
+        assert!(
+            !format!("{field_encryption_error:?} {field_encryption_error}").contains(CANARY),
+            "{field_encryption_error:?}"
+        );
+    }
+    assert!(database.audit_entries().is_empty());
+
+    assert_eq!(OPERATOR_CANARY.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS);
+    let no_pending = erase_field_encryption_history(
+        &mut migration,
+        FieldEncryptionHistoryErasureRequest {
+            expected: &expected,
+            migration_role: &database.migration_role,
+            lock_key,
+            timeouts,
+            audit: &keyed_audit,
+            operator_reference: OPERATOR_CANARY,
+            reason: REASON_CANARY,
+            registry: &registry,
+        },
+    )
+    .await
+    .expect_err("boundary 64 operator reference passes validation with no pending flips");
+    assert_eq!(
+        no_pending,
+        FieldEncryptionHistoryErasureError::NoPendingPlaintextHistory
+    );
+    assert!(database.audit_entries().is_empty());
+
+    migration_task.abort();
+    database.cleanup().await;
+}
+
 /// The field-encryption lifecycle composes the generic 10,000-revision
 /// transaction bound instead of inheriting its refusal. The flipped member is
 /// deliberately sparse at revision 10,001: choosing a chunk boundary by
@@ -2500,6 +2617,10 @@ fn field_encryption_terminal_entries(database: &TestDatabase) -> Vec<serde_json:
 /// response entry after its commit, under one correlation, and neither
 /// carries an erased value, reason, or operator.
 fn assert_erasure_audit_is_minimized(database: &TestDatabase) {
+    assert_eq!(
+        OPERATOR_CANARY.len(),
+        registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS
+    );
     let entries = database.audit_entries();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0]["schema"], HISTORY_ERASURE_AUDIT_SCHEMA);

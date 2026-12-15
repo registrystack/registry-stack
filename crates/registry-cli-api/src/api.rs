@@ -28,13 +28,14 @@ const MAXIMUM_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 const MAXIMUM_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const MAXIMUM_HEADER_FILE_BYTES: u64 = 64 * 1024;
 
-/// Product-neutral arguments for `rstack <product> api PATH`.
+/// Product-neutral arguments for `rstack <product> api PATH [PROJECT]`.
 #[derive(Clone, Args)]
 pub struct ApiArgs {
     /// Relative API path. A leading slash is accepted without discarding a deployment prefix.
     pub path: String,
     /// Project directory, or a descendant from which the exact product root is found.
-    #[arg(long)]
+    /// Defaults to the current directory. Ignored with `--connection` or `--url`.
+    #[arg(value_name = "PROJECT")]
     pub project: Option<PathBuf>,
     /// Named saved remote connection.
     #[arg(long, conflicts_with = "url")]

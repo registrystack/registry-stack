@@ -2277,7 +2277,7 @@ def verify_production_refusal(root, bin_dir, product):
             "scheduling": ("schedulingctl", "check", (checkout, "--runtime-config", runtime)),
             "documents": ("documentsctl", "check", ("--runtime-config", runtime)),
             "coordinator": ("coordinatorctl", "check", ("--runtime-config", runtime)),
-            "adapter": ("adapterctl", "check", (checkout, "--runtime", runtime)),
+            "adapter": ("adapterctl", "check", (checkout, "--runtime-config", runtime)),
             "render": ("registry-render", "check", ("--runtime-config", runtime)),
             "discovery": ("discoveryctl", "check", ("--runtime-config", runtime)),
         }[product]

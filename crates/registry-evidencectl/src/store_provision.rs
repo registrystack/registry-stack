@@ -4,8 +4,9 @@
 use std::{path::Path, process::ExitCode};
 
 use registry_platform_config::{
-    DatabaseConfig, DatabaseMember, DatabaseTransport, DeclaredPosture, RuntimeConfigLoader,
-    RuntimeEnvelope, SecretError, StrictSecretProvidersConfig, DEFAULT_STAND_IN,
+    DatabaseConfig, DatabaseMember, DatabaseTransport, DeclaredPosture, RemovedKey,
+    RuntimeConfigLoader, RuntimeEnvelope, SecretError, StrictSecretProvidersConfig,
+    DEFAULT_STAND_IN, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 use registry_platform_provision::{
     provision_transport, read_ca_bundle, run_provision, secret_refusal, secret_refusal_code,
@@ -77,6 +78,8 @@ pub(crate) struct StoreProvisionDocument {
     secret_providers: StrictSecretProvidersConfig,
 }
 
+const REMOVED_KEYS: &[RemovedKey] = &[REMOVED_DATABASE_TEST_ONLY_PLAINTEXT];
+
 fn loader(declared: DeclaredPosture) -> RuntimeConfigLoader {
     RuntimeConfigLoader::new(
         RuntimeEnvelope {
@@ -85,6 +88,7 @@ fn loader(declared: DeclaredPosture) -> RuntimeConfigLoader {
         },
         declared,
     )
+    .removed_keys(REMOVED_KEYS)
     .require_trusted_ownership()
 }
 

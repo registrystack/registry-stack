@@ -1810,23 +1810,40 @@ fn database_refuses_the_retired_plaintext_key() {
     let _guard = environment_lock();
     let fixture = RuntimeFixture::new();
     let config_path = fixture.path("runtime.yaml");
+    let canary = "SYNTHETIC_PLAINTEXT_CANARY";
+    let members = format!("  transport: verified-tls\n  testOnlyPlaintext: {canary}\n");
     fs::write(
         &config_path,
-        runtime_with_database_members(&fixture, "  testOnlyPlaintext: true\n"),
+        runtime_with_database_members(&fixture, &members),
     )
     .expect("runtime config writes");
 
     let error =
         load_runtime_config(&config_path, PRODUCTION_POSTURE).expect_err("plaintext is refused");
+    let rendered = format!("{error:?} {error} {}", error.render_human(None));
+    assert!(!rendered.contains(canary), "canary leaked");
 
-    let [diagnostic] =
-        <[_; 1]>::try_from(error.diagnostics(None)).expect("the refusal reports one diagnostic");
-    assert_eq!(diagnostic.code, "config.unknown-key");
-    assert_eq!(diagnostic.path, "/database/testOnlyPlaintext");
-    assert!(diagnostic
-        .source
-        .as_ref()
-        .is_some_and(|source| source.line.is_some()));
+    let diagnostic = error
+        .diagnostics(None)
+        .into_iter()
+        .find(|finding| finding.path == "/database/testOnlyPlaintext")
+        .expect("retired key diagnostic");
+    assert_eq!(diagnostic.code, "config.removed-key");
+    assert!(
+        diagnostic
+            .source
+            .as_ref()
+            .is_some_and(|source| source.line.is_some() && source.column.is_some()),
+        "missing source location"
+    );
+    assert!(
+        diagnostic.suggested_action.contains("database.transport"),
+        "missing database.transport guidance"
+    );
+    assert!(
+        !diagnostic.message.contains(canary) && !diagnostic.suggested_action.contains(canary),
+        "canary leaked in diagnostic"
+    );
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_breg"))
         .env_remove("REGISTRY_STACK_POSTURE")
@@ -1836,9 +1853,19 @@ fn database_refuses_the_retired_plaintext_key() {
         .output()
         .expect("the default-feature runtime executes");
     assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("config.unknown-key"), "{stderr}");
-    assert!(stderr.contains("testOnlyPlaintext"), "{stderr}");
+    assert!(
+        !stdout.contains(canary) && !stderr.contains(canary),
+        "canary leaked in breg output"
+    );
+    assert!(
+        stderr.contains("config.removed-key")
+            && stderr.contains("/database/testOnlyPlaintext")
+            && stderr.contains(&format!("{}:", config_path.display()))
+            && stderr.contains("database.transport"),
+        "missing config.removed-key, pointer, source location, or database.transport guidance in breg stderr"
+    );
 }
 
 #[test]

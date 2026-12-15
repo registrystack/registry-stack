@@ -22,11 +22,18 @@ See [Formats by product](#formats-by-product) for every file and its key referen
 
 ## How a runtime reads its file
 
-Shared rules apply to every maintained runtime (`breg`, `evidence`, `casework`, `scheduling`, `registry-render`, `discovery`<DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, `registry-mcp`</DocsetProduct><DocsetProduct product="registry-adapter">, `adapter`, `adapter-job`</DocsetProduct><DocsetProduct product="registry-messaging">, `messaging`</DocsetProduct><DocsetProduct product="registry-coordinator">, `coordinator`</DocsetProduct><DocsetProduct product="registry-documents">, `documents`</DocsetProduct>) and every product's offline `check` command (except formats marked External format or Exchange model).
+Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `casework`, `scheduling`, `registry-render`, `discovery`, `registry-session`<DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, `registry-mcp`</DocsetProduct><DocsetProduct product="registry-adapter">, `adapter`, `adapter-job`</DocsetProduct><DocsetProduct product="registry-messaging">, `messaging`</DocsetProduct><DocsetProduct product="registry-coordinator">, `coordinator`</DocsetProduct><DocsetProduct product="registry-documents">, `documents`</DocsetProduct>) and every product's offline `check` command (except formats marked External format or Exchange model).
 
 - **Headers:** files carry plain-text top-level `apiVersion` and `kind` (never substituted from environment variables). Runtimes refuse unknown pairs before decoding.
-- **Paths and ownership:** runtimes require an absolute path to a regular file with no `.`, `..`, or symlink along the path (<DocsetProduct product="registry-adapter">`adapter-job check`</DocsetProduct><DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, and `registry-mcp` `check`</DocsetProduct> also accept relative paths with the same segment and symlink checks).
-  The runtime user or root must own the file and its ancestors, with no other-write access in any posture and no group-write access in production (root-owned sticky ancestors such as `/tmp` are permitted).
+- **Paths and ownership:** runtimes require an absolute, lexically normalised path of at most 4096 bytes to a regular file that does not change while the runtime reads it, with no `.`, `..`, or symlink along the path (<DocsetProduct product="registry-adapter">`adapter-job check`</DocsetProduct><DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, and `registry-mcp` `check`</DocsetProduct> also accept relative paths with the same segment and symlink checks).
+  At startup, every listed runtime enforces the shared trusted-ownership rule on the runtime file and every ancestor directory from `/` down to that file:
+  - **Owner, both postures:** `root` (UID `0`) or the effective runtime user must own the file and every ancestor directory. Any other owner is refused in both `production` and `development`.
+  - **Other write, both postures:** neither the file nor any ancestor directory may be writable by others (mode bit `0o002`).
+  - **Group write, by posture:** `production` refuses group write access (mode bit `0o020`) on the file and every ancestor directory. `development` allows it and keeps the owner and other-write refusals.
+  - **Root-owned sticky ancestors:** an ancestor directory owned by `root` with the sticky bit set (mode bit `0o1000`, such as `/tmp`) is exempt from the write-bit check in both postures. This never applies to the runtime file itself.
+  - **No Unix file ownership:** on such platforms the check refuses every file with `platform.runtime-config.unsafe-file`.
+- **Registry Evidence target:** on top of the shared rule, `evidence` requires the file to be named `runtime.yaml`. It refuses any write bit on `runtime.yaml` (including owner write, mode bits `0o222`) unless the file sits on a read-only mount, in both `production` and `development`. See [authority and package immutability](../../security/hardening-checklist/#authority-and-package-immutability) for its other immutable inputs.
+- **Offline checks differ:** offline `check` commands do not all enforce startup path, ownership, symlink, or read-only checks, and can run as a different user or on a different host than the serving process. Confirm ownership, modes, mounts, and symlinks as the runtime user sees them on the target host or container. See [fix a mounted configuration file at the source](#fix-a-mounted-configuration-file-at-the-source) and [runtime configuration file codes](../errors/#runtime-configuration-file-codes) for the three `platform.runtime-config.*` codes and fixes.
 - **Strict YAML 1.2 subset (at most 1 MiB, UTF-8, depth at most 128):** block mappings and lists indented with spaces. Every mapping is closed, and `x-` keys are refused (use comments instead).
 
 | Refused construct | Diagnostic code |
@@ -43,6 +50,19 @@ Shared rules apply to every maintained runtime (`breg`, `evidence`, `casework`, 
 - **No empty open lists:** where a setting permits an open choice, write `unrestricted` instead of `[]` (`config.invalid-value`).
 
 {/* Evidence: crates/registry-platform-config/src/loader.rs, RuntimeConfigLoader, require_trusted_runtime_path, DEFAULT_MAX_RUNTIME_CONFIG_BYTES;
+    crates/registry-evidence-oid4vci/src/config.rs, OID4VCI_RUNTIME_KIND, loader;
+    crates/registry-evidence-oid4vp/src/config.rs, OID4VP_RUNTIME_KIND, loader;
+    crates/registry-session/src/config.rs, RUNTIME_KIND, RuntimeConfigLoader;
+    crates/registry-platform-config/src/loader.rs, MAX_RUNTIME_CONFIG_PATH_BYTES,
+    CODE_PATH, CODE_UNSAFE_FILE, UNAVAILABLE_CODE, require_trusted_runtime_path,
+    require_trusted_ownership, require_trusted_entry;
+    crates/registry-platform-config/src/loader_tests.rs,
+    trusted_ownership_refuses_a_file_writable_by_others,
+    trusted_runtime_path_accepts_the_runtime_user_and_refuses_a_writable_file,
+    trusted_runtime_path_refuses_a_writable_ancestor,
+    trusted_ownership_refuses_a_foreign_owner_in_both_postures,
+    trusted_runtime_path_refuses_non_lexical_and_symbolic_paths;
+    crates/registry-evidence/src/bundle.rs, RuntimeDocument, RUNTIME_FILE, validate_read_only;
     crates/registry-platform-yaml/src/document.rs, MAXIMUM_DOCUMENT_BYTES;
     crates/registry-platform-yaml/src/structure.rs, MAXIMUM_DEPTH;
     crates/registry-platform-yaml/src/scalar.rs, resolve_plain();
@@ -62,6 +82,20 @@ Shared rules apply to every maintained runtime (`breg`, `evidence`, `casework`, 
     crates/registry-mcp/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
 
 </DocsetProduct>
+
+### Fix a mounted configuration file at the source
+
+When startup refuses a mounted configuration file with `platform.runtime-config.unsafe-file`, fix the source file, directory, or mount layout.
+Do not loosen permissions, and do not pass `--posture development` to bypass a production refusal.
+
+- **Host file or single-file container bind mount:** for example, the Base Registry Engine (BReg) release image runs as distroless `nonroot` (UID `65532`, GID `65532`) and ships `/etc/breg` owned by `root:root` at mode `0755`, reading `/etc/breg/runtime.yaml` by default. Check each product image's documented runtime UID and mount path. On the host source, set the file owner to `root` or the runtime UID (for BReg, `chown 65532:65532` or `chown 0:0`). Clear group and other write bits (`chmod 0400` or `0600` when runtime-owned, or `0444` when root-owned), then mount the file read-only (`:ro`). For Registry Evidence, clear all write bits or mount the file read-only.
+- **Directory bind mount:** set owner and mode on the mounted source directory too, plus the file inside it. Give a runtime-owned directory mode `0700` (or `0755` without group or other write). Give a root-owned directory mode `0755` (or `0750` with the runtime user's group) so a non-root runtime can traverse it. Never use mode `0700` on a root-owned directory, because it blocks traversal for a non-root runtime user.
+- **Kubernetes ConfigMap mount:** a direct ConfigMap volume projects files through `..data` symbolic links, which startup refuses. Stage a regular file copy into a runtime-owned private directory on a memory-backed `emptyDir` (for example directory mode `0700` and file mode `0400` in an init container such as `stage-runtime-inputs`). Mount that private directory read-only with `subPath: private` (for example at `/etc/breg-runtime`, passing `/etc/breg-runtime/runtime.yaml` to `breg`), as the reference Helm chart does.
+
+{/* Evidence: release/docker/Dockerfile.breg, nonroot, org.registrystack.runtime.uid,
+    org.registrystack.runtime.gid;
+    deploy/helm/registry-stack/templates/breg-deployment.yaml, stage-runtime-inputs,
+    runtime-private, subPath, readOnly, emptyDir. */}
 
 ## Values from the environment
 
@@ -108,6 +142,14 @@ Rely on diagnostic codes, not human message wording ([API stability](../api-stab
 | `config.substitution`, `config.substitution-not-allowed` | Unset variable or disallowed `${...}` expression |
 | `config.too-many-problems` | More than 100 diagnostics found in one file |
 
+Before YAML decoding, the runtime loader reports shared path, ownership, and availability failures with one of three codes. A file over 1 MiB is refused before decoding with `yaml.too-large`. See [runtime configuration file codes](../errors/#runtime-configuration-file-codes) for fixes.
+
+| Runtime loader code | Meaning |
+| --- | --- |
+| `platform.runtime-config.path` | The path is empty, relative, over 4096 bytes, or contains a `.` or `..` segment |
+| `platform.runtime-config.unsafe-file` | The path passes through a symbolic link, does not name a regular file, changed while being read, or fails the owner or write-permission rule |
+| `platform.runtime-config.unavailable` | The runtime file or an ancestor directory does not exist or cannot be read by the runtime user |
+
 {/* Evidence: crates/registry-platform-yaml/src/diagnostic.rs, Diagnostic, Severity, render_human(), to_json_value();
     crates/registry-platform-yaml/src/messages.rs, CODES, unknown_key(), unknown_variant(), too_many_problems(), deprecated_api_version();
     crates/registry-discovery/src/runtime_config.rs, REMOVED_RUNTIME_KEYS;
@@ -142,6 +184,7 @@ Acceptances persist until edited or deleted and change reporting only, never run
 ## Check a file before you deploy it
 
 Every check command runs offline without network, database, or secrets, accepting relative or absolute paths (deployment preflight commands such as `bregctl doctor` require an absolute path).
+Each applies the document and semantic rules. Offline checks do not all enforce startup file ownership, mode, symlink, or read-only checks, so confirm runtime file permissions on the target host or container under [how a runtime reads its file](#how-a-runtime-reads-its-file).
 
 - **Exit codes:** `0` accepted (warnings allowed unless `--deny-warnings`), `1` refused, `2` CLI usage error, `3` missing or unreadable input.
 - **JSON output (`--format json`):** prints `ok`, `command`, `status`, counts, and `diagnostics[]` (`severity`, `code`, `artifact`, `path`, `message`, `suggestedAction`, `source`, optional `related`).

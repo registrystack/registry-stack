@@ -171,16 +171,16 @@ def member_command(bin_path: str, directory: Path) -> list[str]:
             "check",
             str(directory / "pack.yaml"),
             str(job),
-            "--runtime",
+            "--runtime-config",
             str(CORPUS / "base-job" / "job-runtime.yaml"),
             "--profile",
             str(directory / "profile.yaml"),
-            "--project",
+            "--project-file",
             str(directory / "project.yaml"),
         ]
     command = [bin_path, "--format=json", "check", str(directory / "project.yaml")]
     if (directory / "runtime.yaml").is_file():
-        command += ["--runtime", str(directory / "runtime.yaml")]
+        command += ["--runtime-config", str(directory / "runtime.yaml")]
     return command
 
 
@@ -280,14 +280,40 @@ def self_test() -> tuple[int, list[str]]:
         "check",
         str(job_member / "pack.yaml"),
         str(job_member / "job.yaml"),
-        "--runtime",
+        "--runtime-config",
         str(CORPUS / "base-job" / "job-runtime.yaml"),
         "--profile",
         str(job_member / "profile.yaml"),
-        "--project",
+        "--project-file",
         str(job_member / "project.yaml"),
     ]:
         problems.append("FAIL: self-test: job members must run through job check")
+    checked += 1
+
+    runtime_member = CORPUS / "bad" / "adapter.runtime.insecure-origin"
+    if member_command("adapterctl", runtime_member) != [
+        "adapterctl",
+        "--format=json",
+        "check",
+        str(runtime_member / "project.yaml"),
+        "--runtime-config",
+        str(runtime_member / "runtime.yaml"),
+    ]:
+        problems.append(
+            "FAIL: self-test: runtime members must pass --runtime-config to check"
+        )
+    checked += 1
+
+    base_member = CORPUS / "base"
+    if member_command("adapterctl", base_member) != [
+        "adapterctl",
+        "--format=json",
+        "check",
+        str(base_member / "project.yaml"),
+    ]:
+        problems.append(
+            "FAIL: self-test: project-only members must run through check without --runtime-config"
+        )
     checked += 1
 
     return checked, problems

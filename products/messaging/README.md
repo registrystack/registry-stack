@@ -79,16 +79,19 @@ describes the plan, the sinks and the run report.
 
 To run the runtime yourself, `messagingctl init DIRECTORY` creates an editable
 project with `messaging.yaml`, `providers/`, and `templates/`. Check that
-project, then use `messagingctl package` to write a separate installed package
-with the shared checksum envelope. Keep the runtime configuration and secrets
+project, then use `messagingctl package PROJECT --output DIRECTORY` to write a
+separate installed package with the shared checksum envelope, or
+`messagingctl package PROJECT --dry-run` to validate and report its digest
+without writing (`--output` and `--dry-run` are mutually exclusive, and
+exactly one is required). Keep the runtime configuration and secrets
 outside the installed package. Copy `runtime.example.yaml`, set `package.root`
 to the installed directory, and configure explicit listener addresses and
 secret references:
 
 ```bash
 messagingctl init ./notices
-messagingctl check --project ./notices
-messagingctl generate templates --project ./notices \
+messagingctl check ./notices
+messagingctl generate templates ./notices \
   --output ./notices-template-contracts.json
 messagingctl package ./notices --output ./notices-installed
 messagingctl check --package ./notices-installed
@@ -102,7 +105,7 @@ messagingctl status --runtime-config /abs/path/runtime.yaml
 messaging --runtime-config /abs/path/runtime.yaml serve
 ```
 
-`messagingctl generate templates --project PROJECT --output FILE` validates the
+`messagingctl generate templates PROJECT --output FILE` validates the
 editable project, then creates a deterministic `MessagingTemplateContracts`
 JSON document for another tool. It contains one entry per template version,
 with its `id`, string `version`, sorted `locales`, and checked `schema.json`

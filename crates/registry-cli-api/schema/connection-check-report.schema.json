@@ -215,6 +215,9 @@
     "status": {
       "$ref": "#/$defs/ConnectionCheckStatus"
     },
+    "version": {
+      "type": "string"
+    },
     "warnings": {
       "format": "uint",
       "maximum": 18446744073709551615,
@@ -228,6 +231,7 @@
     "status",
     "apiVersion",
     "kind",
+    "version",
     "filesChecked",
     "errors",
     "warnings",

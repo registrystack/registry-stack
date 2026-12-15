@@ -272,10 +272,43 @@ on write failure, outcomes `ok`, `refused`, or `unfinished`, value-free). Set `B
 stderr for startup errors). After a BReg Action change, `breg-review` answers older drafts with
 `409 action-changed`.
 
+### Trace IDs in the audit journal
+
+Before upgrading, check that your audit reader accepts an optional `record.traceId` string on these events.
+
+- `breg_mcp.tool_call` in `registry-breg-mcp.tool-call/v1`
+- `mcp.tool_call` in `registry-mcp.tool-call/v1`
+- `breg-review` in `registry-breg-review-audit/v1` for sign-in, read, submit, and sign-out
+
+Pair each `request` with its `response` by the journal's local `correlation`.
+With one valid W3C `traceparent` header (version `00`), both entries carry the inbound trace ID.
+This includes `refused` and `unfinished` outcomes.
+Both omit it if the header is missing, repeated, or malformed.
+Use this caller-supplied ID only for diagnostics.
+Never accept it as a credential.
+The gateway passes trace context to providers for catalogue reads without writing a tool-call event.
+
+{/* Evidence: crates/registry-breg-mcp/src/runtime.rs, AUDIT_EVENT;
+    crates/registry-mcp/src/runtime.rs, AuditOptions;
+    crates/registry-mcp-edge/src/handler.rs, inbound_trace;
+    crates/registry-mcp-edge/src/core.rs, list_tools_with_trace, call_with_trace;
+    crates/registry-mcp-edge/src/compatibility_tests/server.rs, http_tool_audit_records_only_validated_inbound_trace_id_per_request;
+    crates/registry-mcp-edge/src/compatibility_tests/audit.rs, request_and_response_are_minimized_and_share_correlation;
+    crates/registry-breg-review/src/journal.rs, inbound_trace_id_stays_request_local_across_completed_and_unfinished_pairs;
+    crates/registry-platform-httpsec/src/client.rs, from_inbound. */}
+
 ### Tool and pre-tool errors
 
-Tool failures return `{"error":{"code":"<code>","message":"<text>"}}` (plus `traceId`):
-`invalid-arguments`, `record-not-resolved`, `not-found`, `application-not-editable`,
+A failed BReg tool call returns `{"error":{"code":"<code>","message":"<text>"}}` with an optional
+`error.traceId` from BReg. For a Live Adapter result, `traceId` comes from the Adapter's
+`x-registry-request-id` response header. Neither value has to match the
+[audit trace ID](#trace-ids-in-the-audit-journal).
+
+{/* Evidence: crates/registry-breg-mcp/src/provider.rs, provider_failure;
+    crates/registry-mcp-edge/src/provider.rs, with_trace_id;
+    crates/registry-mcp/src/adapter.rs, adapter_request_id, read. */}
+
+BReg tool error codes: `invalid-arguments`, `record-not-resolved`, `not-found`, `application-not-editable`,
 `stale-application`, `change-refused` (covers failed conditions, withdrawn grants, and expired
 receipts alike), `idempotency-conflict`, `not-permitted`, `authorization-failed`,
 `authorization-refused`, `registry-unavailable`, `service-unavailable`, `unexpected-response`.

@@ -4,6 +4,7 @@
   "status": "complete",
   "apiVersion": "id.registrystack.org/formats/adapter/ctl-report/v1alpha1",
   "kind": "AdapterCtlReport",
+  "version": "0.60.0-dev",
   "diagnostics": [],
   "filesChecked": 4,
   "fixtures": "contracts only, replay not run",

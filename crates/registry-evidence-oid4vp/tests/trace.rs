@@ -6,12 +6,15 @@ mod common;
 
 use axum::http::StatusCode;
 use axum_test::{TestResponse, TestServer};
-use common::{bearer, Harness, Options};
+use common::{assert_audit_trace_pair, bearer, Harness, Options};
+use registry_evidence_oid4vp::session::audit_ref;
 use registry_platform_httpsec::response_trace_id;
 use serde_json::{json, Value};
 
 const INBOUND_TRACE_ID: &str = "0123456789abcdef0123456789abcdef";
 const INBOUND: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+const AUDIT_SPAN_ID: &str = "1122334455667788";
+const AUDIT_INBOUND: &str = "00-0123456789abcdef0123456789abcdef-1122334455667788-01";
 const CANARY: &str = "vendor=trace-state-canary";
 
 /// The trace id Evidence would read from `response`, failing on a missing,
@@ -229,4 +232,149 @@ async fn inbound_tracestate_is_never_reflected() {
             .values()
             .all(|value| !value.to_str().unwrap_or_default().contains(CANARY)));
     }
+}
+
+#[tokio::test]
+async fn audited_requests_record_the_responses_effective_trace_without_bleed() {
+    let harness = Harness::new(&Options::default()).await;
+    let (server, _) = harness.server().await;
+    let token = harness.applicant_token("portal", "user-1");
+
+    // Creation with one valid inbound traceparent and a tracestate canary.
+    let before = harness.audit_entries().len();
+    let created = server
+        .post("/v1/sessions")
+        .add_header("authorization", bearer(&token))
+        .add_header("traceparent", AUDIT_INBOUND)
+        .add_header("tracestate", CANARY)
+        .json(&json!({"policy": "national-id"}))
+        .await;
+    created.assert_status(StatusCode::CREATED);
+    let create_trace = trace_id_of("session creation inbound", &created);
+    assert_eq!(create_trace, INBOUND_TRACE_ID);
+    assert!(created.maybe_header("tracestate").is_none());
+    let created_body: Value = created.json();
+    let reference = created_body["reference"].as_str().unwrap().to_owned();
+    let request_id = created_body["requestUri"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let expected_ref = audit_ref(&reference);
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "session_creation",
+        "created",
+        &expected_ref,
+        &create_trace,
+        &[
+            CANARY,
+            AUDIT_SPAN_ID,
+            AUDIT_INBOUND,
+            "traceparent",
+            "tracestate",
+        ],
+    );
+
+    // Fetch without inbound traceparent uses its own generated fallback trace.
+    let before = entries.len();
+    let fetched = server.get(&format!("/v1/requests/{request_id}")).await;
+    fetched.assert_status_ok();
+    let fetch_fallback = trace_id_of("request fetch fallback", &fetched);
+    assert_ne!(fetch_fallback, create_trace);
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "request_fetch",
+        "served",
+        &expected_ref,
+        &fetch_fallback,
+        &[CANARY, INBOUND_TRACE_ID, "traceparent", "tracestate"],
+    );
+
+    // Fetch with malformed inbound traceparent and tracestate gets a fresh fallback trace.
+    let before = entries.len();
+    let malformed = server
+        .get(&format!("/v1/requests/{request_id}"))
+        .add_header("traceparent", "not-a-traceparent")
+        .add_header("tracestate", CANARY)
+        .await;
+    malformed.assert_status_ok();
+    let malformed_fallback = trace_id_of("request fetch malformed", &malformed);
+    assert_ne!(malformed_fallback, create_trace);
+    assert_ne!(malformed_fallback, fetch_fallback);
+    assert!(malformed.maybe_header("tracestate").is_none());
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "request_fetch",
+        "served",
+        &expected_ref,
+        &malformed_fallback,
+        &[
+            CANARY,
+            INBOUND_TRACE_ID,
+            "not-a-traceparent",
+            "traceparent",
+            "tracestate",
+        ],
+    );
+
+    // Pending Evidence read with duplicated inbound traceparent gets a fresh fallback trace.
+    let other_trace = "fedcba9876543210fedcba9876543210";
+    let other_header = format!("00-{other_trace}-{AUDIT_SPAN_ID}-01");
+    let before = entries.len();
+    let pending_read = server
+        .post("/v1/presentations/read")
+        .add_header("authorization", bearer(&harness.evidence_token()))
+        .add_header("traceparent", AUDIT_INBOUND)
+        .add_header("traceparent", other_header.as_str())
+        .add_header("tracestate", CANARY)
+        .json(&json!({
+            "reference": reference,
+            "principal": {"issuer": harness.idp.issuer(), "subject": "user-1"},
+        }))
+        .await;
+    pending_read.assert_status(StatusCode::CONFLICT);
+    let duplicate_fallback = trace_id_of("pending read duplicate", &pending_read);
+    assert_ne!(duplicate_fallback, INBOUND_TRACE_ID);
+    assert_ne!(duplicate_fallback, other_trace);
+    assert_ne!(duplicate_fallback, fetch_fallback);
+    assert_ne!(duplicate_fallback, malformed_fallback);
+    assert!(pending_read.maybe_header("tracestate").is_none());
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "evidence_read",
+        "pending",
+        &expected_ref,
+        &duplicate_fallback,
+        &[
+            CANARY,
+            INBOUND_TRACE_ID,
+            other_trace,
+            AUDIT_SPAN_ID,
+            "traceparent",
+            "tracestate",
+        ],
+    );
+
+    // Unaudited routes emit no extra audit entries.
+    let count_before_unaudited = entries.len();
+    server
+        .get(&format!("/v1/sessions/{reference}"))
+        .add_header("authorization", bearer(&token))
+        .add_header("traceparent", INBOUND)
+        .await
+        .assert_status_ok();
+    server
+        .post("/v1/sessions")
+        .add_header("traceparent", INBOUND)
+        .json(&json!({"policy": "national-id"}))
+        .await
+        .assert_status_unauthorized();
+    assert_eq!(harness.audit_entries().len(), count_before_unaudited);
 }

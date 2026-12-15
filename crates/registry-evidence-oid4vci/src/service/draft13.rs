@@ -33,8 +33,12 @@ pub(super) fn routes(router: Router<Arc<DeliveryService>>) -> Router<Arc<Deliver
 
 /// The plain JSON issuer metadata, derived from authenticated Evidence
 /// discovery like the 1.0 document.
-async fn issuer_metadata(State(service): State<Arc<DeliveryService>>) -> Response {
-    match service.issuer.catalog().await {
+async fn issuer_metadata(
+    State(service): State<Arc<DeliveryService>>,
+    headers: HeaderMap,
+) -> Response {
+    let trace = inbound_trace(&headers);
+    match service.issuer.catalog_with_trace(trace.as_ref()).await {
         Ok(catalog) => value_response(StatusCode::OK, &draft13_metadata(&catalog, &service.config)),
         Err(error) => issuance_response(&service, &error),
     }
@@ -135,9 +139,10 @@ async fn credential(
     };
     service.metrics.record_outcome(Outcome::TokenClaimed);
 
+    let trace = inbound_trace(&headers);
     let delivery_audit = match service
         .audit
-        .begin_credential_delivery(prepared.exchange_id())
+        .begin_credential_delivery(prepared.exchange_id(), trace.as_ref().map(|t| &t.trace_id))
         .await
     {
         Ok(audit) => audit,
@@ -283,7 +288,11 @@ async fn credential(
         .await;
     }
 
-    let credentials = match service.issuer.issue(offered.into_spec(vec![key])).await {
+    let credentials = match service
+        .issuer
+        .issue_with_trace(offered.into_spec(vec![key]), trace.as_ref())
+        .await
+    {
         Ok(credentials) => credentials,
         Err(error) => {
             let outcome = credential_issuance_audit_outcome(&error);

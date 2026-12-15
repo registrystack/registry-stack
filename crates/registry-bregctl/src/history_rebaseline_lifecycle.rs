@@ -18,6 +18,7 @@ use registry_breg::history_rebaseline::{
     rebaseline_history_coverage_with_connection, HistoryRebaselineError, HistoryRebaselineOutcome,
     HistoryRebaselineRequest, HistoryRebaselineTimeouts,
 };
+use registry_breg::migration::operator_reference_is_well_formed;
 use registry_breg::package::PackageError;
 use registry_breg::postgres::RegistryLockKey;
 use registry_breg::runtime_config::{load_runtime_config, RuntimeConfigError};
@@ -161,7 +162,7 @@ fn parse_rebaseline_request_bytes(
         parse_json_strict(bytes).map_err(|_| HistoryRebaselineLifecycleError::RequestDocument)?;
     let request: RawHistoryRebaselineRequest = serde_json::from_value(value)
         .map_err(|_| HistoryRebaselineLifecycleError::RequestDocument)?;
-    if request.operator_reference.is_empty() {
+    if !operator_reference_is_well_formed(&request.operator_reference) {
         return Err(HistoryRebaselineLifecycleError::RequestDocument);
     }
     Ok(request)
@@ -243,6 +244,69 @@ mod tests {
             }"#,
         )
         .is_err());
+    }
+
+    #[test]
+    fn rebaseline_request_file_enforces_shared_operator_reference_grammar() {
+        use crate::operator_reference_fixtures::{
+            invalid_operator_references, max_valid_operator_reference,
+        };
+
+        const CANARY: &str = "rebaseline-cli-canary-4b2e";
+
+        let max_valid = max_valid_operator_reference();
+        let invalid_cases = invalid_operator_references(CANARY);
+        let request_bytes = |operator_reference: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "operatorReference": operator_reference,
+            }))
+            .expect("request serializes")
+        };
+        let assert_refused = |invalid: &str, error: HistoryRebaselineLifecycleError| {
+            assert!(
+                matches!(error, HistoryRebaselineLifecycleError::RequestDocument),
+                "{invalid:?}: {error:?}"
+            );
+            assert!(!format!("{error:?}").contains(CANARY), "{error:?}");
+        };
+
+        let parsed = parse_rebaseline_request_bytes(&request_bytes(&max_valid))
+            .expect("64-char punctuation operator reference parses");
+        assert_eq!(parsed.operator_reference, max_valid);
+
+        for invalid in &invalid_cases {
+            let Err(error) = parse_rebaseline_request_bytes(&request_bytes(invalid)) else {
+                panic!("invalid operator reference was accepted: {invalid:?}");
+            };
+            assert_refused(invalid, error);
+        }
+
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+        {
+            let fixture = crate::operator_reference_fixtures::RequestFileFixture::new();
+            let run_with = |operator_reference: &str| {
+                fixture.write_owner_only(&request_bytes(operator_reference));
+                run(
+                    crate::DEFAULT_POSTURE,
+                    HistoryRebaselineLifecycleRequest {
+                        runtime_config: &fixture.missing_config,
+                        request_file: &fixture.request_file,
+                    },
+                )
+            };
+
+            assert!(matches!(
+                run_with(&max_valid),
+                Err(HistoryRebaselineLifecycleError::RuntimeConfig(_))
+            ));
+            for invalid in &invalid_cases {
+                assert_refused(
+                    invalid,
+                    run_with(invalid)
+                        .expect_err("invalid operator reference is refused before runtime config"),
+                );
+            }
+        }
     }
 
     #[cfg(unix)]

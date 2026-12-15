@@ -27,6 +27,7 @@ use registry_evidence_client::{
 };
 use registry_platform_config::Posture;
 use registry_platform_crypto::PrivateJwk;
+use registry_platform_httpsec::TraceContext;
 use tokio::sync::Mutex;
 use url::Url;
 
@@ -94,6 +95,23 @@ pub trait CredentialIssuer: Send + Sync {
 
     /// Ask for one credential per holder key in the request, as one exchange.
     async fn issue(&self, spec: HolderBoundRequestSpec) -> Result<Vec<String>, IssuanceError>;
+
+    /// Correlate a synchronous discovery call with the current request, if supported.
+    async fn catalog_with_trace(
+        &self,
+        _trace: Option<&TraceContext>,
+    ) -> Result<Arc<CredentialCatalog>, IssuanceError> {
+        self.catalog().await
+    }
+
+    /// Correlate issuance with the delivery request only, never the offer.
+    async fn issue_with_trace(
+        &self,
+        spec: HolderBoundRequestSpec,
+        _trace: Option<&TraceContext>,
+    ) -> Result<Vec<String>, IssuanceError> {
+        self.issue(spec).await
+    }
 }
 
 /// The Evidence-backed issuer.
@@ -149,30 +167,46 @@ impl EvidenceIssuer {
 #[async_trait]
 impl CredentialIssuer for EvidenceIssuer {
     async fn catalog(&self) -> Result<Arc<CredentialCatalog>, IssuanceError> {
+        self.catalog_with_trace(None).await
+    }
+
+    async fn catalog_with_trace(
+        &self,
+        trace: Option<&TraceContext>,
+    ) -> Result<Arc<CredentialCatalog>, IssuanceError> {
         let mut cached = self.catalog.lock().await;
         if let Some((catalog, read_at)) = cached.as_ref() {
             if read_at.elapsed() < CATALOG_LIFETIME {
                 return Ok(Arc::clone(catalog));
             }
         }
-        let document = self.client.discover().await?;
+        let document = self.client.with_trace_context(trace).discover().await?;
         let catalog = Arc::new(CredentialCatalog::derive(&document)?);
         *cached = Some((Arc::clone(&catalog), Instant::now()));
         Ok(catalog)
     }
 
     async fn issue(&self, spec: HolderBoundRequestSpec) -> Result<Vec<String>, IssuanceError> {
+        self.issue_with_trace(spec, None).await
+    }
+
+    async fn issue_with_trace(
+        &self,
+        spec: HolderBoundRequestSpec,
+        trace: Option<&TraceContext>,
+    ) -> Result<Vec<String>, IssuanceError> {
         // One prepared request, one send. The batch response carries one
         // credential per holder key, in the order the keys were presented, and
         // this service reads none of them.
-        let prepared = self.client.prepare_holder_bound(spec)?;
-        let response = self.client.send_holder_bound_batch(&prepared).await?;
+        let client = self.client.with_trace_context(trace);
+        let prepared = client.prepare_holder_bound(spec)?;
+        let response = client.send_holder_bound_batch(&prepared).await?;
         Ok(response.into_credentials())
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use axum::{
@@ -259,16 +293,12 @@ mod tests {
         server.abort();
     }
 
-    #[tokio::test]
-    async fn response_posture_follows_the_delivery_declaration() {
+    pub(crate) fn evidence_app() -> Router {
         use registry_evidence_client::{
-            AssuranceProfile, EvidenceResponseFormat, ExpectedFormDocument, ExpectedOutputDocument,
-            ExpectedScalarFormDocument, SubjectExpectations, SubjectRequest,
             EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE, SD_JWT_VC_BATCH_SCHEMA_V1,
         };
-        use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
 
-        let app = Router::new()
+        Router::new()
             .route(
                 "/oauth2/token",
                 post(|| async {
@@ -314,7 +344,18 @@ mod tests {
                         .to_string(),
                     )
                 }),
-            );
+            )
+    }
+
+    #[tokio::test]
+    async fn response_posture_follows_the_delivery_declaration() {
+        use registry_evidence_client::{
+            AssuranceProfile, EvidenceResponseFormat, ExpectedFormDocument, ExpectedOutputDocument,
+            ExpectedScalarFormDocument, SubjectExpectations, SubjectRequest,
+        };
+        use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
+
+        let app = evidence_app();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

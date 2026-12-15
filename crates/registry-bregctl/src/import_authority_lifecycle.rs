@@ -14,6 +14,7 @@ use registry_breg::import_authority::{
     ImportAuthority, ImportAuthorityCloseRequest, ImportAuthorityError, ImportAuthorityOpenRequest,
     ImportAuthorityOperatorService, MAX_IMPORT_AUTHORITY_WINDOW,
 };
+use registry_breg::migration::operator_reference_is_well_formed;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -21,6 +22,7 @@ pub(crate) enum ImportAuthorityCliError {
     RuntimeConfigPath,
     ExpiresIn,
     AuthorityId,
+    OperatorReference,
     Authority(ImportAuthorityError),
 }
 
@@ -49,6 +51,9 @@ pub(crate) fn open(
     runtime_config_path(arguments.runtime_config)?;
     let expires_in =
         parse_expires_in(arguments.expires_in).ok_or(ImportAuthorityCliError::ExpiresIn)?;
+    if !operator_reference_is_well_formed(arguments.operator_reference) {
+        return Err(ImportAuthorityCliError::OperatorReference);
+    }
     let request = ImportAuthorityOpenRequest {
         entity_id: arguments.entity,
         profile_id: arguments.profile,
@@ -77,6 +82,9 @@ pub(crate) fn close(
     runtime_config_path(arguments.runtime_config)?;
     let authority_id = Uuid::parse_str(arguments.authority_id)
         .map_err(|_| ImportAuthorityCliError::AuthorityId)?;
+    if !operator_reference_is_well_formed(arguments.operator_reference) {
+        return Err(ImportAuthorityCliError::OperatorReference);
+    }
     let request = ImportAuthorityCloseRequest {
         authority_id,
         operator_reference: arguments.operator_reference,

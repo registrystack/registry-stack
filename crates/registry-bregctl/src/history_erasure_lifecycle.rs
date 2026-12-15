@@ -19,6 +19,7 @@ use registry_breg::history_erasure::{
     HistoryErasureError, HistoryErasureOutcome, HistoryErasureRequest, HistoryErasureTimeouts,
     RecordHistoryErasureTarget,
 };
+use registry_breg::migration::operator_reference_is_well_formed;
 use registry_breg::package::PackageError;
 use registry_breg::postgres::{ExpectedRegistryIdentity, RegistryLockKey};
 use registry_breg::runtime_config::{load_runtime_config, RuntimeConfig, RuntimeConfigError};
@@ -230,7 +231,7 @@ fn parse_erasure_request_bytes(
     if request.entity_id.is_empty()
         || request.record_id.is_empty()
         || request.erase_through_revision <= 0
-        || request.operator_reference.is_empty()
+        || !operator_reference_is_well_formed(&request.operator_reference)
         || request.reason.is_empty()
     {
         return Err(HistoryErasureLifecycleError::RequestDocument);
@@ -365,6 +366,76 @@ mod tests {
             let mut request = valid.clone();
             mutate(&mut request);
             assert!(parse_erasure_request_bytes(&serde_json::to_vec(&request).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn erasure_request_file_enforces_shared_operator_reference_grammar() {
+        use crate::operator_reference_fixtures::{
+            invalid_operator_references, max_valid_operator_reference,
+        };
+
+        const CANARY: &str = "erasure-cli-canary-3a1f";
+        const FREE_TEXT_REASON: &str = "approved retention request; ticket #42 with free text and more than 64 bytes of context";
+        assert!(FREE_TEXT_REASON.len() > 64);
+
+        let max_valid = max_valid_operator_reference();
+        let invalid_cases = invalid_operator_references(CANARY);
+        let request_bytes = |operator_reference: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "recordType": "membership",
+                "recordId": "018feaa0-68f9-4a45-b9e3-58436df07af7",
+                "eraseThroughRevision": 1,
+                "operatorReference": operator_reference,
+                "reason": FREE_TEXT_REASON,
+            }))
+            .expect("request serializes")
+        };
+        let assert_refused = |invalid: &str, error: HistoryErasureLifecycleError| {
+            assert!(
+                matches!(error, HistoryErasureLifecycleError::RequestDocument),
+                "{invalid:?}: {error:?}"
+            );
+            assert!(!format!("{error:?}").contains(CANARY), "{error:?}");
+        };
+
+        let parsed = parse_erasure_request_bytes(&request_bytes(&max_valid))
+            .expect("64-char punctuation operator reference and free-text reason parse");
+        assert_eq!(parsed.operator_reference, max_valid);
+        assert_eq!(parsed.reason, FREE_TEXT_REASON);
+
+        for invalid in &invalid_cases {
+            let Err(error) = parse_erasure_request_bytes(&request_bytes(invalid)) else {
+                panic!("invalid operator reference was accepted: {invalid:?}");
+            };
+            assert_refused(invalid, error);
+        }
+
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+        {
+            let fixture = crate::operator_reference_fixtures::RequestFileFixture::new();
+            let run_with = |operator_reference: &str| {
+                fixture.write_owner_only(&request_bytes(operator_reference));
+                run(
+                    crate::DEFAULT_POSTURE,
+                    HistoryErasureLifecycleRequest {
+                        runtime_config: &fixture.missing_config,
+                        request_file: &fixture.request_file,
+                    },
+                )
+            };
+
+            assert!(matches!(
+                run_with(&max_valid),
+                Err(HistoryErasureLifecycleError::RuntimeConfig(_))
+            ));
+            for invalid in &invalid_cases {
+                assert_refused(
+                    invalid,
+                    run_with(invalid)
+                        .expect_err("invalid operator reference is refused before runtime config"),
+                );
+            }
         }
     }
 

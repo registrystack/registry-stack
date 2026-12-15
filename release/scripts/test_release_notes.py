@@ -59,13 +59,16 @@ class DraftNotesTests(unittest.TestCase):
             ["git", *args], cwd=self.repo, text=True, capture_output=True, check=True,
         ).stdout.strip()
 
-    def change(self, path: str, title: str) -> str:
+    def write_commit(self, path: str, content: str, title: str) -> str:
         destination = self.repo / path
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(title + "\n", encoding="utf-8")
+        destination.write_text(content, encoding="utf-8")
         self.git("add", path)
         self.git("commit", "-m", title)
         return self.git("rev-parse", "HEAD")
+
+    def change(self, path: str, title: str) -> str:
+        return self.write_commit(path, title + "\n", title)
 
     def pr(self, number: int, sha: str, title: str = "Merged work") -> dict:
         return {
@@ -194,6 +197,229 @@ class DraftNotesTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("origin remote", result.stderr)
         self.assertFalse(self.calls.exists())
+
+    def test_draft_notes_lists_breaking_changelog_lines(self) -> None:
+        cases = (
+            ("plain", "## 0.60.0", "## 0.60.0"),
+            ("bracketed", "## [0.60.0]", "## [v0.60.0] - 2026-12-14"),
+            ("v-prefixed-dated", "## v0.60.0 - 2026-12-14", "## [0.60.0] - 2026-12-14"),
+        )
+        for label, breg_heading, platform_heading in cases:
+            with self.subTest(heading=label):
+                self.git("switch", "-C", f"case-{label}", self.baseline)
+                breg_text = (
+                    "# Changelog\n\n"
+                    "## Unreleased\n\n"
+                    "- BREAKING: Still unreleased change.\n\n"
+                    f"{breg_heading}\n\n"
+                    "- Routine fix.\n"
+                    "- BREAKING: Use [field](bad) <script> & *syntax* in `runtime.yaml`.\n\n"
+                    "```markdown\n"
+                    "- BREAKING: Fenced backtick example.\n"
+                    "```\n\n"
+                    "~~~markdown\n"
+                    "- BREAKING: Fenced tilde example.\n"
+                    "~~~\n\n"
+                    "## 0.60.0 to 0.61.0\n\n"
+                    "- BREAKING: Range heading change.\n\n"
+                    "## 0.59.0\n\n"
+                    "- BREAKING: Earlier release change.\n"
+                )
+                platform_text = (
+                    "# Changelog\n\n"
+                    f"{platform_heading}\n\n"
+                    "### Breaking\n\n"
+                    "- BREAKING: Require structured `warnings` entries.\n\n"
+                    "## 0.61.0\n\n"
+                    "- BREAKING: Future release change.\n"
+                )
+                self.write_commit("products/breg/CHANGELOG.md", breg_text, "Update breg changelog")
+                source = self.write_commit(
+                    "products/platform/CHANGELOG.md", platform_text, "Update platform changelog",
+                )
+                # Commit a later change after `source` and create working-tree drift.
+                self.write_commit(
+                    "products/platform/CHANGELOG.md",
+                    f"# Changelog\n\n{platform_heading}\n\n- BREAKING: Later commit change.\n",
+                    "Later changelog update",
+                )
+                (self.repo / "products/breg/CHANGELOG.md").write_text(
+                    f"# Changelog\n\n{breg_heading}\n\n- BREAKING: Working tree edit.\n",
+                    encoding="utf-8",
+                )
+                untracked = self.repo / "products/casework/CHANGELOG.md"
+                untracked.parent.mkdir(parents=True, exist_ok=True)
+                untracked.write_text(
+                    f"# Changelog\n\n{breg_heading}\n\n- BREAKING: Untracked breaking change.\n",
+                    encoding="utf-8",
+                )
+                try:
+                    result = self.draft(
+                        "--version", "0.60.0", "--release-id", "beta-74", "--source-ref", source,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    body = result.stdout
+                    second = self.draft(
+                        "--version", "0.60.0", "--release-id", "beta-74", "--source-ref", source,
+                    )
+                    self.assertEqual(second.returncode, 0, second.stderr)
+                    self.assertEqual(body, second.stdout)
+
+                    todo_index = body.index("TODO (release author):")
+                    docs_index = body.index("[Release documentation](https://docs.registrystack.org/v/0.60.0/)")
+                    compat_block = body[todo_index:docs_index]
+
+                    breg_entry = (
+                        "- breg (products/breg/CHANGELOG.md:10): "
+                        "BREAKING: Use \\[field\\]\\(bad\\) &lt;script&gt; &amp; \\*syntax\\* in \\`runtime.yaml\\`."
+                    )
+                    platform_entry = (
+                        "- platform (products/platform/CHANGELOG.md:7): "
+                        "BREAKING: Require structured \\`warnings\\` entries."
+                    )
+                    self.assertIn(breg_entry, compat_block)
+                    self.assertIn(platform_entry, compat_block)
+                    self.assertLess(compat_block.index(breg_entry), compat_block.index(platform_entry))
+                    for excluded in (
+                        "Still unreleased change",
+                        "Routine fix",
+                        "Fenced backtick example",
+                        "Fenced tilde example",
+                        "Range heading change",
+                        "Earlier release change",
+                        "Future release change",
+                        "Later commit change",
+                        "Working tree edit",
+                        "Untracked breaking change",
+                    ):
+                        self.assertNotIn(excluded, body)
+                finally:
+                    untracked.unlink(missing_ok=True)
+                    self.git("restore", "products/breg/CHANGELOG.md")
+
+    def test_draft_notes_uses_per_product_unreleased_fallback(self) -> None:
+        cases = (
+            ("plain-unreleased", "## Unreleased", "## [0.60.0]"),
+            ("bracketed-unreleased", "## [Unreleased]", "## 0.60.0"),
+        )
+        for label, unreleased_heading, version_heading in cases:
+            with self.subTest(unreleased=label):
+                self.git("switch", "-C", f"fallback-{label}", self.baseline)
+                breg_text = (
+                    "# Changelog\n\n"
+                    f"{unreleased_heading}\n\n"
+                    "- BREAKING: Pending [breg](bad) <tag> change.\n\n"
+                    "```markdown\n"
+                    "## 0.60.0\n"
+                    "- BREAKING: Fenced unreleased example.\n"
+                    "```\n\n"
+                    "## 0.59.0\n\n"
+                    "- BREAKING: Old breg change.\n"
+                )
+                casework_text = (
+                    "# Changelog\n\n"
+                    f"{unreleased_heading}\n\n"
+                    "- BREAKING: Suppressed future casework change.\n\n"
+                    f"{version_heading}\n\n"
+                    "## 0.59.0\n\n"
+                    "- BREAKING: Old casework change.\n"
+                )
+                manifest_text = (
+                    "# Changelog\n\n"
+                    "## [Unreleased]\n\n"
+                    "### Breaking\n\n"
+                    "- BREAKING: Pending manifest schema update.\n"
+                )
+                platform_text = (
+                    "# Changelog\n\n"
+                    f"{unreleased_heading}\n\n"
+                    "- BREAKING: Future platform change.\n\n"
+                    f"{version_heading}\n\n"
+                    "- BREAKING: Platform cutover for v0.60.0.\n"
+                )
+                self.write_commit("products/breg/CHANGELOG.md", breg_text, "Update breg changelog")
+                self.write_commit(
+                    "products/casework/CHANGELOG.md", casework_text, "Update casework changelog",
+                )
+                self.write_commit(
+                    "products/manifest/CHANGELOG.md", manifest_text, "Update manifest changelog",
+                )
+                source = self.write_commit(
+                    "products/platform/CHANGELOG.md", platform_text, "Update platform changelog",
+                )
+                # Working-tree Unreleased edit must not leak into committed source draft.
+                (self.repo / "products/breg/CHANGELOG.md").write_text(
+                    f"# Changelog\n\n{unreleased_heading}\n\n- BREAKING: Working tree unreleased.\n",
+                    encoding="utf-8",
+                )
+                try:
+                    result = self.draft(
+                        "--version", "0.60.0", "--release-id", "beta-74", "--source-ref", source,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    body = result.stdout
+                    todo_index = body.index("TODO (release author):")
+                    docs_index = body.index(
+                        "[Release documentation](https://docs.registrystack.org/v/0.60.0/)"
+                    )
+                    compat_block = body[todo_index:docs_index]
+
+                    breg_entry = (
+                        "- breg (products/breg/CHANGELOG.md:5, from Unreleased): "
+                        "BREAKING: Pending \\[breg\\]\\(bad\\) &lt;tag&gt; change."
+                    )
+                    manifest_entry = (
+                        "- manifest (products/manifest/CHANGELOG.md:7, from Unreleased): "
+                        "BREAKING: Pending manifest schema update."
+                    )
+                    platform_entry = (
+                        "- platform (products/platform/CHANGELOG.md:9): "
+                        "BREAKING: Platform cutover for v0.60.0."
+                    )
+                    self.assertIn(breg_entry, compat_block)
+                    self.assertIn(manifest_entry, compat_block)
+                    self.assertIn(platform_entry, compat_block)
+                    self.assertLess(compat_block.index(breg_entry), compat_block.index(manifest_entry))
+                    self.assertLess(compat_block.index(manifest_entry), compat_block.index(platform_entry))
+                    for excluded in (
+                        "Fenced unreleased example",
+                        "Old breg change",
+                        "Suppressed future casework change",
+                        "Old casework change",
+                        "Future platform change",
+                        "Working tree unreleased",
+                    ):
+                        self.assertNotIn(excluded, body)
+                finally:
+                    self.git("restore", "products/breg/CHANGELOG.md")
+
+        # Empty requested version section suppresses fallback with no breaking block emitted.
+        self.git("switch", "-C", "empty-version-suppresses", self.baseline)
+        source = self.write_commit(
+            "products/breg/CHANGELOG.md",
+            "# Changelog\n\n## Unreleased\n\n- BREAKING: Pending cutover.\n\n## 0.60.0\n\n## 0.59.0\n\n- BREAKING: Old cutover.\n",
+            "Add empty 0.60.0 heading",
+        )
+        result = self.draft("--version", "0.60.0", "--release-id", "beta-74", "--source-ref", source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Pending cutover", result.stdout)
+        self.assertNotIn("Old cutover", result.stdout)
+        self.assertNotIn("Recorded `- BREAKING:`", result.stdout)
+
+    def test_draft_notes_unreadable_changelog_fails_without_partial_output(self) -> None:
+        changelog = self.repo / "products/breg/CHANGELOG.md"
+        changelog.parent.mkdir(parents=True, exist_ok=True)
+        changelog.write_bytes(b"\xff\xfeinvalid utf-8\n")
+        self.git("add", "products/breg/CHANGELOG.md")
+        self.git("commit", "-m", "Add invalid changelog bytes")
+        output = self.root / "bad-draft.md"
+        result = self.draft(
+            "--version", "0.60.0", "--release-id", "beta-74", "--output", str(output),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("products/breg/CHANGELOG.md", result.stderr)
+        self.assertIn("not valid UTF-8", result.stderr)
+        self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

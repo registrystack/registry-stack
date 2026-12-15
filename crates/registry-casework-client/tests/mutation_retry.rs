@@ -20,6 +20,7 @@ use registry_casework_client::{
     ReviewTaskDecisionRequest, Uuid,
 };
 use registry_casework_core::CASEWORK_PROBLEM_TYPE_BASE;
+use registry_platform_httpsec::TraceContext;
 use registry_platform_httputil::client::TransportKind;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use url::Url;
@@ -363,7 +364,13 @@ async fn every_keyed_mutation_resends_a_5xx_answer_under_the_same_key() {
     ])
     .await;
     let token = token();
-    let client = client(config(&address));
+    let parent =
+        HeaderValue::from_static("00-11111111111111111111111111111111-2222222222222222-00");
+    let mut inbound = HeaderMap::new();
+    inbound.insert("traceparent", parent.clone());
+    inbound.insert("tracestate", HeaderValue::from_static("vendor=fixture"));
+    let trace = TraceContext::from_inbound(&inbound).expect("valid inbound trace");
+    let client = client(config(&address)).with_trace_context(Some(&trace));
     let staff = || CaseworkAuth::new(&token, "staff");
     let task = Uuid::from_u128(11);
 
@@ -476,6 +483,9 @@ async fn every_keyed_mutation_resends_a_5xx_answer_under_the_same_key() {
         "recompute-1",
     ]) {
         assert_eq!(pair.len(), 2, "{key}");
+        let headers = &pair[0].headers;
+        assert!(headers.get_all("traceparent").iter().eq([&parent]), "{key}");
+        assert!(!headers.contains_key("tracestate"), "{key}");
         assert_identical_resends(pair, key);
     }
     server.abort();

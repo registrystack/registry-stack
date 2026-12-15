@@ -62,7 +62,7 @@ created: tutorial-work/notices
   providers/sms-gateway/provider.yaml
   ...
   templates/appointment-reminder/1/template.yaml
-next: Run messagingctl check --project DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.
+next: Run messagingctl check DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.
 ```
 
 The project places `dev.yaml` and `service.yaml` beside `messaging.yaml`. The starter declares two sender profiles: `transactional` sends email through an SMTP provider, and

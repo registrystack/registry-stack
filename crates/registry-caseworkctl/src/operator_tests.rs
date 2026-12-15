@@ -434,3 +434,188 @@ acceptances:
         == "casework.posture.unrestricted-clients"
         && diagnostic.severity == registry_platform_yaml::Severity::Warning));
 }
+
+const MAX_OPERATOR_REFERENCE_CHARS: usize = 64;
+const OPERATOR_REFERENCE_GUIDANCE: &str =
+    "1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit";
+
+fn run_apply(
+    format: &str,
+    runtime_config: &std::path::Path,
+    extra: &[&str],
+) -> (Vec<OsString>, ExitCode, Vec<u8>, Vec<u8>) {
+    let mut args = Vec::from(
+        [
+            "caseworkctl",
+            "--format",
+            format,
+            "apply",
+            "--runtime-config",
+        ]
+        .map(OsString::from),
+    );
+    args.push(runtime_config.as_os_str().to_owned());
+    args.extend(extra.iter().copied().map(OsString::from));
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = main_entry_with_posture_resolver(args.clone(), &mut stdout, &mut stderr, |flag| {
+        registry_platform_config::declared_from(flag, None)
+    });
+    (args, exit, stdout, stderr)
+}
+
+#[test]
+fn apply_accepts_shared_operator_references_unmodified_and_spaced_backups() {
+    let root = canonical_tempdir();
+    let missing = root.path().join("missing-runtime.yaml");
+    let max_op = format!(
+        "A.b_c:d/e#f-{}",
+        "9".repeat(MAX_OPERATOR_REFERENCE_CHARS - 12)
+    );
+    let max_backup = format!(
+        "snapshot {}",
+        "x".repeat(registry_casework::MAX_BACKUP_REFERENCE_BYTES - 9)
+    );
+    assert_eq!(max_op.len(), MAX_OPERATOR_REFERENCE_CHARS);
+    assert_eq!(
+        max_backup.len(),
+        registry_casework::MAX_BACKUP_REFERENCE_BYTES
+    );
+    let backups = [max_backup.as_str(), " snapshot 1 "];
+    let max_backups = [max_backup.as_str(); registry_casework::MAX_BACKUP_REFERENCES];
+
+    for (case, operator, case_backups) in [
+        ("absent", None, backups.as_slice()),
+        ("1-lower", Some("a"), backups.as_slice()),
+        ("1-digit", Some("7"), backups.as_slice()),
+        ("1-upper", Some("Z"), backups.as_slice()),
+        (
+            "mixed-case-punctuation",
+            Some("A.b_c:d/e#f-g"),
+            backups.as_slice(),
+        ),
+        ("64-char", Some(max_op.as_str()), backups.as_slice()),
+        ("max-16-backups", Some("OPS-1042"), max_backups.as_slice()),
+    ] {
+        let mut extra = Vec::with_capacity(case_backups.len() * 2 + 2);
+        for backup in case_backups {
+            extra.extend(["--backup-reference", *backup]);
+        }
+        if let Some(value) = operator {
+            extra.extend(["--operator-reference", value]);
+        }
+        let (args, exit, stdout, stderr) = run_apply("json", &missing, &extra);
+        let Ok(Cli {
+            command:
+                Command::Apply {
+                    operator_reference,
+                    backup_reference,
+                    ..
+                },
+            ..
+        }) = Cli::try_parse_from(args)
+        else {
+            panic!("expected valid apply parse: {case}");
+        };
+        assert!(
+            operator_reference.as_ref().map(AsRef::<str>::as_ref) == operator
+                && backup_reference
+                    .iter()
+                    .map(String::as_str)
+                    .eq(case_backups.iter().copied()),
+            "parsed apply args altered: {case}"
+        );
+        assert!(stderr.is_empty(), "json stderr: {case}");
+        assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{case}");
+        let Ok(report) = serde_json::from_slice::<Value>(&stdout) else {
+            panic!("invalid json: {case}");
+        };
+        assert!(
+            report["ok"] == false
+                && report["command"] == "apply"
+                && report["status"] == "domain-refusal"
+                && report["diagnostics"][0]["code"] != "casework.usage.invalid",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn apply_refuses_invalid_operator_reference_at_usage_before_config_load() {
+    let canary = "sentinel-7f3a9c";
+    let root = canonical_tempdir();
+    let missing = root.path().join("missing-runtime.yaml");
+    let too_long = format!(
+        "A{canary}{}",
+        "9".repeat(MAX_OPERATOR_REFERENCE_CHARS - canary.len())
+    );
+    assert_eq!(too_long.len(), MAX_OPERATOR_REFERENCE_CHARS + 1);
+    let has_guidance = |text: &str| {
+        text.contains("--operator-reference")
+            && text.contains(OPERATOR_REFERENCE_GUIDANCE)
+            && !text.contains(canary)
+    };
+
+    for (case, value) in [
+        ("lead-dot", ".sentinel-7f3a9c"),
+        ("lead-underscore", "_sentinel-7f3a9c"),
+        ("lead-colon", ":sentinel-7f3a9c"),
+        ("lead-slash", "/sentinel-7f3a9c"),
+        ("lead-hash", "#sentinel-7f3a9c"),
+        ("lead-hyphen", "-sentinel-7f3a9c"),
+        ("blank", ""),
+        ("65-char", too_long.as_str()),
+        ("internal-space", "change sentinel-7f3a9c"),
+        ("lead-space", " sentinel-7f3a9c"),
+        ("trail-space", "sentinel-7f3a9c "),
+        ("lead-tab", "\tsentinel-7f3a9c"),
+        ("trail-tab", "sentinel-7f3a9c\t"),
+        ("newline", "sentinel-7f3a9c\n42"),
+        ("cr", "sentinel-7f3a9c\r"),
+        ("nul", "sentinel-7f3a9c\u{0}42"),
+        ("non-ascii-trail", "sentinel-7f3a9c-é"),
+        ("non-ascii-lead", "Ösentinel-7f3a9c"),
+        ("non-ascii-zwsp", "sentinel-7f3a9c\u{200b}"),
+        ("disallowed-punct", "sentinel-7f3a9c@42"),
+    ] {
+        let eq = format!("--operator-reference={value}");
+        let extra = if value.starts_with('-') {
+            vec![eq.as_str()]
+        } else {
+            vec!["--operator-reference", value]
+        };
+        for format in ["human", "json"] {
+            let (_, exit, stdout, stderr) = run_apply(format, &missing, &extra);
+            assert_eq!(
+                exit,
+                ExitCode::from(report::USAGE_EXIT),
+                "{case} ({format})"
+            );
+            let text = if format == "human" {
+                assert!(stdout.is_empty(), "human stdout: {case}");
+                String::from_utf8_lossy(&stderr)
+            } else {
+                assert!(stderr.is_empty(), "json stderr: {case}");
+                String::from_utf8_lossy(&stdout)
+            };
+            assert!(has_guidance(&text), "{case} ({format})");
+            if format == "json" {
+                let Ok(report) = serde_json::from_slice::<Value>(&stdout) else {
+                    panic!("invalid json: {case}");
+                };
+                let diag = &report["diagnostics"][0];
+                assert!(
+                    report["ok"] == false
+                        && report["command"] == "usage"
+                        && report["status"] == "usage-error"
+                        && report["kind"] == "CaseworkReport"
+                        && diag["code"] == "casework.usage.invalid"
+                        && diag["message"].as_str().is_some_and(&has_guidance)
+                        && diag["suggestedAction"]
+                            .as_str()
+                            .is_some_and(|action| action.contains("--help")),
+                    "usage json envelope: {case}"
+                );
+            }
+        }
+    }
+}

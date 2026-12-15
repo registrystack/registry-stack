@@ -244,7 +244,7 @@ recipe() {
 	adapter)
 		CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT/project.yaml"
 			--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml"
-			--pack "$PROJECT/pack.yaml" --runtime "$RUNTIME_FILE")
+			--pack "$PROJECT/pack.yaml" --runtime-config "$RUNTIME_FILE")
 		;;
 	evidence) CHECK_COMMAND=("$TOOL_BIN" check "$PROJECT" --target "$RUNTIME_FILE" --format json) ;;
 	esac

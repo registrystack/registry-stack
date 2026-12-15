@@ -179,6 +179,49 @@ Operational boundaries:
     evidence_credential_posture_follows_the_verifier_declaration;
     products/evidence/generated/registry-evidence-oid4vp.openapi.json. */}
 
+### Correlate audit entries
+
+The verifier audits six HTTP operations as paired `request` and `response` entries, including
+`unfinished` entries when an operation stops before finishing.
+Those operations are session creation, request-object fetch, wallet response acceptance, wallet
+error, response refusal, and Evidence read.
+Unaudited routes, such as session status polls and authentication refusals, write no extra audit
+entries.
+
+To match one HTTP call to its audit pair, read the trace identifier from the response's
+`traceparent` header and filter the journal by `record.traceId`.
+Both halves of the pair record that same effective W3C trace identifier.
+When a request carries one valid inbound `traceparent`, the verifier keeps its trace identifier.
+When `traceparent` is absent, malformed, or repeated, the verifier generates a fallback trace
+identifier for both the response header and the audit pair.
+Direct non-HTTP audit callers can omit `traceId`.
+
+Keep the verifier's identifiers separate when you investigate an exchange:
+
+- `record.traceId` is request-local correlation for one HTTP call.
+  It grants no authority, never enters session state, and adds no audit read route.
+- `correlation` holds the one-way SHA-256 digest of the session reference (`sha256:<hex>`).
+  Use it to join the separate audited HTTP operations of one presentation session.
+- `clientPseudonym` and `subjectPseudonym` are keyed hashes derived from `audit.hashKeyRef`.
+  They stay separate from both `correlation` and `traceId`.
+- The protocol request identifier (`requestId` under `/v1/requests/` and `/v1/responses/`) is a
+  wallet capability handle and never appears in the journal.
+
+Audit entries never record the session reference, the protocol request identifier, `nonce`,
+`state`, presented credentials, or wallet error descriptions.
+They also never record span identifiers, `tracestate`, or raw trace headers.
+
+{/* Evidence: products/evidence/contracts/oid4vp-profile.yaml, audit.rule;
+    crates/registry-evidence-oid4vp/README.md;
+    crates/registry-evidence-oid4vp/src/audit.rs, SessionAudit, begin_plain, outcome_record,
+    trace_id_is_optional_and_carried_on_completed_and_unfinished_pairs;
+    crates/registry-evidence-oid4vp/src/service.rs, apply_trace_context;
+    crates/registry-evidence-oid4vp/src/session.rs, audit_ref;
+    crates/registry-evidence-oid4vp/tests/trace.rs,
+    audited_requests_record_the_responses_effective_trace_without_bleed;
+    crates/registry-evidence-oid4vp/tests/responses.rs,
+    wallet_responses_and_evidence_reads_audit_each_requests_response_trace. */}
+
 ## Check wallet interoperability
 
 No real wallet is verified against `evidence-oid4vp` yet.

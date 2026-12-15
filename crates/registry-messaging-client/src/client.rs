@@ -9,7 +9,7 @@ use registry_messaging_core::{
     IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES, MESSAGES_PATH, MESSAGE_CANCEL_PATH,
     MESSAGE_PATH, MESSAGE_RECEIPT_PATH, READY_PATH, TEMPLATE_PREVIEW_PATH,
 };
-use registry_platform_httpsec::{response_trace_id, ProblemDocument};
+use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
     build_client, classify_keyed_attempt, read_failure_kind, retry_keyed_mutation,
     send_failure_kind, BearerToken, KeyedMutationAttempt, OutboundOptions, RetryAfter,
@@ -48,6 +48,7 @@ pub struct MessagingComplete<T> {
 }
 
 pub struct MessagingClient {
+    trace: Option<TraceContext>,
     peer_policy: PeerPolicy,
     http: reqwest::Client,
     base_url: ServiceBaseUrl,
@@ -67,6 +68,21 @@ impl fmt::Debug for MessagingClient {
 }
 
 impl MessagingClient {
+    /// Scope Messaging calls and resends to one inbound request.
+    /// Forward only the validated `traceparent`. Pass `None` to clear the context.
+    /// The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            trace: trace.cloned(),
+            peer_policy: self.peer_policy,
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            maximum_response_bytes: self.maximum_response_bytes,
+            maximum_mutation_retries: self.maximum_mutation_retries,
+        }
+    }
+
     pub fn new(config: MessagingClientConfig) -> Result<Self, MessagingClientError> {
         let base_url = config.validate()?;
         let http = build_client(OutboundOptions {
@@ -77,6 +93,7 @@ impl MessagingClient {
         })
         .map_err(|_| MessagingClientError::configuration("the HTTP client could not be built"))?;
         Ok(Self {
+            trace: None,
             peer_policy: config.peer_policy,
             http,
             base_url,
@@ -385,8 +402,13 @@ impl MessagingClient {
 
     async fn send(
         &self,
-        request: reqwest::RequestBuilder,
+        mut request: reqwest::RequestBuilder,
     ) -> Result<Response, MessagingClientError> {
+        if let Some(trace) = &self.trace {
+            let mut headers = reqwest::header::HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
+        }
         let response = request
             .send()
             .await

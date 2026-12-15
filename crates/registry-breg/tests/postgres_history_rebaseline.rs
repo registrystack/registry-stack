@@ -63,7 +63,7 @@ const OLD_PACKAGE: &str = "pkg-rebaseline-old";
 const CURRENT_PACKAGE: &str = "6d1f3a2b-8c4e-4f7a-9b0d-1e2f3a4b5c6d";
 const KEPT_RECORD: &str = "018feab0-68f9-4a45-b9e3-58436df07a01";
 const ERASED_RECORD: &str = "018feab0-68f9-4a45-b9e3-58436df07a02";
-const OPERATOR_CANARY: &str = "operator secret must not enter maintenance audit";
+const OPERATOR_CANARY: &str = "REBASE-OP.2026_12:ops/2#0123456789abcdef0123456789abcdef01234567";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rebaseline_restores_snapshot_coverage_from_current_state_after_an_erasure() {
@@ -848,6 +848,72 @@ async fn assert_a_journal_head_with_no_live_row_is_refused(audit_byte: u8, orpha
     database.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rebaseline_refuses_invalid_operator_reference_before_database_work() {
+    use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+    const CANARY: &str = "pg-rebaseline-op-canary-9a3f";
+
+    let database = TestDatabase::create(4).await;
+    let (mut migration, migration_task) = database.connect_migration().await;
+    let registry = compiled_registry();
+    let expected = install_ready_history_registry(&database, &mut migration, &registry).await;
+    let lock_key = RegistryLockKey::derive(&expected.package_id).expect("lock key derives");
+    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x82; 32].into())
+        .expect("test owns a keyed audit profile");
+    let keyed_audit = database.audit(audit_profile);
+    let unkeyed_audit = database.audit(AuditProfile::unkeyed_dev_only());
+    let timeouts =
+        HistoryRebaselineTimeouts::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+
+    let over_max = format!(
+        "A{CANARY}{}",
+        "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - CANARY.len())
+    );
+    assert_eq!(over_max.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+    let invalid_cases = [
+        String::new(),
+        over_max,
+        "r".repeat(512),
+        format!("change {CANARY}"),
+        format!(" {CANARY}"),
+        format!("-{CANARY}"),
+        format!("{CANARY}-é"),
+        format!("{CANARY}\n1"),
+        format!("{CANARY}\u{0}1"),
+    ];
+    for (operator_reference, audit) in invalid_cases
+        .iter()
+        .map(|value| (value.as_str(), &keyed_audit))
+        .chain(std::iter::once((OPERATOR_CANARY, &unkeyed_audit)))
+    {
+        let error = rebaseline_history_coverage(
+            &mut migration,
+            HistoryRebaselineRequest {
+                expected: &expected,
+                migration_role: &database.migration_role,
+                lock_key,
+                timeouts,
+                audit,
+                operator_reference,
+                registry: &registry,
+            },
+        )
+        .await
+        .expect_err("invalid operator reference is refused before database work");
+        assert_eq!(
+            error,
+            HistoryRebaselineError::InvalidInput,
+            "{operator_reference:?}"
+        );
+        assert!(!format!("{error:?} {error}").contains(CANARY), "{error:?}");
+    }
+    assert!(database.audit_entries().is_empty());
+
+    migration_task.abort();
+    database.cleanup().await;
+}
+
 async fn rebaseline(
     migration: &mut tokio_postgres::Client,
     database: &TestDatabase,
@@ -1280,6 +1346,10 @@ async fn insert_revision(
 }
 
 fn assert_rebaseline_audit_is_minimized(database: &TestDatabase) {
+    assert_eq!(
+        OPERATOR_CANARY.len(),
+        registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS
+    );
     let entries = database.audit_entries();
     let shape = entries
         .iter()

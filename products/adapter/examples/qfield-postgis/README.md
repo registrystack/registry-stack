@@ -49,8 +49,8 @@ Run this check from the repository root:
 ```sh
 example=products/adapter/examples/qfield-postgis
 cargo run --locked -p registry-adapterctl -- job check "$example/pack.yaml" "$example/job.yaml" \
-  --runtime "$example/job-runtime.example.yaml" \
-  --profile "$example/profile.yaml" --project "$example/project.yaml"
+  --runtime-config "$example/job-runtime.example.yaml" \
+  --profile "$example/profile.yaml" --project-file "$example/project.yaml"
 ```
 
 Initialize the job store and run a pass with the PostgreSQL source and direct BReg features and your operator runtime file.

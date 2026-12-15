@@ -18,6 +18,7 @@ use registry_mcp_edge::{
 use registry_platform_audit::AuditKeyHasher;
 use registry_platform_config::DevelopmentWitness;
 use registry_platform_crypto::PrivateJwk;
+use registry_platform_httpsec::TraceContext;
 use rmcp::model::Tool;
 use url::Url;
 
@@ -252,10 +253,11 @@ impl Provider for BRegProvider {
         &self,
         _caller: &VerifiedCaller,
         authorization: ProviderAuthorization,
+        trace: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure> {
         let contract = self
             .gateway
-            .contract(authorization)
+            .contract(authorization, trace)
             .await
             .map_err(provider_failure)?;
         Ok(tool_definitions(&self.gateway.service().name, &contract))
@@ -277,7 +279,7 @@ impl Provider for BRegProvider {
         }
         match self
             .gateway
-            .dispatch(caller, authorization, name, invocation.arguments)
+            .dispatch(caller, authorization, invocation)
             .await
         {
             Ok(value) => ProviderOutcome::success(value, success_effect(name)),

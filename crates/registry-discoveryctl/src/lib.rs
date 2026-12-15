@@ -50,6 +50,8 @@ pub const CTL_REPORT_KIND: &str = "DiscoveryCtlReport";
 #[command(
     name = "discoveryctl",
     about = "Check and package one immutable Registry Discovery index",
+    long_about = "Check and package one immutable Registry Discovery index.\n\n\
+Discovery selects its immutable package directly from the runtime file, with no activation step or `status` subcommand. Run `discoveryctl check --runtime-config <FILE>` to validate the runtime file offline. When the configured package path and optional digest pin are resolved and the package directory is present on disk, it also verifies the package digest and index posture. Query `/ready` on the running `discovery` process to confirm that it loaded its immutable index and is serving with its declared posture. `/ready` does not report a package digest or activation history.",
     version = build_info::DISPLAY_VERSION
 )]
 struct Arguments {
@@ -95,6 +97,13 @@ enum Command {
     Serve(ServeArgs),
     /// Check an authoring project, a runtime file, or an index without
     /// network I/O.
+    ///
+    /// `discoveryctl check --runtime-config <FILE>` validates the runtime file
+    /// offline and, when the configured package directory is present on disk,
+    /// verifies its package digest and index posture. It does not query a
+    /// running process. Query `/ready` on the running `discovery` service to
+    /// confirm the process is serving with its declared posture. Discovery has
+    /// no activation ledger or `status` subcommand.
     #[command(group(
         ArgGroup::new("input")
             .required(true)
@@ -104,7 +113,7 @@ enum Command {
     Check {
         /// The authoring project directory: origins.yaml, the mappings
         /// directory, and every runtime file beside them.
-        #[arg(long, value_name = "DIRECTORY")]
+        #[arg(value_name = "PROJECT")]
         project: Option<PathBuf>,
         /// Runtime configuration file, checked on its own.
         #[arg(long, value_name = "FILE")]
@@ -135,7 +144,7 @@ enum Command {
     Package {
         /// The authoring project directory: origins.yaml, the mappings
         /// directory, and every runtime file beside them.
-        #[arg(long, value_name = "DIRECTORY")]
+        #[arg(value_name = "PROJECT")]
         project: PathBuf,
         /// The new directory the package is written to.
         #[arg(long, value_name = "DIRECTORY")]
@@ -232,6 +241,7 @@ where
         .windows(2)
         .any(|pair| pair[0] == OsStr::new("--format") && pair[1] == OsStr::new("json"))
         || args.iter().any(|arg| arg == OsStr::new("--format=json"));
+    let args = normalize_top_level_version_args(args);
     let arguments = match Arguments::try_parse_from(args) {
         Ok(arguments) => arguments,
         Err(error)
@@ -308,6 +318,7 @@ where
                     &args.file,
                     matches!(format, OutputFormat::Json),
                     args.deny_warnings,
+                    build_info::DISPLAY_VERSION,
                 ) {
                     Ok(code) => ExitCode::from(code),
                     Err(error) => {
@@ -389,6 +400,34 @@ where
             }
         },
     }
+}
+
+/// Normalize exact top-level `--format <human|json> --version` / `-V`
+/// invocations to bare version flags before `Arguments::try_parse_from`,
+/// leaving every other invocation unchanged and `--format` scoped to its
+/// subcommands.
+fn normalize_top_level_version_args(args: Vec<OsString>) -> Vec<OsString> {
+    match args.as_slice() {
+        [bin, flag, value, version]
+            if flag == OsStr::new("--format")
+                && (value == OsStr::new("human") || value == OsStr::new("json"))
+                && is_version_flag(version) =>
+        {
+            vec![bin.clone(), version.clone()]
+        }
+        [bin, format, version]
+            if (format == OsStr::new("--format=human")
+                || format == OsStr::new("--format=json"))
+                && is_version_flag(version) =>
+        {
+            vec![bin.clone(), version.clone()]
+        }
+        _ => args,
+    }
+}
+
+fn is_version_flag(arg: &OsStr) -> bool {
+    arg == OsStr::new("--version") || arg == OsStr::new("-V")
 }
 
 fn posture_usage(
@@ -776,6 +815,38 @@ mod tests {
         serde_json::from_str(text).expect("one JSON report")
     }
 
+    fn assert_human_usage_error(args: &[&str]) {
+        let (exit, stdout, stderr) = run_cli(args);
+        assert_eq!(
+            exit,
+            ExitCode::from(report::USAGE_EXIT),
+            "{args:?}: {stdout}{stderr}"
+        );
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(
+            stderr.starts_with(&format!("error[{USAGE_CODE}]")),
+            "{args:?}: {stderr}"
+        );
+    }
+
+    fn assert_json_usage_error(args: &[&str]) {
+        let (exit, stdout, stderr) = run_cli(args);
+        assert_eq!(
+            exit,
+            ExitCode::from(report::USAGE_EXIT),
+            "{args:?}: {stdout}{stderr}"
+        );
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+        let report = json(&stdout);
+        assert_eq!(report["ok"], false, "{args:?}: {report}");
+        assert_eq!(report["command"], "usage", "{args:?}: {report}");
+        assert_eq!(report["status"], "usage-error", "{args:?}: {report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"], USAGE_CODE,
+            "{args:?}: {report}"
+        );
+    }
+
     /// A temporary directory named by its resolved path: the runtime loader
     /// refuses a path through a symbolic link, and macOS reaches its
     /// temporary directory through one.
@@ -882,7 +953,7 @@ mod tests {
     fn cfg_diag_1_a_clean_check_reports_json_in_the_ctl_envelope() {
         let fixture = fixture_copy(copy_runtime);
         let root = fixture.path().to_str().unwrap();
-        let (exit, stdout, stderr) = run_cli(&["check", "--project", root, "--format", "json"]);
+        let (exit, stdout, stderr) = run_cli(&["check", root, "--format", "json"]);
         assert_eq!(exit, ExitCode::SUCCESS, "{stdout}{stderr}");
         assert!(stderr.is_empty(), "{stderr}");
         assert!(
@@ -912,7 +983,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../products/discovery/fixtures/ctl-report/check.json"
         );
-        let (exit, stdout, _) = run_cli(&["check", "--project", root, "--format", "json"]);
+        let (exit, stdout, _) = run_cli(&["check", root, "--format", "json"]);
         assert_eq!(exit, ExitCode::SUCCESS, "{stdout}");
         let committed = fs::read_to_string(example).expect("the report example");
         let sample: Value = serde_json::from_str(&committed).expect("the report example parses");
@@ -932,7 +1003,7 @@ mod tests {
         let normalized = stdout.replacen(&actual_version, &sample_version, 1);
         assert_eq!(
             committed, normalized,
-            "regenerate it with `discoveryctl check --project \
+            "regenerate it with `discoveryctl check \
              products/discovery/fixtures/project --format json`"
         );
     }
@@ -941,7 +1012,7 @@ mod tests {
     fn cfg_diag_2_a_clean_check_prints_the_counts_and_the_summary() {
         let fixture = fixture_copy(copy_runtime);
         let root = fixture.path().to_str().unwrap();
-        let (exit, stdout, stderr) = run_cli(&["check", "--project", root]);
+        let (exit, stdout, stderr) = run_cli(&["check", root]);
         assert_eq!(exit, ExitCode::SUCCESS, "{stdout}{stderr}");
         assert_eq!(
             stdout,
@@ -960,7 +1031,7 @@ mod tests {
             .unwrap();
         });
         let project = root.path().to_str().unwrap();
-        let (exit, stdout, stderr) = run_cli(&["check", "--project", project]);
+        let (exit, stdout, stderr) = run_cli(&["check", project]);
         assert_eq!(exit, ExitCode::from(1));
         assert!(stdout.is_empty(), "{stdout}");
         let inspected = inspect_project(root.path(), ProjectOptions::default());
@@ -980,7 +1051,7 @@ mod tests {
             "{stderr}"
         );
 
-        let (exit, stdout, _) = run_cli(&["check", "--project", project, "--format", "json"]);
+        let (exit, stdout, _) = run_cli(&["check", project, "--format", "json"]);
         assert_eq!(exit, ExitCode::from(1));
         let report = json(&stdout);
         assert_eq!(report["ok"], false);
@@ -1005,7 +1076,6 @@ mod tests {
         });
         let args = [
             "check",
-            "--project",
             root.path().to_str().unwrap(),
             "--format",
             "json",
@@ -1069,7 +1139,6 @@ mod tests {
         .unwrap();
         let (exit, stdout, stderr) = run_cli(&[
             "check",
-            "--project",
             root.path().to_str().unwrap(),
             "--runtime-config",
             runtime.to_str().unwrap(),
@@ -1100,7 +1169,7 @@ mod tests {
             fs::write(root.join("notes.yaml"), "title: notes\n").unwrap();
         });
         let project = root.path().to_str().unwrap();
-        let (exit, stdout, stderr) = run_cli(&["check", "--project", project]);
+        let (exit, stdout, stderr) = run_cli(&["check", project]);
         assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
         assert!(
             stdout.contains("warning[discovery.project.unread-file]"),
@@ -1111,7 +1180,7 @@ mod tests {
             "{stdout}"
         );
 
-        let (exit, _, stderr) = run_cli(&["check", "--project", project, "--deny-warnings"]);
+        let (exit, _, stderr) = run_cli(&["check", project, "--deny-warnings"]);
         assert_eq!(exit, ExitCode::from(1));
         assert!(
             stderr.starts_with("discoveryctl check refused the input.\nwarning["),
@@ -1124,7 +1193,7 @@ mod tests {
         let root = temporary();
         let absent = root.path().join("absent");
         let absent = absent.to_str().unwrap();
-        let (exit, stdout, _) = run_cli(&["check", "--project", absent, "--format", "json"]);
+        let (exit, stdout, _) = run_cli(&["check", absent, "--format", "json"]);
         assert_eq!(exit, ExitCode::from(3));
         let report = json(&stdout);
         assert_eq!(report["ok"], false);
@@ -1191,7 +1260,6 @@ mod tests {
 
         let (exit, stdout, stderr) = run_cli(&[
             "check",
-            "--project",
             root,
             "--runtime-config",
             runtime,
@@ -1459,6 +1527,355 @@ mod tests {
     }
 
     #[test]
+    fn cfg_cli_1_check_accepts_all_seven_nonempty_input_combinations() {
+        let fixture = fixture_copy(copy_runtime);
+        let root = fixture.path().to_str().unwrap();
+        let runtime = fixture.path().join("runtime.yaml");
+        let runtime = runtime.to_str().unwrap();
+        let index = Path::new(FIXTURE).join("discovery-index.json");
+        let index = index.to_str().unwrap();
+
+        let cases: &[(&[&str], u64, bool, bool)] = &[
+            (&["check", root, "--format", "json"], 3, true, false),
+            (
+                &["check", "--runtime-config", runtime, "--format", "json"],
+                1,
+                false,
+                false,
+            ),
+            (
+                &["check", "--index", index, "--format", "json"],
+                1,
+                false,
+                true,
+            ),
+            (
+                &[
+                    "check",
+                    root,
+                    "--runtime-config",
+                    runtime,
+                    "--format",
+                    "json",
+                ],
+                4,
+                true,
+                false,
+            ),
+            (
+                &["check", root, "--index", index, "--format", "json"],
+                4,
+                true,
+                true,
+            ),
+            (
+                &[
+                    "check",
+                    "--runtime-config",
+                    runtime,
+                    "--index",
+                    index,
+                    "--format",
+                    "json",
+                ],
+                2,
+                false,
+                true,
+            ),
+            (
+                &[
+                    "check",
+                    root,
+                    "--runtime-config",
+                    runtime,
+                    "--index",
+                    index,
+                    "--format",
+                    "json",
+                ],
+                5,
+                true,
+                true,
+            ),
+            // Trailing PROJECT after flags and --environment with PROJECT stay valid.
+            (
+                &[
+                    "check",
+                    "--runtime-config",
+                    runtime,
+                    root,
+                    "--format",
+                    "json",
+                ],
+                4,
+                true,
+                false,
+            ),
+            (
+                &["check", root, "--environment", "--format", "json"],
+                3,
+                true,
+                false,
+            ),
+        ];
+
+        for (args, expected_files, expects_project, expects_index) in cases {
+            let (exit, stdout, stderr) = run_cli(args);
+            assert_eq!(exit, ExitCode::SUCCESS, "{args:?}: {stdout}{stderr}");
+            assert!(stderr.is_empty(), "{args:?}: {stderr}");
+            let report = json(&stdout);
+            assert_eq!(report["ok"], true, "{args:?}: {report}");
+            assert_eq!(report["status"], "complete", "{args:?}: {report}");
+            assert_eq!(
+                report["filesChecked"], *expected_files,
+                "{args:?}: {report}"
+            );
+            assert_eq!(
+                report.get("origins").is_some(),
+                *expects_project,
+                "{args:?}"
+            );
+            assert_eq!(report.get("index").is_some(), *expects_index, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn cfg_cli_1_retired_project_flag_and_invalid_forms_exit_two_before_file_access() {
+        let root = temporary();
+        let absent = root.path().join("absent");
+        let absent = absent.to_str().unwrap();
+        let output = root.path().join("package");
+        let output_str = output.to_str().unwrap();
+
+        let json_cases: &[&[&str]] = &[
+            &["check", "--format", "json"],
+            &["check", "--project", absent, "--format", "json"],
+            &[
+                "check",
+                "--project",
+                absent,
+                "--runtime-config",
+                absent,
+                "--format",
+                "json",
+            ],
+            &[
+                "package",
+                "--project",
+                absent,
+                "--output",
+                output_str,
+                "--format",
+                "json",
+            ],
+            &["package", "--output", output_str, "--format", "json"],
+            &["package", absent, "--format", "json"],
+        ];
+
+        for args in json_cases {
+            assert_json_usage_error(args);
+        }
+
+        for args in [
+            &["check", "--project", absent][..],
+            &["package", "--project", absent, "--output", output_str][..],
+            &["package", absent][..],
+        ] {
+            assert_human_usage_error(args);
+        }
+        assert!(!output.exists());
+
+        assert!(Arguments::try_parse_from([
+            "discoveryctl",
+            "package",
+            "--output",
+            "package",
+            "project",
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn cfg_cli_4_help_explains_runtime_config_check_and_ready() {
+        let (exit, root_help, stderr) = run_cli(&["--help"]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+        assert!(stderr.is_empty(), "{stderr}");
+        for needle in [
+            "no activation step",
+            "check --runtime-config",
+            "resolved and the package directory is present on disk",
+            "/ready",
+            "declared posture",
+            "does not report a package digest",
+        ] {
+            assert!(
+                root_help.contains(needle),
+                "expected `{needle}` in root --help:\n{root_help}"
+            );
+        }
+        assert!(
+            !root_help.contains("and verify the configured package on disk"),
+            "root --help must qualify that package verification runs only when resolved and present:\n{root_help}"
+        );
+
+        let (exit, check_help, stderr) = run_cli(&["check", "--help"]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+        assert!(stderr.is_empty(), "{stderr}");
+        for needle in [
+            "check --runtime-config",
+            "package digest",
+            "/ready",
+            "declared posture",
+        ] {
+            assert!(
+                check_help.contains(needle),
+                "expected `{needle}` in check --help:\n{check_help}"
+            );
+        }
+    }
+
+    #[test]
+    fn cfg_cli_4_top_level_version_accepts_valid_format_and_preserves_subcommand_scoping() {
+        let expected = format!("discoveryctl {}\n", build_info::DISPLAY_VERSION);
+
+        // `--format` stays scoped to the subcommands that already declare it.
+        assert!(
+            command()
+                .get_arguments()
+                .all(|arg| arg.get_long() != Some("format")),
+            "root command must not expose a global --format option"
+        );
+
+        let valid_version_cases: [&[&str]; 10] = [
+            &["--version"],
+            &["-V"],
+            &["--format", "json", "--version"],
+            &["--format=json", "--version"],
+            &["--format", "human", "--version"],
+            &["--format=human", "--version"],
+            &["--format", "json", "-V"],
+            &["--format=json", "-V"],
+            &["--format", "human", "-V"],
+            &["--format=human", "-V"],
+        ];
+        for args in valid_version_cases {
+            let (exit, stdout, stderr) = run_cli(args);
+            assert_eq!(exit, ExitCode::SUCCESS, "{args:?}: {stdout}{stderr}");
+            assert!(stderr.is_empty(), "{args:?}: {stderr}");
+            assert_eq!(stdout, expected, "{args:?}");
+        }
+
+        let fixture = fixture_copy(copy_runtime);
+        let root = fixture.path().to_str().unwrap();
+        let output = fixture.path().join("package");
+        let output_str = output.to_str().unwrap();
+
+        let human_usage_cases: [&[&str]; 9] = [
+            &["--format", "yaml", "--version"],
+            &["--format=yaml", "--version"],
+            &["--format", "--version"],
+            &["--unknown", "--version"],
+            &["--", "--version"],
+            &["--format", "human", "--version", "--"],
+            &["--format", "human", "check", root],
+            &["--format=human", "check", root],
+            &["check", "--runtime-config", "--version"],
+        ];
+        for args in human_usage_cases {
+            assert_human_usage_error(args);
+        }
+
+        let json_usage_cases: [&[&str]; 13] = [
+            &["--unknown", "--format", "json", "--version"],
+            &["--format", "json", "--unknown", "--version"],
+            &["--format", "json", "--version", "--unknown"],
+            &["--format", "json", "--version", "--"],
+            &["--format=json", "-V", "--"],
+            &["--format", "json", "--format", "json", "--version"],
+            &["--format", "json", "--", "--version"],
+            &["--format", "json"],
+            &["--format=json"],
+            &["--format", "json", "check", root],
+            &["--format=json", "check", root],
+            &["--format", "json", "package", root, "--output", output_str],
+            &["check", "--format", "json", "--version"],
+        ];
+        for args in json_usage_cases {
+            assert_json_usage_error(args);
+        }
+        assert!(!output.exists());
+
+        // Arguments after `--` on `check` stay positional paths, never a version flag.
+        let (exit, stdout, stderr) = run_cli(&["check", "--", "--version"]);
+        assert_eq!(
+            exit,
+            ExitCode::from(report::OPERATIONAL_FAILURE_EXIT),
+            "{stdout}{stderr}"
+        );
+        assert!(stdout.is_empty(), "{stdout}");
+        assert!(
+            stderr.starts_with("discoveryctl check could not read all of its input.\n"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn top_level_version_normalization_matches_exact_argv_shapes_only() {
+        let os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+
+        for version in ["--version", "-V"] {
+            for format in ["human", "json"] {
+                assert_eq!(
+                    normalize_top_level_version_args(os(&[
+                        "discoveryctl",
+                        "--format",
+                        format,
+                        version,
+                    ])),
+                    os(&["discoveryctl", version])
+                );
+                let equals = format!("--format={format}");
+                assert_eq!(
+                    normalize_top_level_version_args(os(&["discoveryctl", &equals, version])),
+                    os(&["discoveryctl", version])
+                );
+            }
+        }
+
+        let unchanged: [&[&str]; 8] = [
+            &[],
+            &["discoveryctl", "--version"],
+            &["discoveryctl", "--version", "--format", "json"],
+            &["discoveryctl", "--format", "JSON", "--version"],
+            &["discoveryctl", "--format=yaml", "--version"],
+            &["discoveryctl", "--format", "json", "--version", "--"],
+            &["discoveryctl", "--format", "json", "--unknown", "--version"],
+            &["discoveryctl", "check", "--format", "json", "--version"],
+        ];
+        for args in unchanged {
+            let original = os(args);
+            assert_eq!(
+                normalize_top_level_version_args(original.clone()),
+                original,
+                "{args:?}"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+
+            let non_utf8 = vec![
+                OsString::from("discoveryctl"),
+                OsString::from("--format"),
+                OsString::from_vec(b"json\xff".to_vec()),
+                OsString::from("--version"),
+            ];
+            assert_eq!(normalize_top_level_version_args(non_utf8.clone()), non_utf8);
+        }
+    }
+
+    #[test]
     fn retired_build_refusal_names_discoveryctl_package() {
         let arguments = Arguments::try_parse_from([
             "discoveryctl",
@@ -1475,7 +1892,6 @@ mod tests {
         assert!(Arguments::try_parse_from([
             "discoveryctl",
             "package",
-            "--project",
             "project",
             "--output",
             "package",

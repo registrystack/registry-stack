@@ -73,6 +73,15 @@
   The schema name stays the same. Even direct calls without a verifier
   record the trace ID from the response's `traceparent` when audited.
   Match responses by `correlation`. Neither field appears on responses.
+- BREAKING: The optional `--operator-reference` flag on `caseworkctl apply` now
+  enforces the shared 1 to 64 character ASCII identifier grammar and exits `2`
+  during argument parsing without repeating rejected values. Replace spaced or
+  non-conforming values such as `--operator-reference "change 1234"` with an
+  identifier such as `--operator-reference CHANGE-1234` and keep descriptions
+  in your change record. Existing ledger rows, audit entries, keyed-hash
+  storage, and `--backup-reference` rules remain unchanged. See
+  [Deploy Registry Casework](../../docs/site/src/content/docs/operate/casework.mdx#plan-apply-and-serve)
+  for the full grammar, original-record guidance, and backup limits.
 
 ## 0.59.0
 

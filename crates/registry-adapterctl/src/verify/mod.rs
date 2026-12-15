@@ -114,10 +114,10 @@ pub struct VerifyArgs {
     #[arg(value_name = "PROJECT")]
     pub project: PathBuf,
 
-    /// Operator runtime configuration: the destinations dialed and the
-    /// credentials presented come from here and only here. Its `${NAME}`
+    /// Runtime configuration file supplied by the operator. The destinations
+    /// dialed and the credentials presented come only from this file. Its `${NAME}`
     /// expressions are filled from the process environment.
-    #[arg(long, value_name = "FILE", required = true)]
+    #[arg(long = "runtime-config", value_name = "FILE", required = true)]
     pub runtime: PathBuf,
 
     /// Drive the destinations the runtime names. Live is the only mode
@@ -190,7 +190,7 @@ pub(crate) fn run(
                 "adapterctl.usage-invalid",
                 "arguments",
                 "verify requires --live",
-                "Run adapterctl verify --live with --runtime and a project.",
+                "Run adapterctl verify --live with --runtime-config and a project.",
             )],
             files_checked: 0,
         });
@@ -1341,5 +1341,34 @@ mod tests {
         assert!(is_credential_value_bytes(b"key-1"));
         assert!(!is_credential_value_bytes(b" key-1"));
         assert!(!is_credential_value_bytes(b"key-1\t"));
+    }
+
+    #[test]
+    fn verify_without_live_remedy_names_runtime_config() {
+        let args = VerifyArgs {
+            posture: None,
+            project: PathBuf::from("project.yaml"),
+            runtime: PathBuf::from("runtime.yaml"),
+            live: false,
+            profile: None,
+            pack: None,
+        };
+        let Err(VerifyFailure::Refused { diagnostics, .. }) = run(
+            &args,
+            crate::check_posture(Some("production"), false).unwrap(),
+        ) else {
+            panic!("verify without --live must refuse");
+        };
+        assert_eq!(diagnostics.len(), 1);
+        assert!(
+            diagnostics[0].suggested_action.contains("--runtime-config"),
+            "{}",
+            diagnostics[0].suggested_action
+        );
+        assert!(
+            !diagnostics[0].suggested_action.contains("--runtime "),
+            "{}",
+            diagnostics[0].suggested_action
+        );
     }
 }

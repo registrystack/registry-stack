@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use registry_platform_audit::{AuditRequest, AuditUnavailable, AuditWriter};
+use registry_platform_httpsec::TraceId;
 use serde_json::{json, Value};
 
 /// Product wrapper-owned audit identity, allowing compatibility schemas to remain exact.
@@ -116,16 +117,21 @@ pub(crate) struct ToolAudit<'a> {
     pub(crate) tool: &'a str,
     pub(crate) principal_pseudonym: &'a str,
     pub(crate) client_pseudonym: &'a str,
+    pub(crate) trace_id: Option<&'a TraceId>,
 }
 
 impl ToolAudit<'_> {
     fn request(&self, event: &str) -> Value {
-        json!({
+        let mut record = json!({
             "event": event,
             "tool": self.tool,
             "principalPseudonym": self.principal_pseudonym,
             "clientPseudonym": self.client_pseudonym,
-        })
+        });
+        if let Some(trace_id) = self.trace_id {
+            record["traceId"] = Value::String(trace_id.as_str().to_owned());
+        }
+        record
     }
 
     pub(crate) fn response(&self, event: &str, outcome: &str, reason: Option<&str>) -> Value {

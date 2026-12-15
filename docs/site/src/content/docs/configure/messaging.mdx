@@ -18,7 +18,7 @@ Continue in the `tutorial-work` directory from [Send your first message](../../t
 ## Check the project
 
 ```sh
-messagingctl check --project tutorial-work/notices
+messagingctl check tutorial-work/notices
 ```
 
 `check` renders every locale's sample, prints SMS segment counts, and reports the package digest.
@@ -98,12 +98,12 @@ JINJA
 ```
 
 ```sh
-messagingctl preview --project tutorial-work/notices --locale fr \
-  --data "$sms/sample.json" appointment-reminder-sms 1
+messagingctl preview --locale fr --data "$sms/sample.json" \
+  appointment-reminder-sms 1 tutorial-work/notices
 ```
 
 ```sh
-messagingctl check --project tutorial-work/notices
+messagingctl check tutorial-work/notices
 ```
 
 Template rules:
@@ -158,6 +158,10 @@ messagingctl package tutorial-work/notices --output tutorial-work/notices-packag
 ```sh
 messagingctl check --package tutorial-work/notices-package
 ```
+
+To validate the project and report the same digest without writing a directory, run
+`messagingctl package tutorial-work/notices --dry-run` instead of passing `--output`
+(`--output` and `--dry-run` are mutually exclusive).
 
 Hand the package directory and printed digest to the operator.
 At startup, the runtime checks `SHA256SUMS` before connecting to PostgreSQL and serves only the activated digest.

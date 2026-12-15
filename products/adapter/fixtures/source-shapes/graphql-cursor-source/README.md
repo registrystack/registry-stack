@@ -90,5 +90,5 @@ contract for each construct.
 ```
 adapterctl check products/adapter/fixtures/source-shapes/graphql-cursor-source/project.yaml \
   --profile products/adapter/profiles/case-api/profile.yaml \
-  --runtime products/adapter/fixtures/source-shapes/graphql-cursor-source/runtime.yaml
+  --runtime-config products/adapter/fixtures/source-shapes/graphql-cursor-source/runtime.yaml
 ```

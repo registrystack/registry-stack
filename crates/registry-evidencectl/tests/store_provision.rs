@@ -41,16 +41,27 @@ fn check(path: &Path) -> Output {
         .expect("run offline check")
 }
 
-fn plan(path: &Path, migration_role: &str, runtime_role: &str) -> Output {
-    let endpoint =
-        |role: &str| format!("postgresql://{role}:synthetic-canary@db.example.test/store");
-    evidencectl()
+const SYNTHETIC_CREDENTIAL_CANARY: &str = "synthetic-canary";
+
+fn plan_with_format(path: &Path, migration_role: &str, runtime_role: &str, json: bool) -> Output {
+    let endpoint = |role: &str| {
+        format!("postgresql://{role}:{SYNTHETIC_CREDENTIAL_CANARY}@db.example.test/store")
+    };
+    let mut command = evidencectl();
+    if json {
+        command.args(["--format", "json"]);
+    }
+    command
         .args(["provision", "--print-sql", "--runtime-config"])
         .arg(path)
         .env("EVIDENCE_TEST_STORE_MIGRATION", endpoint(migration_role))
         .env("EVIDENCE_TEST_STORE_RUNTIME", endpoint(runtime_role))
         .output()
         .expect("plan provisioning")
+}
+
+fn plan(path: &Path, migration_role: &str, runtime_role: &str) -> Output {
+    plan_with_format(path, migration_role, runtime_role, false)
 }
 
 #[test]
@@ -78,22 +89,125 @@ fn an_unknown_store_is_refused_offline() {
     assert_eq!(report["diagnostics"][0]["path"], "/store");
 }
 
+const RETIRED_PLAINTEXT_CANARY: &str = "SYNTHETIC_PLAINTEXT_CANARY";
+
+const RETIRED_PLAINTEXT_CASES: &[(&str, &str, &str)] = &[
+    ("omitted/false", "", "false"),
+    ("omitted/true", "", "true"),
+    ("omitted/canary", "", RETIRED_PLAINTEXT_CANARY),
+    ("verified/false", "  transport: verified-tls\n", "false"),
+    ("loopback/true", "  transport: loopback-plaintext\n", "true"),
+    (
+        "loopback/false",
+        "  transport: loopback-plaintext\n",
+        "false",
+    ),
+    (
+        "verified/canary",
+        "  transport: verified-tls\n",
+        RETIRED_PLAINTEXT_CANARY,
+    ),
+];
+
+fn config_with_retired_plaintext(
+    directory: &Path,
+    store: &str,
+    transport: &str,
+    scalar: &str,
+) -> std::path::PathBuf {
+    let path = config(directory, store);
+    let document = std::fs::read_to_string(&path).expect("read test configuration");
+    let members = format!("database:\n{transport}  testOnlyPlaintext: {scalar}\n");
+    std::fs::write(&path, document.replace("database:\n", &members)).expect("write retired key");
+    path
+}
+
+fn assert_retired_plaintext_refusal(output: &Output, label: &str, json: bool) {
+    let out = String::from_utf8_lossy(&output.stdout);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        [RETIRED_PLAINTEXT_CANARY, SYNTHETIC_CREDENTIAL_CANARY]
+            .iter()
+            .all(|canary| !out.contains(canary) && !err.contains(canary)),
+        "{label}: canary leaked"
+    );
+    assert_eq!(output.status.code(), Some(1), "{label}");
+    let guidance = if json {
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("JSON report");
+        let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
+        assert_eq!(diagnostics.len(), 1, "{label}");
+        let diag = &diagnostics[0];
+        assert_eq!(diag["code"], "config.removed-key", "{label}");
+        assert_eq!(diag["path"], "/database/testOnlyPlaintext", "{label}");
+        assert!(
+            diag["source"]["file"]
+                .as_str()
+                .is_some_and(|file| !file.is_empty())
+                && diag["source"]["line"].as_u64().is_some()
+                && diag["source"]["column"].as_u64().is_some()
+                && diag["message"].as_str() == Some("`testOnlyPlaintext` is no longer accepted"),
+            "{label}: missing source location or message"
+        );
+        diag["suggestedAction"]
+            .as_str()
+            .expect("suggestedAction")
+            .to_owned()
+    } else {
+        assert!(output.stdout.is_empty(), "{label}: expected empty stdout");
+        let stderr = std::str::from_utf8(&output.stderr).expect("UTF-8 stderr");
+        assert!(
+            stderr.contains("config.removed-key") && stderr.contains("/database/testOnlyPlaintext"),
+            "{label}: missing diagnostic identity in stderr"
+        );
+        stderr.to_owned()
+    };
+    assert!(
+        guidance.contains("database.testOnlyPlaintext")
+            && guidance.contains("database.transport")
+            && guidance.contains("verified-tls")
+            && !guidance.contains("private-network-plaintext")
+            && !guidance.contains("--posture"),
+        "{label}: unexpected replacement guidance"
+    );
+}
+
 #[test]
 fn offline_check_refuses_the_retired_database_plaintext_key() {
     let directory = tempfile::tempdir().expect("private test directory");
-    let path = config(directory.path(), "status");
-    let document = std::fs::read_to_string(&path).expect("read test configuration");
-    std::fs::write(
-        &path,
-        document.replace("database:\n", "database:\n  testOnlyPlaintext: false\n"),
-    )
-    .expect("write the retired key");
-    let output = check(&path);
-    assert_eq!(output.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("check report");
-    let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "config.unknown-key");
-    assert_eq!(diagnostic["path"], "/database/testOnlyPlaintext");
+    for &(label, transport, scalar) in RETIRED_PLAINTEXT_CASES {
+        let path = config_with_retired_plaintext(directory.path(), "status", transport, scalar);
+        assert_retired_plaintext_refusal(&check(&path), label, true);
+    }
+    let path =
+        config_with_retired_plaintext(directory.path(), "oid4vci", "", RETIRED_PLAINTEXT_CANARY);
+    assert_retired_plaintext_refusal(&check(&path), "oid4vci: omitted/canary", true);
+}
+
+#[test]
+fn provision_print_sql_refuses_the_retired_database_plaintext_key() {
+    let directory = tempfile::tempdir().expect("private test directory");
+    for &(label, transport, scalar) in RETIRED_PLAINTEXT_CASES {
+        let path = config_with_retired_plaintext(directory.path(), "status", transport, scalar);
+        assert_retired_plaintext_refusal(
+            &plan_with_format(&path, "migration", "runtime", true),
+            label,
+            true,
+        );
+    }
+    let path = config_with_retired_plaintext(
+        directory.path(),
+        "oid4vci",
+        "  transport: verified-tls\n",
+        RETIRED_PLAINTEXT_CANARY,
+    );
+    let label = "oid4vci: verified/canary";
+    assert_retired_plaintext_refusal(
+        &plan_with_format(&path, "migration", "runtime", true),
+        label,
+        true,
+    );
+    assert_retired_plaintext_refusal(&plan(&path, "migration", "runtime"), label, false);
 }
 
 #[test]

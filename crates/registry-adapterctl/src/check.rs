@@ -2,7 +2,7 @@
 
 //! `adapterctl check`: the offline authoring check over one adapter
 //! project, the profile and pack it pins, its fixture suites, and with
-//! `--runtime` the operator runtime configuration too, whose `${NAME}`
+//! `--runtime-config` the operator runtime configuration too, whose `${NAME}`
 //! expressions `--environment` fills from the process environment.
 //!
 //! The command reads every file, verifies the digest pins of the pack's
@@ -143,8 +143,8 @@ pub struct CheckArgs {
     #[arg(long)]
     pub deny_warnings: bool,
 
-    /// Operator runtime configuration file checked with the project.
-    #[arg(long, value_name = "FILE")]
+    /// Runtime configuration file supplied by the operator and checked with the project.
+    #[arg(long = "runtime-config", value_name = "FILE")]
     pub runtime: Option<PathBuf>,
 
     /// Read the environment when checking the runtime configuration:

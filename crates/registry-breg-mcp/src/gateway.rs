@@ -15,8 +15,9 @@ use registry_breg_client::{
     BRegProblemCode, BRegProposal, BRegProposalQuery, BRegProposalState, BRegRecordOptions,
     BaseRegistryClient, RegistryRecord,
 };
-use registry_mcp_edge::{ProviderAuthorization, VerifiedCaller};
+use registry_mcp_edge::{Invocation, ProviderAuthorization, VerifiedCaller};
 use registry_platform_audit::AuditKeyHasher;
+use registry_platform_httpsec::TraceContext;
 use serde_json::{json, Map, Value};
 use url::Url;
 use uuid::Uuid;
@@ -128,8 +129,9 @@ impl Gateway {
     pub(crate) async fn contract(
         &self,
         authorization: ProviderAuthorization,
+        trace: Option<&TraceContext>,
     ) -> Result<Contract, ToolError> {
-        Ok(self.session(authorization).await?.contract)
+        Ok(self.session(authorization, trace).await?.contract)
     }
 
     /// Run one provider invocation. The shared edge has already admitted and
@@ -138,8 +140,7 @@ impl Gateway {
         &self,
         caller: &VerifiedCaller,
         authorization: ProviderAuthorization,
-        tool: &str,
-        arguments: Option<&Map<String, Value>>,
+        invocation: Invocation<'_>,
     ) -> Result<Value, ToolError> {
         #[cfg(test)]
         let dispatch_barrier = self
@@ -155,7 +156,11 @@ impl Gateway {
             barrier.entered.notify_one();
             barrier.release.notified().await;
         }
+        let tool = invocation.tool.public_name();
+        let arguments = invocation.arguments;
         screen_controlled(tool, arguments, [self.spec.target_input.as_str(), "owner"])?;
+        // Only await the registry session after local argument checks, and never for describe.
+        let session = self.session(authorization, invocation.trace);
         match tool {
             DESCRIBE_SERVICE => {
                 parse_no_arguments(arguments)?;
@@ -163,18 +168,21 @@ impl Gateway {
             }
             GET_MY_DETAILS => {
                 parse_no_arguments(arguments)?;
-                self.my_details(authorization).await
+                self.my_details(session.await?).await
             }
-            START_APPLICATION => self.start(caller, authorization, arguments).await,
-            LIST_APPLICATIONS => self.list(authorization, arguments).await,
-            UPDATE_APPLICATION => self.update(caller, authorization, arguments).await,
+            START_APPLICATION => self.start(caller, session.await?, arguments).await,
+            LIST_APPLICATIONS => {
+                let cursor = crate::tools::parse_list(arguments)?;
+                self.list(session.await?, cursor).await
+            }
+            UPDATE_APPLICATION => self.update(caller, session.await?, arguments).await,
             PREPARE_REVIEW => {
                 let application = parse_application(arguments)?;
-                self.prepare_review(authorization, application).await
+                self.prepare_review(session.await?, application).await
             }
             GET_APPLICATION_STATUS => {
                 let application = parse_application(arguments)?;
-                self.status(authorization, application).await
+                self.status(session.await?, application).await
             }
             _ => Err(ToolError::new(ToolErrorCode::InvalidArguments)),
         }
@@ -190,8 +198,12 @@ impl Gateway {
         })
     }
 
-    async fn session(&self, authorization: ProviderAuthorization) -> Result<Session, ToolError> {
-        let client = self.client.client(authorization)?;
+    async fn session(
+        &self,
+        authorization: ProviderAuthorization,
+        trace: Option<&TraceContext>,
+    ) -> Result<Session, ToolError> {
+        let client = self.client.client(authorization)?.with_trace_context(trace);
         let metadata = client
             .registry_contract(Some(&self.spec.access_profile))
             .await?
@@ -260,8 +272,7 @@ impl Gateway {
         Ok(proposal)
     }
 
-    async fn my_details(&self, authorization: ProviderAuthorization) -> Result<Value, ToolError> {
-        let session = self.session(authorization).await?;
+    async fn my_details(&self, session: Session) -> Result<Value, ToolError> {
         let own = self.resolve_own(&session).await?;
         let fields: Vec<Value> = session
             .contract
@@ -278,10 +289,9 @@ impl Gateway {
     async fn start(
         &self,
         caller: &VerifiedCaller,
-        authorization: ProviderAuthorization,
+        session: Session,
         arguments: Option<&Map<String, Value>>,
     ) -> Result<Value, ToolError> {
-        let session = self.session(authorization).await?;
         let parsed = parse_start(arguments, &session.contract)?;
         let mut input = parsed.input;
         let own = self.resolve_own(&session).await?;
@@ -352,10 +362,9 @@ impl Gateway {
     async fn update(
         &self,
         caller: &VerifiedCaller,
-        authorization: ProviderAuthorization,
+        session: Session,
         arguments: Option<&Map<String, Value>>,
     ) -> Result<Value, ToolError> {
-        let session = self.session(authorization).await?;
         let update = parse_update(arguments, &session.contract)?;
         let own = self.resolve_own(&session).await?;
         let proposal = self
@@ -394,13 +403,7 @@ impl Gateway {
         application_value(&session.contract, &edited).map_err(ToolError::after_mutation)
     }
 
-    async fn list(
-        &self,
-        authorization: ProviderAuthorization,
-        arguments: Option<&Map<String, Value>>,
-    ) -> Result<Value, ToolError> {
-        let cursor = crate::tools::parse_list(arguments)?;
-        let session = self.session(authorization).await?;
+    async fn list(&self, session: Session, cursor: Option<String>) -> Result<Value, ToolError> {
         let own = self.resolve_own(&session).await?;
         let collection = session
             .metadata
@@ -427,10 +430,9 @@ impl Gateway {
 
     async fn prepare_review(
         &self,
-        authorization: ProviderAuthorization,
+        session: Session,
         application: Uuid,
     ) -> Result<Value, ToolError> {
-        let session = self.session(authorization).await?;
         let own = self.resolve_own(&session).await?;
         let proposal = self.owned_application(&session, &own, application).await?;
         let mut review_url = self.review_base_url.clone();
@@ -447,12 +449,7 @@ impl Gateway {
         }))
     }
 
-    async fn status(
-        &self,
-        authorization: ProviderAuthorization,
-        application: Uuid,
-    ) -> Result<Value, ToolError> {
-        let session = self.session(authorization).await?;
+    async fn status(&self, session: Session, application: Uuid) -> Result<Value, ToolError> {
         let own = self.resolve_own(&session).await?;
         let proposal = self.owned_application(&session, &own, application).await?;
         application_value(&session.contract, &proposal)

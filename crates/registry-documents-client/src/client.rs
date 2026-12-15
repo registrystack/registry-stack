@@ -18,7 +18,7 @@ use registry_documents_core::{
     OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
     OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, READY_PATH, UPLOAD_CONTENT_PATH,
 };
-use registry_platform_httpsec::{response_trace_id, ProblemDocument};
+use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
     build_client, read_failure_kind, send_failure_kind, BearerToken, OutboundOptions,
     ServiceBaseUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
@@ -29,7 +29,7 @@ use registry_platform_httputil::{
     ResponseHeaderError,
 };
 use registry_platform_yaml::{Digest, LocalId};
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
@@ -248,6 +248,7 @@ impl fmt::Debug for DocumentContent {
 }
 
 pub struct DocumentsClient {
+    trace: Option<TraceContext>,
     peer_policy: PeerPolicy,
     http: reqwest::Client,
     base_url: ServiceBaseUrl,
@@ -268,6 +269,24 @@ impl fmt::Debug for DocumentsClient {
 }
 
 impl DocumentsClient {
+    /// Scope Document Store calls, including anonymous probes, to one inbound request.
+    /// Forward only the validated `traceparent`. Pass `None` to clear the context.
+    /// The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            trace: trace.cloned(),
+            peer_policy: self.peer_policy,
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            maximum_response_bytes: self.maximum_response_bytes,
+            maximum_download_bytes: self.maximum_download_bytes,
+            attempt_timeout: self.attempt_timeout,
+            transfer_minimum: self.transfer_minimum,
+            transfer_per_mebibyte: self.transfer_per_mebibyte,
+        }
+    }
+
     pub fn new(config: DocumentsClientConfig) -> Result<Self, DocumentsClientError> {
         let base_url = config.validate()?;
         let http = build_client(OutboundOptions {
@@ -278,6 +297,7 @@ impl DocumentsClient {
         })
         .map_err(|_| DocumentsClientError::configuration("the HTTP client could not be built"))?;
         Ok(Self {
+            trace: None,
             peer_policy: config.peer_policy,
             http,
             base_url,
@@ -307,21 +327,8 @@ impl DocumentsClient {
     /// object, whose members are not read.
     async fn probe(&self, route: &str) -> Result<DocumentsComplete<()>, DocumentsClientError> {
         let url = self.url(route, &[])?;
-        let response =
-            self.http
-                .get(url)
-                .send()
-                .await
-                .map_err(|error| DocumentsClientError::Transport {
-                    kind: send_failure_kind(&error),
-                })?;
+        let response = self.send(self.http.get(url)).await?;
         let status = response.status();
-        validate_response_headers(response.headers(), self.peer_policy).map_err(
-            |error| match error {
-                ResponseHeaderError::DevelopmentPeer => DocumentsClientError::DevelopmentPeer,
-                _ => protocol(status, DocumentsProtocolFailure::HeaderBounds, None),
-            },
-        )?;
         if status != StatusCode::OK {
             return Err(problem_or_status(response).await);
         }
@@ -989,8 +996,13 @@ impl DocumentsClient {
 
     async fn send(
         &self,
-        request: reqwest::RequestBuilder,
+        mut request: reqwest::RequestBuilder,
     ) -> Result<Response, DocumentsClientError> {
+        if let Some(trace) = &self.trace {
+            let mut headers = HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
+        }
         let response = request
             .send()
             .await

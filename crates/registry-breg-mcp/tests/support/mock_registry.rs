@@ -44,6 +44,8 @@ pub struct Seen {
     pub authorization: Option<String>,
     pub idempotency_key: Option<String>,
     pub if_match: Option<String>,
+    pub traceparents: Vec<HeaderValue>,
+    pub has_tracestate: bool,
 }
 
 /// One application record the stand-in holds.
@@ -271,6 +273,8 @@ fn record(
         authorization: header("authorization"),
         idempotency_key: header("idempotency-key"),
         if_match: header("if-match"),
+        traceparents: headers.get_all("traceparent").iter().cloned().collect(),
+        has_tracestate: headers.contains_key("tracestate"),
     });
     if fails {
         registry.next_problem.take().map(|(_, _, code)| code)

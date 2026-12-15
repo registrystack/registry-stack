@@ -4,8 +4,7 @@ This is a complete offline-checkable catalog authoring project. From the
 repository root, run:
 
 ```sh
-cargo run --locked -p registry-discoveryctl -- check \
-  --project products/discovery/fixtures/project
+cargo run --locked -p registry-discoveryctl -- check products/discovery/fixtures/project
 ```
 
 The two `.invalid` description URLs are deliberate. `check` performs no

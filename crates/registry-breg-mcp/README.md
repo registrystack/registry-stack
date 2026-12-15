@@ -288,6 +288,10 @@ its own. A call whose request entry cannot be accepted performs no protected
 I/O, and a result whose response entry cannot be accepted is withheld. Argument values,
 prompts, and tokens are never logged or audited.
 
+For `registry-breg-mcp.tool-call/v1` (`breg_mcp.tool_call`), allow optional
+`record.traceId` on both entries. Pair them by `correlation` even when a tool
+error carries BReg's own `traceId`. See [Trace IDs in the audit journal](https://docs.registrystack.org/configure/breg-mcp/#trace-ids-in-the-audit-journal).
+
 Rate limits apply per citizen and per chat-host client; a request over either
 gets `429` with `Retry-After`.
 

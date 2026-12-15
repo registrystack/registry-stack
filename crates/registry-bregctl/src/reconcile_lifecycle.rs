@@ -11,6 +11,7 @@
 use std::path::Path;
 
 use registry_breg::audit::RegistryAudit;
+use registry_breg::migration::operator_reference_is_well_formed;
 use registry_breg::migration_reconcile::{
     reconcile_failed_migration, ReconcileActiveCatalog, ReconcileAudit, ReconcileError,
     ReconcileOutcome, ReconcileReport, ReconcileRequest, ReconcileTimeouts,
@@ -22,10 +23,6 @@ use crate::active_registry::{
     observed_identity_for_digest, recorded_identity_for_digest, ActiveRegistryError,
 };
 use serde::Serialize;
-
-/// The recorded operator reference is a keyed hash in the audit journal, so
-/// this bound only keeps an unbounded argument out of the hasher.
-const MAX_OPERATOR_REFERENCE_BYTES: usize = 512;
 
 #[derive(Debug)]
 pub(crate) enum ReconcileLifecycleError {
@@ -187,10 +184,7 @@ fn outcome_report(report: ReconcileReport) -> ReconcileLifecycleOutcome {
 }
 
 fn validate_operator_reference(reference: &str) -> Result<(), ReconcileLifecycleError> {
-    if reference.is_empty()
-        || reference.len() > MAX_OPERATOR_REFERENCE_BYTES
-        || reference.chars().any(char::is_control)
-    {
+    if !operator_reference_is_well_formed(reference) {
         return Err(ReconcileLifecycleError::OperatorReference);
     }
     Ok(())
@@ -250,12 +244,59 @@ mod tests {
 
     #[test]
     fn the_operator_reference_is_present_bounded_and_free_of_control_characters() {
-        assert!(validate_operator_reference("change-1").is_ok());
-        assert!(validate_operator_reference("").is_err());
-        assert!(validate_operator_reference("change\n1").is_err());
-        assert!(validate_operator_reference(&"c".repeat(MAX_OPERATOR_REFERENCE_BYTES)).is_ok());
-        assert!(
-            validate_operator_reference(&"c".repeat(MAX_OPERATOR_REFERENCE_BYTES + 1)).is_err()
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let (missing_config, missing_package) = (
+            directory.path().join("missing-runtime.yaml"),
+            directory.path().join("missing-package"),
         );
+        let posture = registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        };
+        let run_with = |operator_reference| {
+            run(
+                posture,
+                ReconcileLifecycleRequest {
+                    runtime_config: &missing_config,
+                    package: &missing_package,
+                    operator_reference,
+                    execute: false,
+                },
+            )
+        };
+
+        let max_valid = format!("A.b_c:d/e#f-{}", "9".repeat(64 - 12));
+        assert_eq!(max_valid.len(), 64);
+        assert!(validate_operator_reference("change-1").is_ok());
+        assert!(validate_operator_reference(max_valid.as_str()).is_ok());
+        assert!(matches!(
+            run_with(max_valid.as_str()),
+            Err(ReconcileLifecycleError::RuntimeConfig(_))
+        ));
+
+        let over_max = format!("A{}", "9".repeat(64));
+        let old_max = "c".repeat(512);
+        assert_eq!(over_max.len(), 65);
+        for invalid in [
+            "",
+            over_max.as_str(),
+            old_max.as_str(),
+            "change 1",
+            " change-1",
+            "-change-1",
+            "change-é",
+            "change\n1",
+        ] {
+            assert!(
+                matches!(
+                    validate_operator_reference(invalid),
+                    Err(ReconcileLifecycleError::OperatorReference)
+                ) && matches!(
+                    run_with(invalid),
+                    Err(ReconcileLifecycleError::OperatorReference)
+                ),
+                "{invalid:?}"
+            );
+        }
     }
 }

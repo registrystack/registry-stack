@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import stat
+import subprocess
 import tarfile
 import tempfile
 import unittest.mock
@@ -81,6 +82,136 @@ class DiscoveryDistributionSmokeTests(unittest.TestCase):
                         f"apiVersion: id.registrystack.org/formats/discovery/{format_name}/{line}",
                     )
                 self.assertIn(f"profile: {catalog['profile']}\n", (project / "origins.yaml").read_text(encoding="utf-8"))
+
+    def _assert_smoke_argv(
+        self,
+        product_version: str,
+        *,
+        uses_project_flag: bool,
+        format_line: str = "v1",
+    ) -> None:
+        case_dir = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+        discovery = case_dir / "bin/discovery"
+        discoveryctl = case_dir / "bin/discoveryctl"
+        client_root = case_dir / "client"
+        scratch = case_dir / "scratch"
+        scratch.mkdir()
+        check_report = json.dumps(
+            {
+                "diagnostics": [
+                    {"code": "discovery.posture.loopback-catalog-url", "severity": "warning"}
+                ]
+            }
+        )
+        node_result = subprocess.CompletedProcess(
+            ["node"],
+            0,
+            stdout=json.dumps(
+                {
+                    "sdkVersion": "0.60.0",
+                    "catalogRevision": "cat-rev-1",
+                    "mappingRevision": "map-rev-1",
+                    "recordId": self.smoke.EXPECTED_RECORD_ID,
+                }
+            ),
+            stderr="",
+        )
+        args = self.smoke.parse_args(
+            ["--bin-dir", str(case_dir / "bin"), "--client-dir", str(client_root)]
+        )
+        with (
+            unittest.mock.patch.object(
+                self.smoke,
+                "validate_binary_pair",
+                return_value=(discovery, discoveryctl, product_version),
+            ),
+            unittest.mock.patch.object(
+                self.smoke,
+                "validate_client_directory",
+                return_value=self.smoke.ClientDirectory(client_root, "0.60.0"),
+            ),
+            unittest.mock.patch.object(self.smoke.tempfile, "TemporaryDirectory") as tempdir_cls,
+            unittest.mock.patch.object(self.smoke, "ThreadingHTTPServer") as server_cls,
+            unittest.mock.patch.object(self.smoke.threading, "Thread"),
+            unittest.mock.patch.object(self.smoke._CatalogHandler, "requests_seen", 1),
+            unittest.mock.patch.object(
+                self.smoke, "_run_checked", return_value=check_report
+            ) as run_checked,
+            unittest.mock.patch.object(self.smoke, "_available_port", return_value=43211),
+            unittest.mock.patch.object(self.smoke.subprocess, "Popen") as popen,
+            unittest.mock.patch.object(self.smoke, "_wait_until_ready"),
+            unittest.mock.patch.object(self.smoke, "_stop_process"),
+            unittest.mock.patch.object(self.smoke.subprocess, "run", return_value=node_result),
+        ):
+            tempdir_cls.return_value.__enter__.return_value = str(scratch)
+            server_cls.return_value.server_address = ("", 43210)
+            result = self.smoke.run_smoke(args)
+
+        project = scratch / "project"
+        package = scratch / "package"
+        runtime_config = scratch / "runtime.yaml"
+        project_args = ("--project", str(project)) if uses_project_flag else (str(project),)
+        self.assertEqual(
+            [call.args[0] for call in run_checked.call_args_list],
+            [
+                [str(discoveryctl), "check", *project_args, "--format", "json"],
+                [
+                    str(discoveryctl),
+                    "package",
+                    *project_args,
+                    "--output",
+                    str(package),
+                    "--revision",
+                    "distribution-smoke",
+                ],
+                [str(discoveryctl), "check", "--index", str(package / "discovery-index.json"), "--format", "json"],
+                [str(discoveryctl), "check", "--runtime-config", str(runtime_config), "--format", "json"],
+            ],
+        )
+        self.assertEqual(
+            [call.args[0] for call in popen.call_args_list],
+            [[str(discovery), "--runtime-config", str(runtime_config)]],
+        )
+        handler = server_cls.call_args.args[1]
+        self.assertEqual(
+            handler.media_type,
+            f'application/ld+json;profile="https://registrystack.org/discovery/profile/{format_line}"',
+        )
+        self.assertEqual(result["ok"], True)
+        self.assertEqual(result["discoveryVersion"], product_version)
+
+    def test_run_smoke_selects_discoveryctl_project_argv_by_version(self) -> None:
+        cases = (
+            ("0.52.0", True, "v1alpha1"),
+            ("0.53.0-dev", True, "v1"),
+            ("0.59.0", True, "v1"),
+            ("0.59.9-rc.1", True, "v1"),
+            ("0.60.0-dev", False, "v1"),
+            ("0.60.0-nightly.20261214", False, "v1"),
+            ("0.60.0-rc.1", False, "v1"),
+            ("0.60.0", False, "v1"),
+            ("0.60.1", False, "v1"),
+            ("1.0.0", False, "v1"),
+        )
+        for version, uses_project_flag, format_line in cases:
+            with self.subTest(version=version):
+                self._assert_smoke_argv(
+                    version,
+                    uses_project_flag=uses_project_flag,
+                    format_line=format_line,
+                )
+
+    def test_project_argv_cutoff_reads_release_roster_at_call_time(self) -> None:
+        with unittest.mock.patch.object(
+            self.smoke.release_roster,
+            "DISCOVERY_POSITIONAL_PROJECT_INTRODUCED",
+            (0, 61, 0),
+        ):
+            self._assert_smoke_argv("0.60.0", uses_project_flag=True)
+            self._assert_smoke_argv("0.61.0-dev", uses_project_flag=False)
+
+        with self.assertRaisesRegex(ValueError, "release version must be X.Y.Z"):
+            self._assert_smoke_argv("not-a-version", uses_project_flag=False)
 
     def test_cli_requires_exactly_one_client_source(self) -> None:
         with redirect_stderr(io.StringIO()):

@@ -14,6 +14,7 @@ use registry_mcp_edge::{
     AuthorizationFactory, FixedAuthorizationFactory, Invocation, Provider, ProviderOutcome,
     VerifiedCaller,
 };
+use registry_platform_httpsec::TraceContext;
 use registry_platform_httputil::client::StaticToken;
 use serde_json::{json, Map, Value};
 use std::sync::{Arc, Mutex};
@@ -251,8 +252,11 @@ async fn invoke_document(
     let factory =
         FixedAuthorizationFactory::new(Arc::new(StaticToken::new(MACHINE_TOKEN).unwrap()));
     let authorization = factory.authorization(&caller).unwrap();
+    const LIST_PARENT: &str = "00-11111111111111111111111111111111-1234567890abcdef-01";
+    const CALL_PARENT: &str = "00-22222222222222222222222222222222-fedcba0987654321-00";
+    let list_trace = trace_context(LIST_PARENT);
     let tools = provider
-        .list_tools(&caller, authorization.clone())
+        .list_tools(&caller, authorization.clone(), Some(&list_trace))
         .await
         .expect("the configured adapter catalog is available");
     let description = tools[0]
@@ -263,10 +267,11 @@ async fn invoke_document(
     {
         let requests = contract_headers.lock().unwrap();
         assert_eq!(requests.len(), 1);
-        assert_machine_request(&requests[0], address);
+        assert_machine_request(&requests[0], address, LIST_PARENT);
         assert!(!requests[0].contains_key("x-registry-adapter-contract"));
     }
     let tool = provider.resolve_tool("read_records").unwrap();
+    let call_trace = trace_context(CALL_PARENT);
     let outcome = provider
         .invoke(
             &caller,
@@ -275,13 +280,14 @@ async fn invoke_document(
                 request_id: uuid::Uuid::new_v4(),
                 tool: &tool,
                 arguments: Some(&arguments),
+                trace: Some(&call_trace),
             },
         )
         .await;
     task.abort();
     let requests = operation_requests.lock().unwrap().clone();
     for request in &requests {
-        assert_machine_request(&request.headers, address);
+        assert_machine_request(&request.headers, address, CALL_PARENT);
         assert_eq!(
             request.headers["x-registry-adapter-contract"],
             digest.as_str()
@@ -296,7 +302,16 @@ async fn invoke_document(
     )
 }
 
-fn assert_machine_request(headers: &HeaderMap, address: std::net::SocketAddr) {
+fn trace_context(parent: &'static str) -> TraceContext {
+    let mut headers = HeaderMap::new();
+    headers.insert("traceparent", HeaderValue::from_static(parent));
+    headers.insert("tracestate", HeaderValue::from_static("vendor=fixture"));
+    TraceContext::from_inbound(&headers).expect("valid traceparent")
+}
+
+fn assert_machine_request(headers: &HeaderMap, address: std::net::SocketAddr, parent: &str) {
+    assert!(headers.get_all("traceparent").iter().eq([parent]));
+    assert!(!headers.contains_key("tracestate"));
     assert_eq!(headers["host"].to_str().unwrap(), address.to_string());
     assert_eq!(headers["accept"], "application/json");
     let bearer = format!("Bearer {MACHINE_TOKEN}");

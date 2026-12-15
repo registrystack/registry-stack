@@ -19,6 +19,9 @@ use registry_casework_core::{CaseworkProject, ReviewContextProvider, TaskTemplat
 use registry_platform_activation::{
     self as platform_activation, KnownTrigger, Layout, NewActivation, RoleObservation,
 };
+use registry_platform_audit::{
+    operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS, OperatorReference,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Transaction};
@@ -72,7 +75,7 @@ fn platform_error(error: platform_activation::Error) -> StoreError {
 }
 
 /// The longest `--operator-reference` accepted, in bytes.
-pub const MAX_OPERATOR_REFERENCE_BYTES: usize = 256;
+pub const MAX_OPERATOR_REFERENCE_BYTES: usize = MAXIMUM_OPERATOR_REFERENCE_CHARS;
 /// The most `--backup` references one activation records.
 pub const MAX_BACKUP_REFERENCES: usize = 16;
 /// The longest `--backup` reference accepted, in bytes.
@@ -124,7 +127,9 @@ pub struct ApplyRequest {
 
 /// Validate one `--operator-reference` value.
 pub fn validate_operator_reference(value: &str) -> Result<(), String> {
-    validate_reference("--operator-reference", value, MAX_OPERATOR_REFERENCE_BYTES)
+    OperatorReference::parse(value)
+        .map(|_| ())
+        .map_err(|error| format!("--operator-reference: {error}"))
 }
 
 /// Validate one `--backup` value.
@@ -1289,7 +1294,18 @@ async fn grant_runtime_role(
 
 #[cfg(test)]
 mod tests {
-    use super::{DatabaseIdCheck, MIGRATIONS, MIGRATION_TRIGGERS};
+    use registry_platform_audit::{
+        operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS, AuditProfile, InvalidOperatorReference,
+        OperatorReference,
+    };
+    use zeroize::Zeroizing;
+
+    use super::{
+        validate_backup_reference, validate_operator_reference, ApplyRequest, DatabaseIdCheck,
+        StoreError, Uuid, MAX_BACKUP_REFERENCES, MAX_BACKUP_REFERENCE_BYTES,
+        MAX_OPERATOR_REFERENCE_BYTES, MIGRATIONS, MIGRATION_TRIGGERS,
+        OPERATOR_REFERENCE_HASH_CLASS,
+    };
 
     /// An active package whose runtime role the plan could not observe is
     /// not shown to need nothing. The plan names the unobserved role.
@@ -1403,5 +1419,172 @@ mod tests {
             .collect();
         known.sort();
         assert_eq!(created_triggers(), known);
+    }
+
+    fn spaced_backup() -> String {
+        format!("snapshot {}", "x".repeat(MAX_BACKUP_REFERENCE_BYTES - 9))
+    }
+
+    fn apply_req(operator: Option<&str>, backups: &[&str]) -> ApplyRequest {
+        ApplyRequest {
+            operator_reference: operator.map(str::to_owned),
+            backup_references: backups.iter().copied().map(str::to_owned).collect(),
+        }
+    }
+
+    #[test]
+    fn validate_operator_reference_and_apply_request_use_shared_grammar() {
+        assert_eq!(
+            MAX_OPERATOR_REFERENCE_BYTES,
+            MAXIMUM_OPERATOR_REFERENCE_CHARS
+        );
+        let max_op = format!(
+            "A.b_c:d/e#f-{}",
+            "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - 12)
+        );
+        assert_eq!(max_op.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS);
+        for (case, value) in [
+            ("absent", None),
+            ("1-lower", Some("a")),
+            ("1-digit", Some("7")),
+            ("1-upper", Some("Z")),
+            ("mixed-case-punctuation", Some("A.b_c:d/e#f-g")),
+            ("64-char", Some(max_op.as_str())),
+        ] {
+            if let Some(text) = value {
+                assert!(validate_operator_reference(text).is_ok(), "{case}");
+            }
+            let req = apply_req(value, &[]);
+            assert!(
+                req.validate().is_ok() && req.operator_reference.as_deref() == value,
+                "{case}"
+            );
+        }
+
+        let canary = "op-canary-9f2a1d";
+        let (backup, guidance) = (spaced_backup(), InvalidOperatorReference.to_string());
+        let too_long = format!(
+            "A{canary}{}",
+            "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - canary.len())
+        );
+        assert_eq!(too_long.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+        for (case, value) in [
+            ("lead-dot", ".op-canary-9f2a1d"),
+            ("lead-underscore", "_op-canary-9f2a1d"),
+            ("lead-colon", ":op-canary-9f2a1d"),
+            ("lead-slash", "/op-canary-9f2a1d"),
+            ("lead-hash", "#op-canary-9f2a1d"),
+            ("lead-hyphen", "-op-canary-9f2a1d"),
+            ("blank", ""),
+            ("65-char", too_long.as_str()),
+            ("internal-space", "change op-canary-9f2a1d"),
+            ("lead-space", " op-canary-9f2a1d"),
+            ("trail-space", "op-canary-9f2a1d "),
+            ("lead-tab", "\top-canary-9f2a1d"),
+            ("trail-tab", "op-canary-9f2a1d\t"),
+            ("newline", "op-canary-9f2a1d\n42"),
+            ("cr", "op-canary-9f2a1d\r"),
+            ("nul", "op-canary-9f2a1d\u{0}42"),
+            ("non-ascii-trail", "op-canary-9f2a1d-é"),
+            ("non-ascii-lead", "Öop-canary-9f2a1d"),
+            ("non-ascii-zwsp", "op-canary-9f2a1d\u{200b}"),
+            ("disallowed-punct", "op-canary-9f2a1d@42"),
+        ] {
+            let Err(message) = validate_operator_reference(value) else {
+                panic!("expected operator reference refusal: {case}");
+            };
+            assert!(
+                message.contains("--operator-reference")
+                    && message.contains(&guidance)
+                    && !message.contains(canary),
+                "{case}"
+            );
+            let req = apply_req(Some(value), &[backup.as_str()]);
+            assert!(matches!(req.validate(), Err(StoreError::Invalid)), "{case}");
+        }
+    }
+
+    #[test]
+    fn backup_reference_validation_stays_independent_of_operator_reference() {
+        assert_eq!(
+            (MAX_BACKUP_REFERENCE_BYTES, MAX_BACKUP_REFERENCES),
+            (512, 16)
+        );
+        let (backup, op) = (spaced_backup(), Some("OPS-1042"));
+        assert_eq!(backup.len(), MAX_BACKUP_REFERENCE_BYTES);
+        for (case, operator, count, text) in [
+            ("spaced-512-no-op", None, 1, backup.as_str()),
+            ("spaced-512-with-op", op, 1, backup.as_str()),
+            ("surrounding-whitespace", op, 1, " snapshot 1 "),
+            ("lead-punct-non-ascii", op, 1, "-snapshot @ backup-é 1"),
+            ("max-16", op, MAX_BACKUP_REFERENCES, backup.as_str()),
+        ] {
+            assert!(validate_backup_reference(text).is_ok(), "{case}");
+            let req = apply_req(operator, &vec![text; count]);
+            assert!(
+                req.validate().is_ok()
+                    && req
+                        .backup_references
+                        .iter()
+                        .all(|item| item.as_str() == text),
+                "{case}"
+            );
+        }
+
+        let canary = "backup-canary-4b1c";
+        let guidance = InvalidOperatorReference.to_string();
+        let too_long = format!(
+            "{canary} {}",
+            "x".repeat(MAX_BACKUP_REFERENCE_BYTES - canary.len())
+        );
+        assert_eq!(too_long.len(), MAX_BACKUP_REFERENCE_BYTES + 1);
+        for (case, value) in [
+            ("blank-backup", ""),
+            ("513-byte-backup", too_long.as_str()),
+            ("control-newline-backup", "backup-canary-4b1c\nline"),
+            ("control-nul-backup", "backup-canary-4b1c\u{0}1"),
+        ] {
+            let Err(message) = validate_backup_reference(value) else {
+                panic!("expected backup refusal: {case}");
+            };
+            assert!(
+                !message.contains(&guidance) && !message.contains(canary),
+                "{case}"
+            );
+            let req = apply_req(op, &[value]);
+            assert!(matches!(req.validate(), Err(StoreError::Invalid)), "{case}");
+        }
+        let too_many = apply_req(op, &["snapshot 1"; MAX_BACKUP_REFERENCES + 1]);
+        assert!(
+            matches!(too_many.validate(), Err(StoreError::Invalid)),
+            "17-backups"
+        );
+    }
+
+    #[test]
+    fn activation_operator_reference_preserves_keyed_activation_scoped_hash() {
+        assert_eq!(
+            OPERATOR_REFERENCE_HASH_CLASS,
+            "casework-operator-reference-v1"
+        );
+        let profile =
+            AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![7u8; 32])).unwrap();
+        let keys = profile.key_hasher();
+        let hash = |id: Uuid, text: &str| {
+            keys.audit_reference_hash(OPERATOR_REFERENCE_HASH_CLASS, &id.to_string(), text)
+                .unwrap()
+        };
+        let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let value = "Ops.2026_12:inc/1#42-A";
+        let parsed = OperatorReference::parse(value).unwrap();
+        let hashed = hash(first, parsed.as_str());
+        assert_eq!(hashed, hash(first, value));
+        assert!(
+            hashed.starts_with("hmac-sha256:")
+                && hashed.len() == "hmac-sha256:".len() + 64
+                && !hashed.contains(value)
+        );
+        assert_ne!(hashed, hash(second, value));
+        assert_ne!(hashed, hash(first, &value.to_ascii_lowercase()));
     }
 }

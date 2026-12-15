@@ -109,10 +109,19 @@ Explicit production settings never refuse and are never diagnostics or warnings:
 
 ## What production refuses
 
-A process running in `production` enforces three boundaries:
+A process running in `production` enforces four boundaries:
 
 - **Development-only settings.** Configuration checks and startup refuse every development-only
   setting before opening a listener or modifying a database.
+- **Group-writable runtime configuration paths.** At startup, `production` refuses a
+  group-writable runtime configuration file or ancestor directory
+  (`platform.runtime-config.unsafe-file`). A root-owned sticky ancestor such as `/tmp` is exempt.
+  `development` permits group write access, while foreign ownership, other write access, and
+  symbolic links stay refused in both postures. Registry Evidence also refuses a writable
+  `runtime.yaml` in both postures unless the file sits on a read-only mount.
+  Offline `check` commands do not all enforce startup path and ownership checks.
+  See [how a runtime reads its file](../../reference/configuration-files/#how-a-runtime-reads-its-file)
+  for the shared rule and mounted-file fixes.
 - **Development-marked peers.** Production checks the response posture on product API calls and
   signed outbound deliveries that use the shared peer policy.
   For signed deliveries, it checks header bounds first, then refuses the exact lowercase
@@ -139,6 +148,12 @@ A process running in `production` enforces three boundaries:
     `request.not-found` under `visibility` so target existence is not disclosed.
 
 {/* Evidence: crates/registry-platform-config/src/posture.rs, PostureReport::decide;
+    crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path,
+    require_trusted_entry;
+    crates/registry-platform-config/src/loader_tests.rs,
+    trusted_runtime_path_refuses_a_writable_ancestor,
+    trusted_ownership_refuses_a_foreign_owner_in_both_postures;
+    crates/registry-evidence/src/bundle.rs, validate_read_only;
     crates/registry-platform-httputil/src/lib.rs, PeerPolicy, validate_response_headers,
     ResponseHeaderError::DevelopmentPeer;
     crates/registry-platform-oidc/src/authorization_claims.rs, POSTURE_CLAIM,

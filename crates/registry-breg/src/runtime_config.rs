@@ -21,7 +21,8 @@ use registry_platform_config::{
     ExplicitProductionSetting, FoundExplicitSetting, JwksSource, LoadedRuntimeConfig,
     MetricsBindError, PackageConfig as SharedPackageConfig, Posture, PostureReport, RemovedKey,
     RuntimeConfigLoader, RuntimeEnvelope, SecretError, SecretFileCheck, SecretReference,
-    SecretResolver, SettingOrigin, TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
+    SecretResolver, SettingOrigin, TaskGrantStatusConfig, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
+    REMOVED_OIDC_JWKS_SOURCE_KIND,
 };
 use registry_platform_crypto::{delivery_signature::DeliveryKeys, PublicJwk, SigningAlgorithm};
 #[cfg(feature = "schema")]
@@ -195,6 +196,7 @@ const REMOVED_KEYS: &[RemovedKey] = &[
         path: "database.plaintext",
         replacement: "delete database.plaintext; the connection URL is always named by secret reference in database.runtimeUrlRef and database.migrationUrlRef",
     },
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
     RemovedKey {
         path: "database.pool.maxSize",
         replacement: "rename database.pool.maxSize to database.pool.maximumConnections; the value stays as it is",

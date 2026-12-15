@@ -30,7 +30,7 @@ release manifests, and docs.
 | Run a product locally with `rstack` (`rstack dev start`) | [Run a project with rstack dev](https://docs.registrystack.org/dev/configure/run-a-project-with-rstack-dev/) |
 | Get a first minimum-disclosure assertion | [Evidence Gateway overview](https://docs.registrystack.org/dev/start/evidence-quickstart/) |
 | Build a writable registry backed by PostgreSQL | [Create and query your first registry](https://docs.registrystack.org/dev/tutorials/first-breg/) |
-| Read an unsupported reference deployment on K3s | [Reference Helm chart](deploy/README.md) |
+| Read the reference Kubernetes deployment on K3s | [Reference Helm chart](deploy/README.md) |
 | Publish an index of registry providers | [Publish and consume a Registry Discovery index](https://docs.registrystack.org/dev/tutorials/publish-and-consume-discovery-index/) |
 | Explore separate and combined product projects | [Individual and combined examples](#explore-individual-and-combined-examples) |
 | Read how Registry Studio navigates project documents | [Registry Stack language server](crates/registry-language-server/README.md) |
@@ -206,7 +206,10 @@ flowchart LR
 - `docs/site/`: the public Registry Stack docs site.
 - `deploy/`: a reference Helm chart, K3s host bootstrap, and
   installation and recovery tooling for a single-server Kubernetes deployment.
-  It is unsupported and not part of any release.
+  It sits outside the 1.0 compatibility promise. Release tags carry it in the
+  source tree, and no packaged chart is published as a release artifact. See
+  the [chart tested scope](deploy/helm/registry-stack/README.md#tested-scope)
+  and [GH#497](https://github.com/registrystack/registry-stack/issues/497).
 - `release/`: stack release manifests, schemas, import audit records, and public
   release and conformance tooling.
 - `external/`: notes for external inputs that intentionally stay outside this

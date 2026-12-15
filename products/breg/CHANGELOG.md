@@ -234,6 +234,24 @@
   upgrade and still succeeds, while live database validation in `bregctl plan`,
   `bregctl apply`, `bregctl migration reconcile`, and `breg` startup remains
   unchanged. Fixes #2204.
+- BREAKING: Operator references across `bregctl apply` (optional
+  `--operator-reference`), `bregctl migration reconcile`, `bregctl timer retry`,
+  `pause`, and `resume`, `bregctl import-authority open` and `close` (required
+  `--operator-reference`), and the owner-only JSON request files for
+  `bregctl history erase`, `bregctl history rebaseline`, and
+  `bregctl field-encryption erase-history` (required `operatorReference`) now
+  enforce the shared 1 to 64 character ASCII identifier grammar. Invalid values
+  are refused with exit `1` before loading runtime configuration or connecting
+  to PostgreSQL, without repeating the rejected value. Replace previously
+  accepted spaced values such as `--operator-reference "change 1234"` with
+  `--operator-reference CHG-1234` and `"operatorReference": "change 1234"` with
+  `"operatorReference": "CHG-1234"`, keeping descriptions in your external
+  change record or in `reason` where supported. Existing ledger rows, historical
+  audit entries, keyed-hash storage under `operatorReference` in audit,
+  `--backup` bindings, and `reason` rules remain unchanged. See
+  [Deploy and operate Base Registry Engine](../../docs/site/src/content/docs/operate/breg.mdx#operator-references-across-breg-commands)
+  for the full grammar, exit codes, storage details, and original-record
+  guidance.
 
 ## 0.59.0
 

@@ -45,7 +45,7 @@ One member:
 ```bash
 target/debug/adapterctl check products/adapter/fixtures/corpus/bad/<code>/project.yaml
 # runtime and auth members add:
-#   --runtime products/adapter/fixtures/corpus/bad/<code>/runtime.yaml
+#   --runtime-config products/adapter/fixtures/corpus/bad/<code>/runtime.yaml
 ```
 
 The whole corpus (from the repository root):
@@ -55,7 +55,7 @@ for project in products/adapter/fixtures/corpus/base \
     products/adapter/fixtures/corpus/bad/*/; do
   name="$(basename "$project")"
   flags=()
-  [[ -f "$project/runtime.yaml" ]] && flags+=(--runtime "$project/runtime.yaml")
+  [[ -f "$project/runtime.yaml" ]] && flags+=(--runtime-config "$project/runtime.yaml")
   echo "=== $name"
   target/debug/adapterctl check "$project/project.yaml" "${flags[@]}" || true
 done
@@ -306,7 +306,7 @@ that refusal.
 
 ### Runtime and auth members
 
-These members ship `runtime.yaml`; check them with `--runtime runtime.yaml`.
+These members ship `runtime.yaml`; check them with `--runtime-config runtime.yaml`.
 
 | Member | Defect | Expected code | Layer |
 |---|---|---|---|

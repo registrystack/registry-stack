@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path as RoutePath, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -87,6 +87,11 @@ pub struct Address {
     pub revision: u64,
 }
 
+struct RequestTrace {
+    parents: Vec<HeaderValue>,
+    has_tracestate: bool,
+}
+
 /// A stateful stand-in for the registry. Like the real one it conceals every
 /// record from everyone but its reader, rotates the action ETag on each agent
 /// edit, replays a submit that reuses an idempotency key, and does not tie a
@@ -97,6 +102,7 @@ pub struct MockRegistry {
     pub addresses: Mutex<BTreeMap<&'static str, Address>>,
     /// Every request the registry received, as `METHOD /path`.
     log: Mutex<Vec<String>>,
+    request_traces: Mutex<Vec<RequestTrace>>,
     submit_effects: Mutex<u64>,
     replays: Mutex<HashMap<String, (String, Value)>>,
     bearers: Mutex<Vec<String>>,
@@ -178,6 +184,7 @@ impl MockRegistry {
             drafts: Mutex::new(drafts),
             addresses: Mutex::new(addresses),
             log: Mutex::new(Vec::new()),
+            request_traces: Mutex::new(Vec::new()),
             submit_effects: Mutex::new(0),
             replays: Mutex::new(HashMap::new()),
             bearers: Mutex::new(Vec::new()),
@@ -363,8 +370,29 @@ impl MockRegistry {
         self.bearers.lock().unwrap().clone()
     }
 
+    /// Check every registry call since the previous assertion.
+    pub fn assert_request_traces(&self, count: usize, expected: Option<&str>) {
+        let traces = std::mem::take(&mut *self.request_traces.lock().unwrap());
+        assert_eq!(traces.len(), count);
+        for (index, trace) in traces.iter().enumerate() {
+            assert!(!trace.has_tracestate, "tracestate on call {index}");
+            assert!(
+                trace
+                    .parents
+                    .iter()
+                    .map(HeaderValue::as_bytes)
+                    .eq(expected.map(str::as_bytes)),
+                "unexpected traceparent count or value on call {index}"
+            );
+        }
+    }
+
     fn record_call(&self, method: &str, path: String, headers: &HeaderMap) {
         self.log.lock().unwrap().push(format!("{method} {path}"));
+        self.request_traces.lock().unwrap().push(RequestTrace {
+            parents: headers.get_all("traceparent").iter().cloned().collect(),
+            has_tracestate: headers.contains_key("tracestate"),
+        });
         if let Some(token) = headers
             .get("authorization")
             .and_then(|value| value.to_str().ok())
@@ -1405,14 +1433,36 @@ impl Harness {
     }
 
     pub async fn get(&self, path: &str, cookie: Option<&str>) -> Page {
+        self.get_with_headers(path, cookie, &[]).await
+    }
+
+    pub async fn get_with_headers(
+        &self,
+        path: &str,
+        cookie: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> Page {
         let mut request = self.http.get(self.url(path));
         if let Some(cookie) = cookie {
             request = request.header("cookie", cookie);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         page(request.send().await.unwrap()).await
     }
 
     pub async fn post(&self, path: &str, cookie: Option<&str>, form: &[(&str, &str)]) -> Page {
+        self.post_with_headers(path, cookie, form, &[]).await
+    }
+
+    pub async fn post_with_headers(
+        &self,
+        path: &str,
+        cookie: Option<&str>,
+        form: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Page {
         let body = form
             .iter()
             .map(|(name, value)| format!("{name}={}", encode(value)))
@@ -1425,6 +1475,9 @@ impl Harness {
             .body(body);
         if let Some(cookie) = cookie {
             request = request.header("cookie", cookie);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         page(request.send().await.unwrap()).await
     }
@@ -1467,13 +1520,24 @@ pub async fn sign_in_to(
     subject: &str,
     request: &str,
 ) -> Page {
-    let start = page(
-        http.get(format!("{origin}/signin?return=%2Fproposals%2F{request}"))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
+    sign_in_to_with_headers(http, origin, subject, request, &[], &[]).await
+}
+
+/// Sign `subject` in like [`sign_in_to`], sending `start_headers` on `/signin`
+/// and `callback_headers` on `/signin/callback`.
+pub async fn sign_in_to_with_headers(
+    http: &reqwest::Client,
+    origin: &str,
+    subject: &str,
+    request: &str,
+    start_headers: &[(&str, &str)],
+    callback_headers: &[(&str, &str)],
+) -> Page {
+    let mut start_request = http.get(format!("{origin}/signin?return=%2Fproposals%2F{request}"));
+    for (name, value) in start_headers {
+        start_request = start_request.header(*name, *value);
+    }
+    let start = page(start_request.send().await.unwrap()).await;
     assert_eq!(start.status, StatusCode::SEE_OTHER, "{}", start.body);
     let sign_in_cookie = cookie_pair(
         &start
@@ -1491,12 +1555,11 @@ pub async fn sign_in_to(
         .unwrap()
         .to_owned();
     assert!(callback.starts_with(&format!("{origin}/signin/callback?")));
-    let response = http
-        .get(callback)
-        .header("cookie", sign_in_cookie)
-        .send()
-        .await
-        .unwrap();
+    let mut callback_request = http.get(callback).header("cookie", sign_in_cookie);
+    for (name, value) in callback_headers {
+        callback_request = callback_request.header(*name, *value);
+    }
+    let response = callback_request.send().await.unwrap();
     page(response).await
 }
 

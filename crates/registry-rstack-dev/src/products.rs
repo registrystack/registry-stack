@@ -5025,9 +5025,6 @@ fn secret_ref(name: &str) -> String {
 
 fn product_check_arguments(product: Product, project: &Path) -> Vec<&std::ffi::OsStr> {
     match product {
-        Product::Messaging | Product::Discovery => {
-            vec!["--project".as_ref(), project.as_os_str()]
-        }
         Product::Render => vec!["--bundle".as_ref(), project.as_os_str()],
         _ => vec![project.as_os_str()],
     }
@@ -5039,10 +5036,8 @@ fn additional_package_arguments<'a>(
     package: &'a Path,
 ) -> Vec<&'a std::ffi::OsStr> {
     let mut args = Vec::new();
-    match product {
-        Product::Discovery => args.push("--project".as_ref()),
-        Product::Render => args.push("--bundle".as_ref()),
-        _ => {}
+    if product == Product::Render {
+        args.push("--bundle".as_ref());
     }
     args.extend([
         project.as_os_str(),
@@ -9889,11 +9884,11 @@ mod tests {
         // Preserve other products' current check and package flags.
         assert_eq!(
             product_check_arguments(Product::Discovery, project),
-            vec![OsStr::new("--project"), OsStr::new("coordinator-project")]
+            vec![OsStr::new("coordinator-project")]
         );
         assert_eq!(
             product_check_arguments(Product::Messaging, project),
-            vec![OsStr::new("--project"), OsStr::new("coordinator-project")]
+            vec![OsStr::new("coordinator-project")]
         );
         assert_eq!(
             product_check_arguments(Product::Documents, project),
@@ -9906,7 +9901,6 @@ mod tests {
         assert_eq!(
             additional_package_arguments(Product::Discovery, project, package),
             vec![
-                OsStr::new("--project"),
                 OsStr::new("coordinator-project"),
                 OsStr::new("--output"),
                 OsStr::new("coordinator-package"),
@@ -12911,6 +12905,156 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         assert_eq!(metrics.ip(), Ipv4Addr::LOCALHOST);
         assert_ne!(metrics.port(), 0);
         assert_ne!(metrics, bind);
+    }
+
+    #[test]
+    fn check_passes_expected_project_arguments_per_product() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project_root = scratch.path().join("workspace");
+        let run_root = scratch.path().join("run");
+        super::super::private_directory(&run_root).unwrap();
+        let terminate = AtomicBool::new(false);
+
+        for product in [
+            Product::Breg,
+            Product::Casework,
+            Product::Evidence,
+            Product::Messaging,
+            Product::Scheduling,
+            Product::Documents,
+            Product::Coordinator,
+            Product::Adapter,
+            Product::Render,
+            Product::Discovery,
+        ] {
+            let name = product.name();
+            let tool = scratch.path().join(format!("{name}-ctl"));
+            let check_args_file = scratch.path().join(format!("{name}-ctl.check.args"));
+            let package_args_file = scratch.path().join(format!("{name}-ctl.package.args"));
+            crate::write_executable_fixture(
+                &tool,
+                "#!/bin/sh\nstage=\"$1\"\nprintf '%s\\n' \"$@\" > \"$0.$stage.args\"\n",
+            )
+            .unwrap();
+            let mut input = breg_input(false);
+            input.project = project_root.clone();
+            input.plan.products = serde_json::from_value(json!([{
+                "product": product,
+                "project": name,
+                "audience": "urn:example:local"
+            }]))
+            .unwrap();
+            input.plan.people.clear();
+            input.binaries.insert(
+                product,
+                crate::Binaries {
+                    tool: tool.clone(),
+                    runtime: tool,
+                },
+            );
+
+            let input = Arc::new(input);
+            let mut runner = ProductRunner::new(Arc::clone(&input), &run_root, &terminate).unwrap();
+            runner.check().unwrap();
+
+            let recorded: Vec<String> = fs::read_to_string(&check_args_file)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let project_dir = project_root.join(name);
+            let project_str = project_dir.display().to_string();
+            let expected = match product {
+                Product::Evidence => vec![
+                    "check".to_owned(),
+                    project_str.clone(),
+                    "--target".to_owned(),
+                    project_dir.join("local-target.yaml").display().to_string(),
+                    "--format".to_owned(),
+                    "json".to_owned(),
+                ],
+                Product::Render => vec![
+                    "check".to_owned(),
+                    "--bundle".to_owned(),
+                    project_str.clone(),
+                    "--format".to_owned(),
+                    "json".to_owned(),
+                ],
+                Product::Breg
+                | Product::Casework
+                | Product::Messaging
+                | Product::Scheduling
+                | Product::Adapter
+                | Product::Coordinator
+                | Product::Documents
+                | Product::Discovery => vec![
+                    "check".to_owned(),
+                    project_str.clone(),
+                    "--format".to_owned(),
+                    "json".to_owned(),
+                ],
+            };
+            assert_eq!(recorded, expected, "unexpected check arguments for {name}");
+
+            if matches!(
+                product,
+                Product::Scheduling
+                    | Product::Documents
+                    | Product::Coordinator
+                    | Product::Render
+                    | Product::Discovery
+            ) {
+                let entry = &input.plan.products[0];
+                let bind = format!("{}:0", Ipv4Addr::LOCALHOST);
+                let activation = runner.activate_additional(entry, None, &project_dir, &bind);
+                if product.needs_database() {
+                    let error = activation.expect_err("database products stop before provisioning");
+                    assert!(
+                        error.to_string().contains(NEEDS_DATABASE),
+                        "unexpected activate_additional error for {name}: {error:#}"
+                    );
+                } else {
+                    activation.unwrap();
+                }
+                let recorded_package: Vec<String> = fs::read_to_string(&package_args_file)
+                    .unwrap()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect();
+                let package_str = run_root
+                    .join(format!("{name}-package"))
+                    .display()
+                    .to_string();
+                let expected_package = match product {
+                    Product::Render => vec![
+                        "package".to_owned(),
+                        "--bundle".to_owned(),
+                        project_str,
+                        "--output".to_owned(),
+                        package_str,
+                    ],
+                    Product::Discovery => vec![
+                        "package".to_owned(),
+                        project_str,
+                        "--output".to_owned(),
+                        package_str,
+                    ],
+                    Product::Scheduling | Product::Documents | Product::Coordinator => vec![
+                        "package".to_owned(),
+                        project_str,
+                        "--output".to_owned(),
+                        package_str,
+                        "--format".to_owned(),
+                        "json".to_owned(),
+                    ],
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    recorded_package, expected_package,
+                    "unexpected package arguments for {name}"
+                );
+            }
+        }
     }
 
     fn breg_config(runner: &ProductRunner<'_>, root: &Path, name: &str) -> (Value, String) {

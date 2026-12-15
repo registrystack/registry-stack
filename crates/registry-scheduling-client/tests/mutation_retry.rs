@@ -12,13 +12,15 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, post};
+use axum::routing::{delete, post, put};
 use axum::Router;
 use chrono::{TimeZone as _, Utc};
+use registry_platform_httpsec::TraceContext;
 use registry_scheduling_client::{
-    type_uri, AdmissionRequest, BearerToken, CancelAppointmentRequest, CreateAppointmentRequest,
-    PartyCounts, ProblemCode, RescheduleAppointmentRequest, SchedulingAuth, SchedulingClient,
-    SchedulingClientConfig, SchedulingClientError, TransportKind,
+    type_uri, AdmissionRequest, AttendanceState, BearerToken, CancelAppointmentRequest,
+    CreateAppointmentRequest, PartyCounts, ProblemCode, RecordAttendanceRequest,
+    RescheduleAppointmentRequest, SchedulingAuth, SchedulingClient, SchedulingClientConfig,
+    SchedulingClientError, TransportKind,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use url::Url;
@@ -137,6 +139,7 @@ async fn serve(answers: &[Answer]) -> (String, Script, tokio::task::JoinHandle<(
         .route("/v1/appointments", post(answer))
         .route("/v1/appointments/appt-1/reschedule", post(answer))
         .route("/v1/appointments/appt-1/cancel", post(answer))
+        .route("/v1/appointments/appt-1/attendance", put(answer))
         .with_state(script.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -289,6 +292,52 @@ async fn every_keyed_command_resends_a_5xx_answer_and_returns_the_later_success(
         .zip(["hold-7", "create-1", "move-1", "cancel-1"])
     {
         assert_identical_resends(pair, key);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendance_put_resends_the_same_key_body_and_scoped_parent() {
+    let (address, script, server) = serve(&[
+        Answer::Json(StatusCode::BAD_GATEWAY, r#"{"edge":true}"#),
+        Answer::Json(
+            StatusCode::OK,
+            r#"{"appointmentId":"appt-1","appointmentRevision":2,"revision":1,
+                "state":"arrived","observedAt":"2026-10-05T02:05:00Z",
+                "recordedAt":"2026-10-05T02:06:00Z"}"#,
+        ),
+    ])
+    .await;
+    let parent =
+        HeaderValue::from_static("00-11111111111111111111111111111111-2222222222222222-00");
+    let mut inbound = HeaderMap::new();
+    inbound.insert("traceparent", parent.clone());
+    inbound.insert("tracestate", HeaderValue::from_static("vendor=fixture"));
+    let scoped =
+        client(config(&address)).with_trace_context(TraceContext::from_inbound(&inbound).as_ref());
+    let request = RecordAttendanceRequest {
+        observed_appointment_revision: 2,
+        observed_revision: 0,
+        state: AttendanceState::Arrived,
+        observed_at: Utc.with_ymd_and_hms(2026, 10, 5, 2, 5, 0).unwrap(),
+    };
+    scoped
+        .record_attendance(
+            SchedulingAuth::new(&token()),
+            "appt-1",
+            "observation-1",
+            &request,
+        )
+        .await
+        .expect("the resend settles attendance");
+
+    let observations = script.observations();
+    assert_eq!(observations.len(), 2);
+    assert_identical_resends(&observations, "observation-1");
+    for attempt in observations {
+        assert_eq!(attempt.method, Method::PUT);
+        assert!(attempt.headers.get_all("traceparent").iter().eq([&parent]));
+        assert!(!attempt.headers.contains_key("tracestate"));
     }
     server.abort();
 }

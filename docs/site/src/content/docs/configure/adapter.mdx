@@ -173,7 +173,7 @@ Review that reach before adding a client to `allowedClients`, and see the [Adapt
 Facade and payment refusals increment `adapter_request_refusals_total{check}` and emit rate-limited value-free logs (see [Scrape metrics](../../operate/adapter/#scrape-metrics)).
 
 Plain HTTP sources are refused outside loopback (`adapter.runtime.insecure-origin`), even inside `allowedPrivateCidrs`, and `transport: private-network-plaintext` is refused as an unknown key.
-Reach a private HTTP-only source through a loopback TLS sidecar (such as `stunnel` or a service-mesh proxy in the same network namespace verifying the server certificate and hostname) bound to `http://127.0.0.1:<port>`, and verify with `adapterctl --format=json verify --live /path/to/project.yaml --runtime /path/to/runtime.yaml`.
+Reach a private HTTP-only source through a loopback TLS sidecar (such as `stunnel` or a service-mesh proxy in the same network namespace verifying the server certificate and hostname) bound to `http://127.0.0.1:<port>`, and verify with `adapterctl --format=json verify --live /path/to/project.yaml --runtime-config /path/to/runtime.yaml`.
 
 {/* Evidence: crates/registry-adapter-core/src/project.rs AccessProfile;
     crates/registry-adapter-core/src/checks.rs plain_http_origin_admitted;

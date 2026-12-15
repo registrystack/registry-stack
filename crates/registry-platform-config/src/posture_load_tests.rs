@@ -427,27 +427,93 @@ fn the_check_without_a_posture_keeps_the_loopback_argument() {
 
 // Database transport
 
+const RETIRED_PLAINTEXT_CANARY: &str = "SYNTHETIC_PLAINTEXT_CANARY";
+
+const RETIRED_PLAINTEXT_CASES: &[(&str, &str, &str)] = &[
+    ("omitted/true", "", "true"),
+    ("omitted/false", "", "false"),
+    ("omitted/canary", "", RETIRED_PLAINTEXT_CANARY),
+    ("loopback/true", "  transport: loopback-plaintext\n", "true"),
+    (
+        "loopback/false",
+        "  transport: loopback-plaintext\n",
+        "false",
+    ),
+    (
+        "verified/canary",
+        "  transport: verified-tls\n",
+        RETIRED_PLAINTEXT_CANARY,
+    ),
+];
+
 #[test]
 fn retired_plaintext_flag_is_an_unknown_member() {
     for posture in [Posture::Development, Posture::Production] {
         let loader = RuntimeConfigLoader::new(ENVELOPE, declared(posture));
-        for members in [
-            "  testOnlyPlaintext: true\n",
-            "  transport: loopback-plaintext\n  testOnlyPlaintext: true\n",
-            "  transport: loopback-plaintext\n  testOnlyPlaintext: false\n",
-        ] {
-            let document = no_setting().replace("  transport: verified-tls\n", members);
+        for &(label, transport, scalar) in RETIRED_PLAINTEXT_CASES {
+            let document = no_setting().replace(
+                "  transport: verified-tls\n",
+                &format!("{transport}  testOnlyPlaintext: {scalar}\n"),
+            );
             let error = parse(&loader, &document).expect_err("the retired member is unknown");
             assert!(
-                error.diagnostics().iter().any(|diagnostic| {
-                    diagnostic.code == "config.unknown-key"
-                        && diagnostic.path == "/database/testOnlyPlaintext"
-                        && diagnostic
-                            .source
-                            .as_ref()
-                            .is_some_and(|source| source.line.is_some())
-                }),
-                "{error:?}"
+                !error.to_string().contains(RETIRED_PLAINTEXT_CANARY),
+                "{posture:?} / {label}: canary leaked"
+            );
+            assert!(
+                error.diagnostics().iter().any(|d| {
+                    d.code == "config.unknown-key"
+                        && d.path == "/database/testOnlyPlaintext"
+                        && d.source.as_ref().is_some_and(|s| s.line.is_some())
+                }) && !error
+                    .diagnostics()
+                    .iter()
+                    .any(|d| d.code == "config.removed-key"),
+                "{posture:?} / {label}: expected unknown-key only"
+            );
+        }
+    }
+}
+
+#[test]
+fn retired_plaintext_flag_uses_the_shared_removed_key_diagnostic() {
+    let replacement = crate::REMOVED_DATABASE_TEST_ONLY_PLAINTEXT.replacement;
+    assert!(
+        replacement.contains("database.testOnlyPlaintext")
+            && replacement.contains("database.transport")
+            && replacement.contains("verified-tls")
+            && !replacement.contains("private-network-plaintext")
+            && !replacement.contains("--posture"),
+        "unexpected shared replacement guidance"
+    );
+    for posture in [Posture::Development, Posture::Production] {
+        let loader = RuntimeConfigLoader::new(ENVELOPE, declared(posture)).removed_keys(
+            std::slice::from_ref(&crate::REMOVED_DATABASE_TEST_ONLY_PLAINTEXT),
+        );
+        for &(label, transport, scalar) in RETIRED_PLAINTEXT_CASES {
+            let document = no_setting().replace(
+                "  transport: verified-tls\n",
+                &format!("{transport}  testOnlyPlaintext: {scalar}\n"),
+            );
+            let error = parse(&loader, &document).expect_err("the retired member is removed");
+            assert!(
+                !error.to_string().contains(RETIRED_PLAINTEXT_CANARY),
+                "{posture:?} / {label}: canary leaked"
+            );
+            assert_eq!(error.diagnostics().len(), 1, "{posture:?} / {label}");
+            let diag = error.deciding_diagnostic();
+            assert_eq!(diag.code, "config.removed-key", "{posture:?} / {label}");
+            assert_eq!(
+                diag.path, "/database/testOnlyPlaintext",
+                "{posture:?} / {label}"
+            );
+            assert!(
+                diag.source
+                    .as_ref()
+                    .is_some_and(|s| s.line.is_some() && s.column.is_some())
+                    && diag.message == "`testOnlyPlaintext` is no longer accepted"
+                    && diag.suggested_action == replacement,
+                "{posture:?} / {label}: unexpected diagnostic location or wording"
             );
         }
     }

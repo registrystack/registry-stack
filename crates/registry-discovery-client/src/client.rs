@@ -12,7 +12,7 @@ use registry_discovery::{
     MAXIMUM_RESULT_RECORDS,
 };
 use registry_platform_canonical_json::parse_json_strict;
-use registry_platform_httpsec::{response_trace_id, TraceId};
+use registry_platform_httpsec::{response_trace_id, TraceContext, TraceId};
 use registry_platform_httputil::client::{
     build_client, read_failure_kind, send_failure_kind, OutboundOptions, ServiceBaseUrl,
 };
@@ -156,6 +156,7 @@ impl std::fmt::Debug for DiscoveryClientConfig {
 
 #[derive(Clone)]
 pub struct DiscoveryClient {
+    trace: Option<TraceContext>,
     peer_policy: PeerPolicy,
     base_url: ServiceBaseUrl,
     http: reqwest::Client,
@@ -163,6 +164,17 @@ pub struct DiscoveryClient {
 }
 
 impl DiscoveryClient {
+    /// Scope search and resolution calls to one inbound request.
+    /// Forward only the validated `traceparent`. Pass `None` to clear the context.
+    /// The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            trace: trace.cloned(),
+            ..self.clone()
+        }
+    }
+
     pub fn new(config: DiscoveryClientConfig) -> Result<Self, DiscoveryClientError> {
         if config.attempt_timeout.is_zero()
             || config.connect_timeout.is_zero()
@@ -184,6 +196,7 @@ impl DiscoveryClient {
         })
         .map_err(|_| DiscoveryClientError::Configuration)?;
         Ok(Self {
+            trace: None,
             peer_policy: config.peer_policy,
             base_url,
             http,
@@ -262,6 +275,11 @@ impl DiscoveryClient {
                 return Err(DiscoveryClientError::Query);
             }
             request = request.header(CONTENT_TYPE, JSON).body(bytes);
+        }
+        if let Some(trace) = &self.trace {
+            let mut headers = reqwest::header::HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
         }
         let response = request
             .send()

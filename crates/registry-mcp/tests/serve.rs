@@ -180,7 +180,7 @@ async fn serve_reaches_readiness_and_stops_gracefully_on_sigterm() {
 async fn assembled_bindings_accept_development_responses_only_in_development() {
     use axum::{
         body::{to_bytes, Body},
-        http::{Request, StatusCode},
+        http::{HeaderMap, Request, StatusCode},
         routing::{get, post},
         Json, Router,
     };
@@ -195,6 +195,8 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
     const ISSUER: &str = "https://issuer.example.test";
     const TRACE: &str = "0123456789abcdef0123456789abcdef";
     const TRACEPARENT: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    const BREG_PARENT: &str = "00-11111111111111111111111111111111-1234567890abcdef-01";
+    const CASEWORK_PARENT: &str = "00-22222222222222222222222222222222-fedcba0987654321-00";
 
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
     let gateway_key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
@@ -213,7 +215,9 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
         )
         .route(
             "/v1/registry",
-            get(|| async {
+            get(|headers: HeaderMap| async move {
+                assert!(headers.get_all("traceparent").iter().eq([BREG_PARENT]));
+                assert!(!headers.contains_key("tracestate"));
                 (
                 StatusCode::NOT_FOUND,
                 [
@@ -230,7 +234,9 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
             )
             }),
         )
-        .fallback(|| async {
+        .fallback(|headers: HeaderMap| async move {
+            assert!(headers.get_all("traceparent").iter().eq([CASEWORK_PARENT]));
+            assert!(!headers.contains_key("tracestate"));
             (
                 [
                     ("Registry-Posture", "development"),
@@ -307,9 +313,10 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
                 },
             },
         });
-        for (name, expected) in [
+        for (name, parent, expected) in [
             (
                 "get_my_details",
+                BREG_PARENT,
                 Some(if posture == Posture::Production {
                     "unexpected-response"
                 } else {
@@ -318,6 +325,7 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
             ),
             (
                 "list_my_review_tasks",
+                CASEWORK_PARENT,
                 (posture == Posture::Production).then_some("casework-response-invalid"),
             ),
         ] {
@@ -345,6 +353,8 @@ async fn assembled_bindings_accept_development_responses_only_in_development() {
                         .uri("/mcp")
                         .header("host", "gateway.example.test")
                         .header("authorization", format!("Bearer {token}"))
+                        .header("traceparent", parent)
+                        .header("tracestate", "vendor=fixture")
                         .header("accept", "application/json, text/event-stream")
                         .header("content-type", "application/json")
                         .body(Body::from(

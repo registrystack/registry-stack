@@ -211,10 +211,44 @@ and start `serve`:
 
 ```sh
 messagingctl plan --runtime-config /etc/registry-messaging/runtime.yaml
-messagingctl apply --runtime-config /etc/registry-messaging/runtime.yaml
+messagingctl apply --runtime-config /etc/registry-messaging/runtime.yaml \
+  --operator-reference CHANGE-1234 --backup nightly-before-activation
 messagingctl status --runtime-config /etc/registry-messaging/runtime.yaml
 messaging --runtime-config /etc/registry-messaging/runtime.yaml serve
 ```
+
+`--operator-reference` is optional on `messagingctl apply`. It names the change or ticket record
+behind the activation. A value must be 1 to 64 ASCII characters. It starts with an ASCII letter or
+digit, followed only by ASCII letters, digits, `.`, `_`, `:`, `/`, `#`, or `-`, with no spaces,
+control characters, or trimming. A value outside that grammar exits `2` during argument parsing
+without repeating the rejected value, before loading the runtime file or connecting to PostgreSQL.
+If a script passed a spaced value such as `--operator-reference "change 1234"`, replace it with
+`--operator-reference CHANGE-1234` and keep any description in your change record.
+
+Messaging stores a supplied `--operator-reference` only as an activation-scoped keyed hash
+(`operatorReferenceHash`). The hash appears in the activation ledger, in
+`messagingctl --format json status` history and `apply` reports, and in the
+`messaging.package.activation.finished` audit record. Each activation keys the hash with the audit
+key and scopes it by `activationId`, so the same reference produces a different hash on each
+activation. Omitting the flag records `null`. The ledger, reports, and audit journal never store
+the original text, so read the original reference from your external change or ticket record.
+Existing activation ledger rows and audit entries remain intact and readable.
+
+`--backup` stays separate from `--operator-reference`. You can repeat `--backup` up to 16 times per
+activation, with each value 1 to 256 bytes and free of control characters. Spaces are allowed.
+Messaging stores backup references as clear text in the ledger and `--format json` reports
+(`backupReferences`), so use snapshot identifiers without personal data.
+
+{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
+    MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
+    crates/registry-messaging/src/activation.rs, parse_operator_reference(), ApplyRequest,
+    valid_backup_text(), and MAX_BACKUPS;
+    crates/registry-messaging/src/audit.rs, ACTIVATION_REFERENCE_CLASS and activation_reference();
+    crates/registry-messagingctl/src/lib.rs, ApplyArgs and status();
+    crates/registry-messagingctl/src/cli_contract_tests.rs,
+    apply_refuses_invalid_operator_reference_at_usage_before_config_load and
+    apply_accepts_shared_operator_references_unmodified_and_spaced_backups;
+    crates/registry-platform-activation/src/lib.rs, Activation. */}
 
 `plan` reports `appliesUnattended: true` only when `change: none`. Any other plan names why a
 person must review (`messaging.unattended.initial-activation`, `package-changed`,
@@ -292,6 +326,12 @@ messagingctl retention erase-expired --runtime-config /etc/registry-messaging/ru
   --before 2026-09-25T00:00:00Z
 ```
 
+A preview erases nothing, writes no retention audit record, and exits `0`. In human text mode, it
+prints `before` and the `due` counts for payloads, records, and submission receipts on standard
+output. It then writes `Preview only. Nothing was erased. Pass --apply to erase.` as the final line
+on standard error. Under `--format json`, standard error stays empty and the report sets
+`applied: false`.
+
 :::danger[Erasing cannot be undone]
 `--apply` deletes rendered parts, recipient contacts, and message records for good. Run the preview
 with the same `--before` and read its counts first.
@@ -302,7 +342,13 @@ messagingctl retention erase-expired --runtime-config /etc/registry-messaging/ru
   --before 2026-09-25T00:00:00Z --apply
 ```
 
-{/* Evidence: crates/registry-messagingctl/src/lib.rs; crates/registry-messaging/src/retention.rs. */}
+An applied run writes the erased counts on standard output with no preview notice on standard
+error, or sets `applied: true` under `--format json`.
+
+{/* Evidence: crates/registry-messagingctl/src/lib.rs, EraseExpiredArgs and render_retention();
+    crates/registry-messagingctl/src/cli_contract_tests.rs,
+    retention_preview_and_apply_render_notice_only_on_human_preview_stderr();
+    crates/registry-messaging/src/retention.rs, erase_expired_in_batches(). */}
 
 ## Watch the journal and metrics
 

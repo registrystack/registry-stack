@@ -5,7 +5,7 @@ use registry_platform_activation::{
     self as platform, Activation, DatabaseIdCheck, Layout, NewActivation, PlanKind, RoleMode,
     RoleObservation,
 };
-use registry_platform_audit::AuditRequest;
+use registry_platform_audit::{AuditRequest, OperatorReference};
 use registry_platform_config::Posture;
 use serde::Serialize;
 use serde_json::json;
@@ -243,6 +243,46 @@ impl ActivationRefusal {
 pub struct ApplyRequest {
     pub operator_reference: Option<String>,
     pub backup_references: Vec<String>,
+}
+
+/// Parse one `--operator-reference` value under the shared grammar,
+/// preserving the accepted text unchanged.
+pub fn parse_operator_reference(value: &str) -> Result<String, String> {
+    OperatorReference::parse(value)
+        .map(|reference| reference.as_str().to_owned())
+        .map_err(|error| error.to_string())
+}
+
+impl ApplyRequest {
+    fn validate(&self) -> Result<(), ActivationError> {
+        let mut refusals = Vec::new();
+        if let Some(value) = self.operator_reference.as_deref() {
+            if let Err(error) = OperatorReference::parse(value) {
+                refusals.push(ActivationRefusal::new(
+                    "messagingctl.activation.invalid-reference",
+                    "arguments",
+                    error.to_string(),
+                ));
+            }
+        }
+        if self.backup_references.len() > MAX_BACKUPS
+            || self
+                .backup_references
+                .iter()
+                .any(|value| !valid_backup_text(value))
+        {
+            refusals.push(ActivationRefusal::new(
+                "messagingctl.activation.invalid-reference",
+                "arguments",
+                "backup references must be non-empty, free of control characters, at most 256 bytes, with at most 16 backups",
+            ));
+        }
+        if refusals.is_empty() {
+            Ok(())
+        } else {
+            Err(ActivationError::Refused(refusals))
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -493,22 +533,7 @@ pub async fn apply(
     audit: &MessagingAudit,
     posture: Posture,
 ) -> Result<ActivationApplied, ActivationError> {
-    if request.backup_references.len() > MAX_BACKUPS
-        || request
-            .operator_reference
-            .as_ref()
-            .is_some_and(|value| !valid_operator_text(value))
-        || request
-            .backup_references
-            .iter()
-            .any(|value| !valid_operator_text(value))
-    {
-        return Err(ActivationError::Refused(vec![ActivationRefusal::new(
-            "messagingctl.activation.invalid-reference",
-            "arguments",
-            "operator references must be non-empty, free of control characters, at most 256 bytes, with at most 16 backups",
-        )]));
-    }
+    request.validate()?;
     let activation_id = Uuid::new_v4();
     let mut audit_request = audit
         .begin(json!({
@@ -764,13 +789,59 @@ async fn respond_refused(
         .map_err(|error| ActivationError::Audit(error.to_string()))
 }
 
-fn valid_operator_text(value: &str) -> bool {
+fn valid_backup_text(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{platform, schema_history_refusal};
+    use std::io;
+
+    use registry_platform_audit::{
+        operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS, AuditProfile, AuditWriter,
+        InvalidOperatorReference,
+    };
+    use zeroize::Zeroizing;
+
+    use super::{
+        platform, schema_history_refusal, ActivationError, ApplyRequest, Posture, Uuid, MAX_BACKUPS,
+    };
+    use crate::audit::MessagingAudit;
+
+    fn spaced_backup() -> String {
+        let value = format!("snapshot {}", "x".repeat(256 - 9));
+        assert_eq!(value.len(), 256);
+        value
+    }
+
+    fn apply_req(operator: Option<&str>, backups: Vec<String>) -> ApplyRequest {
+        ApplyRequest {
+            operator_reference: operator.map(str::to_owned),
+            backup_references: backups,
+        }
+    }
+
+    fn assert_invalid_ref(
+        case: &str,
+        result: Result<(), ActivationError>,
+        expect_operator_guidance: bool,
+        leak: Option<&str>,
+    ) {
+        let Err(ActivationError::Refused(refusals)) = result else {
+            panic!("expected refusal: {case}");
+        };
+        let [refusal] = refusals.as_slice() else {
+            panic!("expected one refusal: {case}");
+        };
+        let guidance = InvalidOperatorReference.to_string();
+        assert!(
+            refusal.code == "messagingctl.activation.invalid-reference"
+                && !refusal.path.is_empty()
+                && refusal.message.contains(&guidance) == expect_operator_guidance
+                && leak.is_none_or(|token| !refusal.message.contains(token)),
+            "{case}"
+        );
+    }
 
     fn schema(applied: &[i64]) -> platform::SchemaState {
         platform::SchemaState {
@@ -928,6 +999,131 @@ mod tests {
         assert_eq!(
             single(false),
             ["messaging.unattended.runtime-role-authority"]
+        );
+    }
+
+    #[test]
+    fn apply_request_validates_operator_reference_with_shared_grammar() {
+        let max_op = format!(
+            "A.b_c:d/e#f-{}",
+            "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - 12)
+        );
+        assert_eq!(max_op.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS);
+        for (case, value) in [
+            ("absent", None),
+            ("1-lower", Some("a")),
+            ("1-digit", Some("7")),
+            ("1-upper", Some("Z")),
+            ("mixed-case-punctuation", Some("A.b_c:d/e#f-g")),
+            ("64-char", Some(max_op.as_str())),
+        ] {
+            let request = apply_req(value, Vec::new());
+            assert!(
+                request.validate().is_ok() && request.operator_reference.as_deref() == value,
+                "{case}"
+            );
+        }
+
+        let backup = spaced_backup();
+        let too_long = format!("A{}", "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS));
+        assert_eq!(too_long.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+        let canary = "op-canary-9f2a1d";
+        let spaced = format!("change {canary}");
+        let refuse = |case: &str, value: &str| {
+            let trimmed = value.trim();
+            let leak = value
+                .contains(canary)
+                .then_some(canary)
+                .or_else(|| (!trimmed.is_empty()).then_some(trimmed));
+            assert_invalid_ref(
+                case,
+                apply_req(Some(value), vec![backup.clone()]).validate(),
+                true,
+                leak,
+            );
+        };
+        for mark in ['.', '_', ':', '/', '#', '-'] {
+            refuse(&format!("lead-{mark}"), &format!("{mark}CHG-42"));
+        }
+        for (case, value) in [
+            ("blank", ""),
+            ("65-char", too_long.as_str()),
+            ("internal-space", spaced.as_str()),
+            ("lead-space", " CHG-42"),
+            ("trail-space", "CHG-42 "),
+            ("lead-tab", "\tCHG-42"),
+            ("trail-tab", "CHG-42\t"),
+            ("newline", "change\n42"),
+            ("cr", "CHG-42\r"),
+            ("nul", "CHG\u{0}42"),
+            ("non-ascii-trail", "CHG-é"),
+            ("non-ascii-lead", "Ö1"),
+            ("non-ascii-zwsp", "CHG-42\u{200b}"),
+            ("disallowed-punct", "CHG@42"),
+        ] {
+            refuse(case, value);
+        }
+    }
+
+    #[test]
+    fn apply_request_validates_backups_independently_of_operator_reference() {
+        let (backup, op) = (spaced_backup(), Some("OPS-1042"));
+        for (case, operator, count, text) in [
+            ("spaced-256-no-op", None, 1, backup.as_str()),
+            ("spaced-256-with-op", op, 1, backup.as_str()),
+            ("non-ascii-punct", op, 1, "snapshot @ backup-é 1"),
+            ("max-16", op, MAX_BACKUPS, backup.as_str()),
+        ] {
+            let req = apply_req(operator, vec![text.to_owned(); count]);
+            assert!(req.validate().is_ok(), "{case}");
+        }
+
+        let too_long = "x".repeat(257);
+        let canary = "backup-canary-4b1c";
+        let control = format!("{canary}\nline");
+        for (case, count, text) in [
+            ("blank-backup", 1, ""),
+            ("257-byte-backup", 1, too_long.as_str()),
+            ("control-newline-backup", 1, control.as_str()),
+            ("control-nul-backup", 1, "snap\u{0}1"),
+            ("17-backups", MAX_BACKUPS + 1, "snapshot 1"),
+        ] {
+            let leak = text
+                .contains(canary)
+                .then_some(canary)
+                .or_else(|| (!text.is_empty()).then_some(text));
+            let res = apply_req(Some("OPS-1042"), vec![text.to_owned(); count]).validate();
+            assert_invalid_ref(case, res, false, leak);
+        }
+    }
+
+    #[test]
+    fn activation_operator_reference_preserves_keyed_activation_scoped_hash() {
+        let profile =
+            AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![7u8; 32])).unwrap();
+        let keys = profile.key_hasher();
+        let audit = MessagingAudit::new(
+            AuditWriter::from_line_sink(Box::new(io::sink()), Posture::Production),
+            keys.clone(),
+        );
+        let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let value = "Ops.2026_12:inc/1#42-A";
+        let hashed = audit.activation_reference(first, value).unwrap();
+        let expected = keys
+            .audit_reference_hash(
+                "messaging-activation-reference-v1",
+                &first.to_string(),
+                value,
+            )
+            .unwrap();
+        assert_eq!(hashed, expected);
+        assert!(hashed.starts_with("hmac-sha256:") && !hashed.contains(value));
+        assert_ne!(hashed, audit.activation_reference(second, value).unwrap());
+        assert_ne!(
+            hashed,
+            audit
+                .activation_reference(first, &value.to_ascii_lowercase())
+                .unwrap()
         );
     }
 }

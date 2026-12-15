@@ -128,4 +128,26 @@ mod tests {
             "regenerate with: cargo run -p registry-cli-api --features schema --example connections-schema -- --output crates/registry-cli-api/schema/connections.schema.json --report-output crates/registry-cli-api/schema/connection-check-report.schema.json"
         );
     }
+
+    #[test]
+    fn connection_check_report_schema_requires_string_version() {
+        let schema: super::Value = serde_json::from_str(
+            &super::connection_check_report_document()
+                .expect("connection check report schema renders"),
+        )
+        .expect("connection check report schema parses");
+        assert_eq!(
+            schema["properties"]["version"]["type"].as_str(),
+            Some("string"),
+            "CFG-DIAG-4 requires a string version property in the generated report schema"
+        );
+        assert!(
+            schema["required"].as_array().is_some_and(|required| {
+                required
+                    .iter()
+                    .any(|member| member.as_str() == Some("version"))
+            }),
+            "CFG-DIAG-4 requires version in the generated report schema required members"
+        );
+    }
 }

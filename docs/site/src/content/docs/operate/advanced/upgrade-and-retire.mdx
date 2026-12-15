@@ -288,10 +288,13 @@ seal. The v0.56.0 tools accept only a seal made by v0.55.x tools as the baseline
    [Run a disaster-recovery drill](../back-up-and-restore/#run-a-disaster-recovery-drill).
 2. **Remove `testOnlyPlaintext`.** Prepare copies of the runtime files for the v0.56.0
    tools. Keep their original package paths and digest pins until you verify the successors.
-   Delete `database.testOnlyPlaintext` from each applicable product runtime file and
-   `store.testOnlyPlaintext` from Adapter job runtime files. v0.56.0 refuses the key with
-   `config.unknown-key`, including when the value is `false`. Choose the transport for each
-   database connection.
+   Delete the removed `database.testOnlyPlaintext` key from each applicable product runtime
+   file. Delete the removed `store.testOnlyPlaintext` key from Adapter job runtime files.
+   v0.56.0 refuses the key with `config.unknown-key`, including when the value is `false`.
+   From v0.60.0, loaders refuse it with `config.removed-key` at `/database/testOnlyPlaintext`
+   or `/store/testOnlyPlaintext`. That refusal names `database.transport` or `store.transport`
+   as the replacement, without changing the default verified TLS behaviour. Choose the
+   transport for each database connection.
    - Leave `database.transport` unset, or set it to `verified-tls`, for a TLS connection that
      verifies the server certificate and host name.
    - Set `database.transport: loopback-plaintext` (`store.transport` for an Adapter job) only
@@ -401,12 +404,16 @@ tools. Update their readers and validators for the [v2 explain formats](../../..
     release/scripts/rehearse-upgrade.py, prepare_breg_successor() and rehearse_breg() (convert,
     build against the baseline, verify the successor runtime file, plan and apply with the
     predecessor runtime file, status and Record read-back);
-    products/platform/CHANGELOG.md, Unreleased, testOnlyPlaintext removal;
+    products/platform/CHANGELOG.md, 0.56.0 (v0.56.0 testOnlyPlaintext removal) and Unreleased
+    (v0.60.0 config.removed-key diagnostic);
     crates/registry-platform-config/src/blocks.rs, DatabaseTransport and loopback host checks;
-    crates/registry-breg/tests/runtime_config.rs, the testOnlyPlaintext refusal
-    (config.unknown-key at /database/testOnlyPlaintext);
-    crates/registry-adapter-job/tests/posture.rs (/store/testOnlyPlaintext);
-    crates/registry-evidencectl/tests/store_provision.rs (a false value is refused);
+    crates/registry-platform-config/src/loader.rs, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT;
+    crates/registry-adapter-core/src/runtime.rs, REMOVED_STORE_TEST_ONLY_PLAINTEXT;
+    crates/registry-breg/tests/runtime_config.rs, database_refuses_the_retired_plaintext_key
+    (config.removed-key at /database/testOnlyPlaintext);
+    crates/registry-adapter-job/tests/posture.rs (/store/testOnlyPlaintext, config.removed-key);
+    crates/registry-evidencectl/tests/store_provision.rs (a false value is refused with
+    config.removed-key);
     docs/site/src/content/docs/operate/breg.mdx, database transport rules. */}
 
 ### Convert Scheduling records for v0.56.0

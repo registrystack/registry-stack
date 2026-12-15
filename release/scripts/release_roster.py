@@ -10,6 +10,9 @@ image and remains in every historical payload that already shipped it.
 Discovery packaging CLI beside the existing Discovery runtime binary.
 ``SCHEDULING_BINARY_FIRST_RELEASE`` adds the Scheduling runtime binary beside
 its existing image and operator CLI. Both additions start in v0.38.0.
+``DISCOVERY_POSITIONAL_PROJECT_INTRODUCED`` names the first release whose
+``discoveryctl check`` and ``discoveryctl package`` take ``PROJECT``
+positionally instead of ``--project``.
 
 ``RELAY_RETIREMENT_RELEASE`` is the first numbered release that omits Relay.
 Historical numbered releases keep their original Relay inventory; current and
@@ -27,6 +30,8 @@ the same release. Those packaging surfaces join in v0.38.0, together with
 Messaging's shared package activation contract.
 ``MESSAGING_ISSUER_SET_INTRODUCED`` names the first release whose Messaging
 runtime holds its OIDC issuers under ``authentication.oidc.issuers``.
+``MESSAGING_POSITIONAL_PROJECT_INTRODUCED`` names the first release whose
+``messagingctl check`` takes ``PROJECT`` positionally instead of ``--project``.
 
 ``SCHEDULING_CLIENT_FIRST_RELEASE`` is the single place that decides which
 release first adds the Registry Scheduling namespace and native bindings to the
@@ -109,7 +114,15 @@ MESSAGING_FIRST_RELEASE: tuple[int, int, int] | None = (0, 38, 0)
 # `authentication.oidc.issuers`.
 MESSAGING_ISSUER_SET_INTRODUCED: tuple[int, int, int] = (0, 49, 0)
 
+# The first release whose `messagingctl check` takes `PROJECT` positionally
+# instead of `--project` (CFG-CLI-1).
+MESSAGING_POSITIONAL_PROJECT_INTRODUCED: tuple[int, int, int] = (0, 60, 0)
+
 DISCOVERYCTL_FIRST_RELEASE: tuple[int, int, int] | None = (0, 38, 0)
+
+# The first release whose `discoveryctl check` and `discoveryctl package` take
+# `PROJECT` positionally instead of `--project` (CFG-CLI-1).
+DISCOVERY_POSITIONAL_PROJECT_INTRODUCED: tuple[int, int, int] = (0, 60, 0)
 
 SCHEDULING_BINARY_FIRST_RELEASE: tuple[int, int, int] | None = (0, 38, 0)
 

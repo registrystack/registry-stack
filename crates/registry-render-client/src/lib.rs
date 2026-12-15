@@ -4,7 +4,7 @@
 //! deduplication promise.
 use base64::Engine as _;
 use registry_platform_canonical_json::parse_json_strict;
-use registry_platform_httpsec::{response_trace_id, ProblemDocument};
+use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
     build_client, read_failure_kind, send_failure_kind, OutboundOptions, ServiceBaseUrl,
 };
@@ -231,6 +231,7 @@ impl RenderClientError {
 }
 
 pub struct RenderClient {
+    trace: Option<TraceContext>,
     peer_policy: PeerPolicy,
     http: reqwest::Client,
     base_url: ServiceBaseUrl,
@@ -242,6 +243,20 @@ impl fmt::Debug for RenderClient {
     }
 }
 impl RenderClient {
+    /// Scope render and seal calls to one inbound request.
+    /// Forward only the validated `traceparent`. Pass `None` to clear the context.
+    /// The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            trace: trace.cloned(),
+            peer_policy: self.peer_policy,
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            maximum_response_bytes: self.maximum_response_bytes,
+        }
+    }
+
     pub fn new_without_peer_policy(config: RenderClientConfig) -> Result<Self, RenderClientError> {
         Self::new(config, PeerPolicy::RefuseDevelopmentPeer)
     }
@@ -270,6 +285,7 @@ impl RenderClient {
         })
         .map_err(|_| error("configuration"))?;
         Ok(Self {
+            trace: None,
             peer_policy,
             http,
             base_url,
@@ -506,6 +522,11 @@ impl RenderClient {
             .header(CONTENT_TYPE, "application/json");
         if let Some(key) = correlation_key {
             builder = builder.header("idempotency-key", key);
+        }
+        if let Some(trace) = &self.trace {
+            let mut headers = reqwest::header::HeaderMap::new();
+            trace.apply(&mut headers);
+            builder = builder.headers(headers);
         }
         let response = builder
             .body(body)

@@ -104,6 +104,27 @@ Start release preparation when:
 The scheduled release canary is useful maintenance telemetry, but it is not a
 Beta release prerequisite.
 
+### Operator CLI prerequisites
+
+`release/scripts/registry-release verify-candidate`, `publish`, and
+`verify-public` check on entry, before any Git write, plan write, or remote
+call, that `gh` and `cosign` are on `PATH` and advertise the verifier options
+they invoke. `--help` and offline subcommands such as `validate`, `audit`, and
+`prepare` do not require either tool. Confirm installed tools locally with
+`gh --version`, `gh attestation verify --help`, `cosign version`, and
+`cosign verify-blob --help`: the entry probe checks only subcommand help flags
+offline and does not parse version numbers or verify authentication.
+
+- **GitHub CLI (`gh`):** option floor
+  [v2.68.0](https://github.com/cli/cli/releases/tag/v2.68.0), which added the
+  `--signer-digest`, `--source-ref`, and `--source-digest` flags used alongside
+  `--repo`, `--bundle`, `--signer-workflow`, and `--deny-self-hosted-runners`
+  on `gh attestation verify`. Use a current supported `gh` release.
+- **Cosign (`cosign`):** project-tested floor `v3.0.4`, pinned in
+  `.github/workflows/release.yml` for signing `SHA256SUMS` and verified with
+  `cosign verify-blob --bundle --certificate-identity
+  --certificate-oidc-issuer`. Use a current supported Cosign v3 release.
+
 ### Linux Node compatibility smoke
 
 The candidate and read-only rehearsal use the same immutable UBI 8 Node 24
@@ -545,11 +566,23 @@ release/scripts/registry-release draft-notes \
 ```
 
 The command uses read-only GitHub queries to collect associated merged PRs,
-direct commits, exact comparison links, and changed component paths. It refuses
-an existing output file and does not fetch refs, edit release metadata, or
-publish anything. Omit `--output` to print the draft. Review the linked changes
-and replace the draft's compatibility and migration placeholders when authoring
-`release/notes/v<version>.md`; titles and paths alone do not establish behavior.
+direct commits, exact comparison links, and changed component paths. It also
+lists non-fenced `- BREAKING:` lines from `products/*/CHANGELOG.md` at the
+selected committed source, placing them beneath its `## Compatibility and
+migration` TODO. Selection is per product: if a changelog has a heading for
+`<version>`, only that section is used (even if empty or without breaking
+lines). Only when that version heading is absent does `draft-notes` fall back
+to `## Unreleased` (or `## [Unreleased]`), labeling each fallback line as
+`from Unreleased`. Because `draft-notes` is usually collected before version
+metadata and product changelogs are cut, confirm which `from Unreleased` items
+belong to this release before writing the final notes. It
+refuses an existing output file and does not fetch refs, edit release metadata,
+or publish anything. Omit `--output` to print the draft. Review the linked
+changes and replace the draft's `## Compatibility and migration` TODO section
+with `## Compatibility and upgrade` when authoring `release/notes/v<version>.md`.
+The draft heading and final heading differ, and `registry-release validate`
+resolves breaking manifest `notes` references under `## Compatibility and
+upgrade`. Titles and paths alone do not establish behavior.
 Link to the matching documentation archive at
 `https://docs.registrystack.org/v/<version>/`. Check the specific routes and
 section anchors in the candidate archive when adding links.
@@ -638,6 +671,115 @@ Downstream tooling reads the pins from the manifest at the pinned release tag:
 
 ```sh
 yq '.external.thunderid.images' release/manifests/registry-stack-<release-id>.yaml
+```
+
+### Record breaking migrations in the manifest
+
+From `v0.60.0` onward, breaking migrations are recorded in both
+`release/notes/v<version>.md` (under `## Compatibility and upgrade`) and the
+top-level `warnings` list of `release/manifests/registry-stack-<release-id>.yaml`.
+Feature pull request authors add a `- BREAKING:` line under `## Unreleased` in
+the owning `products/<product>/CHANGELOG.md` with the migration steps,
+confirmation command, and (when configuration changes) a before-and-after
+example. In the release preparation PR, the release author cuts each product
+changelog's `## <version>` section, writes the matching `###` migration sections
+under `## Compatibility and upgrade` in `release/notes/v<version>.md`, and adds
+the corresponding `warnings` entries to the manifest.
+
+`warnings` is optional: omit it or leave it as `[]` when a release has no
+breaking change and no gate warning (an explicit `warnings: null` is refused
+from `v0.60.0`). Every entry has a closed shape with a unique lowercase
+kebab-case `code`, a `classification`, and a single-paragraph `detail`:
+
+- Non-breaking gate classifications (`hosted-gate-held`,
+  `adopter-gate-pending`, `failed-train-recorded`) allow only `code`,
+  `classification`, and `detail`.
+- Breaking classifications (`breaking-change`, `breaking-product-replacement`,
+  `breaking-product-retirement`) also require `surface` (`configuration`,
+  `http`, `sdk`, `cli`, `state`, or `deployment`), a non-empty `products` list
+  of directory names under `products/`, imperative `action` steps, `notes`
+  (the exact text of a `###` heading under `## Compatibility and upgrade` in
+  `release/notes/v<version>.md`), and a non-empty `check` list of confirmation
+  commands.
+- `example` (`file`, non-empty `before`, and string `after`, which may be empty
+  when a key is removed) is required when `surface` is `configuration` and
+  optional for other surfaces.
+
+Illustrative shape for a configuration migration (substitute real product
+details and a verified check command):
+
+```yaml
+warnings:
+  - code: example-config-migration
+    classification: breaking-change
+    surface: configuration
+    products: [breg]
+    detail: >-
+      Summarize the breaking change and which deployments it affects.
+    action: >-
+      Replace the retired key in each affected configuration file.
+    notes: Configuration migration
+    example:
+      file: runtime.yaml
+      before: "oldKey: value"
+      after: "newKey: value"
+    check:
+      - <verified-product-check-command>
+```
+
+`registry-release validate` (and `validate-current`, `validate-current-ci`, and
+`prepare`) enforces the entry shape and two cross-checks. `validate`,
+`validate-current`, and `validate-current-ci` read files from the manifest's
+recorded `stack.source_ref` when set, otherwise from the local `v<version>` tag
+target (or inherited committed source in `validate-current-ci`), otherwise from
+the working tree. `prepare` reads from a recorded `stack.source_ref` when set
+and otherwise from the working tree without a local tag fallback. The two
+cross-checks are:
+
+1. Each `breaking-*` entry's `notes` value matches an existing `###` heading
+   under `## Compatibility and upgrade` in `release/notes/v<version>.md` (the
+   heading does not need to end in `(breaking)`, and `check` commands are not
+   diffed against the note body).
+2. For each `products/*/CHANGELOG.md`, `registry-release` uses the section
+   headed for this exact version (such as `## 0.60.0`, `## [0.60.0]`, or
+   `## v0.60.0 - YYYY-MM-DD`, excluding fenced examples and range headings)
+   exclusively when present, even if it has no breaking lines. Only when that
+   version section is absent does it fall back to `## Unreleased` (or
+   `## [Unreleased]`), which covers products whose version headings `prepare`
+   does not mandate. If any selected section contains a non-fenced
+   `- BREAKING:` line, the manifest must contain at least one `breaking-*`
+   entry.
+
+The validator checks only that selected `- BREAKING:` lines are accompanied by
+at least one `breaking-*` entry and that each entry's `notes` heading exists.
+Once a product changelog carries a heading for this version, its
+`## Unreleased` section is ignored. The validator does not prove that every
+changelog line or release-note migration is matched one-to-one. Release
+authors remain responsible for complete coverage.
+
+Gate record:
+
+- **Invariant:** a release whose product changelogs carry `- BREAKING:` lines
+  for that version publishes a manifest that names those migrations.
+- **Owner:** release tooling (`release/scripts/registry-release`).
+- **Review condition:** after `1.0`, when the 1.x stability promise takes
+  effect and breaking removals on covered surfaces narrow to deprecated HTTP or
+  configuration items across minors, decide whether the check still earns its
+  place.
+
+Historical manifests with `stack.version` below `0.60.0` (through `v0.59.0` /
+`beta-73`) are never checked by these rules and stay unchanged as published
+history. Every refusal names the manifest path, the entry `code` (or slot) or
+`<changelog>:<line>`, and the exact field, heading, or `breaking-*` entry to
+add or correct. Apply the named fix at the selected source and rerun
+`release/scripts/registry-release validate <manifest>`.
+
+Downstream tooling reads breaking entries from the manifest at the pinned
+release tag:
+
+```sh
+yq '(.warnings // [])[] | select(.classification | test("^breaking-"))' \
+  release/manifests/registry-stack-<release-id>.yaml
 ```
 
 ### Prepare the documentation archive lock

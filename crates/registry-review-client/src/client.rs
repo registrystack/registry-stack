@@ -2,7 +2,7 @@ use crate::PeerPolicy;
 use std::fmt;
 use std::time::Duration;
 
-use registry_platform_httpsec::{response_trace_id, ProblemDocument};
+use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
     build_client, read_failure_kind, send_failure_kind, OutboundOptions, ServiceBaseUrl,
 };
@@ -19,7 +19,7 @@ use registry_review_protocol::{
     REVIEW_PRODUCER_HEADER, REVIEW_REQUESTS_PATH, REVIEW_RESULTS_FEED_PATH,
     REVIEW_VALIDATION_PATH_HEADER, REVIEW_VALIDATION_REASON_HEADER,
 };
-use reqwest::header::{HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{RequestBuilder, Response, StatusCode, Url};
 use serde::{
     de::{DeserializeOwned, IntoDeserializer},
@@ -330,6 +330,7 @@ pub struct ReviewClient {
     base_url: ServiceBaseUrl,
     maximum_response_bytes: u64,
     attempt_timeout: Duration,
+    trace: Option<TraceContext>,
 }
 
 impl fmt::Debug for ReviewClient {
@@ -358,7 +359,23 @@ impl ReviewClient {
             base_url,
             maximum_response_bytes: config.maximum_response_bytes,
             attempt_timeout: config.attempt_timeout,
+            trace: None,
         })
+    }
+
+    /// Scope Review exchanges to one inbound request.
+    /// Forward only the validated `traceparent`. Pass `None` to clear the context.
+    /// The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            peer_policy: self.peer_policy,
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            maximum_response_bytes: self.maximum_response_bytes,
+            attempt_timeout: self.attempt_timeout,
+            trace: trace.cloned(),
+        }
     }
 
     /// The configured outbound request timeout, so callers that guard an
@@ -1034,7 +1051,12 @@ impl ReviewClient {
         Ok(())
     }
 
-    async fn send(&self, request: RequestBuilder) -> Result<Response, ReviewClientError> {
+    async fn send(&self, mut request: RequestBuilder) -> Result<Response, ReviewClientError> {
+        if let Some(trace) = &self.trace {
+            let mut headers = HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
+        }
         let response = request
             .send()
             .await

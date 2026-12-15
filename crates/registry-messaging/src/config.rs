@@ -20,7 +20,7 @@ use registry_platform_config::{
     DatabaseTransportError, DeclaredPosture, DevelopmentWitness, FoundExplicitSetting,
     MetricsBindError, OidcClientsConfig, Posture, PostureReport, PostureSource, RemovedKey,
     RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretReference, SecretResolver,
-    DEFAULT_STAND_IN,
+    DEFAULT_STAND_IN, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 pub use registry_platform_config::{
     AdmittedClients, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
@@ -172,6 +172,7 @@ pub const MESSAGING_REMOVED_KEYS: &[RemovedKey] = &[
         path: "audit.retainDays",
         replacement: "Write audit.retentionDays with the same value.",
     },
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 ];
 
 /// The `apiVersion` values the runtime document no longer accepts.
@@ -1879,7 +1880,7 @@ const PACKAGE_EXPECTED_DIGEST: &str = "package.expectedDigest";
 
 /// The fix for a refused package.
 const REBUILD_PACKAGE: &str =
-    "Correct the project as `messagingctl check --project` reports, then rebuild the package with `messagingctl package` and point package.root at it.";
+    "Correct the project as `messagingctl check PROJECT` reports, then rebuild the package with `messagingctl package` and point package.root at it.";
 
 /// The fix when nothing usable exists at `package.root`.
 const BUILD_PACKAGE: &str =
@@ -4099,8 +4100,28 @@ pub(crate) mod tests {
         let mut value = base();
         value["database"]["testOnlyPlaintext"] = json!(true);
         let error = load(value).unwrap_err();
-        assert_eq!(error.code(), "config.unknown-key");
+        assert_eq!(error.code(), "config.removed-key");
         assert_eq!(error.pointer(), "/database/testOnlyPlaintext");
+        assert!(
+            error.suggested_action().contains("database.transport"),
+            "missing database.transport guidance"
+        );
+        let RuntimeConfigError::Load(refusal) = &error else {
+            panic!("expected a reader refusal");
+        };
+        let diagnostic = refusal
+            .diagnostics()
+            .iter()
+            .find(|finding| finding.path == "/database/testOnlyPlaintext")
+            .expect("retired key diagnostic");
+        assert_eq!(diagnostic.code, "config.removed-key");
+        assert!(
+            diagnostic
+                .source
+                .as_ref()
+                .is_some_and(|source| source.line.is_some() && source.column.is_some()),
+            "missing source location"
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -1314,6 +1315,10 @@ class RegistryReleaseTest(TestCase):
         with (
             mock.patch.object(
                 registry_release,
+                "verify_release_tool_prerequisites",
+            ),
+            mock.patch.object(
+                registry_release,
                 "load_candidate_verification_plan",
                 return_value=plan,
             ),
@@ -1433,6 +1438,10 @@ class RegistryReleaseTest(TestCase):
         with (
             mock.patch.object(
                 registry_release,
+                "verify_release_tool_prerequisites",
+            ),
+            mock.patch.object(
+                registry_release,
                 "load_candidate_verification_plan",
                 return_value=plan,
             ),
@@ -1493,6 +1502,10 @@ class RegistryReleaseTest(TestCase):
         registry_release = load_registry_release()
         plan = candidate_verification_plan(registry_release)
         with (
+            mock.patch.object(
+                registry_release,
+                "verify_release_tool_prerequisites",
+            ),
             mock.patch.object(
                 registry_release,
                 "load_candidate_verification_plan",
@@ -1571,6 +1584,10 @@ class RegistryReleaseTest(TestCase):
             "html_url": "https://github.com/registrystack/registry-stack/actions/runs/99",
         }
         with (
+            mock.patch.object(
+                registry_release,
+                "verify_release_tool_prerequisites",
+            ),
             mock.patch.object(
                 registry_release,
                 "load_candidate_verification_plan",
@@ -1684,6 +1701,10 @@ class RegistryReleaseTest(TestCase):
             ),
         }
         with (
+            mock.patch.object(
+                registry_release,
+                "verify_release_tool_prerequisites",
+            ),
             mock.patch.object(
                 registry_release,
                 "load_candidate_verification_plan",
@@ -1940,6 +1961,10 @@ class RegistryReleaseTest(TestCase):
         with (
             mock.patch.object(
                 registry_release,
+                "verify_release_tool_prerequisites",
+            ),
+            mock.patch.object(
+                registry_release,
                 "load_candidate_verification_plan",
                 return_value=plan,
             ),
@@ -2059,6 +2084,10 @@ class RegistryReleaseTest(TestCase):
             with self.subTest(label):
                 with (
                     tempfile.TemporaryDirectory() as tmp,
+                    mock.patch.object(
+                        registry_release,
+                        "verify_release_tool_prerequisites",
+                    ),
                     mock.patch.object(
                         registry_release,
                         "prepare_release_context",
@@ -4301,7 +4330,8 @@ class RegistryReleaseTest(TestCase):
             '"${messaging_binary} ${{ needs.validate.outputs.version }}"', smoke
         )
         self.assertIn('init "${messaging_project}"', smoke)
-        self.assertIn('check --project "${messaging_project}"', smoke)
+        self.assertIn('check "${messaging_project}"', smoke)
+        self.assertNotIn("--project", smoke)
         self.assertIn(
             'package "${messaging_project}" --output "${messaging_project}-installed"',
             smoke,
@@ -5758,35 +5788,20 @@ class RegistryReleaseTest(TestCase):
 
     def test_validate_current_selects_highest_semver_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            manifest_dir = Path(tmp) / "manifests"
-            manifest_dir.mkdir()
-            source_ref = git(ROOT, "rev-parse", "HEAD")
-            for version, release_id in (
-                ("0.91.0", "beta-29"),
-                ("0.92.0", "beta-30"),
-            ):
-                manifest = write_manifest(
-                    manifest_dir,
-                    version=version,
-                    source_ref=source_ref,
-                )
-                data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-                data["stack"]["release"] = release_id
-                data["stack"].pop("source_ref")
-                data["stack"].pop("status")
-                data["external"]["thunderid"] = thunderid_and_authenticator_pins()["thunderid"]
-                catalog_bytes = (
-                    ROOT / "products/identifiers/generated/catalog.v1.json"
-                ).read_bytes()
-                data["identifier_catalog"] = {
-                    "path": "products/identifiers/generated/catalog.v1.json",
-                    "sha256": hashlib.sha256(catalog_bytes).hexdigest(),
-                    "entry_count": len(json.loads(catalog_bytes)["entries"]),
-                }
-                manifest.write_text(
-                    yaml.safe_dump(data, sort_keys=False), encoding="utf-8"
-                )
-                manifest.rename(manifest_dir / f"registry-stack-{release_id}.yaml")
+            _repo, manifest_path, source_sha = _warnings_fixture_repo(
+                Path(tmp),
+                version="0.92.0",
+                release_id="beta-30",
+                record_source_ref=False,
+            )
+            manifest_dir = manifest_path.parent
+            _write_fixture_manifest(
+                manifest_dir,
+                version="0.91.0",
+                release_id="beta-29",
+                source_ref=source_sha,
+                record_source_ref=False,
+            )
 
             result = run_tool(
                 "validate-current",
@@ -6441,6 +6456,424 @@ class RegistryReleaseTest(TestCase):
         configure.assert_called_once_with()
         self.assertEqual(1, exit_code)
 
+    def test_release_tool_prerequisites_reject_absent_and_incapable_tools_offline(
+        self,
+    ) -> None:
+        stdout_sentinel = "HARMLESS_PROBE_STDOUT_SENTINEL"
+        stderr_sentinel = "HARMLESS_PROBE_STDERR_SENTINEL"
+        failing_probe = (
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "{stdout_sentinel}"\n'
+            f'printf "%s\\n" "{stderr_sentinel}" >&2\n'
+            "exit 7\n"
+        )
+        gh_missing_flags = fake_help_tool(
+            ("attestation", "verify", "--help"),
+            "  -b, --bundle  -R, --repo  --signer-workflow  --deny-self-hosted-runners\n",
+        )
+        cosign_missing_flags = fake_help_tool(
+            ("verify-blob", "--help"),
+            "  --bundle='':  --certificate-identity-regexp='':\n",
+        )
+        cases = (
+            (
+                "absent-gh",
+                {"cosign": USABLE_COSIGN_SCRIPT},
+                ("gh is not installed or not on PATH", "`gh attestation verify`", "v2.68.0"),
+                ("cosign is not installed",),
+            ),
+            (
+                "absent-cosign",
+                {"gh": USABLE_GH_SCRIPT},
+                ("cosign is not installed or not on PATH", "`cosign verify-blob`", "v3.0.4"),
+                ("gh is not installed",),
+            ),
+            (
+                "both-absent",
+                {},
+                (
+                    "gh is not installed or not on PATH",
+                    "cosign is not installed or not on PATH",
+                    "v2.68.0",
+                    "v3.0.4",
+                ),
+                (),
+            ),
+            (
+                "gh-failing-probe",
+                {"gh": failing_probe, "cosign": USABLE_COSIGN_SCRIPT},
+                ("gh does not support `gh attestation verify`", "exit 7", "v2.68.0"),
+                (stdout_sentinel, stderr_sentinel),
+            ),
+            (
+                "gh-missing-flags",
+                {"gh": gh_missing_flags, "cosign": USABLE_COSIGN_SCRIPT},
+                (
+                    "`gh attestation verify` is missing required options",
+                    "--signer-digest",
+                    "--source-ref",
+                    "--source-digest",
+                ),
+                (),
+            ),
+            (
+                "cosign-failing-probe",
+                {"gh": USABLE_GH_SCRIPT, "cosign": failing_probe},
+                ("cosign does not support `cosign verify-blob`", "exit 7", "v3.0.4"),
+                (stdout_sentinel, stderr_sentinel),
+            ),
+            (
+                "cosign-missing-flags",
+                {"gh": USABLE_GH_SCRIPT, "cosign": cosign_missing_flags},
+                (
+                    "`cosign verify-blob` is missing required options",
+                    "--certificate-identity",
+                    "--certificate-oidc-issuer",
+                ),
+                (),
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan_path = root / "candidate-plan.json"
+            plan_path.write_text("{}", encoding="utf-8")
+            plan_output = root / "must-not-write-candidate-plan.json"
+            invocations = (
+                (
+                    "verify-candidate",
+                    "--version", "0.31.1",
+                    "--release-id", "beta-44",
+                    "--candidate-run", "77",
+                    "--repo", str(root),
+                    "--plan-output", str(plan_output),
+                ),
+                ("publish", "--plan", str(plan_path), "--repo", str(root)),
+                ("verify-public", "--tag", "v0.31.1", "--repo", str(root)),
+            )
+            for label, tools, expected, forbidden in cases:
+                fake_bin = build_isolated_tool_dir(root / label, tools)
+                for argv in invocations:
+                    with self.subTest(case=label, command=argv[0]):
+                        result = run_tool_with_path(fake_bin, *argv)
+                        self.assertEqual(1, result.returncode)
+                        self.assertEqual("", result.stdout)
+                        self.assertIn(
+                            f"error: {argv[0]} requires usable release verification tools",
+                            result.stderr,
+                        )
+                        self.assertIn(
+                            'release/OPERATIONS.md, "Operator CLI prerequisites"',
+                            result.stderr,
+                        )
+                        for fragment in expected:
+                            self.assertIn(fragment, result.stderr)
+                        for fragment in forbidden:
+                            self.assertNotIn(fragment, result.stderr)
+                        self.assertFalse(plan_output.exists())
+
+    def test_verify_public_cli_checks_gh_attestation_and_cosign_before_git_or_network(
+        self,
+    ) -> None:
+        sentinel = "HARMLESS_PUBLIC_PROBE_SENTINEL"
+        failing = f'#!/bin/sh\nprintf "%s\\n" "{sentinel}" >&2\nexit 5\n'
+        cases = (
+            ("absent-gh", {"cosign": USABLE_COSIGN_SCRIPT}, "gh is not installed or not on PATH"),
+            (
+                "incapable-gh",
+                {"gh": failing, "cosign": USABLE_COSIGN_SCRIPT},
+                "gh does not support `gh attestation verify` (exit 5",
+            ),
+            ("absent-cosign", {"gh": USABLE_GH_SCRIPT}, "cosign is not installed or not on PATH"),
+            (
+                "incapable-cosign",
+                {"gh": USABLE_GH_SCRIPT, "cosign": failing},
+                "cosign does not support `cosign verify-blob` (exit 5",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for label, tools, expected in cases:
+                with self.subTest(case=label):
+                    git_log = root / f"{label}.git.log"
+                    fake_bin = build_isolated_tool_dir(
+                        root / label,
+                        {
+                            **tools,
+                            "git": f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{git_log}"\n',
+                        },
+                    )
+                    result = run_tool_with_path(
+                        fake_bin, "verify-public", "--tag", "v0.31.1", "--repo", str(root)
+                    )
+                    self.assertEqual(1, result.returncode)
+                    self.assertEqual("", result.stdout)
+                    self.assertIn(expected, result.stderr)
+                    self.assertNotIn(sentinel, result.stderr)
+                    self.assertIn(
+                        'release/OPERATIONS.md, "Operator CLI prerequisites"',
+                        result.stderr,
+                    )
+                    self.assertFalse(
+                        git_log.exists(), "git must not run when prerequisites fail"
+                    )
+
+    def test_release_tool_probes_bound_oserror_diagnostics(self) -> None:
+        registry_release = load_registry_release()
+        oserror_sentinel = "HARMLESS_OSERROR_SENTINEL"
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = build_isolated_tool_dir(
+                Path(tmp) / "oserror-tools",
+                {"gh": USABLE_GH_SCRIPT, "cosign": USABLE_COSIGN_SCRIPT},
+            )
+            with (
+                mock.patch.dict(os.environ, {"PATH": str(fake_bin)}),
+                mock.patch.object(
+                    registry_release.subprocess,
+                    "run",
+                    side_effect=OSError(oserror_sentinel),
+                ),
+                self.assertRaises(registry_release.ReleasePlanError) as raised,
+            ):
+                registry_release.verify_release_tool_prerequisites("verify-candidate")
+        message = str(raised.exception)
+        self.assertNotIn(oserror_sentinel, message)
+        for fragment in (
+            "gh could not run `gh attestation verify` probe",
+            "cosign could not run `cosign verify-blob` probe",
+            "status: cannot execute",
+            'release/OPERATIONS.md, "Operator CLI prerequisites"',
+        ):
+            self.assertIn(fragment, message)
+
+    def test_entry_tool_checks_stop_before_any_write_or_remote_action(self) -> None:
+        registry_release = load_registry_release()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = build_isolated_tool_dir(root / "empty-tools", {})
+            plan_output = root / "must-not-be-written.json"
+            plan_input = root / "candidate-plan.json"
+            plan_input.write_text(
+                json.dumps(candidate_verification_plan(registry_release)),
+                encoding="utf-8",
+            )
+            calls = (
+                (
+                    "verify-candidate",
+                    ("prepare_selected_context", "refresh_protected_main", "verify_candidate_run", "emit_release_plan"),
+                    lambda: registry_release.verify_candidate_for_tag(
+                        root, version="0.31.1", release_id="beta-44", candidate_run=77,
+                        default_branch="origin/main", repository="registrystack/registry-stack",
+                        plan_output=plan_output,
+                    ),
+                ),
+                (
+                    "publish",
+                    ("load_candidate_verification_plan", "verify_origin_repository", "refresh_protected_main",
+                     "ensure_candidate_tag", "dispatch_publication_run"),
+                    lambda: registry_release.publish_candidate_plan(
+                        root, plan_path=plan_input, repository="registrystack/registry-stack",
+                        wait=False, verbose_wait=False,
+                    ),
+                ),
+                (
+                    "verify-public",
+                    ("verify_origin_repository",),
+                    lambda: registry_release.verify_public_command(
+                        root, repository="registrystack/registry-stack", tag="v0.31.1",
+                    ),
+                ),
+            )
+            with (
+                mock.patch.dict(os.environ, {"PATH": str(fake_bin)}),
+                mock.patch.object(registry_release.verify_public_release, "verify") as verify_public,
+            ):
+                for command_name, collaborators, invoke in calls:
+                    with (
+                        self.subTest(command=command_name),
+                        mock.patch.multiple(registry_release, **{name: mock.DEFAULT for name in collaborators}) as mocks,
+                        redirect_stdout(io.StringIO()) as out,
+                        redirect_stderr(io.StringIO()) as err,
+                    ):
+                        self.assertEqual(1, invoke())
+                        self.assertEqual("", out.getvalue())
+                        self.assertIn(f"{command_name} requires usable release verification tools", err.getvalue())
+                        for mocked in mocks.values():
+                            mocked.assert_not_called()
+                verify_public.assert_not_called()
+            self.assertFalse(plan_output.exists())
+
+    def test_usable_fake_tools_preserve_existing_machine_output_for_all_three_commands(
+        self,
+    ) -> None:
+        registry_release = load_registry_release()
+        source_sha = "a" * 40
+        binding = registry_release.release_candidate.render_tag_binding(77, 2, "b" * 64)
+        manifest = {
+            "release": {"source_sha": source_sha, "tag": "v0.31.1"},
+            "workflow": {"revision": "c" * 40, "run_id": 77, "run_attempt": 2},
+            "images": [],
+        }
+        plan = candidate_verification_plan(registry_release)
+        publication_run = {
+            "id": 88,
+            "html_url": "https://github.com/registrystack/registry-stack/actions/runs/88",
+            "event": "workflow_dispatch",
+            "head_branch": "main",
+            "head_sha": source_sha,
+            "status": "queued",
+            "conclusion": None,
+            "display_title": registry_release.publication_run_title("v0.31.1", "e" * 32),
+        }
+        expected_public = {"release_unit": "stack", "status": "verified", "tag": "v0.31.1"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = build_isolated_tool_dir(
+                root / "usable-tools",
+                {"gh": USABLE_GH_SCRIPT, "cosign": USABLE_COSIGN_SCRIPT},
+            )
+            plan_output = root / "candidate-plan.json"
+            with mock.patch.dict(os.environ, {"PATH": str(fake_bin)}):
+                with (
+                    mock.patch.multiple(
+                        registry_release,
+                        prepare_release_context=mock.MagicMock(
+                            return_value={"repo": ROOT, "selected": {"data": {"stack": {}}}}
+                        ),
+                        refresh_protected_main=mock.MagicMock(return_value=source_sha),
+                        verify_candidate_run=mock.MagicMock(return_value=(manifest, binding)),
+                        resolve_commit=mock.MagicMock(side_effect=lambda _r, rev, _l: rev),
+                        validate_candidate_ancestry=mock.MagicMock(),
+                        validate_candidate_source_commit=mock.MagicMock(),
+                        verify_absent_tag_and_release=mock.MagicMock(),
+                        verify_absent_image_destinations=mock.MagicMock(),
+                        candidate_docs_sha256=mock.MagicMock(return_value="d" * 64),
+                        verify_identifier_publisher_pin=mock.MagicMock(),
+                    ),
+                    redirect_stdout(io.StringIO()) as vc_out,
+                    redirect_stderr(io.StringIO()) as vc_err,
+                ):
+                    vc_code = registry_release.verify_candidate_for_tag(
+                        ROOT, version="0.31.1", release_id="beta-44", candidate_run=77,
+                        default_branch="origin/main", repository="registrystack/registry-stack",
+                        plan_output=plan_output,
+                    )
+                self.assertEqual(0, vc_code, vc_err.getvalue())
+                self.assertEqual("ready", json.loads(vc_out.getvalue())["status"])
+                self.assertEqual(vc_out.getvalue(), plan_output.read_text(encoding="utf-8"))
+
+                with (
+                    mock.patch.multiple(
+                        registry_release,
+                        load_candidate_verification_plan=mock.MagicMock(return_value=plan),
+                        verify_origin_repository=mock.MagicMock(),
+                        refresh_protected_main=mock.MagicMock(return_value=source_sha),
+                        release_for_tag=mock.MagicMock(return_value=None),
+                        remote_candidate_tag=mock.MagicMock(return_value=None),
+                        verify_candidate_verification_plan=mock.MagicMock(return_value=({"images": []}, binding)),
+                        verify_absent_image_destinations=mock.MagicMock(),
+                        verify_identifier_publisher_pin=mock.MagicMock(),
+                        ensure_candidate_tag=mock.MagicMock(return_value="pushed"),
+                        publication_runs_for_tag=mock.MagicMock(return_value=[]),
+                        dispatch_publication_run=mock.MagicMock(return_value=(publication_run, "e" * 32)),
+                        validate_main_workflow_run=mock.MagicMock(),
+                    ),
+                    redirect_stdout(io.StringIO()) as pub_out,
+                    redirect_stderr(io.StringIO()) as pub_err,
+                ):
+                    pub_code = registry_release.publish_candidate_plan(
+                        ROOT, plan_path=plan_output, repository="registrystack/registry-stack",
+                        wait=False, verbose_wait=False,
+                    )
+                self.assertEqual(0, pub_code, pub_err.getvalue())
+                self.assertEqual("", pub_err.getvalue())
+                pub_lines = pub_out.getvalue().splitlines()
+                self.assertTrue(pub_lines[0].startswith("release publication: run 88 "))
+                self.assertEqual(
+                    {
+                        "operation": "publish",
+                        "publication_run_id": 88,
+                        "status": "dispatched",
+                        "tag": "v0.31.1",
+                        "tag_state": "pushed",
+                    },
+                    json.loads("\n".join(pub_lines[1:])),
+                )
+
+                with (
+                    mock.patch.object(registry_release, "verify_origin_repository"),
+                    mock.patch.object(registry_release.verify_public_release, "verify", return_value=expected_public),
+                    redirect_stdout(io.StringIO()) as vp_out,
+                    redirect_stderr(io.StringIO()) as vp_err,
+                ):
+                    vp_code = registry_release.verify_public_command(
+                        ROOT, repository="registrystack/registry-stack", tag="v0.31.1",
+                    )
+                self.assertEqual(0, vp_code, vp_err.getvalue())
+                self.assertEqual("", vp_err.getvalue())
+                self.assertEqual(
+                    json.dumps(expected_public, indent=2, sort_keys=True) + "\n",
+                    vp_out.getvalue(),
+                )
+
+    def test_help_and_unrelated_commands_stay_usable_without_gh_or_cosign(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = build_isolated_tool_dir(Path(tmp) / "no-release-tools", {})
+            for argv in (
+                ("--help",),
+                ("verify-candidate", "--help"),
+                ("publish", "--help"),
+                ("verify-public", "--help"),
+                ("validate-current-ci",),
+                ("audit", "release/manifests/import-map-2026-06-24.yaml"),
+            ):
+                with self.subTest(argv=argv):
+                    result = run_tool_with_path(fake_bin, *argv)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual("", result.stderr)
+
+
+def fake_help_tool(expected_args: tuple[str, ...], help_body: str) -> str:
+    checks = " && ".join(f'[ "${i}" = "{arg}" ]' for i, arg in enumerate(expected_args, 1))
+    escaped = help_body.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'#!/bin/sh\nif {checks}; then\n  printf "{escaped}"\n  exit 0\nfi\nexit 1\n'
+
+
+USABLE_GH_SCRIPT = fake_help_tool(
+    ("attestation", "verify", "--help"),
+    "Flags:\n  -b, --bundle string\n  -R, --repo string\n"
+    "  --signer-workflow string\n  --signer-digest string\n"
+    "  --source-ref string\n  --source-digest string\n"
+    "  --deny-self-hosted-runners[=true|false]\n",
+)
+USABLE_COSIGN_SCRIPT = fake_help_tool(
+    ("verify-blob", "--help"),
+    "Flags:\n  --bundle='':\n  --certificate-identity='':\n  --certificate-oidc-issuer='':\n",
+)
+
+
+def build_isolated_tool_dir(directory: Path, tools: dict[str, str]) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    if "git" not in tools:
+        git_path = shutil.which("git")
+        if git_path is not None:
+            (directory / "git").symlink_to(git_path)
+    for name, body in tools.items():
+        path = directory / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+    return directory
+
+
+def run_tool_with_path(tool_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(TOOL), *args],
+        cwd=ROOT,
+        env={**os.environ, "PATH": str(tool_dir)},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
 
 def run_tool(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -6782,6 +7215,815 @@ def write_prepared_next_release(
 
 
 
+
+
+_WARNINGS_OMITTED = object()
+SYNTHETIC_COMPAT_NOTES = (
+    "# Registry Stack v0.60.0\n\n"
+    "## Compatibility and upgrade\n\n"
+    "### Runtime configuration files (breaking)\n\n"
+    "Ensure production runtime configuration files are not writable by group or other.\n"
+)
+
+
+def _write_fixture_manifest(
+    manifest_dir: Path,
+    *,
+    version: str,
+    release_id: str,
+    source_ref: str,
+    warnings: object = _WARNINGS_OMITTED,
+    record_source_ref: bool = True,
+) -> Path:
+    """Write one named release manifest inside a synthetic fixture repository."""
+    manifest_dir.mkdir(parents=True, exist_ok=True)
+    generated = write_manifest(manifest_dir, version=version, source_ref=source_ref)
+    data = yaml.safe_load(generated.read_text(encoding="utf-8"))
+    data["stack"]["release"] = release_id
+    if not record_source_ref:
+        data["stack"].pop("source_ref", None)
+        data["stack"].pop("status", None)
+    data["external"].update(thunderid_and_authenticator_pins())
+    if warnings is not _WARNINGS_OMITTED:
+        data["warnings"] = warnings
+    manifest_path = manifest_dir / f"registry-stack-{release_id}.yaml"
+    generated.unlink()
+    manifest_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return manifest_path
+
+
+def _warnings_fixture_repo(
+    root: Path,
+    *,
+    version: str = "0.60.0",
+    release_id: str = "beta-74",
+    products: tuple[str, ...] = ("breg", "casework", "evidence", "scheduling", "render", "platform"),
+    changelogs: dict[str, str] | None = None,
+    notes_body: str | None = None,
+    warnings: object = _WARNINGS_OMITTED,
+    record_source_ref: bool = True,
+) -> tuple[Path, Path, str]:
+    """Create a synthetic git repository for manifest warnings validation tests."""
+    repo_dir = root / "repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    repo = init_repo(repo_dir)
+    registry_release = load_registry_release()
+    catalog_path = registry_release.IDENTIFIER_CATALOG_RELATIVE_PATH
+    pin_path = registry_release.THUNDERID_VERSION_PIN_PATH
+    (repo / catalog_path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / pin_path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / catalog_path).write_text(
+        json.dumps({"version": 1, "entries": [{"status": "active"}]}) + "\n",
+        encoding="utf-8",
+    )
+    (repo / pin_path).write_text(
+        (ROOT / pin_path).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    for product in products:
+        product_dir = repo / "products" / product
+        product_dir.mkdir(parents=True, exist_ok=True)
+        changelog_text = (
+            changelogs[product]
+            if changelogs is not None and product in changelogs
+            else f"# Changelog\n\n## {version}\n\n- Routine change.\n"
+        )
+        (product_dir / "CHANGELOG.md").write_text(changelog_text, encoding="utf-8")
+    if notes_body is not None:
+        notes_path = repo / "release" / "notes" / f"v{version}.md"
+        notes_path.parent.mkdir(parents=True, exist_ok=True)
+        notes_path.write_text(notes_body, encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "fixture snapshot")
+    source_sha = git(repo, "rev-parse", "HEAD")
+
+    manifest_path = _write_fixture_manifest(
+        repo / "release" / "manifests",
+        version=version,
+        release_id=release_id,
+        source_ref=source_sha,
+        warnings=warnings,
+        record_source_ref=record_source_ref,
+    )
+    return repo, manifest_path, source_sha
+
+
+def _validate_warnings_fixture(**kwargs: object) -> subprocess.CompletedProcess[str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        _repo, manifest_path, _sha = _warnings_fixture_repo(Path(tmp), **kwargs)
+        return run_tool("validate", str(manifest_path))
+
+
+def _synthetic_breaking_warning(**overrides: object) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "code": "runtime-config-file-permissions",
+        "classification": "breaking-change",
+        "surface": "configuration",
+        "products": ["breg", "casework", "evidence", "scheduling", "render"],
+        "detail": (
+            "BReg, Casework, Evidence, Scheduling and Render refuse a production "
+            "runtime configuration file that another local user can write. "
+            "Development postures are unchanged."
+        ),
+        "action": (
+            "Make each runtime configuration file and every parent directory owned by "
+            "root or the runtime user, and remove group and other write permission."
+        ),
+        "notes": "Runtime configuration files (breaking)",
+        "example": {
+            "file": "BReg runtime file",
+            "before": "-rw-rw-r--  registry  staff  runtime.yaml",
+            "after": "-rw-r-----  root  registry  runtime.yaml",
+        },
+        "check": [
+            "examplectl check --runtime-config runtime.yaml",
+        ],
+    }
+    entry.update(overrides)
+    return entry
+
+
+class WarningsValidationTest(TestCase):
+    """Validation coverage for structured release manifest warnings from 0.60.0 onward."""
+
+    def test_warnings_changelog_breaking_without_entry_refused(self) -> None:
+        """A versioned - BREAKING: changelog line requires at least one breaking-* warning."""
+        breaking_line = "- BREAKING: Remove group write access on production runtime files."
+        nonbreaking_entry = [
+            {
+                "code": "hosted-publication-held",
+                "classification": "hosted-gate-held",
+                "detail": "Hosted publication remains held pending review.",
+            }
+        ]
+        for label, heading in (
+            ("plain", "## 0.60.0"),
+            ("bracketed", "## [0.60.0]"),
+            ("v-prefixed-dated", "## v0.60.0 - 2026-12-14"),
+        ):
+            for manifest_label, warnings_value in (
+                ("omitted", _WARNINGS_OMITTED),
+                ("empty-list", []),
+                ("nonbreaking-only", nonbreaking_entry),
+            ):
+                with self.subTest(heading=label, warnings=manifest_label):
+                    result = _validate_warnings_fixture(
+                        changelogs={"breg": f"# Changelog\n\n{heading}\n\n{breaking_line}\n"},
+                        warnings=warnings_value,
+                    )
+                    self.assertEqual(1, result.returncode, result.stdout)
+                    for fragment in (
+                        "release/manifests/registry-stack-beta-74.yaml",
+                        "products/breg/CHANGELOG.md:5",
+                        breaking_line,
+                        "breaking-",
+                    ):
+                        self.assertIn(fragment, result.stderr)
+
+        # - BREAKING: in other versions or inside fenced code blocks does not require a 0.60.0 entry.
+        non_matching = _validate_warnings_fixture(
+            changelogs={
+                "breg": (
+                    "# Changelog\n\n## Unreleased\n\n- BREAKING: Future change.\n\n"
+                    "## 0.60.0\n\n- Routine fix.\n\n```markdown\n- BREAKING: Fenced example.\n```\n\n"
+                    "## 0.59.0\n\n- BREAKING: Previous release change.\n"
+                ),
+            },
+        )
+        self.assertEqual(0, non_matching.returncode, non_matching.stderr)
+
+        # Multiple products with - BREAKING: lines pass with one valid breaking entry overall.
+        multi_product = _validate_warnings_fixture(
+            changelogs={
+                "breg": "# Changelog\n\n## 0.60.0\n\n- BREAKING: First change.\n",
+                "platform": "# Changelog\n\n## 0.60.0\n\n- BREAKING: Second change.\n",
+            },
+            notes_body=SYNTHETIC_COMPAT_NOTES,
+            warnings=[_synthetic_breaking_warning()],
+        )
+        self.assertEqual(0, multi_product.returncode, multi_product.stderr)
+
+    def test_warnings_per_product_unreleased_fallback(self) -> None:
+        """Absent version sections fall back to Unreleased per product; present sections suppress it."""
+        breaking_line = "- BREAKING: Require strict runtime config ownership."
+        for label, heading in (
+            ("plain-unreleased", "## Unreleased"),
+            ("bracketed-unreleased", "## [Unreleased]"),
+        ):
+            with self.subTest(unreleased=label):
+                # Mixed products: platform has a clean 0.60.0 section, breg has only Unreleased.
+                refused = _validate_warnings_fixture(
+                    changelogs={
+                        "platform": "# Changelog\n\n## [0.60.0]\n\n- Routine change.\n",
+                        "breg": f"# Changelog\n\n{heading}\n\n{breaking_line}\n\n## 0.59.0\n\n- Earlier.\n",
+                    },
+                )
+                self.assertEqual(1, refused.returncode, refused.stdout)
+                for fragment in (
+                    "release/manifests/registry-stack-beta-74.yaml",
+                    "products/breg/CHANGELOG.md:5",
+                    "from Unreleased",
+                    breaking_line,
+                    "breaking-",
+                ):
+                    self.assertIn(fragment, refused.stderr)
+
+                # Adding a valid breaking warning satisfies the Unreleased fallback check.
+                accepted = _validate_warnings_fixture(
+                    changelogs={
+                        "platform": "# Changelog\n\n## [0.60.0]\n\n- Routine change.\n",
+                        "breg": f"# Changelog\n\n{heading}\n\n{breaking_line}\n",
+                    },
+                    notes_body=SYNTHETIC_COMPAT_NOTES,
+                    warnings=[_synthetic_breaking_warning()],
+                )
+                self.assertEqual(0, accepted.returncode, accepted.stderr)
+
+        # Empty requested version section suppresses Unreleased fallback on that product.
+        for label, heading in (("plain", "## 0.60.0"), ("bracketed", "## [0.60.0]")):
+            with self.subTest(empty_version=label):
+                suppressed = _validate_warnings_fixture(
+                    changelogs={
+                        "breg": (
+                            f"# Changelog\n\n## Unreleased\n\n{breaking_line}\n\n"
+                            f"{heading}\n\n## 0.59.0\n\n- Earlier.\n"
+                        ),
+                    },
+                )
+                self.assertEqual(0, suppressed.returncode, suppressed.stderr)
+
+        # Fenced lines inside Unreleased neither trigger a refusal nor fake a version heading.
+        fenced_only = _validate_warnings_fixture(
+            changelogs={
+                "breg": (
+                    "# Changelog\n\n## Unreleased\n\n```markdown\n"
+                    "- BREAKING: Fenced example.\n```\n"
+                ),
+            },
+        )
+        self.assertEqual(0, fenced_only.returncode, fenced_only.stderr)
+
+        fenced_heading = _validate_warnings_fixture(
+            changelogs={
+                "breg": (
+                    "# Changelog\n\n## Unreleased\n\n```markdown\n"
+                    f"## 0.60.0\n```\n\n{breaking_line}\n"
+                ),
+            },
+        )
+        self.assertEqual(1, fenced_heading.returncode, fenced_heading.stdout)
+        self.assertIn("products/breg/CHANGELOG.md:9", fenced_heading.stderr)
+        self.assertIn("from Unreleased", fenced_heading.stderr)
+
+        # Pre-0.60.0 manifests remain unchecked even with Unreleased - BREAKING: lines.
+        pre_060 = _validate_warnings_fixture(
+            version="0.59.0",
+            release_id="beta-73",
+            changelogs={"breg": f"# Changelog\n\n## Unreleased\n\n{breaking_line}\n"},
+        )
+        self.assertEqual(0, pre_060.returncode, pre_060.stderr)
+
+        # Snapshot selection still wins over working-tree edits for Unreleased fallback.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, manifest_path, _sha = _warnings_fixture_repo(
+                Path(tmp),
+                changelogs={"breg": f"# Changelog\n\n## Unreleased\n\n{breaking_line}\n"},
+                record_source_ref=True,
+            )
+            (repo / "products/breg/CHANGELOG.md").write_text(
+                "# Changelog\n\n## 0.60.0\n\n- Routine fix.\n",
+                encoding="utf-8",
+            )
+            snapshot = run_tool("validate", str(manifest_path))
+            self.assertEqual(1, snapshot.returncode, snapshot.stdout)
+            self.assertIn("products/breg/CHANGELOG.md:5", snapshot.stderr)
+            self.assertIn("from Unreleased", snapshot.stderr)
+
+    def test_warnings_pre_060_manifest_is_not_checked(self) -> None:
+        """Manifests below 0.60.0 skip structured warnings schema and cross-checks."""
+        for label, warnings_value in (
+            ("free-form", [{"code": "legacy_freeform", "classification": "custom-legacy", "detail": "Old format."}]),
+            ("absent", _WARNINGS_OMITTED),
+        ):
+            with self.subTest(warnings=label):
+                result = _validate_warnings_fixture(
+                    version="0.59.0",
+                    release_id="beta-73",
+                    changelogs={"breg": "# Changelog\n\n## 0.59.0\n\n- BREAKING: Historical change.\n"},
+                    warnings=warnings_value,
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_warnings_unknown_classification_refused(self) -> None:
+        """Unknown classifications are refused; closed breaking and nonbreaking sets are accepted."""
+        unknown = _validate_warnings_fixture(
+            warnings=[{"code": "legacy-notice", "classification": "deprecation", "detail": "Unknown value."}],
+        )
+        self.assertEqual(1, unknown.returncode, unknown.stdout)
+        for fragment in (
+            "release/manifests/registry-stack-beta-74.yaml",
+            "legacy-notice",
+            "classification",
+            "breaking-change",
+            "hosted-gate-held",
+        ):
+            self.assertIn(fragment, unknown.stderr)
+
+        # Non-breaking classifications pass with base keys only and refuse breaking-only fields.
+        for classification in ("hosted-gate-held", "adopter-gate-pending", "failed-train-recorded"):
+            with self.subTest(nonbreaking=classification), tempfile.TemporaryDirectory() as tmp:
+                _repo, manifest_path, _sha = _warnings_fixture_repo(
+                    Path(tmp),
+                    warnings=[
+                        {
+                            "code": f"gate-{classification}",
+                            "classification": classification,
+                            "detail": "Gate status recorded for this release.",
+                        }
+                    ],
+                )
+                valid = run_tool("validate", str(manifest_path))
+                self.assertEqual(0, valid.returncode, valid.stderr)
+
+                data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+                data["warnings"][0]["surface"] = "cli"
+                manifest_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+                extra = run_tool("validate", str(manifest_path))
+                self.assertEqual(1, extra.returncode, extra.stdout)
+                self.assertIn(f"gate-{classification}", extra.stderr)
+                self.assertIn("surface", extra.stderr)
+
+        for classification in (
+            "breaking-change",
+            "breaking-product-replacement",
+            "breaking-product-retirement",
+        ):
+            with self.subTest(breaking=classification):
+                valid = _validate_warnings_fixture(
+                    changelogs={"breg": "# Changelog\n\n## 0.60.0\n\n- BREAKING: Change.\n"},
+                    notes_body=SYNTHETIC_COMPAT_NOTES,
+                    warnings=[_synthetic_breaking_warning(classification=classification)],
+                )
+                self.assertEqual(0, valid.returncode, valid.stderr)
+
+    def test_warnings_breaking_entry_requires_migration_fields(self) -> None:
+        """Breaking entries require each migration field and refuse unknown fields."""
+        for missing_field in ("surface", "products", "action", "notes", "check"):
+            with self.subTest(missing=missing_field):
+                entry = _synthetic_breaking_warning()
+                del entry[missing_field]
+                result = _validate_warnings_fixture(notes_body=SYNTHETIC_COMPAT_NOTES, warnings=[entry])
+                self.assertEqual(1, result.returncode, result.stdout)
+                for fragment in (
+                    "release/manifests/registry-stack-beta-74.yaml",
+                    "runtime-config-file-permissions",
+                    missing_field,
+                ):
+                    self.assertIn(fragment, result.stderr)
+
+        extra = _validate_warnings_fixture(
+            notes_body=SYNTHETIC_COMPAT_NOTES,
+            warnings=[_synthetic_breaking_warning(unexpected="nope")],
+        )
+        self.assertEqual(1, extra.returncode, extra.stdout)
+        self.assertIn("unexpected", extra.stderr)
+
+    def test_warnings_configuration_surface_requires_example(self) -> None:
+        """Configuration breaking entries require example; other surfaces accept it optionally."""
+        no_example = _synthetic_breaking_warning()
+        del no_example["example"]
+        missing = _validate_warnings_fixture(notes_body=SYNTHETIC_COMPAT_NOTES, warnings=[no_example])
+        self.assertEqual(1, missing.returncode, missing.stdout)
+        self.assertIn("runtime-config-file-permissions", missing.stderr)
+        self.assertIn("example", missing.stderr)
+
+        # Empty after is permitted when a key is removed without a replacement.
+        removed_key = _validate_warnings_fixture(
+            notes_body=SYNTHETIC_COMPAT_NOTES,
+            warnings=[
+                _synthetic_breaking_warning(
+                    example={"file": "BReg runtime file", "before": "legacyKey: true", "after": ""}
+                )
+            ],
+        )
+        self.assertEqual(0, removed_key.returncode, removed_key.stderr)
+
+        for surface in ("http", "sdk", "cli", "state", "deployment"):
+            with self.subTest(surface=surface), tempfile.TemporaryDirectory() as tmp:
+                entry = _synthetic_breaking_warning(surface=surface)
+                del entry["example"]
+                _repo, manifest_path, _sha = _warnings_fixture_repo(
+                    Path(tmp),
+                    notes_body=SYNTHETIC_COMPAT_NOTES,
+                    warnings=[entry],
+                )
+                valid = run_tool("validate", str(manifest_path))
+                self.assertEqual(0, valid.returncode, valid.stderr)
+
+                data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+                data["warnings"][0]["example"] = {"file": "f", "before": "x"}
+                manifest_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+                bad_example = run_tool("validate", str(manifest_path))
+                self.assertEqual(1, bad_example.returncode, bad_example.stdout)
+                self.assertIn("after", bad_example.stderr)
+
+    def test_warnings_unknown_product_refused(self) -> None:
+        """Breaking entries refuse unknown and duplicate product directory names."""
+        unknown = _validate_warnings_fixture(
+            notes_body=SYNTHETIC_COMPAT_NOTES,
+            warnings=[_synthetic_breaking_warning(products=["breg", "no-such-product"])],
+        )
+        self.assertEqual(1, unknown.returncode, unknown.stdout)
+        for fragment in (
+            "release/manifests/registry-stack-beta-74.yaml",
+            "runtime-config-file-permissions",
+            "no-such-product",
+            "products/",
+        ):
+            self.assertIn(fragment, unknown.stderr)
+
+        dup = _validate_warnings_fixture(
+            notes_body=SYNTHETIC_COMPAT_NOTES,
+            warnings=[_synthetic_breaking_warning(products=["breg", "breg"])],
+        )
+        self.assertEqual(1, dup.returncode, dup.stdout)
+        self.assertIn("duplicates", dup.stderr)
+        self.assertIn("breg", dup.stderr)
+
+    def test_warnings_notes_heading_must_exist(self) -> None:
+        """Breaking notes must match a ### heading under ## Compatibility and upgrade without extra prose rules."""
+        ok = _validate_warnings_fixture(
+            notes_body=(
+                "# Registry Stack v0.60.0\n\n## Compatibility and upgrade\n\n"
+                "### Runtime configuration files\n\nProse without any command snippet.\n\n"
+                "### Unclaimed section (breaking)\n\nNo manifest entry names this heading.\n"
+            ),
+            warnings=[
+                _synthetic_breaking_warning(
+                    notes="Runtime configuration files",
+                    check=["examplectl verify --config runtime.yaml"],
+                )
+            ],
+        )
+        self.assertEqual(0, ok.returncode, ok.stderr)
+
+        failure_cases = (
+            ("missing-notes-file", None),
+            ("missing-compat-section", "# Registry Stack v0.60.0\n\n## Highlights\n\n### Runtime configuration files\n"),
+            (
+                "heading-under-wrong-section",
+                "# Registry Stack v0.60.0\n\n## Compatibility and upgrade\n\n### Other heading\n\n"
+                "## Highlights\n\n### Runtime configuration files\n",
+            ),
+            (
+                "level-4-heading",
+                "# Registry Stack v0.60.0\n\n## Compatibility and upgrade\n\n#### Runtime configuration files\n",
+            ),
+            (
+                "fenced-heading",
+                "# Registry Stack v0.60.0\n\n## Compatibility and upgrade\n\n```md\n### Runtime configuration files\n```\n",
+            ),
+        )
+        for label, notes_body in failure_cases:
+            with self.subTest(case=label):
+                result = _validate_warnings_fixture(
+                    notes_body=notes_body,
+                    warnings=[_synthetic_breaking_warning(notes="Runtime configuration files")],
+                )
+                self.assertEqual(1, result.returncode, result.stdout)
+                for fragment in (
+                    "runtime-config-file-permissions",
+                    "release/notes/v0.60.0.md",
+                    "Compatibility and upgrade",
+                ):
+                    self.assertIn(fragment, result.stderr)
+
+    def test_warnings_duplicate_code_refused(self) -> None:
+        """Duplicate warning codes and non-kebab-case codes are refused."""
+        dup = _validate_warnings_fixture(
+            notes_body=SYNTHETIC_COMPAT_NOTES,
+            warnings=[
+                _synthetic_breaking_warning(code="same-code"),
+                _synthetic_breaking_warning(code="same-code"),
+            ],
+        )
+        self.assertEqual(1, dup.returncode, dup.stdout)
+        for fragment in ("release/manifests/registry-stack-beta-74.yaml", "same-code", "duplicate"):
+            self.assertIn(fragment, dup.stderr)
+
+        for bad_code in ("Upper-Case", "snake_case", "has space", "-leading", "trailing-", "double--dash", ""):
+            with self.subTest(code=bad_code):
+                result = _validate_warnings_fixture(
+                    notes_body=SYNTHETIC_COMPAT_NOTES,
+                    warnings=[_synthetic_breaking_warning(code=bad_code)],
+                )
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn("kebab-case", result.stderr)
+
+    def test_warnings_valid_worked_example_passes_validate_and_validate_current(self) -> None:
+        """A complete structured breaking warning passes both validate and validate-current."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, manifest_path, _sha = _warnings_fixture_repo(
+                Path(tmp),
+                changelogs={
+                    "breg": "# Changelog\n\n## 0.60.0\n\n- BREAKING: Tighten runtime config permissions.\n",
+                },
+                notes_body=SYNTHETIC_COMPAT_NOTES,
+                warnings=[_synthetic_breaking_warning()],
+            )
+            direct = run_tool("validate", str(manifest_path))
+            current = run_tool("validate-current", "--manifest-dir", str(repo / "release" / "manifests"))
+        self.assertEqual(0, direct.returncode, direct.stderr)
+        self.assertEqual(0, current.returncode, current.stderr)
+
+    def test_warnings_optional_when_no_breaking_changelog_or_gate(self) -> None:
+        """warnings may be omitted or empty when no breaking changelog line or gate exists."""
+        for label, warnings_value in (("omitted", _WARNINGS_OMITTED), ("empty", [])):
+            with self.subTest(case=label):
+                result = _validate_warnings_fixture(notes_body=None, warnings=warnings_value)
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_warnings_honors_source_ref_and_tag_over_working_tree(self) -> None:
+        """Recorded source_ref, local tag, and inherited CI source ref win over differing working files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, manifest_path, source_sha = _warnings_fixture_repo(
+                Path(tmp),
+                changelogs={"breg": "# Changelog\n\n## 0.60.0\n\n- BREAKING: Change.\n"},
+                notes_body=SYNTHETIC_COMPAT_NOTES,
+                warnings=[_synthetic_breaking_warning()],
+                record_source_ref=True,
+            )
+            (repo / "release/notes/v0.60.0.md").write_text("# Registry Stack v0.60.0\n", encoding="utf-8")
+            shutil.rmtree(repo / "products/render")
+
+            recorded = run_tool("validate", str(manifest_path))
+            self.assertEqual(0, recorded.returncode, recorded.stderr)
+
+            # Active manifest (no source_ref, no tag) reads working tree and refuses both drifts.
+            data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            data["stack"].pop("source_ref")
+            data["stack"].pop("status")
+            manifest_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+            working = run_tool("validate", str(manifest_path))
+            self.assertEqual(1, working.returncode, working.stdout)
+            self.assertIn("render", working.stderr)
+            self.assertIn("Compatibility and upgrade", working.stderr)
+
+            # Local tag v0.60.0 binds the active manifest back to source_sha.
+            git(repo, "tag", "v0.60.0", source_sha)
+            tagged = run_tool("validate", str(manifest_path))
+            self.assertEqual(0, tagged.returncode, tagged.stderr)
+
+        # Recorded source_ref has a - BREAKING: line without warning, while working tree removed it.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, manifest_path, _source_sha = _warnings_fixture_repo(
+                Path(tmp),
+                changelogs={"breg": "# Changelog\n\n## 0.60.0\n\n- BREAKING: Snapshot breaking line.\n"},
+                record_source_ref=True,
+            )
+            (repo / "products/breg/CHANGELOG.md").write_text(
+                "# Changelog\n\n## 0.60.0\n\n- Clean working tree.\n",
+                encoding="utf-8",
+            )
+            result = run_tool("validate", str(manifest_path))
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn("Snapshot breaking line", result.stderr)
+
+        # validate-current-ci honors inherited_source_ref when manifest is unchanged from base_ref.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, manifest_path, _source_sha = _warnings_fixture_repo(
+                Path(tmp),
+                changelogs={"breg": "# Changelog\n\n## 0.60.0\n\n- Routine change.\n"},
+                record_source_ref=False,
+            )
+            git(repo, "add", str(manifest_path.relative_to(repo)))
+            git(repo, "commit", "-m", "commit active 0.60.0 manifest")
+            base_ref = git(repo, "rev-parse", "HEAD")
+
+            (repo / "products/breg/CHANGELOG.md").write_text(
+                "# Changelog\n\n## 0.60.0\n\n- BREAKING: Later commit breaking line.\n",
+                encoding="utf-8",
+            )
+            git(repo, "add", "products/breg/CHANGELOG.md")
+            git(repo, "commit", "-m", "add breaking line after manifest commit")
+
+            manifest_dir = str(repo / "release" / "manifests")
+            inherited = run_tool("validate-current-ci", "--manifest-dir", manifest_dir, "--base-ref", base_ref)
+            strict = run_tool("validate-current", "--manifest-dir", manifest_dir)
+        self.assertEqual(0, inherited.returncode, inherited.stderr)
+        self.assertEqual(1, strict.returncode, strict.stdout)
+        self.assertIn("Later commit breaking line", strict.stderr)
+
+    def test_warnings_malformed_values_refused_without_exceptions(self) -> None:
+        """Malformed types and structures return clean refusals with no unhandled exceptions."""
+        malformed_payloads = (
+            ("null-warnings", None),
+            ("string-warnings", "not-a-list"),
+            ("int-warnings", 42),
+            ("dict-warnings", {"code": "x"}),
+            ("bool-warnings", True),
+            ("null-entry", [None]),
+            ("scalar-entry", ["not-an-object"]),
+            ("int-entry", [123]),
+            ("list-entry", [[]]),
+            ("non-string-code", [_synthetic_breaking_warning(code=123)]),
+            ("bool-classification", [_synthetic_breaking_warning(classification=True)]),
+            ("non-string-detail", [_synthetic_breaking_warning(detail=["a"])]),
+            ("blank-detail", [_synthetic_breaking_warning(detail="   ")]),
+            ("multi-paragraph-detail", [_synthetic_breaking_warning(detail="First.\n\nSecond.")]),
+            ("non-string-surface", [_synthetic_breaking_warning(surface=1)]),
+            ("empty-products", [_synthetic_breaking_warning(products=[])]),
+            ("string-products", [_synthetic_breaking_warning(products="breg")]),
+            ("non-string-product-item", [_synthetic_breaking_warning(products=[123])]),
+            ("blank-action", [_synthetic_breaking_warning(action="   ")]),
+            ("non-string-action", [_synthetic_breaking_warning(action=["step"])]),
+            ("multiline-notes", [_synthetic_breaking_warning(notes="Line 1\nLine 2")]),
+            ("non-string-notes", [_synthetic_breaking_warning(notes=99)]),
+            ("empty-check", [_synthetic_breaking_warning(check=[])]),
+            ("string-check", [_synthetic_breaking_warning(check="examplectl check")]),
+            ("blank-check-item", [_synthetic_breaking_warning(check=["   "])]),
+            ("non-string-check-item", [_synthetic_breaking_warning(check=[None])]),
+            ("non-dict-example", [_synthetic_breaking_warning(example="before -> after")]),
+            ("example-missing-keys", [_synthetic_breaking_warning(example={"file": "f"})]),
+            ("example-extra-key", [_synthetic_breaking_warning(example={"file": "f", "before": "a", "after": "b", "extra": "c"})]),
+            ("example-blank-file", [_synthetic_breaking_warning(example={"file": " ", "before": "a", "after": "b"})]),
+            ("example-blank-before", [_synthetic_breaking_warning(example={"file": "f", "before": "", "after": "b"})]),
+            ("example-null-after", [_synthetic_breaking_warning(example={"file": "f", "before": "a", "after": None})]),
+            ("example-int-after", [_synthetic_breaking_warning(example={"file": "f", "before": "a", "after": 0})]),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, manifest_path, _sha = _warnings_fixture_repo(
+                Path(tmp),
+                notes_body=SYNTHETIC_COMPAT_NOTES,
+                warnings=[_synthetic_breaking_warning()],
+            )
+            base_data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            for label, payload in malformed_payloads:
+                with self.subTest(payload=label):
+                    data = dict(base_data)
+                    data["warnings"] = payload
+                    manifest_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+                    result = run_tool("validate", str(manifest_path))
+                    self.assertEqual(1, result.returncode, f"{label}: {result.stdout}")
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertIn("error:", result.stderr)
+
+            # Non-string keys in entry and in example via direct call (no TypeError on sorting).
+            registry_release = load_registry_release()
+            entry_bad_key = _synthetic_breaking_warning()
+            entry_bad_key[1] = "int-key"  # type: ignore[index]
+            example_bad_key = _synthetic_breaking_warning(
+                example={"file": "f", "before": "a", "after": "b", True: "bool-key"}
+            )
+            for label, entry in (("entry-key", entry_bad_key), ("example-key", example_bad_key)):
+                with self.subTest(non_string_key=label):
+                    errors = registry_release.warnings_errors(
+                        "0.60.0", [entry], repo, None, manifest_path=manifest_path
+                    )
+                    self.assertTrue(any("non-string key" in msg for msg in errors))
+
+    def test_warnings_explicit_null_refused_from_060_and_allowed_before_060(self) -> None:
+        """Explicit warnings: null is refused from 0.60.0 onward and still allowed before 0.60.0."""
+        with tempfile.TemporaryDirectory() as tmp:
+            _repo, manifest_path, _sha = _warnings_fixture_repo(Path(tmp), version="0.60.0", warnings=None)
+            self.assertIn("warnings: null", manifest_path.read_text(encoding="utf-8"))
+            refused = run_tool("validate", str(manifest_path))
+        self.assertEqual(1, refused.returncode, refused.stdout)
+        self.assertIn("release/manifests/registry-stack-beta-74.yaml", refused.stderr)
+        self.assertIn("warnings must be a list", refused.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _repo, manifest_path, _sha = _warnings_fixture_repo(
+                Path(tmp), version="0.59.0", release_id="beta-73", warnings=None
+            )
+            self.assertIn("warnings: null", manifest_path.read_text(encoding="utf-8"))
+            allowed = run_tool("validate", str(manifest_path))
+        self.assertEqual(0, allowed.returncode, allowed.stderr)
+
+    def test_warnings_refuses_unreadable_listed_changelog(self) -> None:
+        """Listed changelogs and notes that fail git show or disk reads are refused without raw stderr."""
+        registry_release = load_registry_release()
+        raw_stderr_sentinel = "RAW_GIT_STDERR_SENTINEL"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, manifest_path, _sha = _warnings_fixture_repo(
+                Path(tmp),
+                products=("breg",),
+                changelogs={"breg": "# Changelog\n\n## 0.60.0\n\n- BREAKING: Snapshot breaking line.\n"},
+                notes_body=SYNTHETIC_COMPAT_NOTES,
+                record_source_ref=True,
+            )
+            # Product directory without a CHANGELOG.md proves absent changelogs stay optional.
+            (repo / "products" / "identifiers" / "README.md").write_text("id\n", encoding="utf-8")
+            git(repo, "add", "products/identifiers/README.md")
+            git(repo, "commit", "-m", "add product dir without changelog")
+            source_sha = git(repo, "rev-parse", "HEAD")
+
+            real_run = subprocess.run
+
+            def fail_git_show(target_rel: str):
+                def _fake_run(cmd, *args, **kwargs):
+                    if (
+                        isinstance(cmd, list)
+                        and len(cmd) >= 3
+                        and cmd[:2] == ["git", "show"]
+                        and cmd[2] == f"{source_sha}:{target_rel}"
+                    ):
+                        return subprocess.CompletedProcess(
+                            cmd, 128, stdout=b"", stderr=raw_stderr_sentinel.encode("utf-8")
+                        )
+                    return real_run(cmd, *args, **kwargs)
+
+                return _fake_run
+
+            with mock.patch.object(
+                registry_release.subprocess, "run", side_effect=fail_git_show("products/breg/CHANGELOG.md")
+            ):
+                changelog_errors = registry_release.warnings_errors(
+                    "0.60.0", [], repo, source_sha, manifest_path=manifest_path
+                )
+            self.assertTrue(changelog_errors, "failed git show on a listed changelog must not be skipped")
+            joined = "\n".join(changelog_errors)
+            self.assertIn("release/manifests/registry-stack-beta-74.yaml", joined)
+            self.assertIn("products/breg/CHANGELOG.md", joined)
+            self.assertIn("readable UTF-8", joined)
+            self.assertNotIn(raw_stderr_sentinel, joined)
+            self.assertNotIn("products/identifiers/CHANGELOG.md", joined)
+
+            with mock.patch.object(
+                registry_release.subprocess, "run", side_effect=fail_git_show("release/notes/v0.60.0.md")
+            ):
+                notes_errors = registry_release.warnings_errors(
+                    "0.60.0",
+                    [_synthetic_breaking_warning(products=["breg"])],
+                    repo,
+                    source_sha,
+                    manifest_path=manifest_path,
+                )
+            self.assertTrue(notes_errors, "failed git show on a listed release note must be refused")
+            joined_notes = "\n".join(notes_errors)
+            self.assertIn("release/notes/v0.60.0.md", joined_notes)
+            self.assertIn("cannot read", joined_notes)
+            self.assertNotIn(raw_stderr_sentinel, joined_notes)
+
+        # Working tree: unreadable listed changelog is refused without raw OSError details.
+        raw_oserror_sentinel = "RAW_OSERROR_SENTINEL"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, manifest_path, _sha = _warnings_fixture_repo(
+                Path(tmp),
+                products=("breg",),
+                changelogs={"breg": "# Changelog\n\n## 0.60.0\n\n- Routine change.\n"},
+                record_source_ref=False,
+            )
+            changelog = repo / "products" / "breg" / "CHANGELOG.md"
+            real_read_text = Path.read_text
+
+            def fake_read_text(path_self: Path, *args, **kwargs):
+                if path_self.resolve() == changelog.resolve():
+                    raise PermissionError(raw_oserror_sentinel)
+                return real_read_text(path_self, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", fake_read_text):
+                errors = registry_release.warnings_errors(
+                    "0.60.0", [], repo, None, manifest_path=manifest_path
+                )
+        self.assertTrue(errors, "unreadable working-tree changelog must be refused")
+        joined = "\n".join(errors)
+        self.assertIn("release/manifests/registry-stack-beta-74.yaml", joined)
+        self.assertIn("products/breg/CHANGELOG.md", joined)
+        self.assertIn("readable UTF-8", joined)
+        self.assertNotIn(raw_oserror_sentinel, joined)
+
+    def test_is_draft_source_keeps_draft_source_ref_reader(self) -> None:
+        """The existing draft-source-ref reader stays intact."""
+        registry_release = load_registry_release()
+        self.assertTrue(
+            registry_release.is_draft_source(
+                {
+                    "stack": {"status": "release-candidate", "source_ref": "a" * 40},
+                    "warnings": [
+                        {
+                            "code": "draft-source-ref",
+                            "classification": "hosted-gate-held",
+                            "detail": "Draft source ref marker.",
+                        }
+                    ],
+                }
+            )
+        )
+        self.assertFalse(
+            registry_release.is_draft_source(
+                {
+                    "stack": {"status": "released", "source_ref": "a" * 40},
+                    "warnings": [
+                        {
+                            "code": "hosted-publication-held",
+                            "classification": "hosted-gate-held",
+                            "detail": "Other warning.",
+                        }
+                    ],
+                }
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -146,7 +146,16 @@ republishing the SDK; use a combination named in the distribution or release
 notes. The Python distribution imports as `registry_client`.
 
 Run `scripts/check-contracts.sh` to validate the resources and their
-traceability.
+traceability. The normal operator flow, owned by `discoveryctl`, is offline
+`check`, one explicit `package`, deployment of the immutable package directory,
+then restart. The runtime verifies `SHA256SUMS` and an optional
+`package.expectedDigest` pin before consuming the exact packaged index bytes.
+Discovery keeps no activation ledger and has no package activation step, so
+`discoveryctl` has no `status` subcommand. Validate the runtime file and its
+configured package offline with `discoveryctl check --runtime-config <FILE>`,
+and query `/ready` on the running `discovery` process to confirm that it loaded
+the index and is serving with its declared posture (`/ready` reports readiness
+and posture, not a package digest or activation history).
 
 `discoveryctl api` has no local `--client` credential adapter. Discovery's
 endpoint is public, so the product resolver directs operators to an anonymous

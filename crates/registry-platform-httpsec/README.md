@@ -74,9 +74,13 @@ let _ = app;
 
 - Existing security headers are preserved when `security_headers` is applied.
   The development posture mark is the exception: it overwrites.
-- Invalid, duplicate, or absent inbound `traceparent` values receive a fresh
-  server trace. One valid lower-case W3C version 0 `traceparent` is retained.
-  Caller `tracestate` is never echoed.
+- `TraceContext::from_headers` replaces invalid, duplicate, or absent inbound
+  `traceparent` values with a fresh server trace, and retains one valid
+  lower-case W3C version 0 `traceparent`. `TraceContext::from_inbound` parses
+  only one valid inbound W3C version 0 `traceparent` without synthesizing a
+  fallback, returning `None` otherwise, for callers that do not emit a
+  generated trace header. Caller `tracestate` is never echoed, and a trace
+  identifier is correlation only, never authority.
 
 ## Security Notes
 

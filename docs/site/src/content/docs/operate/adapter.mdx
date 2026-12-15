@@ -396,12 +396,83 @@ without contacting upstreams. Facade bindings cannot use `/health` or `/ready`
 (`adapter.project.reserved-facade-path`). On a job hook sharing those paths, `GET`/`HEAD` serve
 probes while `POST` still requires hook authentication.
 
+The facade listener and standalone payment listener always expose `/health` and `/ready`.
+The ingestion job host (`adapter-job`) exposes them only during `adapter-job pass --loop` with the
+`job-hook` feature and `hookIngress` configured. One-shot `adapter-job` commands and interval-only
+`--loop` runs without `hookIngress` open no `/ready` listener. An optional `metricsListener` serves
+`/metrics` only.
+
 {/* Evidence: crates/registry-adapter/src/facade.rs; crates/registry-adapter/src/payments/http.rs;
     crates/registry-adapter/src/journal.rs;
     crates/registry-adapter/tests/postgres_journal_retention_served.rs;
+    crates/registry-adapter-job/src/main.rs;
+    crates/registry-adapter-job/src/hook_ingress.rs HookIngressPlan, HookReadiness;
+    crates/registry-adapter-job/src/metrics.rs;
     crates/registry-adapter-job/tests/hook_ingress_postgres.rs;
     crates/registry-adapter/tests/health_routes.rs;
     crates/registry-adapter-core/src/checks.rs. */}
+
+### Check configuration and running state
+
+Registry Adapter keeps no activation ledger in PostgreSQL and has no package activation step, so
+`adapterctl` has no `status` command. `adapterctl provision` and `adapterctl job provision` create
+PostgreSQL roles and databases only.
+
+Neither `AdapterRuntimeConfig` nor `AdapterJobRuntimeConfig` selects the project, profile, pack, or
+job. You pass those authored files to `adapter serve` or `adapter-job` alongside the runtime file at
+startup. Before you start a deployment, validate your authored files and runtime file together:
+
+```sh
+adapterctl check "<project>" --runtime-config "<runtime-file>"
+
+adapterctl job check "<pack-file>" "<job-file>" \
+  --runtime-config "<runtime-file>" \
+  --profile "<profile-file>" \
+  --project-file "<project-file>"
+
+adapterctl payments check "<payments-file>" --provider-pack "<pack-file>"
+```
+
+- For `adapterctl check`, add `--profile` and `--pack` when those files sit outside `<project>`.
+- For `adapterctl job check`, omit `--profile` and `--project-file` together when `profile.yaml` and
+  `project.yaml` sit beside `<pack-file>`.
+- For both `adapterctl payments check` and `adapterctl payments contract`, repeat `--provider-pack`
+  for each active pinned provider pack. Omit it only when every connection is a simulator
+  collection with no pack pin.
+
+To inspect what a deployment runs:
+
+- On a record facade, send an authenticated
+  `GET /.well-known/registry-adapter/effective-contract` request. It returns the contract digest,
+  project identity, profile version, and `artifactDeploymentDigest`. To compute it offline, run
+  `adapter effective-contract --runtime-config "<runtime-file>" --project "<project-dir>"` with an
+  absolute runtime path. Add `--profile` and `--pack` when they sit outside `<project-dir>`.
+- On standalone payments, there is no effective-contract endpoint. Export the fixed payment contract
+  offline with `adapterctl payments contract "<payments-file>" --provider-pack "<pack-file>"`.
+- On an ingestion job, run `adapter-job status "<job-file>" --runtime "<runtime-file>"`. It reports
+  job-store item counts, aggregate holds by code (`holdsByCode` and `holdGuidance`), refusal counts,
+  and the pass schedule. Use `adapter-job inspect` for an individual held item.
+- To check the installed CLI version, run `adapterctl --version`. It prints `adapterctl <version>`
+  as one plain-text line in every format, including `--format json`. Every
+  `adapterctl --format json` report also carries the displayed CLI version in its top-level
+  `version` member (`AdapterCtlReport`).
+- In `adapterctl payments check-pack`, the provider pack version moved from `version` to
+  `packVersion` beside `packId`. Update scripts and parsers that read `payments check-pack` output:
+  read `packVersion` for the pack version and `version` for the CLI version.
+
+{/* Evidence: crates/registry-adapterctl/src/lib.rs Command, main_entry_from;
+    crates/registry-adapterctl/src/report.rs write;
+    crates/registry-adapterctl/src/provision.rs load;
+    crates/registry-adapterctl/src/job_provision.rs load;
+    crates/registry-adapter-core/src/runtime.rs AdapterRuntimeConfig;
+    crates/registry-adapter-engine/src/job_sources.rs JobRuntimeConfig;
+    crates/registry-adapter/src/cli.rs Command;
+    crates/registry-adapter/src/facade.rs WELL_KNOWN_PATH, runtime_contract;
+    crates/registry-adapter-engine/src/effective_contract.rs EffectiveContractBody,
+    artifact_deployment_digest;
+    crates/registry-adapterctl/src/payments.rs PaymentsCommand, check_provider_pack_bindings, check_pack;
+    crates/registry-adapter-job/src/cli.rs Command;
+    crates/registry-adapter-job/src/main.rs hold_guidance, status_overdue. */}
 
 ## Scrape metrics
 

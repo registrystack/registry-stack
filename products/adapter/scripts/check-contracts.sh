@@ -305,7 +305,7 @@ recovery=products/adapter/examples/facade-recovery
 "$adapterctl_bin" check "$recovery/project.yaml" \
   --profile products/adapter/profiles/breg-records/profile.yaml \
   --pack "$recovery/pack.yaml" \
-  --runtime "$recovery/runtime.example.yaml" >/dev/null
+  --runtime-config "$recovery/runtime.example.yaml" >/dev/null
 recovery_contract=$(mktemp)
 "$adapterctl_bin" compile "$recovery/project.yaml" \
   --profile products/adapter/profiles/breg-records/profile.yaml \
@@ -371,9 +371,9 @@ export KOBO_TOKEN=check-contracts
 export ODK_EMAIL=check-contracts ODK_PASSWORD=check-contracts
 "$adapterctl_bin" job check products/adapter/packs/kobotoolbox/pack.yaml \
   products/adapter/examples/kobotoolbox-job/job.yaml \
-  --runtime products/adapter/examples/kobotoolbox-job/job-runtime.example.yaml \
+  --runtime-config products/adapter/examples/kobotoolbox-job/job-runtime.example.yaml \
   --profile products/adapter/examples/kobotoolbox-job/profile.yaml \
-  --project products/adapter/examples/kobotoolbox-job/project.yaml --deny-warnings >/dev/null
+  --project-file products/adapter/examples/kobotoolbox-job/project.yaml --deny-warnings >/dev/null
 # The host validates exact hook binding coverage and resolves the hook
 # credentials the way a loop start does, without opening the listener. The
 # gate stands in synthetic owner-only secret files under a throwaway
@@ -418,23 +418,23 @@ PATH="$HOME/.cargo/bin:$PATH" cargo run --locked -p registry-adapter-job \
   --project products/adapter/examples/kobotoolbox-job/project.yaml >/dev/null
 "$adapterctl_bin" job check products/adapter/packs/odk-central/pack.yaml \
   products/adapter/examples/odk-central-job/job.yaml \
-  --runtime products/adapter/examples/odk-central-job/job-runtime.example.yaml \
+  --runtime-config products/adapter/examples/odk-central-job/job-runtime.example.yaml \
   --profile products/adapter/examples/odk-central-job/profile.yaml \
-  --project products/adapter/examples/odk-central-job/project.yaml >/dev/null
+  --project-file products/adapter/examples/odk-central-job/project.yaml >/dev/null
 # The PostgreSQL view example compiles offline with the job-postgres source and
 # the BReg destination. Its credentials are references the check does not
 # resolve, and it opens no database connection.
 "$adapterctl_bin" job check products/adapter/examples/postgres-source/pack.yaml \
   products/adapter/examples/postgres-source/job.yaml \
-  --runtime products/adapter/examples/postgres-source/job-runtime.example.yaml \
+  --runtime-config products/adapter/examples/postgres-source/job-runtime.example.yaml \
   --profile products/adapter/examples/postgres-source/profile.yaml \
-  --project products/adapter/examples/postgres-source/project.yaml >/dev/null
+  --project-file products/adapter/examples/postgres-source/project.yaml >/dev/null
 qfield_example=products/adapter/examples/qfield-postgis
 for qfield_job in job.yaml job.proposal.yaml; do
   "$adapterctl_bin" job check "$qfield_example/pack.yaml" "$qfield_example/$qfield_job" \
-    --runtime "$qfield_example/job-runtime.example.yaml" \
+    --runtime-config "$qfield_example/job-runtime.example.yaml" \
     --profile "$qfield_example/profile.yaml" \
-    --project "$qfield_example/project.yaml" >/dev/null
+    --project-file "$qfield_example/project.yaml" >/dev/null
 done
 printf 'Job example checks passed\n'
 

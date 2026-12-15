@@ -6,6 +6,8 @@ from unittest.mock import patch as roster_patch
 import hashlib
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,10 +79,15 @@ BREG_RELEASE_MINIMUM_VERSION = (0, 26, 0)
 UNIFIED_CLIENT_PACKAGE_MINIMUM_VERSION = (0, 26, 1)
 
 
-def run(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def run(
+    *args: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(TOOL), *args],
+        [sys.executable, str(TOOL), *args],
         cwd=cwd or ROOT,
+        env=env,
         text=True,
         capture_output=True,
         check=False,
@@ -1480,6 +1487,215 @@ version = "1.0.0"
             result.stderr,
         )
         self.assertEqual(before, self.repo.git_read_state())
+
+    def test_prepare_remains_usable_without_gh_or_cosign(self) -> None:
+        tool_dir = Path(self.temporary.name) / "isolated-bin"
+        tool_dir.mkdir()
+        (tool_dir / "git").symlink_to(shutil.which("git"))
+        env = {**os.environ, "PATH": str(tool_dir)}
+        baseline = self.prepare()
+        self.assertEqual(0, baseline.returncode, baseline.stderr)
+
+        for broken_tools in (False, True):
+            if broken_tools:
+                for name in ("gh", "cosign"):
+                    stub = tool_dir / name
+                    stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+                    stub.chmod(0o755)
+            isolated = run(
+                "prepare", "--version", "1.1.0", "--release-id", "beta-9",
+                "--repo", str(self.repo.root), env=env,
+            )
+            self.assertEqual(0, isolated.returncode, isolated.stderr)
+            self.assertEqual("", isolated.stderr)
+            self.assertEqual(baseline.stdout, isolated.stdout)
+
+
+    def test_prepare_refuses_manifest_with_invalid_warnings(self) -> None:
+        """prepare validates manifest warnings through validate_selected_manifest."""
+        target = self.repo.root / "release/manifests/registry-stack-beta-9.yaml"
+        data = yaml.safe_load(target.read_text(encoding="utf-8"))
+
+        # Invalid breaking warning missing required fields is refused through prepare.
+        data["warnings"] = [
+            {
+                "code": "missing-fields-breaking",
+                "classification": "breaking-change",
+                "detail": "Missing migration fields.",
+            }
+        ]
+        write_yaml(target, data)
+        invalid = self.prepare()
+        self.assertEqual(1, invalid.returncode)
+        self.assertEqual("", invalid.stdout)
+        self.assertIn("missing-fields-breaking", invalid.stderr)
+        self.assertIn("surface", invalid.stderr)
+
+        # Versioned - BREAKING: changelog line without a breaking warning is refused through prepare
+        # when using the working tree (active manifest without source_ref/status).
+        data.pop("warnings", None)
+        data["stack"].pop("source_ref")
+        data["stack"].pop("status")
+        write_yaml(target, data)
+        data_dir = self.repo.root / "docs/site/src/data"
+        docsets = yaml.safe_load(
+            (data_dir / "docsets.yaml").read_text(encoding="utf-8")
+        )
+        selected = next(
+            item for item in docsets["docsets"] if item["id"] == "v1.1.0"
+        )
+        for name, product in selected["products"].items():
+            if name != "crosswalk":
+                product["ref"] = "v1.1.0"
+        write_yaml(data_dir / "docsets.yaml", docsets)
+        write_json(data_dir / "generated/docsets.json", docsets)
+        write(
+            self.repo.root / "products/platform/CHANGELOG.md",
+            "# Changelog\n\n## [1.1.0]\n\n- BREAKING: Tighten runtime config mode.\n",
+        )
+
+        missing_breaking = self.prepare()
+        self.assertEqual(1, missing_breaking.returncode)
+        self.assertEqual("", missing_breaking.stdout)
+        self.assertIn("products/platform/CHANGELOG.md:5", missing_breaking.stderr)
+        self.assertIn("- BREAKING: Tighten runtime config mode.", missing_breaking.stderr)
+
+        # Adding a matching valid breaking warning and notes heading makes prepare pass.
+        write(
+            self.repo.root / "release/notes/v1.1.0.md",
+            "# Registry Stack v1.1.0\n\n"
+            f"The beta-9 release uses Crosswalk `{CROSSWALK_REF}`.\n\n"
+            "## Compatibility and upgrade\n\n"
+            "### Runtime configuration files\n\n"
+            "Tighten runtime config permissions.\n",
+        )
+        data["warnings"] = [
+            {
+                "code": "runtime-config-mode",
+                "classification": "breaking-change",
+                "surface": "configuration",
+                "products": ["platform"],
+                "detail": "Platform services refuse group-writable production runtime files.",
+                "action": "Remove group and other write bits on each runtime configuration file.",
+                "notes": "Runtime configuration files",
+                "example": {
+                    "file": "Runtime configuration file",
+                    "before": "-rw-rw-r--  registry  staff  runtime.yaml",
+                    "after": "-rw-r-----  root  registry  runtime.yaml",
+                },
+                "check": ["examplectl check --runtime-config runtime.yaml"],
+            }
+        ]
+        write_yaml(target, data)
+
+        valid = self.prepare()
+        self.assertEqual(0, valid.returncode, valid.stderr)
+
+        # Recorded source_ref snapshot differs from working tree: self.candidate only has
+        # products/identifiers/ and no release/notes/v1.1.0.md, so prepare checks the snapshot.
+        data["stack"]["source_ref"] = self.repo.candidate
+        data["stack"]["status"] = "release-candidate"
+        write_yaml(target, data)
+        snapshot_product_mismatch = self.prepare()
+        self.assertEqual(1, snapshot_product_mismatch.returncode)
+        self.assertEqual("", snapshot_product_mismatch.stdout)
+        self.assertIn("unknown product 'platform'", snapshot_product_mismatch.stderr)
+
+        data["warnings"][0]["products"] = ["identifiers"]
+        write_yaml(target, data)
+        snapshot_notes_mismatch = self.prepare()
+        self.assertEqual(1, snapshot_notes_mismatch.returncode)
+        self.assertEqual("", snapshot_notes_mismatch.stdout)
+        self.assertIn("release/notes/v1.1.0.md", snapshot_notes_mismatch.stderr)
+
+
+    def test_prepare_refuses_explicit_null_warnings(self) -> None:
+        """prepare refuses explicit warnings: null on manifests from 0.60.0 onward."""
+        target = self.repo.root / "release/manifests/registry-stack-beta-9.yaml"
+        data = yaml.safe_load(target.read_text(encoding="utf-8"))
+        data["warnings"] = None
+        write_yaml(target, data)
+
+        result = self.prepare()
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("warnings must be a list", result.stderr)
+
+    def test_prepare_refuses_unreleased_breaking_in_non_manifest_product(self) -> None:
+        """prepare refuses missing breaking warning when a non-platform/non-manifest product uses Unreleased."""
+        target = self.repo.root / "release/manifests/registry-stack-beta-9.yaml"
+        data = yaml.safe_load(target.read_text(encoding="utf-8"))
+        data.pop("warnings", None)
+        data["stack"].pop("source_ref")
+        data["stack"].pop("status")
+        write_yaml(target, data)
+        data_dir = self.repo.root / "docs/site/src/data"
+        docsets = yaml.safe_load(
+            (data_dir / "docsets.yaml").read_text(encoding="utf-8")
+        )
+        selected = next(
+            item for item in docsets["docsets"] if item["id"] == "v1.1.0"
+        )
+        for name, product in selected["products"].items():
+            if name != "crosswalk":
+                product["ref"] = "v1.1.0"
+        write_yaml(data_dir / "docsets.yaml", docsets)
+        write_json(data_dir / "generated/docsets.json", docsets)
+
+        # Platform and manifest keep clean 1.1.0 headings; only BReg carries - BREAKING: under Unreleased.
+        breaking_line = "- BREAKING: Require explicit BReg runtime ownership."
+        write(
+            self.repo.root / "products/breg/CHANGELOG.md",
+            f"# Changelog\n\n## Unreleased\n\n{breaking_line}\n\n## 1.0.0\n\n- Initial release.\n",
+        )
+        refused = self.prepare()
+        self.assertEqual(1, refused.returncode)
+        self.assertEqual("", refused.stdout)
+        self.assertIn("products/breg/CHANGELOG.md:5", refused.stderr)
+        self.assertIn("from Unreleased", refused.stderr)
+        self.assertIn(breaking_line, refused.stderr)
+
+        # Adding an empty 1.1.0 section on BReg suppresses fallback and lets prepare pass.
+        write(
+            self.repo.root / "products/breg/CHANGELOG.md",
+            f"# Changelog\n\n## Unreleased\n\n{breaking_line}\n\n## 1.1.0\n\n## 1.0.0\n\n- Initial release.\n",
+        )
+        suppressed = self.prepare()
+        self.assertEqual(0, suppressed.returncode, suppressed.stderr)
+
+        # Without 1.1.0 on BReg, adding a matching breaking warning and release-note heading passes.
+        write(
+            self.repo.root / "products/breg/CHANGELOG.md",
+            f"# Changelog\n\n## Unreleased\n\n{breaking_line}\n\n## 1.0.0\n\n- Initial release.\n",
+        )
+        write(
+            self.repo.root / "release/notes/v1.1.0.md",
+            "# Registry Stack v1.1.0\n\n"
+            f"The beta-9 release uses Crosswalk `{CROSSWALK_REF}`.\n\n"
+            "## Compatibility and upgrade\n\n"
+            "### BReg runtime ownership\n\n"
+            "Set explicit ownership on runtime files.\n",
+        )
+        data["warnings"] = [
+            {
+                "code": "breg-runtime-ownership",
+                "classification": "breaking-change",
+                "surface": "configuration",
+                "products": ["breg"],
+                "detail": "BReg refuses group-writable production runtime files.",
+                "action": "Set owner-only write permissions on the runtime file.",
+                "notes": "BReg runtime ownership",
+                "example": {
+                    "file": "BReg runtime file",
+                    "before": "-rw-rw-r--  registry  staff  runtime.yaml",
+                    "after": "-rw-r-----  root  registry  runtime.yaml",
+                },
+                "check": ["examplectl check --runtime-config runtime.yaml"],
+            }
+        ]
+        write_yaml(target, data)
+        accepted = self.prepare()
+        self.assertEqual(0, accepted.returncode, accepted.stderr)
 
 
 if __name__ == "__main__":

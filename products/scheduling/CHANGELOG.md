@@ -20,6 +20,16 @@
   `registry-scheduling-audit/v1`. Accept an optional `record.callContext` on
   `request` entries. Responses and `unfinished` entries omit it, and the
   journal format is unchanged without a verifier or a context.
+- BREAKING: The optional `--operator-reference` flag on `schedulingctl apply`
+  now enforces the shared 1 to 64 character ASCII identifier grammar and exits
+  `2` during argument parsing without repeating rejected values. Replace spaced
+  or non-conforming values such as `--operator-reference "change 1234"` with an
+  identifier such as `--operator-reference CHG-1234` and keep descriptions in
+  your change record. Existing ledger rows, audit entries, activation-scoped
+  keyed-hash storage, and `--backup` rules remain unchanged. See
+  [Deploy and operate Registry Scheduling](../../docs/site/src/content/docs/operate/scheduling.mdx#plan-and-apply)
+  for the full grammar, `status` versus `apply` output, original-record
+  guidance, and backup limits.
 
 ## 0.59.0
 

@@ -22,6 +22,7 @@ const CLIENT_JWK: &str = r#"{"kty":"EC","crv":"P-384","d":"Cp2oq8BnIF6oQ2KWV-1yi
 const MUTATION_WORKER: &str = "REGISTRY_CLI_API_MUTATION_WORKER";
 const MUTATION_WORKER_READY: &str = "REGISTRY_CLI_API_MUTATION_WORKER_READY";
 const MUTATION_WORKER_PROJECT: &str = "REGISTRY_CLI_API_MUTATION_WORKER_PROJECT";
+const CWD_WORKER: &str = "REGISTRY_CLI_API_CWD_WORKER";
 static ENVIRONMENT_LOCK: Mutex<()> = Mutex::new(());
 
 fn write_secret(path: &Path, value: &str) {
@@ -589,4 +590,222 @@ fn a_saved_connection_file_refuses_the_compose_mount_policy() {
         "{}",
         report.render_human()
     );
+}
+
+fn run_cwd_worker(mode: &str, config_root: &Path, cwd: &Path) {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "connection_cwd_process_worker", "--nocapture"])
+        .current_dir(cwd)
+        .env("XDG_CONFIG_HOME", config_root)
+        .env(CWD_WORKER, mode)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "cwd worker ({mode}) failed with status {:?}",
+        output.status.code()
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "cwd worker ({mode}) wrote {} bytes to stderr",
+        output.stderr.len()
+    );
+}
+
+fn assert_single_breg_selection(
+    store_path: &Path,
+    expected_project: &Path,
+    expected_connection: &str,
+) {
+    let bytes = fs::read(store_path).unwrap();
+    let saved = registry_platform_yaml::Reader::new(store_path.display().to_string())
+        .scan(&bytes)
+        .unwrap()
+        .expect("saved store is not empty")
+        .to_json_value();
+    let selections = saved["selections"].as_array().unwrap();
+    assert_eq!(selections.len(), 1, "expected one saved project selection");
+    assert!(
+        selections[0]["product"] == "breg"
+            && selections[0]["connection"] == expected_connection
+            && selections[0]["project"] == expected_project.display().to_string(),
+        "unexpected saved project selection for {expected_connection}"
+    );
+}
+
+fn assert_loopback_request(
+    requests: &mpsc::Receiver<Vec<u8>>,
+    expected_path: &str,
+    output_path: &Path,
+    expected_body: &[u8],
+) {
+    let request =
+        String::from_utf8(requests.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+    assert!(
+        request.starts_with(&format!("GET /prefix/{expected_path} HTTP/")),
+        "unexpected loopback request line for {expected_path}"
+    );
+    assert!(
+        fs::read(output_path).unwrap().as_slice() == expected_body,
+        "unexpected response body for {expected_path}"
+    );
+}
+
+#[test]
+fn connection_cwd_process_worker() {
+    let Some(mode) = std::env::var_os(CWD_WORKER) else {
+        return;
+    };
+    let mode = mode.to_str().expect("cwd worker mode must be UTF-8");
+    let root = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let run_use = |name: &str, project: Option<&str>| {
+        run_connection(
+            "breg",
+            ConnectionCommand::Use(UseConnectionArgs {
+                name: name.to_owned(),
+                project: project.map(|relative| root.join(relative)),
+            }),
+        )
+        .unwrap_or_else(|error| panic!("cwd worker ({mode}) failed: exit {}", error.exit_code()));
+    };
+    let run_ok_api = |path: &str, output: &str, project: Option<&str>| {
+        let mut args = api_args(path, root.join(output));
+        args.project = project.map(|relative| root.join(relative));
+        run_api("breg", args).unwrap_or_else(|error| {
+            panic!("cwd worker ({mode}) failed: exit {}", error.exit_code())
+        });
+    };
+
+    match mode {
+        "use-implicit" => run_use("primary", None),
+        "use-explicit" => run_use("updated", Some("project/schemas/v1/nested")),
+        "api-implicit-primary" => run_ok_api(
+            "v1/implicit-after-implicit-use",
+            "implicit-primary.out",
+            None,
+        ),
+        "api-explicit-primary" => run_ok_api(
+            "v1/explicit-after-implicit-use",
+            "explicit-primary.out",
+            Some("project/modules/contacts"),
+        ),
+        "api-implicit-updated" => run_ok_api(
+            "v1/implicit-after-explicit-use",
+            "implicit-updated.out",
+            None,
+        ),
+        "api-decoy-unselected" => {
+            let error = run_api("breg", api_args("v1/decoy", root.join("decoy.out")))
+                .expect_err("omitted project in an unselected project directory must fail");
+            assert_eq!(error.exit_code(), 1);
+            assert!(
+                error
+                    .to_string()
+                    .contains("no remote connection is selected for this project"),
+                "unexpected refusal exit code {}",
+                error.exit_code()
+            );
+        }
+        _ => panic!("unknown cwd worker mode: {mode}"),
+    }
+}
+
+#[test]
+fn omitted_project_on_connection_use_and_api_resolves_the_same_canonical_project_from_nested_cwd() {
+    let _environment = ENVIRONMENT_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let temporary = TempDir::new().unwrap();
+    let config_root = temporary.path().join("config");
+    let store_path = config_root.join("registrystack/connections.yaml");
+
+    let project = temporary.path().join("project");
+    let use_nested = project.join("modules/contacts");
+    let api_nested = project.join("schemas/v1/nested");
+    fs::create_dir_all(&use_nested).unwrap();
+    fs::create_dir_all(&api_nested).unwrap();
+    fs::write(project.join("registry.yaml"), "marker").unwrap();
+    let canonical_project = project.canonicalize().unwrap();
+
+    let decoy = temporary.path().join("decoy");
+    let decoy_nested = decoy.join("modules/other");
+    fs::create_dir_all(&decoy_nested).unwrap();
+    fs::write(decoy.join("registry.yaml"), "marker").unwrap();
+
+    let (primary_url, primary_requests) =
+        request_server(2, "200 OK", r#"{"connection":"primary"}"#);
+    let (updated_url, updated_requests) =
+        request_server(1, "200 OK", r#"{"connection":"updated"}"#);
+    let primary_base_url = format!("    baseUrl: {primary_url}");
+    let updated_base_url = format!("    baseUrl: {updated_url}");
+    let store_yaml = [
+        "apiVersion: id.registrystack.org/formats/platform/cli-connections/v1alpha1",
+        "kind: PlatformCliConnections",
+        "connections:",
+        "  - product: breg",
+        "    name: primary",
+        primary_base_url.as_str(),
+        "    auth:",
+        "      type: anonymous",
+        "  - product: breg",
+        "    name: updated",
+        updated_base_url.as_str(),
+        "    auth:",
+        "      type: anonymous",
+        "",
+    ]
+    .join("\n");
+    fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+    fs::write(&store_path, store_yaml).unwrap();
+
+    // Implicit `connection use NAME` from a nested subdirectory resolves the canonical root.
+    run_cwd_worker("use-implicit", &config_root, &use_nested);
+    assert_single_breg_selection(&store_path, &canonical_project, "primary");
+
+    // Implicit `api PATH` from a sibling nested subdirectory of the same project hits `primary`.
+    run_cwd_worker("api-implicit-primary", &config_root, &api_nested);
+    assert_loopback_request(
+        &primary_requests,
+        "v1/implicit-after-implicit-use",
+        &temporary.path().join("implicit-primary.out"),
+        br#"{"connection":"primary"}"#,
+    );
+
+    // Explicit `api PATH PROJECT` targeting the same project from a different CWD also hits `primary`.
+    run_cwd_worker("api-explicit-primary", &config_root, &decoy_nested);
+    assert_loopback_request(
+        &primary_requests,
+        "v1/explicit-after-implicit-use",
+        &temporary.path().join("explicit-primary.out"),
+        br#"{"connection":"primary"}"#,
+    );
+
+    // Explicit `connection use NAME PROJECT` from the decoy CWD updates the same canonical root.
+    run_cwd_worker("use-explicit", &config_root, &decoy_nested);
+    assert_single_breg_selection(&store_path, &canonical_project, "updated");
+
+    // Implicit `api PATH` from the project's nested CWD sees the explicit update on `updated`.
+    run_cwd_worker("api-implicit-updated", &config_root, &use_nested);
+    assert_loopback_request(
+        &updated_requests,
+        "v1/implicit-after-explicit-use",
+        &temporary.path().join("implicit-updated.out"),
+        br#"{"connection":"updated"}"#,
+    );
+
+    // Implicit `api PATH` from the unselected decoy project is refused instead of reusing `project`.
+    run_cwd_worker("api-decoy-unselected", &config_root, &decoy_nested);
+    assert!(!temporary.path().join("decoy.out").exists());
+
+    run_connection(
+        "breg",
+        ConnectionCommand::Check(CheckConnectionArgs {
+            file: store_path,
+            deny_warnings: false,
+        }),
+    )
+    .expect("the saved connections store remains valid");
 }

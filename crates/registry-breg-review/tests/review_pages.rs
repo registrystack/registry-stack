@@ -12,10 +12,10 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use registry_breg_client::BRegProblemCode;
 use support::{
-    browser, cookie_pair, sign_in_to, start_narrow_scope_provider, write_secret, AuditSink,
-    Harness, Options, ACTION, ADDRESS_A, B_REQUEST_ID, CITIZEN_A, CITIZEN_B, CLIENT_ID,
-    CURRENT_LINE_A, EXPECTED_CSP, FOREIGN_TARGET_REQUEST_ID, HOSTILE_STREET, OTHER_REQUEST_ID,
-    PROFILE, PROPOSED_LOCALITY, REQUEST_ID, RESOURCE, SCOPE, TARGET_FIELD,
+    browser, cookie_pair, sign_in_to, sign_in_to_with_headers, start_narrow_scope_provider,
+    write_secret, AuditSink, Harness, Options, ACTION, ADDRESS_A, B_REQUEST_ID, CITIZEN_A,
+    CITIZEN_B, CLIENT_ID, CURRENT_LINE_A, EXPECTED_CSP, FOREIGN_TARGET_REQUEST_ID, HOSTILE_STREET,
+    OTHER_REQUEST_ID, PROFILE, PROPOSED_LOCALITY, REQUEST_ID, RESOURCE, SCOPE, TARGET_FIELD,
 };
 
 fn review_path() -> String {
@@ -2177,4 +2177,409 @@ async fn a_read_whose_page_cannot_be_rendered_is_not_audited_ok() {
         ["ok", "refused"],
         "{journal}"
     );
+}
+
+/// Pair each audit `request` with its matching `response` for `action` in
+/// journal order, returning `(outcome, request traceId, response traceId)`.
+fn action_pairs(
+    journal: &str,
+    action: &str,
+) -> Vec<(String, Option<serde_json::Value>, Option<serde_json::Value>)> {
+    let entries: Vec<serde_json::Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|entry| entry["record"]["action"] == action)
+        .collect();
+    let mut pairs = Vec::new();
+    for request in entries.iter().filter(|entry| entry["phase"] == "request") {
+        let correlation = &request["correlation"];
+        let response = entries
+            .iter()
+            .find(|entry| entry["phase"] == "response" && entry["correlation"] == *correlation)
+            .unwrap_or_else(|| panic!("missing response for {action} {correlation} in {journal}"));
+        pairs.push((
+            response["record"]["outcome"].as_str().unwrap().to_owned(),
+            request["record"].get("traceId").cloned(),
+            response["record"].get("traceId").cloned(),
+        ));
+    }
+    pairs
+}
+
+fn assert_no_trace_response_headers(page: &support::Page) {
+    assert!(page.header("traceparent").is_none(), "{:?}", page.headers);
+    assert!(page.header("tracestate").is_none(), "{:?}", page.headers);
+}
+
+#[tokio::test]
+async fn inbound_traceparent_is_recorded_per_request_across_audited_actions_and_never_bleeds() {
+    const START_TRACE: &str = "11111111111111111111111111111111";
+    const SIGNIN_TRACE: &str = "22222222222222222222222222222222";
+    const READ_TRACE: &str = "33333333333333333333333333333333";
+    const SUBMIT_TRACE: &str = "44444444444444444444444444444444";
+    const SIGNOUT_TRACE: &str = "55555555555555555555555555555555";
+    const SPAN: &str = "0123456789abcdef";
+    const VENDOR_STATE: &str = "vendor=do-not-persist";
+
+    let harness = Harness::start().await;
+    let start_header = format!("00-{START_TRACE}-{SPAN}-01");
+    let signin_header = format!("00-{SIGNIN_TRACE}-{SPAN}-01");
+    let read_header = format!("00-{READ_TRACE}-{SPAN}-01");
+    let submit_header = format!("00-{SUBMIT_TRACE}-{SPAN}-01");
+    let signout_header = format!("00-{SIGNOUT_TRACE}-{SPAN}-01");
+
+    // Sign-in start carries a traceparent, callback does not: pending state
+    // never bleeds into the sign-in audit record and absent traceId is omitted.
+    let first_callback = sign_in_to_with_headers(
+        &harness.http,
+        &harness.environment.origin,
+        CITIZEN_A,
+        REQUEST_ID,
+        &[("traceparent", &start_header), ("tracestate", VENDOR_STATE)],
+        &[],
+    )
+    .await;
+    assert_eq!(first_callback.status, StatusCode::OK);
+    assert_no_trace_response_headers(&first_callback);
+
+    // Valid inbound traceparent on sign-in callback.
+    let callback = sign_in_to_with_headers(
+        &harness.http,
+        &harness.environment.origin,
+        CITIZEN_A,
+        REQUEST_ID,
+        &[],
+        &[
+            ("traceparent", &signin_header),
+            ("tracestate", VENDOR_STATE),
+        ],
+    )
+    .await;
+    assert_eq!(callback.status, StatusCode::OK);
+    assert_no_trace_response_headers(&callback);
+    let cookie = cookie_pair(&callback.set_cookie("breg-review-session").unwrap());
+
+    // Valid, malformed, and absent traceparent on reads in the same session.
+    let read_valid = harness
+        .get_with_headers(
+            &review_path(),
+            Some(&cookie),
+            &[("traceparent", &read_header), ("tracestate", VENDOR_STATE)],
+        )
+        .await;
+    assert_eq!(read_valid.status, StatusCode::OK);
+    assert_no_trace_response_headers(&read_valid);
+    let registry = &harness.environment.registry;
+    registry.assert_request_traces(3, Some(&read_header));
+    let csrf = read_valid.input("csrf").unwrap();
+    let view = read_valid.input("view").unwrap();
+
+    let read_malformed = harness
+        .get_with_headers(
+            &review_path(),
+            Some(&cookie),
+            &[
+                ("traceparent", "not-a-traceparent"),
+                ("tracestate", VENDOR_STATE),
+            ],
+        )
+        .await;
+    assert_eq!(read_malformed.status, StatusCode::OK);
+    assert_no_trace_response_headers(&read_malformed);
+    registry.assert_request_traces(3, None);
+
+    let read_absent = harness.get(&review_path(), Some(&cookie)).await;
+    assert_eq!(read_absent.status, StatusCode::OK);
+    assert_no_trace_response_headers(&read_absent);
+    registry.assert_request_traces(3, None);
+
+    // Submit using the view rendered under READ_TRACE carries its own trace.
+    let submitted = harness
+        .post_with_headers(
+            &submit_path(),
+            Some(&cookie),
+            &[("csrf", &csrf), ("view", &view)],
+            &[
+                ("traceparent", &submit_header),
+                ("tracestate", VENDOR_STATE),
+            ],
+        )
+        .await;
+    assert_eq!(submitted.status, StatusCode::OK);
+    assert_no_trace_response_headers(&submitted);
+    registry.assert_request_traces(4, Some(&submit_header));
+
+    // Sign-out carries its own trace, not the submit's or session's.
+    let signed_out = harness
+        .post_with_headers(
+            "/signout",
+            Some(&cookie),
+            &[("csrf", &csrf)],
+            &[
+                ("traceparent", &signout_header),
+                ("tracestate", VENDOR_STATE),
+            ],
+        )
+        .await;
+    assert_eq!(signed_out.status, StatusCode::OK);
+    assert_no_trace_response_headers(&signed_out);
+
+    let journal = harness.environment.audit_text();
+    let id = |value: &str| Some(serde_json::Value::String(value.to_owned()));
+    assert_eq!(
+        action_pairs(&journal, "sign-in"),
+        vec![
+            ("ok".to_owned(), None, None),
+            ("ok".to_owned(), id(SIGNIN_TRACE), id(SIGNIN_TRACE)),
+        ],
+        "{journal}"
+    );
+    assert_eq!(
+        action_pairs(&journal, "read"),
+        vec![
+            ("ok".to_owned(), id(READ_TRACE), id(READ_TRACE)),
+            ("ok".to_owned(), None, None),
+            ("ok".to_owned(), None, None),
+        ],
+        "{journal}"
+    );
+    assert_eq!(
+        action_pairs(&journal, "submit"),
+        vec![("ok".to_owned(), id(SUBMIT_TRACE), id(SUBMIT_TRACE))],
+        "{journal}"
+    );
+    assert_eq!(
+        action_pairs(&journal, "sign-out"),
+        vec![("ok".to_owned(), id(SIGNOUT_TRACE), id(SIGNOUT_TRACE))],
+        "{journal}"
+    );
+
+    assert!(!journal.contains(START_TRACE), "{journal}");
+    assert!(!journal.contains(SPAN), "{journal}");
+    assert!(!journal.contains(VENDOR_STATE), "{journal}");
+    assert!(!journal.contains("traceparent"), "{journal}");
+    assert!(!journal.contains("tracestate"), "{journal}");
+}
+
+#[tokio::test]
+async fn inbound_traceparent_is_scoped_to_the_submit_and_its_conflict_reload() {
+    const PARENT: &str = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02";
+    let harness = Harness::start().await;
+    let (cookie, mut page) = harness.review().await;
+    let registry = &harness.environment.registry;
+    registry.assert_request_traces(3, None);
+
+    // Each conflict renders a fresh form in the same session. Neither the
+    // saved attempt nor the session client may supply the next request's trace.
+    for (problem, parents, expected) in [
+        (BRegProblemCode::PreconditionFailed, 1, Some(PARENT)),
+        (BRegProblemCode::MutationConflict, 2, None),
+        (BRegProblemCode::PreconditionFailed, 0, None),
+    ] {
+        registry.refuse_next_submit(problem);
+        let mut headers = vec![("traceparent", PARENT); parents];
+        headers.push(("tracestate", "vendor=discard"));
+        let csrf = page.input("csrf").unwrap();
+        let view = page.input("view").unwrap();
+        page = harness
+            .post_with_headers(
+                &submit_path(),
+                Some(&cookie),
+                &[("csrf", &csrf), ("view", &view)],
+                &headers,
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::CONFLICT);
+        assert_no_trace_response_headers(&page);
+        // Metadata, draft and target before and after the keyed submit.
+        registry.assert_request_traces(7, expected);
+    }
+    assert_eq!(registry.submits(), 3);
+    assert_eq!(registry.submit_effects(), 0);
+}
+
+#[tokio::test]
+async fn inbound_traceparent_is_recorded_on_refused_and_unfinished_pairs_without_creating_new_events(
+) {
+    const SIGNIN_REFUSED_TRACE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const CSRF_REFUSED_TRACE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const READ_REFUSED_TRACE: &str = "cccccccccccccccccccccccccccccccc";
+    const SUBMIT_REFUSED_TRACE: &str = "dddddddddddddddddddddddddddddddd";
+    const UNFINISHED_TRACE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    const SPAN: &str = "fedcba9876543210";
+
+    let harness = Harness::start().await;
+
+    // 1. Audited refused sign-in callback (provider error on a valid pending flow).
+    let start = harness.get(&sign_in_location(), None).await;
+    let sign_in_cookie = cookie_pair(&start.set_cookie("breg-review-signin").unwrap());
+    let redirected = harness
+        .http
+        .get(format!("{}&login_hint={CITIZEN_A}", start.location()))
+        .send()
+        .await
+        .unwrap();
+    let callback = url::Url::parse(redirected.headers()["location"].to_str().unwrap()).unwrap();
+    let returned: std::collections::BTreeMap<String, String> =
+        callback.query_pairs().into_owned().collect();
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("error", "access_denied");
+    query.append_pair("state", &returned["state"]);
+    if let Some(issuer) = returned.get("iss") {
+        query.append_pair("iss", issuer);
+    }
+    let refused_signin = harness
+        .get_with_headers(
+            &format!("/signin/callback?{}", query.finish()),
+            Some(&sign_in_cookie),
+            &[(
+                "traceparent",
+                &format!("00-{SIGNIN_REFUSED_TRACE}-{SPAN}-01"),
+            )],
+        )
+        .await;
+    assert_eq!(refused_signin.status, StatusCode::BAD_REQUEST);
+    assert_no_trace_response_headers(&refused_signin);
+
+    // Sign in and render a review page without traceparent.
+    let (cookie, page) = harness.review().await;
+    let registry = &harness.environment.registry;
+    registry.assert_request_traces(3, None);
+    let csrf = page.input("csrf").unwrap();
+    let view = page.input("view").unwrap();
+
+    // 2. Pre-boundary refusal (bad CSRF) grants no authority and creates no new audit event.
+    let csrf_refused = harness
+        .post_with_headers(
+            &submit_path(),
+            Some(&cookie),
+            &[("csrf", "wrong"), ("view", &view)],
+            &[("traceparent", &format!("00-{CSRF_REFUSED_TRACE}-{SPAN}-01"))],
+        )
+        .await;
+    assert_eq!(csrf_refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(csrf_refused.error_code(), Some("csrf-refused"));
+    assert_no_trace_response_headers(&csrf_refused);
+    registry.assert_request_traces(0, None);
+
+    // 3. Audited refused read.
+    let read_parent = format!("00-{READ_REFUSED_TRACE}-{SPAN}-01");
+    let refused_read = harness
+        .get_with_headers(
+            &format!("/proposals/{OTHER_REQUEST_ID}"),
+            Some(&cookie),
+            &[("traceparent", &read_parent)],
+        )
+        .await;
+    assert_eq!(refused_read.status, StatusCode::NOT_FOUND);
+    assert_no_trace_response_headers(&refused_read);
+    registry.assert_request_traces(2, Some(&read_parent));
+
+    // 4. Audited refused submit (stale view).
+    let submit_parent = format!("00-{SUBMIT_REFUSED_TRACE}-{SPAN}-01");
+    let refused_submit = harness
+        .post_with_headers(
+            &submit_path(),
+            Some(&cookie),
+            &[("csrf", &csrf), ("view", "unrendered")],
+            &[("traceparent", &submit_parent)],
+        )
+        .await;
+    assert_eq!(refused_submit.status, StatusCode::CONFLICT);
+    assert_no_trace_response_headers(&refused_submit);
+    registry.assert_request_traces(3, Some(&submit_parent));
+
+    // 5. Unfinished submit carries the same inbound traceId on request and unfinished response.
+    registry.lose_next_submit_response_after_commit();
+    let unfinished_parent = format!("00-{UNFINISHED_TRACE}-{SPAN}-01");
+    let unfinished = harness
+        .post_with_headers(
+            &submit_path(),
+            Some(&cookie),
+            &[("csrf", &csrf), ("view", &view)],
+            &[("traceparent", &unfinished_parent)],
+        )
+        .await;
+    assert_eq!(unfinished.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(unfinished.error_code(), Some("registry-unavailable"));
+    assert_no_trace_response_headers(&unfinished);
+    registry.assert_request_traces(4, Some(&unfinished_parent));
+
+    // Replay without traceparent omits traceId (no bleed from the unfinished attempt).
+    let replay = harness
+        .post(
+            &submit_path(),
+            Some(&cookie),
+            &[("csrf", &csrf), ("view", &view)],
+        )
+        .await;
+    assert_eq!(replay.status, StatusCode::OK);
+    assert_no_trace_response_headers(&replay);
+    registry.assert_request_traces(4, None);
+
+    // Sign-out without traceparent omits traceId (no bleed from session).
+    let signed_out = harness
+        .post("/signout", Some(&cookie), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(signed_out.status, StatusCode::OK);
+    assert_no_trace_response_headers(&signed_out);
+
+    let mut journal = String::new();
+    for _ in 0..100 {
+        journal = harness.environment.audit_text();
+        if journal.contains("\"outcome\":\"unfinished\"") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let id = |value: &str| Some(serde_json::Value::String(value.to_owned()));
+    assert_eq!(
+        action_pairs(&journal, "sign-in"),
+        vec![
+            (
+                "refused".to_owned(),
+                id(SIGNIN_REFUSED_TRACE),
+                id(SIGNIN_REFUSED_TRACE),
+            ),
+            ("ok".to_owned(), None, None),
+        ],
+        "{journal}"
+    );
+    assert_eq!(
+        action_pairs(&journal, "read"),
+        vec![
+            ("ok".to_owned(), None, None),
+            (
+                "refused".to_owned(),
+                id(READ_REFUSED_TRACE),
+                id(READ_REFUSED_TRACE),
+            ),
+        ],
+        "{journal}"
+    );
+    assert_eq!(
+        action_pairs(&journal, "submit"),
+        vec![
+            (
+                "refused".to_owned(),
+                id(SUBMIT_REFUSED_TRACE),
+                id(SUBMIT_REFUSED_TRACE),
+            ),
+            (
+                "unfinished".to_owned(),
+                id(UNFINISHED_TRACE),
+                id(UNFINISHED_TRACE),
+            ),
+            ("ok".to_owned(), None, None),
+        ],
+        "{journal}"
+    );
+    assert_eq!(
+        action_pairs(&journal, "sign-out"),
+        vec![("ok".to_owned(), None, None)],
+        "{journal}"
+    );
+    assert!(!journal.contains(CSRF_REFUSED_TRACE), "{journal}");
+    assert!(!journal.contains(SPAN), "{journal}");
 }

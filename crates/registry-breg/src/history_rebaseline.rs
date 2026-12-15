@@ -30,6 +30,7 @@ use crate::history_maintenance::{
 use crate::history_migration::{
     verify_every_live_row_matches_its_journal_head, HistoryMigrationError,
 };
+use crate::migration::operator_reference_is_well_formed;
 use crate::model::CompiledRegistry;
 use crate::postgres::{
     set_force_row_security, verify_migration_role, ConnectionConfig, ExpectedRegistryIdentity,
@@ -38,7 +39,6 @@ use crate::postgres::{
 
 pub use crate::history_maintenance::HistoryMaintenanceTimeouts as HistoryRebaselineTimeouts;
 
-const MAX_OPERATOR_REFERENCE_BYTES: usize = 512;
 const AUDIT_OPERATION_ID: &str = "history-rebaseline-maintenance";
 const BASELINE_SYSTEM_ORIGIN: &str = "breg-coverage-rebaseline-v1";
 /// The audit schema of the coverage rebaseline entry.
@@ -370,8 +370,7 @@ pub(crate) fn history_rebaseline_entry(
 
 fn validate_request(request: &HistoryRebaselineRequest<'_>) -> Result<(), HistoryRebaselineError> {
     request.expected.validate()?;
-    if request.operator_reference.is_empty()
-        || request.operator_reference.len() > MAX_OPERATOR_REFERENCE_BYTES
+    if !operator_reference_is_well_formed(request.operator_reference)
         || request.registry.entities().is_empty()
     {
         return Err(HistoryRebaselineError::InvalidInput);
@@ -380,4 +379,84 @@ fn validate_request(request: &HistoryRebaselineRequest<'_>) -> Result<(), Histor
         return Err(HistoryRebaselineError::InvalidInput);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::migration::tests::{
+        invalid_operator_references, max_valid_operator_reference, MaintenanceFixture,
+    };
+
+    use super::*;
+
+    fn request<'a>(
+        fixture: &'a MaintenanceFixture,
+        operator_reference: &'a str,
+    ) -> HistoryRebaselineRequest<'a> {
+        HistoryRebaselineRequest {
+            expected: &fixture.first,
+            migration_role: &fixture.migration_role,
+            lock_key: fixture.lock_key,
+            timeouts: fixture.timeouts,
+            audit: &fixture.keyed_audit,
+            operator_reference,
+            registry: &fixture.registry,
+        }
+    }
+
+    #[test]
+    fn validate_request_enforces_shared_operator_reference_grammar() {
+        const CANARY: &str = "rebaseline-lib-canary-5d2e";
+
+        let fixture = MaintenanceFixture::new("rebaseline", 0x81);
+        let max_valid = max_valid_operator_reference();
+        assert_eq!(validate_request(&request(&fixture, &max_valid)), Ok(()));
+        assert_eq!(
+            validate_request(&HistoryRebaselineRequest {
+                audit: &fixture.unkeyed_audit,
+                ..request(&fixture, &max_valid)
+            }),
+            Err(HistoryRebaselineError::InvalidInput)
+        );
+
+        for invalid in invalid_operator_references(CANARY) {
+            let error = validate_request(&request(&fixture, &invalid))
+                .expect_err("invalid operator reference is refused");
+            assert_eq!(error, HistoryRebaselineError::InvalidInput, "{invalid:?}");
+            let rendered = format!("{error:?} {error}");
+            assert!(!rendered.contains(CANARY), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn rebaseline_operator_reference_preserves_keyed_activation_scoped_hash() {
+        const VALUE: &str = "Ops.2026_12:inc/2#42-A";
+
+        let fixture = MaintenanceFixture::new("rebaseline", 0x81);
+        let req = request(&fixture, VALUE);
+        let hashed = rebaseline_operator_reference(&req).expect("operator reference hashes");
+        assert_eq!(
+            hashed,
+            fixture.expected_hash("breg-history-rebaseline-operator-v1", VALUE)
+        );
+        assert!(hashed.starts_with("hmac-sha256:") && !hashed.contains(VALUE));
+        assert_ne!(
+            hashed,
+            rebaseline_operator_reference(&HistoryRebaselineRequest {
+                expected: &fixture.second,
+                ..request(&fixture, VALUE)
+            })
+            .expect("second activation hashes")
+        );
+        assert_ne!(
+            hashed,
+            rebaseline_operator_reference(&request(&fixture, &VALUE.to_ascii_lowercase()))
+                .expect("case-different reference hashes")
+        );
+
+        let entry = history_rebaseline_request_entry(&req, "corr-1".to_owned())
+            .expect("request entry builds");
+        assert_eq!(entry.record()["operatorReference"], hashed);
+        assert!(!entry.record().to_string().contains(VALUE));
+    }
 }

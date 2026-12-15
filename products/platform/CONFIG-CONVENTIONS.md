@@ -1095,6 +1095,8 @@ appears here or in the list after the table.
 | `messagingctl dev` | `rstack dev` | Platform, v0.49.0 |
 | `preview.functions` | `functions.<id>.callers` in `service.yaml` | Platform, v0.53.0 |
 | `preview.coordinatorFunctions` | `coordinator: {}` under `functions.<id>.callers` in `service.yaml` | Platform, v0.53.0 |
+| `database.testOnlyPlaintext` | `database.transport` | Platform, v0.56.0 |
+| `store.testOnlyPlaintext` | `store.transport` | Adapter, v0.56.0 |
 
 **Not refused.** These spellings look retired but are not, so neither check
 refuses them. Do not add them to the table.
@@ -1125,6 +1127,198 @@ location is in the schema of a format that the base commit's registry listed
 without a schema: that is the format's first published schema, and it records
 respellings a correct file already wrote, which no earlier register could
 locate.
+
+## 14. Command lines
+
+These rules govern the command grammar of product operator CLIs (`*ctl`
+binaries), and apply to `rstack` where a rule names it. Product `*ctl`
+binaries act on one product's projects, packages, and deployments and follow
+CFG-DIAG-4 for exit codes and machine-readable operator reports. `rstack` is
+the local launcher, component manager, and development orchestrator: it
+dispatches product commands and keeps its own launcher commands (`install`,
+`update`, `cleanup`, `doctor`, `components`). Launcher commands follow the
+shared flag and version rules below while retaining `rstack`'s existing
+`schema_version` JSON report envelope. These rules do not change that
+envelope.
+
+**CFG-CLI-1 (MUST). The project is positional.** The project directory a
+command acts on is the positional argument `PROJECT`, placed after any subject
+the command names (`<SUBJECT> [PROJECT]`) and defaulting to `.` where
+optional. Where a command accepts one of several mutually exclusive inputs
+(such as a project directory, a built package, or a runtime file), `PROJECT`
+is the positional member of that single-choice input group. `init` takes its
+destination directory positionally (`DIRECTORY`, `DESTINATION`, or `PROJECT`).
+A second project in a cross-product command uses `--<product>-project` (for
+example `caseworkctl provider add --breg-project <PROJECT>` or
+`rstack identity generate thunderid --<product>-project <DIR>`). A flag that
+names a single file rather than a project directory uses a file-named flag
+such as `--project-file <FILE>`, not `--project`. Inputs that would collide
+with a trailing optional `PROJECT`, such as repeatable export directories or
+an optional definition identifier, are passed as flags rather than competing
+positionals. No command in a product `*ctl` binary or `rstack` spells
+`--project`, including as a hidden argument (CFG-CHANGE-1).
+*Why:* one position for the project directory across every binary removes
+per-product flag guessing, and refusing hidden aliases prevents drift.
+*Enforced by:* CLI command-tree tests (including hidden arguments) and product
+CLI usage-refusal tests (exit `2`).
+
+**CFG-CLI-2 (MUST). Preview and commit use `--apply` and `--dry-run`.** A
+command that erases, purges, or retains data (`erase`, `erase-expired`,
+`purge`, `retain`), or any command that changes existing state and offers a
+preview, previews by default and acts only when `--apply` is passed. A preview
+changes nothing and writes no erase audit entry. It may take the same lock as
+the erase. A preview reports every figure that describes what the erasure would
+remove, and omits post-erase outcome figures from work a preview does not do.
+For example, on `bregctl proposal-retention erase`, a preview makes no external
+deletion retries and reports eligibility and removal figures, while the
+external-storage outcome counts `pendingExternalDeletions` and
+`externalDeletionTombstones` appear only after `--apply` and are omitted on a
+preview rather than reported as zero or null (existing refusals for an
+ineligible target stay on `--apply`). Where a count of what would be removed
+exists only as the result of a delete (such as `bregctl history erase`), the
+preview runs the erase inside a transaction that is rolled back so those counts
+are exact. A read-only preview with fewer removal counts is not acceptable. In
+human text output, when an erasure command previews without `--apply`, it exits
+`0` and writes a preview notice as the final line on standard error so a
+preview cannot be mistaken for a completed erase:
+
+- Ordinary erasure previews (cutoff-based retention or expiration commands and
+  rebuildable-cache purges such as `bregctl external-projection purge`) write
+  `Preview only. Nothing was erased. Pass --apply to erase.`
+- Irreversible erasure previews (such as `bregctl history erase` and
+  `bregctl proposal-retention erase`) write
+  `Preview only. Nothing was erased. This erasure cannot be undone. Pass --apply to erase.`
+
+Under `--format json`, a preview exits `0`, leaves standard error empty, and
+signals the preview with `applied: false` in the JSON report. Deployment
+activation keeps separate `plan` and `apply` subcommands because planning and
+applying run under separate credentials and operator references.
+
+A command that creates new output without modifying existing state
+(`<product>ctl package` when it offers a preview, and `rstack update`, which
+installs a new generation and leaves earlier generations intact until
+`cleanup`) acts by default and previews with `--dry-run`. On
+`<product>ctl package` commands that support `--dry-run`, `--output` and
+`--dry-run` form one required single-choice group. Adding `--dry-run` to
+`package` commands that do not offer a preview is optional.
+
+No product `*ctl` or `rstack` command provides a `dry-run` subcommand or
+`dry-run` subcommand alias (visible or hidden), and none spells `--execute`,
+`--preview`, or `--write` to choose between preview and commit. Generator
+verification (`--check`, which verifies a committed generated file is current
+rather than previewing an update), kept-generator file-writing flags (on
+`rstack service access-report`, where `--write` writes the kept human report
+and is mutually exclusive with `--check`), and overwrite flags (`--force`) are
+distinct from preview-versus-commit and remain separate.
+
+*Exceptions:*
+
+- **Immediate completion of already-recorded deletions:** a command that only
+  completes deletions the registry has already recorded acts at once without
+  `--apply`. `bregctl proposal-retention cleanup-attachments` selects nothing,
+  cannot touch a file that is still referenced, and is scheduled by operators.
+  A scheduled run that previewed by default would leave already-erased files in
+  external storage with no signal.
+- **Exact-target guarded discard:** `bregctl hook discard` acts immediately
+  without `--apply`, because it permanently discards one named retained
+  delivery and is guarded by `--expected-generation`, which already fails when
+  the delivery changed.
+- **Explicit author consent:** `evidencectl fixtures record-facts --write`
+  retains its required `--write` flag and offers no preview, because `--write`
+  is the author's explicit consent to capture private values into the fixture
+  file (a preview would have to read private values before that consent is
+  given), not a preview-versus-commit switch. This consent exception is
+  separate from kept-generator `--write` flags and grants no general `--write`
+  exemption.
+- **Held erase command:** `bregctl field-encryption erase-history` stays held
+  outside the preview-by-default `--apply` requirement and keeps its current
+  behavior, because its erase runs as several bounded, committed phases with a
+  mandatory rebaseline. Neither a count of pending boundaries nor one
+  rolled-back transaction reproduces what it would do, and shipping a preview
+  that reports fewer items than the erase would touch is not acceptable.
+
+*Machine-readable reports:* an `--apply` command reports `applied` (`true` or
+`false`), with standard error empty under `--format json` (`applied: false` is
+the preview signal), and a `--dry-run` command, including
+`rstack update --dry-run`, reports `dryRun` (`true` or `false`). Product `*ctl`
+commands carry these members in their CFG-DIAG-4 report envelope, while
+`rstack update` retains `rstack`'s existing `schema_version` JSON report
+envelope. This rule does not change `rstack`'s envelope.
+*Why:* consistent preview defaults for data erasure prevent accidental deletion
+when an operator intends to inspect what would be removed, and matching
+booleans let scripts confirm whether a run changed state.
+*Enforced by:* CLI command-tree tests (including hidden commands, hidden
+arguments, and aliases) and product CLI tests verifying that nothing is erased
+and no erase audit entry is written without `--apply`, and checking the exact
+human-text preview stderr notice, empty stderr under `--format json`, and
+report fields.
+
+**CFG-CLI-3 (MUST). Project templates use `--template` and `--template-dir`,
+never `--starter`.** `init --template <ID>` initializes from a shipped
+whole-project template named by identifier, and `init --template-dir <DIR>`
+copies a local whole-project template directory. A named preset for
+model-based selection beside `--selection <FILE>` is not a whole-project
+template and uses `--selection-preset <NAME>` (keeping `--selection <FILE>`).
+No command in a product `*ctl` binary or `rstack` spells `--starter`,
+including as a hidden argument (CFG-CHANGE-1).
+*Why:* `--starter` mixed two different concepts (a local directory copy and a
+model selection preset) beside `--template`.
+*Enforced by:* CLI command-tree tests (including hidden arguments) and product
+`init` CLI tests.
+
+**CFG-CLI-4 (MUST). Deployment status uses `status --runtime-config`, and
+`--version` is plain text.** In every product `*ctl` binary whose product
+records package activations (products with `plan` and `apply` subcommands, and
+products with a target-authority activation ledger such as Evidence),
+`<product>ctl status --runtime-config <FILE>` reports the active or bound
+package and the activation history the deployment records. In `evidencectl`,
+`status` is read-only: it acquires no lock, writes no audit record, and
+outputs no identity values.
+
+*Exceptions:*
+
+- `coordinatorctl` reserves `status` for workflow run progress
+  (`coordinatorctl status --run <RUN>`), so its deployment activation query is
+  named `coordinatorctl deployment-status --runtime-config <FILE>`.
+- `discoveryctl` has no activation ledger and does not provide `status`,
+  because the `discovery` runtime selects its immutable index package directly
+  from the runtime file. Operators validate configuration with
+  `discoveryctl check --runtime-config <FILE>` and check process readiness on
+  `/ready`.
+- `adapterctl` has no activation ledger and does not provide `status`, because
+  Registry Adapter has no package activation step (`adapterctl provision` and
+  `adapterctl job provision` create PostgreSQL roles and databases only).
+  Neither `AdapterRuntimeConfig` nor `AdapterJobRuntimeConfig` selects the
+  project, profile, pack, or job: the runtime binaries bind those authored
+  inputs alongside the runtime file at startup. Operators validate project and
+  runtime inputs together with `adapterctl check <PROJECT> --runtime-config <FILE>`
+  (adding `--profile` and `--pack` when separate from the project),
+  `adapterctl job check <PACK> <JOB> --runtime-config <FILE>` (adding paired
+  `--profile <FILE> --project-file <FILE>` when separate from the pack), or
+  `adapterctl payments check <FILE>` (adding `--provider-pack` for each pinned
+  pack). The facade (`adapter serve --project ...`) and standalone payment host
+  (`adapter serve --payments-config ...`) serve `/ready`, and the facade also
+  exposes authenticated `GET /.well-known/registry-adapter/effective-contract`
+  for served contract identity. The ingestion job host (`adapter-job`) serves
+  `/ready` only during `adapter-job pass --loop` when built with `job-hook` and
+  configured with `hookIngress` (one-shot commands and interval-only loops open
+  no `/ready` listener, and `adapter-job status` reports item counts and pass
+  schedule rather than package activation history).
+- `rstack` is a local launcher and component manager rather than a product
+  deployment tool and has no deployment `status --runtime-config` command
+  (`rstack components list` and `rstack doctor` inspect the local
+  installation).
+
+Across every product `*ctl` binary and `rstack`, `--version` prints a single
+plain-text line `<binary> <version>` and exits `0` in every output format,
+including under `--format json`. There is no JSON form of `--version`:
+machine consumers read the `version` member that product `*ctl` JSON reports
+already carry (CFG-DIAG-4).
+*Why:* one read-only query reports active deployment packages without
+per-product passthrough commands, and plain-text `--version` preserves
+line-based version checks while JSON reports already carry `version`.
+*Enforced by:* CLI command-tree tests, product CLI tests for `status` and
+`--version` in human and `--format json` modes, and review citing the rule.
 
 ## Exceptions
 
@@ -1183,6 +1377,7 @@ Each MUST rule appears once; SHOULD rules are in the last row.
 | CFG-CHECK-1 to 3; CFG-DIAG-3, 4, 6; CFG-ID-4, 5; CFG-VAL-8, 9; CFG-SCHEMA-7 | product CLI tests and the corpus runner; for CFG-ID-4, CFG-ID-5, CFG-VAL-8 and CFG-VAL-9 the cases at the registry's `conformance` roles (dangling reference, duplicate id, escaping path, mistyped operand); for CFG-SCHEMA-7 the runner's `init` mode (the modeline each product's init command writes); for CFG-CHECK-1 also the convention lint (the registry's `check` field) |
 | CFG-ID-8 | shared separator-collision helper tests; product tests enumerating typed definition namespaces and exact related source locations; the corpus's fixture and scenario case-definition collisions |
 | CFG-CHANGE-5 | the convention lint compares the exceptions register with the base entry by entry (rule, format, location): an added entry outside the growth classes fails, and so does a class change, so deletion is the only other change and a moved entry counts as added; an explicit `--base` without the register fails |
+| CFG-CLI-1 to 4 | CLI command-tree and product CLI tests, and review citing the rule |
 | CFG-ID-2, 3; CFG-VAL-4, 5; CFG-NAME-7; CFG-EMPTY-3, 6; CFG-EMBED-1; CFG-CHANGE-3, 4 | review citing the rule; CFG-EMPTY-3 also needs a security review note (AGENTS.md) |
 | CFG-ENV-5; CFG-VAL-10; CFG-NAME-6, 8; CFG-EMPTY-5; CFG-SCHEMA-9; CFG-CHECK-4 (SHOULD) | review |
 

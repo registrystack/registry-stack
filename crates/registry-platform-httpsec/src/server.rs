@@ -20,33 +20,15 @@ use tower::{Layer, Service};
 use tower_http::limit::RequestBodyLimitLayer;
 use ulid::Ulid;
 
-use crate::{client::is_lower_hex as lower_hex, TraceId};
+use crate::{TraceContext, TraceId};
 
 pub const DEFAULT_REQUEST_BODY_LIMIT_BYTES: usize = 1024 * 1024;
 
-/// Effective request trace. Invalid inbound `traceparent` values are replaced
-/// with a server-created trace. One valid inbound `traceparent` is retained.
-/// Caller-supplied `tracestate` never enters a response.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TraceContext {
-    pub trace_id: TraceId,
-    span_id: String,
-    trace_flags: String,
-}
-
 impl TraceContext {
+    /// Replace invalid or missing inbound `traceparent` values with a server-created trace.
     #[must_use]
     pub fn from_headers(headers: &HeaderMap) -> Self {
-        let mut values = headers.get_all("traceparent").iter();
-        let parsed = values
-            .next()
-            .and_then(|value| value.to_str().ok())
-            .and_then(parse_traceparent);
-        if values.next().is_some() {
-            Self::server_created()
-        } else {
-            parsed.unwrap_or_else(Self::server_created)
-        }
+        Self::from_inbound(headers).unwrap_or_else(Self::server_created)
     }
 
     #[must_use]
@@ -59,47 +41,6 @@ impl TraceContext {
             trace_flags: "01".into(),
         }
     }
-
-    /// Attach the safe response trace context, dropping any caller-controlled
-    /// vendor state that a prior middleware might otherwise reflect.
-    pub fn apply(&self, headers: &mut HeaderMap) {
-        headers.remove("tracestate");
-        let traceparent = format!(
-            "00-{}-{}-{}",
-            self.trace_id.as_str(),
-            self.span_id,
-            self.trace_flags
-        );
-        if let Ok(value) = HeaderValue::from_str(&traceparent) {
-            headers.insert(HeaderName::from_static("traceparent"), value);
-        }
-    }
-}
-
-fn parse_traceparent(value: &str) -> Option<TraceContext> {
-    if !value.is_ascii() || value.len() != 55 {
-        return None;
-    }
-    let parts = value.split('-').collect::<Vec<_>>();
-    if parts.len() != 4 || parts[0] != "00" {
-        return None;
-    }
-    let trace = parts[1];
-    let parent = parts[2];
-    let flags = parts[3];
-    if !lower_hex(trace, 32)
-        || trace.bytes().all(|byte| byte == b'0')
-        || !lower_hex(parent, 16)
-        || parent.bytes().all(|byte| byte == b'0')
-        || !lower_hex(flags, 2)
-    {
-        return None;
-    }
-    Some(TraceContext {
-        trace_id: TraceId::parse(trace).ok()?,
-        span_id: parent.to_owned(),
-        trace_flags: flags.to_owned(),
-    })
 }
 
 // The request trace id is the one value `record_refusal!` takes from a request:
@@ -823,8 +764,10 @@ mod tests {
             "00-0123456789abcdef0123456789abcdef-0123456789abcdeF-01",
             "00-0123456789abcdef0123456789abcdef-0123456789abcdef-0A",
         ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("traceparent", HeaderValue::from_static(value));
             assert!(
-                parse_traceparent(value).is_none(),
+                TraceContext::from_inbound(&headers).is_none(),
                 "accepted non-lowercase traceparent {value}"
             );
         }
@@ -893,6 +836,160 @@ mod tests {
 
         let trace = TraceContext::from_headers(&request_headers);
         assert_ne!(trace.trace_id.as_str(), supplied_trace_id);
+    }
+
+    #[test]
+    fn from_inbound_retains_valid_trace_span_and_flags_without_vendor_state() {
+        const CANARY: &str = "7tenant@vendor-system=caller-controlled-canary";
+        for (inbound, expected_trace_id) in [
+            (
+                "00-0123456789abcdef0123456789abcdef-fedcba9876543210-00",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            (
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-fe",
+                "4bf92f3577b34da6a3ce929d0e0e4736",
+            ),
+            (
+                "00-abcdef0123456789abcdef0123456789-0000000000000001-01",
+                "abcdef0123456789abcdef0123456789",
+            ),
+        ] {
+            let mut request_headers = HeaderMap::new();
+            request_headers.insert("traceparent", HeaderValue::from_static(inbound));
+            request_headers.insert("tracestate", HeaderValue::from_static(CANARY));
+
+            let inbound_trace = TraceContext::from_inbound(&request_headers)
+                .expect("valid v0 traceparent must parse");
+            assert_eq!(inbound_trace.trace_id.as_str(), expected_trace_id);
+            assert_eq!(TraceContext::from_headers(&request_headers), inbound_trace);
+
+            let mut response_headers = HeaderMap::new();
+            response_headers.insert("tracestate", HeaderValue::from_static(CANARY));
+            inbound_trace.apply(&mut response_headers);
+            assert_eq!(
+                response_headers
+                    .get("traceparent")
+                    .expect("traceparent header is written")
+                    .to_str()
+                    .expect("traceparent is ASCII"),
+                inbound
+            );
+            assert!(!response_headers.contains_key("tracestate"));
+            assert!(response_headers.values().all(|value| {
+                !value
+                    .to_str()
+                    .expect("response headers are ASCII")
+                    .contains("caller-controlled-canary")
+            }));
+        }
+    }
+
+    #[test]
+    fn from_inbound_returns_none_for_absent_duplicate_and_comma_joined_headers() {
+        const FIRST: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+        const SECOND: &str = "00-fedcba9876543210fedcba9876543210-fedcba9876543210-00";
+
+        let empty = HeaderMap::new();
+        assert_eq!(TraceContext::from_inbound(&empty), None);
+        let fallback_empty = TraceContext::from_headers(&empty);
+        let mut response_headers = HeaderMap::new();
+        fallback_empty.apply(&mut response_headers);
+        assert_eq!(
+            crate::response_trace_id(&response_headers),
+            Ok(fallback_empty.trace_id)
+        );
+
+        let mut tracestate_only = HeaderMap::new();
+        tracestate_only.insert("tracestate", HeaderValue::from_static("vendor=1"));
+        assert_eq!(TraceContext::from_inbound(&tracestate_only), None);
+
+        for (first, second) in [(FIRST, FIRST), (FIRST, SECOND), (FIRST, "malformed")] {
+            let mut duplicate = HeaderMap::new();
+            duplicate.append("traceparent", HeaderValue::from_static(first));
+            duplicate.append("traceparent", HeaderValue::from_static(second));
+            assert_eq!(TraceContext::from_inbound(&duplicate), None);
+            let fallback = TraceContext::from_headers(&duplicate);
+            assert_ne!(
+                fallback.trace_id.as_str(),
+                "0123456789abcdef0123456789abcdef"
+            );
+            assert_ne!(
+                fallback.trace_id.as_str(),
+                "fedcba9876543210fedcba9876543210"
+            );
+        }
+
+        for combined in [format!("{FIRST}, {SECOND}"), format!("{FIRST},{FIRST}")] {
+            let mut comma_joined = HeaderMap::new();
+            comma_joined.insert(
+                "traceparent",
+                HeaderValue::from_str(&combined).expect("comma-joined header is ASCII"),
+            );
+            assert_eq!(TraceContext::from_inbound(&comma_joined), None);
+            let fallback = TraceContext::from_headers(&comma_joined);
+            assert_ne!(
+                fallback.trace_id.as_str(),
+                "0123456789abcdef0123456789abcdef"
+            );
+        }
+    }
+
+    #[test]
+    fn from_inbound_rejects_malformed_non_ascii_zero_and_uppercase_values() {
+        let invalid_ascii = [
+            "",
+            "not-a-traceparent",
+            "00-00000000000000000000000000000000-0123456789abcdef-01",
+            "00-0123456789abcdef0123456789abcdef-0000000000000000-01",
+            "00-0123456789abcdeF0123456789abcdef-0123456789abcdef-01",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdeF-01",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-0A",
+            "01-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+            "ff-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01-extra",
+            " 00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01 ",
+            "00-0123456789abcdef0123456789abcdeg-0123456789abcdef-01",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef00-01",
+        ];
+        for value in invalid_ascii {
+            let mut headers = HeaderMap::new();
+            headers.insert("traceparent", HeaderValue::from_static(value));
+            assert_eq!(
+                TraceContext::from_inbound(&headers),
+                None,
+                "accepted invalid traceparent {value:?}"
+            );
+            let fallback = TraceContext::from_headers(&headers);
+            let mut response_headers = HeaderMap::new();
+            fallback.apply(&mut response_headers);
+            assert_eq!(
+                crate::response_trace_id(&response_headers),
+                Ok(fallback.trace_id)
+            );
+        }
+
+        let invalid_bytes: [&[u8]; 2] = [
+            b"00-0123456789abcdef0123456789abcdef-0123456789abcdef-0\xff",
+            b"00-0123456789abcdef0123456789abcde\xc3\xa9-0123456789abcdef-01",
+        ];
+        for raw in invalid_bytes {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "traceparent",
+                HeaderValue::from_bytes(raw).expect("non-ASCII test bytes build a HeaderValue"),
+            );
+            assert_eq!(TraceContext::from_inbound(&headers), None);
+            let fallback = TraceContext::from_headers(&headers);
+            let mut response_headers = HeaderMap::new();
+            fallback.apply(&mut response_headers);
+            assert_eq!(
+                crate::response_trace_id(&response_headers),
+                Ok(fallback.trace_id)
+            );
+        }
     }
 
     #[test]

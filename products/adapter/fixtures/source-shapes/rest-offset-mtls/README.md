@@ -113,5 +113,5 @@ holds the current contract for each construct.
 ```
 adapterctl check products/adapter/fixtures/source-shapes/rest-offset-mtls/project.yaml \
   --profile products/adapter/profiles/breg-records/profile.yaml \
-  --runtime products/adapter/fixtures/source-shapes/rest-offset-mtls/runtime.yaml
+  --runtime-config products/adapter/fixtures/source-shapes/rest-offset-mtls/runtime.yaml
 ```

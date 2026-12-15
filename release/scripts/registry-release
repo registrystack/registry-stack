@@ -9,6 +9,7 @@ import json
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -206,6 +207,39 @@ RELEASE_BUILDKIT_IMAGE = (
 GITHUB_REMOTE = re.compile(
     r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
     r"(?P<repository>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$"
+)
+RELEASE_TOOLS_REMEDIATION_DOC = (
+    'release/OPERATIONS.md, "Operator CLI prerequisites"'
+)
+RELEASE_TOOL_PREREQUISITES = (
+    (
+        "gh",
+        ("attestation", "verify", "--help"),
+        "attestation verify",
+        (
+            "--bundle",
+            "--repo",
+            "--signer-workflow",
+            "--signer-digest",
+            "--source-ref",
+            "--source-digest",
+            "--deny-self-hosted-runners",
+        ),
+        "install or upgrade gh (v2.68.0 or later) and see "
+        f"{RELEASE_TOOLS_REMEDIATION_DOC}",
+    ),
+    (
+        "cosign",
+        ("verify-blob", "--help"),
+        "verify-blob",
+        (
+            "--bundle",
+            "--certificate-identity",
+            "--certificate-oidc-issuer",
+        ),
+        "install or configure cosign (v3.0.4 or later) and see "
+        f"{RELEASE_TOOLS_REMEDIATION_DOC}",
+    ),
 )
 
 
@@ -542,6 +576,457 @@ def external_pin_errors(
     return errors
 
 
+# Release manifest warnings gate (from v0.60.0).
+# Invariant: a release whose product changelogs carry BREAKING: lines publishes
+# a manifest that names those migrations.
+# Owner: release tooling.
+# Review condition: after 1.0, when breaking changes within 1.x are no longer
+# allowed, decide whether the check still earns its place.
+WARNINGS_SCHEMA_MINIMUM_VERSION = (0, 60, 0)
+WARNING_CODE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+BREAKING_WARNING_CLASSIFICATIONS = (
+    "breaking-change",
+    "breaking-product-replacement",
+    "breaking-product-retirement",
+)
+NONBREAKING_WARNING_CLASSIFICATIONS = (
+    "hosted-gate-held",
+    "adopter-gate-pending",
+    "failed-train-recorded",
+)
+WARNING_CLASSIFICATIONS = (
+    BREAKING_WARNING_CLASSIFICATIONS + NONBREAKING_WARNING_CLASSIFICATIONS
+)
+WARNING_SURFACES = (
+    "configuration",
+    "http",
+    "sdk",
+    "cli",
+    "state",
+    "deployment",
+)
+WARNING_BASE_KEYS = frozenset({"code", "classification", "detail"})
+WARNING_BREAKING_REQUIRED_KEYS = frozenset(
+    {"surface", "products", "action", "notes", "check"}
+)
+WARNING_BREAKING_ALLOWED_KEYS = (
+    WARNING_BASE_KEYS | WARNING_BREAKING_REQUIRED_KEYS | frozenset({"example"})
+)
+WARNING_EXAMPLE_KEYS = frozenset({"file", "before", "after"})
+WARNING_NOTES_SECTION_HEADING = "Compatibility and upgrade"
+
+
+def _manifest_label(repo_root: Path, manifest_path: Path | None) -> str:
+    if manifest_path is None:
+        return "release manifest"
+    try:
+        return manifest_path.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return str(manifest_path)
+
+
+def _read_optional_repo_text(
+    repo_root: Path, rel_path: str, source_ref: str | None
+) -> tuple[str, str | None]:
+    if release_notes.uses_source_ref(source_ref):
+        listed = subprocess.run(
+            ["git", "ls-tree", "--name-only", source_ref, "--", rel_path],
+            cwd=repo_root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if listed.returncode != 0:
+            return "error", f"git ls-tree exited {listed.returncode}"
+        if not listed.stdout.strip():
+            return "missing", None
+    else:
+        path = repo_root / rel_path
+        if not path.exists() and not path.is_symlink():
+            return "missing", None
+    text, error = release_notes.read_listed_repo_text(repo_root, rel_path, source_ref)
+    if error is not None or text is None:
+        return "error", error or "unreadable"
+    return "ok", text
+
+
+def _release_notes_compatibility_headings(text: str) -> set[str] | None:
+    headings: set[str] | None = None
+    in_section = False
+    for _line_number, line in release_notes.iter_non_fenced_markdown_lines(text):
+        level2 = re.match(r"^##[ \t]+(.+?)[ \t]*$", line)
+        if level2 is not None:
+            if level2.group(1) == WARNING_NOTES_SECTION_HEADING:
+                in_section = True
+                if headings is None:
+                    headings = set()
+            else:
+                in_section = False
+            continue
+        if re.match(r"^#[ \t]+", line) is not None:
+            in_section = False
+            continue
+        if in_section:
+            level3 = re.match(r"^###[ \t]+(.+?)[ \t]*$", line)
+            if level3 is not None:
+                assert headings is not None
+                headings.add(level3.group(1))
+    return headings
+
+
+def _check_mapping_keys(
+    prefix: str,
+    mapping: dict[Any, Any],
+    allowed_keys: frozenset[str],
+    errors: list[str],
+    *,
+    unsupported_note: str | None = None,
+) -> None:
+    non_string_keys = [key for key in mapping if not isinstance(key, str)]
+    if non_string_keys:
+        rendered = ", ".join(repr(key) for key in non_string_keys)
+        errors.append(f"{prefix} has non-string key(s) {rendered}; use string field names")
+    unknown_keys = sorted({key for key in mapping if isinstance(key, str)} - allowed_keys)
+    if unknown_keys:
+        rendered = ", ".join(unknown_keys)
+        if unsupported_note is not None:
+            errors.append(f"{prefix} has unsupported field(s) {rendered} {unsupported_note}")
+        else:
+            errors.append(f"{prefix} has unknown field(s) {rendered}; remove {rendered}")
+
+
+def _require_nonempty_text(
+    prefix: str,
+    mapping: dict[Any, Any],
+    field: str,
+    repair: str,
+    errors: list[str],
+    *,
+    single_paragraph: bool = False,
+) -> str | None:
+    if field not in mapping:
+        errors.append(f"{prefix} missing '{field}'; add {repair}")
+        return None
+    value = mapping[field]
+    valid = isinstance(value, str) and bool(value.strip())
+    if valid and single_paragraph:
+        valid = re.search(r"\r?\n[ \t]*\r?\n", value.strip()) is None
+    if not valid:
+        errors.append(f"{prefix}.{field} is invalid; set it to {repair}")
+        return None
+    return value
+
+
+def _require_enum(
+    prefix: str,
+    mapping: dict[Any, Any],
+    field: str,
+    allowed: tuple[str, ...],
+    errors: list[str],
+) -> str | None:
+    choices = ", ".join(allowed)
+    if field not in mapping:
+        errors.append(f"{prefix} missing '{field}'; set {field} to one of: {choices}")
+        return None
+    value = mapping[field]
+    if not isinstance(value, str) or value not in allowed:
+        errors.append(f"{prefix}.{field} {value!r} is invalid; use one of: {choices}")
+        return None
+    return value
+
+
+def _validate_warning_example(prefix: str, example: Any, errors: list[str]) -> None:
+    example_prefix = f"{prefix}.example"
+    if not isinstance(example, dict):
+        errors.append(f"{example_prefix} must be an object with file, before, and after")
+        return
+    _check_mapping_keys(example_prefix, example, WARNING_EXAMPLE_KEYS, errors)
+    _require_nonempty_text(example_prefix, example, "file", "a plain file name", errors)
+    _require_nonempty_text(example_prefix, example, "before", "non-empty literal text", errors)
+    if "after" not in example:
+        errors.append(
+            f"{example_prefix} missing 'after'; add literal text (empty string allowed when removed)"
+        )
+    elif not isinstance(example["after"], str):
+        errors.append(
+            f"{example_prefix}.after must be a string; set it to literal text (empty string allowed)"
+        )
+
+
+def _validate_warning_entry(
+    manifest_label: str,
+    index: int,
+    entry: Any,
+    version: str,
+    product_names: set[str] | None,
+    seen_codes: set[str],
+    breaking_notes_checks: list[tuple[str, str]],
+    errors: list[str],
+) -> bool:
+    slot = f"warnings[{index}]"
+    if not isinstance(entry, dict):
+        errors.append(
+            f"{manifest_label}: {slot} must be an object; provide code, classification, and detail"
+        )
+        return False
+
+    code = entry.get("code")
+    entry_label = f"{slot} ({code})" if isinstance(code, str) and code.strip() else slot
+    prefix = f"{manifest_label}: {entry_label}"
+
+    if "code" not in entry:
+        errors.append(f"{manifest_label}: {slot} missing 'code'; add a unique lowercase kebab-case code")
+    elif not isinstance(code, str) or WARNING_CODE.fullmatch(code) is None:
+        errors.append(f"{prefix}.code {code!r} is invalid; use lowercase kebab-case")
+    elif code in seen_codes:
+        errors.append(f"{prefix} duplicates code {code!r}; assign a unique code")
+    else:
+        seen_codes.add(code)
+
+    classification = _require_enum(prefix, entry, "classification", WARNING_CLASSIFICATIONS, errors)
+    is_breaking = classification in BREAKING_WARNING_CLASSIFICATIONS
+    is_nonbreaking = classification in NONBREAKING_WARNING_CLASSIFICATIONS
+
+    _require_nonempty_text(
+        prefix,
+        entry,
+        "detail",
+        "one non-empty paragraph",
+        errors,
+        single_paragraph=True,
+    )
+    _check_mapping_keys(
+        prefix,
+        entry,
+        WARNING_BASE_KEYS if is_nonbreaking else WARNING_BREAKING_ALLOWED_KEYS,
+        errors,
+        unsupported_note=(
+            f"for {classification!r}; keep only code, classification, and detail"
+            if is_nonbreaking
+            else None
+        ),
+    )
+
+    if not is_breaking:
+        return False
+
+    surface = _require_enum(prefix, entry, "surface", WARNING_SURFACES, errors)
+
+    products = entry.get("products")
+    valid_products_text = ", ".join(sorted(product_names)) if product_names else "(none found)"
+    if "products" not in entry:
+        errors.append(
+            f"{prefix} missing 'products'; add a non-empty list of directory names under products/"
+        )
+    elif not isinstance(products, list) or not products:
+        errors.append(f"{prefix}.products must be a non-empty list of directory names under products/")
+    else:
+        seen_products: set[str] = set()
+        for product_index, product in enumerate(products):
+            if not isinstance(product, str) or not product.strip():
+                errors.append(
+                    f"{prefix}.products[{product_index}] is invalid; choose a directory under products/: {valid_products_text}"
+                )
+            elif product in seen_products:
+                errors.append(f"{prefix}.products duplicates {product!r}; remove the duplicate")
+            else:
+                seen_products.add(product)
+                if product_names is not None and product not in product_names:
+                    errors.append(
+                        f"{prefix}.products contains unknown product {product!r}; "
+                        f"use a directory under products/: {valid_products_text}"
+                    )
+
+    _require_nonempty_text(prefix, entry, "action", "imperative operator migration steps", errors)
+
+    notes_repair = (
+        f"the exact ### heading under '## {WARNING_NOTES_SECTION_HEADING}' in release/notes/v{version}.md"
+    )
+    if "notes" not in entry:
+        errors.append(f"{prefix} missing 'notes'; add {notes_repair}")
+    else:
+        notes = entry["notes"]
+        if (
+            not isinstance(notes, str)
+            or not notes.strip()
+            or "\n" in notes
+            or "\r" in notes
+            or notes.strip() != notes
+        ):
+            errors.append(f"{prefix}.notes is invalid; set it to {notes_repair}")
+        else:
+            breaking_notes_checks.append((entry_label, notes))
+
+    check = entry.get("check")
+    if "check" not in entry:
+        errors.append(f"{prefix} missing 'check'; add a non-empty list of confirmation commands")
+    elif not isinstance(check, list) or not check:
+        errors.append(f"{prefix}.check must be a non-empty list of confirmation commands")
+    else:
+        for cmd_index, cmd in enumerate(check):
+            if not isinstance(cmd, str) or not cmd.strip():
+                errors.append(
+                    f"{prefix}.check[{cmd_index}] is invalid; set it to a non-empty command string"
+                )
+
+    if "example" in entry:
+        _validate_warning_example(prefix, entry["example"], errors)
+    elif surface == "configuration":
+        errors.append(
+            f"{prefix} missing 'example' for surface 'configuration'; add example with file, before, and after"
+        )
+
+    return True
+
+
+def _check_breaking_notes_headings(
+    manifest_label: str,
+    version: str,
+    breaking_notes_checks: list[tuple[str, str]],
+    repo_root: Path,
+    source_ref: str | None,
+    errors: list[str],
+) -> None:
+    if not breaking_notes_checks:
+        return
+    notes_rel = f"release/notes/v{version}.md"
+    source_detail = f" at {source_ref}" if release_notes.uses_source_ref(source_ref) else ""
+    status, payload = _read_optional_repo_text(repo_root, notes_rel, source_ref)
+    if status == "error":
+        for entry_label, _heading in breaking_notes_checks:
+            errors.append(
+                f"{manifest_label}: {entry_label}.notes cannot read {notes_rel}{source_detail} "
+                f"({payload}); ensure {notes_rel} is readable UTF-8"
+            )
+        return
+    if status == "missing":
+        for entry_label, heading in breaking_notes_checks:
+            errors.append(
+                f"{manifest_label}: {entry_label}.notes references missing {notes_rel}{source_detail}; "
+                f"add {notes_rel} with '## {WARNING_NOTES_SECTION_HEADING}' and '### {heading}'"
+            )
+        return
+    assert payload is not None
+    headings = _release_notes_compatibility_headings(payload)
+    if headings is None:
+        for entry_label, heading in breaking_notes_checks:
+            errors.append(
+                f"{manifest_label}: {entry_label}.notes cannot find "
+                f"'## {WARNING_NOTES_SECTION_HEADING}' in {notes_rel}{source_detail}; "
+                f"add that section with '### {heading}'"
+            )
+        return
+    found = ", ".join(sorted(headings)) if headings else "(none)"
+    for entry_label, heading in breaking_notes_checks:
+        if heading not in headings:
+            errors.append(
+                f"{manifest_label}: {entry_label}.notes {heading!r} not found under "
+                f"'## {WARNING_NOTES_SECTION_HEADING}' in {notes_rel}{source_detail} (found: {found}); "
+                f"add '### {heading}' or update {entry_label}.notes"
+            )
+
+
+def _check_breaking_changelogs(
+    manifest_label: str,
+    version: str,
+    product_names: set[str],
+    repo_root: Path,
+    source_ref: str | None,
+    errors: list[str],
+) -> None:
+    source_detail = f" at {source_ref}" if release_notes.uses_source_ref(source_ref) else ""
+    entries, read_errors = release_notes.collect_breaking_changelog_lines(
+        repo_root,
+        version,
+        source_ref,
+        product_names=product_names,
+    )
+    for changelog_rel, reason in read_errors:
+        if changelog_rel is None:
+            errors.append(
+                f"{manifest_label}: {reason}; verify stack.source_ref points to a valid commit"
+            )
+        else:
+            errors.append(
+                f"{manifest_label}: cannot read {changelog_rel}{source_detail} ({reason}); "
+                f"ensure {changelog_rel} is readable UTF-8"
+            )
+    for _product, changelog_rel, line_number, line_text, from_unreleased in entries:
+        source_note = " (from Unreleased)" if from_unreleased else ""
+        errors.append(
+            f"{manifest_label}: missing breaking-* entry under warnings for "
+            f"{changelog_rel}:{line_number}{source_note} ({line_text!r}); add a breaking-* entry to warnings"
+        )
+
+
+def warnings_errors(
+    version: str,
+    warnings: Any,
+    repo_root: Path = ROOT,
+    source_ref: str | None = None,
+    *,
+    manifest_path: Path | None = None,
+) -> list[str]:
+    parsed_version = release_version_tuple(version)
+    if parsed_version is None or parsed_version < WARNINGS_SCHEMA_MINIMUM_VERSION:
+        return []
+
+    manifest_label = _manifest_label(repo_root, manifest_path)
+    errors: list[str] = []
+    if not isinstance(warnings, list):
+        errors.append(
+            f"{manifest_label}: warnings must be a list; "
+            "use a YAML list or omit warnings when no breaking change or gate applies"
+        )
+        entries: list[Any] = []
+    else:
+        entries = warnings
+
+    product_names, product_dir_error = release_notes.product_directory_names(
+        repo_root, source_ref
+    )
+    if product_dir_error is not None:
+        errors.append(
+            f"{manifest_label}: {product_dir_error}; verify stack.source_ref points to a valid commit"
+        )
+
+    seen_codes: set[str] = set()
+    has_breaking_entry = False
+    breaking_notes_checks: list[tuple[str, str]] = []
+    for index, entry in enumerate(entries):
+        if _validate_warning_entry(
+            manifest_label,
+            index,
+            entry,
+            version,
+            product_names,
+            seen_codes,
+            breaking_notes_checks,
+            errors,
+        ):
+            has_breaking_entry = True
+
+    _check_breaking_notes_headings(
+        manifest_label,
+        version,
+        breaking_notes_checks,
+        repo_root,
+        source_ref,
+        errors,
+    )
+    if not has_breaking_entry and product_names is not None:
+        _check_breaking_changelogs(
+            manifest_label,
+            version,
+            product_names,
+            repo_root,
+            source_ref,
+            errors,
+        )
+
+    return errors
+
+
 def validate(
     manifest_path: Path,
     inherited_source_ref: str | None = None,
@@ -554,6 +1039,7 @@ def validate(
     identifier_catalog = (
         manifest.get("identifier_catalog") if isinstance(manifest, dict) else None
     )
+    manifest_warnings = manifest.get("warnings", []) if isinstance(manifest, dict) else []
     version = str(stack.get("version", ""))
     source_tag = str(stack.get("source_tag", ""))
     has_source_ref = "source_ref" in stack
@@ -616,6 +1102,15 @@ def validate(
         if str(artifact_version) != expected:
             errors.append(f"artifact {name} version {artifact_version} does not match selected version {expected}")
     errors.extend(external_pin_errors(external, repo_root, version, manifest_source_ref))
+    errors.extend(
+        warnings_errors(
+            version,
+            manifest_warnings,
+            repo_root,
+            manifest_source_ref,
+            manifest_path=manifest_path,
+        )
+    )
     crosswalk = external.get("crosswalk") if isinstance(external, dict) else None
     if crosswalk is not None:
         if not isinstance(crosswalk, dict):
@@ -1862,6 +2357,17 @@ def validate_selected_manifest(repo: Path, record: dict[str, Any]) -> None:
     if identifier_errors:
         raise ReleasePlanError(
             f"selected manifest {identifier_errors[0]}"
+        )
+    warning_errors = warnings_errors(
+        version,
+        data.get("warnings", []),
+        repo,
+        source_ref if isinstance(source_ref, str) else None,
+        manifest_path=record["path"],
+    )
+    if warning_errors:
+        raise ReleasePlanError(
+            f"selected manifest {warning_errors[0]}"
         )
 
 
@@ -4249,6 +4755,58 @@ def wait_for_docs_publication(
     )
 
 
+def _missing_help_flags(
+    help_text: str,
+    required_flags: tuple[str, ...],
+) -> list[str]:
+    return [
+        flag
+        for flag in required_flags
+        if re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_text) is None
+    ]
+
+
+def _check_tool_prerequisite(
+    tool: str,
+    probe_args: tuple[str, ...],
+    capability: str,
+    required_flags: tuple[str, ...],
+    repair: str,
+) -> str | None:
+    label = f"`{tool} {capability}`"
+    if shutil.which(tool) is None:
+        return f"{tool} is not installed or not on PATH (needs {label}; {repair})"
+    try:
+        probe = subprocess.run(
+            [tool, *probe_args],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return f"{tool} could not run {label} probe (status: cannot execute; {repair})"
+    if probe.returncode != 0:
+        return f"{tool} does not support {label} (exit {probe.returncode}; {repair})"
+    missing = _missing_help_flags(f"{probe.stdout}\n{probe.stderr}", required_flags)
+    if missing:
+        return f"{label} is missing required options: {', '.join(missing)} ({repair})"
+    return None
+
+
+def verify_release_tool_prerequisites(command: str) -> None:
+    """Require usable gh (with attestation verify) and cosign before release work."""
+    problems = [
+        problem
+        for spec in RELEASE_TOOL_PREREQUISITES
+        if (problem := _check_tool_prerequisite(*spec)) is not None
+    ]
+    if problems:
+        raise ReleasePlanError(
+            f"{command} requires usable release verification tools before running: "
+            + "; ".join(problems)
+        )
+
+
 def publish_candidate_plan(
     repo: Path,
     *,
@@ -4258,6 +4816,7 @@ def publish_candidate_plan(
     verbose_wait: bool,
 ) -> int:
     try:
+        verify_release_tool_prerequisites("publish")
         repo = repo.resolve()
         plan = load_candidate_verification_plan(plan_path)
         if plan["repository"].casefold() != repository.casefold():
@@ -4625,6 +5184,7 @@ def verify_candidate_for_tag(
     unit: str = "stack",
 ) -> int:
     try:
+        verify_release_tool_prerequisites("verify-candidate")
         context = prepare_selected_context(repo, version, release_id, unit)
         stack = context["selected"]["data"]["stack"]
         if "source_ref" in stack or "status" in stack:
@@ -4749,6 +5309,34 @@ def verify_candidate_for_tag(
         json.JSONDecodeError,
         ReleasePlanError,
         release_candidate.CandidateError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def verify_public_command(
+    repo: Path,
+    *,
+    repository: str,
+    tag: str,
+) -> int:
+    try:
+        verify_release_tool_prerequisites("verify-public")
+        resolved_repo = repo.resolve()
+        verify_origin_repository(resolved_repo, repository)
+        result = verify_public_release.verify(
+            repo=resolved_repo,
+            repository=repository,
+            tag=tag,
+        )
+        print(json.dumps(result, indent=2, sort_keys=True))
+    except (
+        OSError,
+        UnicodeError,
+        json.JSONDecodeError,
+        ReleasePlanError,
+        verify_public_release.PublicReleaseError,
     ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -5054,24 +5642,11 @@ def main() -> int:
             verbose_wait=args.verbose_wait,
         )
     if args.command == "verify-public":
-        try:
-            verify_origin_repository(args.repo.resolve(), args.repository)
-            result = verify_public_release.verify(
-                repo=args.repo.resolve(),
-                repository=args.repository,
-                tag=args.tag,
-            )
-            print(json.dumps(result, indent=2, sort_keys=True))
-        except (
-            OSError,
-            UnicodeError,
-            json.JSONDecodeError,
-            ReleasePlanError,
-            verify_public_release.PublicReleaseError,
-        ) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
-        return 0
+        return verify_public_command(
+            args.repo,
+            repository=args.repository,
+            tag=args.tag,
+        )
     if args.command == "verify-recovery":
         return verify_release_recovery(
             args.repo.resolve(),

@@ -32,8 +32,8 @@ use crate::audit::RegistryAudit;
 use crate::history_maintenance::profile_is_keyed;
 
 use crate::migration::{
-    compiler_statement_checksums, package_ledger_entry, target_package_identity,
-    verify_successor_package_binding, ApplyRoles, MigrationError,
+    compiler_statement_checksums, operator_reference_is_well_formed, package_ledger_entry,
+    target_package_identity, verify_successor_package_binding, ApplyRoles, MigrationError,
 };
 use crate::package::VerifiedPackage;
 #[cfg(feature = "tooling")]
@@ -47,7 +47,6 @@ use crate::postgres::{
 
 const MAX_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_STATEMENT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-const MAX_OPERATOR_REFERENCE_BYTES: usize = 512;
 const AUDIT_OPERATION_ID: &str = "migration-reconcile-maintenance";
 /// The audit schema of the reconciliation entry.
 pub const MIGRATION_RECONCILE_AUDIT_SCHEMA: &str = "breg-migration-reconcile-audit/v3";
@@ -865,9 +864,7 @@ fn operator_reference(request: &ReconcileRequest<'_>) -> Result<String, Reconcil
 
 fn validate_request(request: &ReconcileRequest<'_>) -> Result<(), ReconcileError> {
     request.current.validate()?;
-    if request.operator_reference.is_empty()
-        || request.operator_reference.len() > MAX_OPERATOR_REFERENCE_BYTES
-        || request.operator_reference.chars().any(char::is_control)
+    if !operator_reference_is_well_formed(request.operator_reference)
         || !profile_is_keyed(request.audit.profile())
     {
         return Err(ReconcileError::InvalidInput);

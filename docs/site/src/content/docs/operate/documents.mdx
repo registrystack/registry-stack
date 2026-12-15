@@ -61,8 +61,13 @@ UID/GID 65532, port 8116, default command
 `documents --runtime-config /etc/registry-documents/runtime.yaml serve`). Deploy by digest, mount
 the package, runtime file, and secrets read-only, give the audit path writable storage, and let
 your platform probe `/health` and `/ready` (the image carries no shell or HTTP client). For
-single-server K3s, the unsupported reference chart `deploy/helm/registry-stack` defines a
-digest-pinned `documents` workload (off by default): provision PostgreSQL first, set
+single-server K3s, release tags carry a reference Helm chart, `deploy/helm/registry-stack`, in the
+source tree. No packaged chart is published as a release artifact, and the chart sits outside the
+[1.0 compatibility promise](../../reference/api-stability/#outside-the-promise). See the
+[chart tested scope](https://github.com/registrystack/registry-stack/blob/main/deploy/helm/registry-stack/README.md#tested-scope)
+for what CI checks and [GH#497](https://github.com/registrystack/registry-stack/issues/497) for a
+supported Kubernetes profile. The chart defines a digest-pinned `documents` workload (off by
+default): provision PostgreSQL first, set
 `documents.serve: false` and wait for the Pod to stop before running the `apply` Job, then enable
 `serve`. See the
 [chart's Document Store input contract](https://github.com/registrystack/registry-stack/blob/main/deploy/helm/registry-stack/README.md#document-store-input-contract)
@@ -76,7 +81,8 @@ and [Known limitations](../../explanation/known-limitations/) for supported host
     DOCUMENTS_RUNTIME_IMAGE_NAMES; deploy/helm/registry-stack/values.yaml, documents;
     deploy/helm/registry-stack/templates/documents-deployment.yaml;
     deploy/helm/registry-stack/templates/documents-operation-job.yaml;
-    deploy/helm/registry-stack/tests/test_chart_contract.py. */}
+    deploy/helm/registry-stack/tests/test_chart_contract.py;
+    deploy/helm/registry-stack/README.md. */}
 
 ## Provision PostgreSQL
 

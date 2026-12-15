@@ -1,19 +1,53 @@
 # Registry Stack Helm chart
 
-This chart is a public reference. It is not a supported product and has not
-been proven for production. Release tags carry it with the rest of the source
-tree, but no packaged chart is published as a release artifact. Before you rely on it, test install, restore and node failure
-on your own infrastructure.
+This chart is a reference. It shows one way to run Registry Stack on a single
+K3s server.
 
-## Supported releases
+It is outside the Registry Stack 1.0 compatibility promise. Release tags carry
+this chart in the source tree, and no packaged chart is published as a release
+artifact. Its values, templates, and scripts can change in any release with no
+deprecation period.
+
+**What is tested.** Pull requests matching the chart, operator, or reference
+host paths and full CI sweeps run the `deployment` and `chart-cluster` jobs in
+`.github/workflows/ci.yml`. `deployment` lints the chart and renders every
+workload and operation Job without starting Kubernetes. `chart-cluster` runs
+`tests/cluster/run-one-host.sh` on a disposable single-node K3s cluster in k3d
+with binaries built from the same commit, installing the business-registration
+example through `stack_operator.py`, stopping and reopening it, running a
+browser and Casework review-door journey through Session, checking function
+outbound rules, and checking stale-bundle refusal on a chart-only Helm upgrade.
+See [Tested scope](#tested-scope) for the exact triggers, environment, and
+limits.
+
+**What is not tested.** A release's published images or tools on the chart. An
+upgrade from one release to the next. The walkthrough on a real amd64 server.
+Backup and restore on a live cluster or server. Pod kill, node failure, or a
+full volume. More than one server or replica. Any Kubernetes distribution other
+than K3s in k3d. Coordinator, Messaging, Evidence, Evidence OpenID4VP, Document
+Store, App Kit, and extension endpoints are checked as rendered manifests only
+and are not run on a cluster.
+
+**If your institution requires Kubernetes,** treat this chart as a starting
+point that you own. Rehearse install, upgrade, backup, restore, and node
+failure on your own infrastructure before you rely on it. A supported
+Kubernetes profile is tracked in
+[GH#497](https://github.com/registrystack/registry-stack/issues/497). See
+[What a supported Kubernetes profile requires](#what-a-supported-kubernetes-profile-requires).
+
+**For a first deployment,** start from the
+[Compose reference host](../../examples/business-registration/README.md), which
+Stack release candidates that ship `registry-session` run against in the
+`reference-host` workflow job.
+
+## Which release the chart targets
 
 The chart's `appVersion` gives the reference Registry Stack release. Use its
 [authenticated release manifest](../../../release/VERIFY.md) for product
 image digests and matching product tools. Use this checkout for the chart,
-preparation scripts and reference host build. Local checks verified the
-reference manifest and native Session CLI. The chart-cluster CI job tests
-the chart with binaries built from the same checkout. Full deployment with
-the complete reference release image and tool set is still unverified.
+preparation scripts, and reference host build. The path-gated `chart-cluster`
+CI job exercises the chart with binaries built from the same commit rather than
+published release images or tools. See [Tested scope](#tested-scope).
 
 This chart deploys nine independently controlled workloads:
 
@@ -46,6 +80,151 @@ BReg requires. The serving Pod and lifecycle Jobs mount it read-only at
 `/var/lib/breg/package`. The operator carries a successor's own subdirectory
 to the candidate mount during upgrade. The single-server `prepare_local.py`
 recipe stages the package at the claim root and refuses `breg.package.subPath`.
+
+## Tested scope
+
+Two CI jobs in `.github/workflows/ci.yml` check this chart. Both are path-gated
+by `.github/scripts/ci_changes.py` and do not run on every repository change.
+
+### Manifest render and contract checks (`deployment` job)
+
+- **When it runs:** full CI sweeps and pull requests matching `deploy/**`,
+  `crates/registry-bregctl/src/apply_lifecycle.rs`, or
+  `release/scripts/candidate-host*.compose.yaml`.
+- **Environment:** GitHub Actions `ubuntu-24.04` with the pinned Helm binary
+  (`deploy/bin/install-helm.sh`), `yq` v4, and the shared CI-profile
+  `registry-session` binary.
+- **What it checks:** `shellcheck` and `shfmt` on the proof scripts, Python
+  unit tests under `deploy/**/tests/`, and `tests/chart-contract.sh`
+  (`tests/test_chart_contract.py`). The contract suite lints the chart and
+  renders serving, inactive, and operation Job manifests for BReg, Casework,
+  Evidence, Evidence OpenID4VP, Coordinator, Messaging, Document Store, App
+  Kit, Session, the page and function host (including page-only mode), the
+  function egress proxy, connection relays, and extension endpoints.
+- **Limitations:** starts no Kubernetes cluster, database, issuer, Transit
+  provider, ingress controller, or product runtime.
+
+### Disposable cluster smoke (`chart-cluster` job)
+
+- **When it runs:** full CI sweeps and pull requests matching `deploy/helm/**`,
+  `deploy/helm_service_bundle.py`, `deploy/one_host_config.py`,
+  `deploy/stack_operator.py`, `deploy/state_bundle.py`,
+  `deploy/bin/install-helm.sh`, `deploy/examples/business-registration/**`,
+  `clients/typescript/*.ts`, `clients/typescript/tsconfig*.json`,
+  `products/platform/scripts/prepare-service-preview-locks.mjs`,
+  `.github/workflows/ci.yml`, service-preview inputs, or Rust crates in the
+  dev-runner harness, `registry-session`, `registry-breg`, or
+  `registry-bregctl`. Changes limited to `deploy/README.md`,
+  `deploy/OPERATIONS.md`, `deploy/prepare_local.py`, or
+  `deploy/bin/bootstrap-k3s.sh` do not trigger it.
+- **Environment:** GitHub Actions `ubuntu-24.04` (Linux amd64) running
+  `tests/cluster/run-one-host.sh` on a disposable single-node K3s cluster in
+  `k3d` with Traefik disabled (`--disable=traefik@server:0`) and `--no-lb`.
+  It packages CI-profile binaries built from the same commit (`rstack`,
+  `registry-session`, `breg`, `bregctl`, `casework`, and `caseworkctl`) into
+  local images in a throwaway `k3d` registry, together with a freshly built
+  `functions-host` image. ThunderID and PostgreSQL run outside the cluster in
+  Docker Compose containers joined to the `k3d` node networks. Gateway traffic
+  enters through `kubectl port-forward`, not Traefik Ingress.
+- **Components and scenarios:**
+  - Generates a reviewed Helm service bundle (`deploy/helm_service_bundle.py`)
+    and verifies `session.yaml` and `envoy.json` against
+    `deploy/one_host_config.py`.
+  - Confirms `stack_operator.py install` refuses a mismatched database ID
+    before creating any ConfigMap, Helm release, or activation Job.
+  - Provisions BReg and provisions and activates Casework against the Compose
+    PostgreSQL container outside the chart, then installs BReg, Casework,
+    Session (with Envoy gateway, functions door, and review door), the
+    business-registration page and function host, Squid egress proxy, and two
+    mapped connection relays through `stack_operator.py install`, runs
+    `status`, `stop`, and reopens with `install`.
+  - Runs the Compose signed-out smoke script and a Chromium browser journey
+    (`tests/cluster/browser.mjs`) that signs in through Session, verifies
+    static asset digests, registers and reads back a synthetic business,
+    proves mapped PostgreSQL and TCP connection relays, submits a BReg
+    Proposal, claims a Casework review task, and reads live BReg review
+    context through Session's review door (using test-only Envoy sidecars
+    patched onto BReg and Casework for the review fixture loopback paths),
+    confirming `403 session.refused` on unauthenticated review-door reads,
+    `source-swap` in the Session audit log, and no browser `Authorization`
+    header.
+  - Verifies NetworkPolicy isolation around the functions door, review door,
+    PostgreSQL, BReg, and an unadmitted Pod, and runs
+    `tests/cluster/prove-egress.sh` against synthetic isolated public, private,
+    and metadata targets plus an outside DNS server to verify Squid ingress and
+    egress enforcement and refusal of direct outside HTTP and DNS access from
+    the application Pod.
+  - Runs a chart-only Helm upgrade (adding a ConfigMap template with unchanged
+    values) and checks that `stack_operator.py install` and `stop` refuse the
+    stale bundle while keeping the Helm revision intact. This exercises
+    stale-bundle refusal only and is distinct from a release-to-release
+    upgrade.
+
+### Release workflows and what is not tested
+
+No release-candidate or release workflow job runs this Helm chart. In
+`.github/workflows/release-candidate.yml`, the `reference-host` job runs the
+sealed candidate's images and tools on the
+[Compose reference host](../../examples/business-registration/README.md) for
+Stack candidates that ship `registry-session`, not on Kubernetes.
+
+The following are not tested in CI:
+
+- Published release images or published tools deployed through this chart.
+- A release-to-release upgrade or state migration through this chart and
+  `stack_operator.py`.
+- The walkthrough on a fresh amd64 Ubuntu server (`deploy/bin/bootstrap-k3s.sh`,
+  `deploy/prepare_local.py`, Traefik HTTPS Ingress, real DNS, and TLS),
+  tracked in [GH#3027](https://github.com/registrystack/registry-stack/issues/3027).
+- Backup and restore (`deploy/state_bundle.py` with Restic and `adopt-restored`)
+  on a live cluster or real server.
+- Failure drills: pod kill, node failure or reboot, an upgrade killed mid-step,
+  or a full volume.
+- Multi-node clusters or more than one replica per workload.
+- Any Kubernetes distribution other than K3s in `k3d`.
+- Cluster execution of Coordinator, Messaging, Evidence, Evidence OpenID4VP,
+  Document Store, App Kit, or extension endpoints (checked as rendered
+  manifests only).
+
+## What a supported Kubernetes profile requires
+
+A supported Kubernetes profile is tracked in
+[GH#497](https://github.com/registrystack/registry-stack/issues/497). Moving
+this chart from a reference into the
+[1.0 compatibility promise](../../../docs/site/src/content/docs/reference/api-stability.mdx#outside-the-promise)
+requires all fourteen pieces of evidence:
+
+1. The walkthrough run as written on a fresh amd64 server, with no substitutes
+   and a dated record
+   ([GH#3027](https://github.com/registrystack/registry-stack/issues/3027)).
+2. A release-candidate job that runs the chart with the sealed candidate's
+   images and tools, for every workload the chart offers.
+3. An upgrade from the previous release to the candidate through
+   `stack_operator.py`, including a product with migrated state.
+4. A backup and restore drill on the chart, including Coordinator's restore
+   hold.
+5. Failure drills: pod kill, node reboot, an upgrade killed at each step, and
+   a full volume.
+6. Egress proven on an enforcing network plugin in that same run, with the
+   stated DNS difference from Compose
+   ([GH#3005](https://github.com/registrystack/registry-stack/issues/3005),
+   closed in v0.54.0).
+7. Replica readiness: the sealed PostgreSQL Session store
+   ([GH#3004](https://github.com/registrystack/registry-stack/issues/3004)) and
+   a stated replica limit per workload, refused outside it.
+8. A versioned values contract with a drift gate, under the configuration rules
+   of the
+   [API stability policy](../../../docs/site/src/content/docs/reference/api-stability.mdx#what-counts-as-a-breaking-change).
+9. A packaged, signed chart in the release manifest and `SHA256SUMS`. Today
+   none is published.
+10. A support matrix: K3s and Kubernetes versions, architecture, network
+    plugin, ingress, and storage.
+11. Operator pages on the docs site with evidence anchors, and the walkthrough
+    in the tutorial runner.
+12. The Kubernetes trust boundary on each product's security page.
+13. A named owner, and the chart's pins inside the security support window.
+14. Proof that chart and Compose host remain two packagings of one profile from
+    one source, as `one_host_config.py` does for Session and the gateway today.
 
 ## Ownership boundary
 
@@ -301,8 +480,8 @@ not the proxy Secret. Set the proxy UID/GID to the reviewed image contract and
 configure the socket group so UID/GID 65532 can connect.
 
 Every Pod disables service-account token mounting. Therefore the reference
-Vault Agent configuration that reads a Kubernetes service-account token is not
-supported by this chart. Use a proxy authentication method whose credential is
+Vault Agent configuration that reads a Kubernetes service-account token does
+not work with this chart. Use a proxy authentication method whose credential is
 provided by `evidence.transitProxy.secrets`. Give it a narrowly scoped provider
 policy that permits only metadata read and signing for the pinned key version.
 No token, AppRole secret, or provider credential belongs in values, the proxy
@@ -334,7 +513,7 @@ Configure the runtime file with the chart paths:
 
 - `listener.bind: 0.0.0.0:8095`.
 - `secretProviders.file.root: /run/secrets/evidence-oid4vp`.
-- `audit.destination: file` and `audit.path: /var/lib/registry-evidence-oid4vp/audit.jsonl` (or `audit.destination: stdout` if your cluster collects structured stdout; the crate supports both through `registry-platform-audit`, and the chart follows the Evidence durable-PVC pattern).
+- `audit.destination: file` and `audit.path: /var/lib/registry-evidence-oid4vp/audit.jsonl` (or `audit.destination: stdout` if your cluster collects structured stdout. The crate accepts both through `registry-platform-audit`, and the chart follows the Evidence durable-PVC pattern).
 - `audit.hashKeyRef` and `clientIdentifiers[*].signingKeyRef` (plus `certificateChainRef` for X.509 identifiers) pointing to `secret:file/<key>` files in `evidenceOid4vp.runtimeSecrets.secretName`.
 
 The init container stages the runtime ConfigMap and Secret keys into
@@ -541,7 +720,7 @@ target component must be served by the same release. A Session module with
 `product: coordinator` uses its own Coordinator audience and the loopback
 host and port matching the entry. Keep the Coordinator Service private and
 enable its NetworkPolicy so only the configured callers can reach its Pod
-port. The chart supports this route with a reviewed service bundle or
+port. The chart renders this route with a reviewed service bundle or
 ordinary chart deployment.
 
 `pages` and `functions` both reach the
@@ -1382,7 +1561,7 @@ either operation. The check Job deliberately omits
 `--require-runtime-dependencies` and `--require-audit-under`. A production
 dependency check needs the long-running workload-local Transit proxy. That
 proxy would prevent a standard Job sidecar from completing on every Kubernetes
-version supported by this chart.
+version the chart works with.
 The serving process performs the actual package, authority, secret, signer,
 audit, and source-credential startup checks. `/ready` rechecks the signer,
 audit writer, subject-binding key, and source credentials. Route traffic only
@@ -1410,14 +1589,16 @@ Casework, Evidence, PostgreSQL, a Transit provider, an ingress controller, or
 App Kit.
 
 `tests/cluster/run-one-host.sh` does start a cluster. On a Linux amd64 host
-with Docker, it creates a throwaway K3s cluster with k3d and runs the Compose
-recipe's ThunderID and PostgreSQL beside it. `deploy/stack_operator.py`
-installs BReg, Session, the gateway and the application from this chart, then
-the run checks status, stops the release and reopens it, and serves the
-business-registration preview through them. The Compose recipe's signed-out probe runs against the
-gateway, then a browser signs in, registers a business and reads it back.
-The same run proves the mapped connection relays and functions door. It checks
-that the application reaches a synthetic upstream through Squid, that an
-unselected Pod cannot reach Squid, and that direct connections from the proxy
-Pod to reachable private and metadata addresses fail. CI runs it as the
-`chart-cluster` job.
+with Docker, it creates a throwaway single-node K3s cluster with `k3d`
+(Traefik disabled) and runs the Compose recipe's ThunderID and PostgreSQL
+beside it. With CI-profile binaries built from the same commit,
+`deploy/stack_operator.py` installs BReg, Casework, Session, the gateway, and
+the application from this chart, checks status, stops the release, and reopens
+it. Through `kubectl port-forward`, the Compose recipe's signed-out probe and
+a browser journey run against the gateway, exercising business registration,
+mapped connection relays, and live Casework review context through Session's
+review door. `tests/cluster/prove-egress.sh` checks Squid ingress and egress
+against synthetic public, private, and metadata targets and an outside DNS
+resolver, and the run checks stale-bundle refusal on a chart-only Helm
+upgrade. CI runs it in the path-gated `chart-cluster` job. See
+[Tested scope](#tested-scope) for triggers and limitations.

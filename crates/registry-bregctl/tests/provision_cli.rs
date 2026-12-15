@@ -461,3 +461,72 @@ fieldEncryption:
         serde_json::json!({"value": "production", "source": "flag"})
     );
 }
+
+#[test]
+fn print_sql_refuses_the_retired_database_plaintext_key_without_package_root() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    assert!(
+        !directory.path().join("package").exists(),
+        "fixture must omit package.root"
+    );
+
+    let runtime_path = Path::new(&runtime);
+    let expected_line =
+        registry_platform_provision::test_support::assert_print_sql_refuses_retired_database_plaintext_key(
+            runtime_path,
+            &[MIGRATION_PASSWORD, RUNTIME_PASSWORD],
+            || {
+                ctl(&[
+                    "--format",
+                    "json",
+                    "provision",
+                    "--runtime-config",
+                    &runtime,
+                    "--print-sql",
+                ])
+            },
+        );
+
+    let canary = registry_platform_provision::test_support::RETIRED_DATABASE_PLAINTEXT_CANARY;
+    let Err(error) = registry_breg::runtime_config::load_runtime_config_without_package_root(
+        runtime_path,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    ) else {
+        panic!("loader without package root must refuse the retired key");
+    };
+    let rendered = format!(
+        "{error:?} {error} {}",
+        error.render_human(Some(runtime_path))
+    );
+    for forbidden in [canary, MIGRATION_PASSWORD, RUNTIME_PASSWORD] {
+        assert!(
+            !rendered.contains(forbidden),
+            "loader refusal leaked a configured value"
+        );
+    }
+    let loader_diagnostics = error.diagnostics(Some(runtime_path));
+    let loader_finding = loader_diagnostics
+        .iter()
+        .find(|finding| finding.path == "/database/testOnlyPlaintext")
+        .expect("loader diagnostic at /database/testOnlyPlaintext");
+    assert_eq!(loader_finding.code, "config.removed-key");
+    assert!(
+        loader_finding.source.as_ref().is_some_and(|source| {
+            source.file == runtime && source.line == Some(expected_line) && source.column == Some(3)
+        }),
+        "loader diagnostic source mismatch"
+    );
+    assert!(
+        loader_finding.message == "`testOnlyPlaintext` is no longer accepted"
+            && loader_finding
+                .suggested_action
+                .contains("database.transport")
+            && !loader_finding.message.contains(canary)
+            && !loader_finding.suggested_action.contains(canary),
+        "loader diagnostic text mismatch"
+    );
+}

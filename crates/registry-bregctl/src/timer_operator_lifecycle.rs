@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand, ValueEnum};
+use registry_breg::migration::operator_reference_is_well_formed;
 use registry_breg::timer_operator::{
     TimerControlRequest, TimerControlTransition, TimerListRequest, TimerOccurrenceDetail,
     TimerOccurrencePage, TimerOccurrenceState, TimerOperatorError, TimerOperatorService,
@@ -16,6 +17,7 @@ use uuid::Uuid;
 use super::{
     diagnostic, render_report, tool_diagnostic, write_ctl_report, write_failure, write_result,
     DiagnosticArtifact, FailureReport, OutputFormat, SuggestedAction,
+    OPERATOR_REFERENCE_GRAMMAR_MESSAGE,
 };
 
 #[derive(Debug, Args)]
@@ -129,7 +131,7 @@ struct TimerRetryArgs {
     /// Cumulative executed-attempt count observed by the operator.
     #[arg(long, value_name = "COUNT")]
     expected_attempt_count: u32,
-    /// Bounded operator change reference, retained only as a keyed hash.
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Retained only as a keyed hash.
     #[arg(long, value_name = "REFERENCE")]
     operator_reference: String,
     /// Bounded reason, retained only as a keyed hash.
@@ -148,7 +150,7 @@ struct TimerControlArgs {
     /// Durable control epoch observed by the operator.
     #[arg(long, value_name = "EPOCH")]
     expected_control_epoch: i64,
-    /// Bounded operator change reference, retained only as a keyed hash.
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Retained only as a keyed hash.
     #[arg(long, value_name = "REFERENCE")]
     operator_reference: String,
     /// Bounded reason, retained only as a keyed hash.
@@ -164,6 +166,18 @@ enum TimerOutcome {
     Control(TimerControlTransition),
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum TimerCliError {
+    OperatorReference,
+    Operator(TimerOperatorError),
+}
+
+impl From<TimerOperatorError> for TimerCliError {
+    fn from(error: TimerOperatorError) -> Self {
+        Self::Operator(error)
+    }
+}
+
 pub(super) fn run(
     posture: registry_platform_config::DeclaredPosture,
     args: TimerArgs,
@@ -176,7 +190,7 @@ pub(super) fn run(
         .enable_all()
         .build();
     let outcome = runtime
-        .map_err(|_| TimerOperatorError::DatabaseUnavailable)
+        .map_err(|_| TimerCliError::Operator(TimerOperatorError::DatabaseUnavailable))
         .and_then(|runtime| runtime.block_on(args.command.execute(posture)));
     match outcome {
         Ok(outcome) => write_success(command, &outcome, format, stdout, stderr),
@@ -212,13 +226,13 @@ impl TimerCommand {
     async fn execute(
         self,
         posture: registry_platform_config::DeclaredPosture,
-    ) -> Result<TimerOutcome, TimerOperatorError> {
+    ) -> Result<TimerOutcome, TimerCliError> {
         match self {
             Self::Status(args) => {
                 let service =
                     TimerOperatorService::from_runtime_config(&args.runtime_config, posture)
                         .await?;
-                service.status().await.map(TimerOutcome::Status)
+                Ok(TimerOutcome::Status(service.status().await?))
             }
             Self::List(args) => {
                 let request = TimerListRequest {
@@ -232,19 +246,20 @@ impl TimerCommand {
                 let service =
                     TimerOperatorService::from_runtime_config(&args.runtime_config, posture)
                         .await?;
-                service.list(request).await.map(TimerOutcome::List)
+                Ok(TimerOutcome::List(service.list(request).await?))
             }
             Self::Show(args) => {
                 let service =
                     TimerOperatorService::from_runtime_config(&args.runtime_config, posture)
                         .await?;
-                service
-                    .show(args.occurrence_id)
-                    .await
-                    .map(Box::new)
-                    .map(TimerOutcome::Show)
+                Ok(TimerOutcome::Show(Box::new(
+                    service.show(args.occurrence_id).await?,
+                )))
             }
             Self::Retry(args) => {
+                if !operator_reference_is_well_formed(&args.operator_reference) {
+                    return Err(TimerCliError::OperatorReference);
+                }
                 let request = TimerRetryRequest {
                     occurrence_id: args.occurrence_id,
                     expected_attempt_count: args.expected_attempt_count,
@@ -255,7 +270,7 @@ impl TimerCommand {
                 let service =
                     TimerOperatorService::from_runtime_config(&args.runtime_config, posture)
                         .await?;
-                service.retry(request).await.map(TimerOutcome::Retry)
+                Ok(TimerOutcome::Retry(service.retry(request).await?))
             }
             Self::Pause(args) => execute_control(posture, args, true).await,
             Self::Resume(args) => execute_control(posture, args, false).await,
@@ -267,7 +282,10 @@ async fn execute_control(
     posture: registry_platform_config::DeclaredPosture,
     args: TimerControlArgs,
     pause: bool,
-) -> Result<TimerOutcome, TimerOperatorError> {
+) -> Result<TimerOutcome, TimerCliError> {
+    if !operator_reference_is_well_formed(&args.operator_reference) {
+        return Err(TimerCliError::OperatorReference);
+    }
     let request = TimerControlRequest {
         expected_control_epoch: args.expected_control_epoch,
         operator_reference: &args.operator_reference,
@@ -283,7 +301,25 @@ async fn execute_control(
     Ok(TimerOutcome::Control(transition))
 }
 
-fn timer_failure(command: &'static str, error: TimerOperatorError) -> FailureReport {
+fn timer_failure(command: &'static str, error: TimerCliError) -> FailureReport {
+    let error = match error {
+        TimerCliError::OperatorReference => {
+            return FailureReport {
+                ok: false,
+                command,
+                diagnostics: vec![tool_diagnostic(
+                    diagnostic(
+                        TimerOperatorError::OperationRefused.problem_code(),
+                        "timer",
+                        OPERATOR_REFERENCE_GRAMMAR_MESSAGE,
+                    ),
+                    DiagnosticArtifact::TimerOperator,
+                    SuggestedAction::CorrectCommandUsage,
+                )],
+            };
+        }
+        TimerCliError::Operator(error) => error,
+    };
     let code = error.problem_code();
     let (path, message, artifact, action) = match error {
         TimerOperatorError::RuntimeConfigPath => (
@@ -698,7 +734,10 @@ mod tests {
 
     #[test]
     fn runtime_config_refusal_is_actionable_without_dependency_detail() {
-        let report = timer_failure("timer status", TimerOperatorError::RuntimeConfigRefused);
+        let report = timer_failure(
+            "timer status",
+            TimerCliError::Operator(TimerOperatorError::RuntimeConfigRefused),
+        );
         let diagnostic = &report.diagnostics[0];
         assert_eq!(diagnostic.code, "timer.runtime-config.refused");
         assert_eq!(
@@ -764,7 +803,10 @@ mod tests {
                 Err(error) => error,
                 Ok(_) => panic!("invalid list input was not refused"),
             };
-            assert_eq!(error, TimerOperatorError::OperationRefused);
+            assert_eq!(
+                error,
+                TimerCliError::Operator(TimerOperatorError::OperationRefused)
+            );
         }
     }
 }

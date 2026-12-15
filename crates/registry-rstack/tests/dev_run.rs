@@ -400,9 +400,6 @@ fn product_starters_write_plans_that_pass_dev_check() {
             check
                 .arg("check")
                 .env("REGISTRY_STACK_POSTURE", "development");
-            if product == "discovery" {
-                check.arg("--project");
-            }
             let output = check.arg(&target).output().unwrap();
             assert!(
                 output.status.success(),

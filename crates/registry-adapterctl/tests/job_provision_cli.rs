@@ -482,3 +482,144 @@ fn post_load_refusals_name_the_job_store() {
         );
     }
 }
+
+#[test]
+fn print_sql_refuses_the_retired_store_plaintext_key() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    let base = std::fs::read_to_string(&runtime).unwrap();
+
+    let without_store = base.split_once("store:\n").unwrap().0;
+    std::fs::write(
+        &runtime,
+        format!("{without_store}database:\n  testOnlyPlaintext: true\n"),
+    )
+    .unwrap();
+    let output = job(&[
+        "--format",
+        "json",
+        "job",
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--print-sql",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected refusal on /database"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().expect("diagnostics array");
+    assert!(
+        report["executed"] == false
+            && diagnostics
+                .iter()
+                .any(|item| item["code"] == "config.unknown-key" && item["path"] == "/database")
+            && diagnostics.iter().all(|item| {
+                item["code"] != "config.removed-key"
+                    && !item["suggestedAction"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("database.transport")
+            }),
+        "job provision must reject /database as unknown without mislabeling a removed key"
+    );
+
+    let canary = "SYNTHETIC_JOB_PROVISION_CANARY";
+    let forbidden = [canary, MIGRATION_PASSWORD, RUNTIME_PASSWORD];
+    for (label, transport, scalar) in [
+        (
+            "loopback/canary",
+            "  transport: loopback-plaintext\n",
+            canary,
+        ),
+        ("omitted/true", "", "true"),
+    ] {
+        let text = format!("{base}{transport}  testOnlyPlaintext: {scalar}\n");
+        let expected_line = text.lines().count();
+        std::fs::write(&runtime, text).unwrap();
+
+        for (json, args) in [
+            (
+                true,
+                &[
+                    "--format",
+                    "json",
+                    "job",
+                    "provision",
+                    "--runtime-config",
+                    runtime.as_str(),
+                    "--print-sql",
+                ][..],
+            ),
+            (
+                false,
+                &[
+                    "job",
+                    "provision",
+                    "--runtime-config",
+                    runtime.as_str(),
+                    "--print-sql",
+                ][..],
+            ),
+        ] {
+            let output = job(args);
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{label}: expected exit 1");
+            assert!(
+                forbidden
+                    .iter()
+                    .all(|value| !stdout.contains(value) && !stderr.contains(value)),
+                "{label}: provision refusal leaked a sensitive value"
+            );
+            if json {
+                let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+                assert_eq!(report["executed"], false, "{label}: must not execute");
+                let finding = report["diagnostics"]
+                    .as_array()
+                    .expect("diagnostics array")
+                    .iter()
+                    .find(|item| item["path"] == "/store/testOnlyPlaintext")
+                    .unwrap_or_else(|| panic!("{label}: missing /store/testOnlyPlaintext"));
+                let message = finding["message"].as_str().expect("diagnostic message");
+                let action = finding["suggestedAction"]
+                    .as_str()
+                    .expect("diagnostic suggestedAction");
+                assert!(
+                    finding["code"] == "config.removed-key"
+                        && finding["source"]["file"] == runtime
+                        && finding["source"]["line"] == serde_json::json!(expected_line)
+                        && finding["source"]["column"] == serde_json::json!(3)
+                        && action.contains("store.transport"),
+                    "{label}: unexpected JSON removed-key diagnostic"
+                );
+                assert!(
+                    [canary, "database."].iter().all(|disallowed| {
+                        !message.contains(disallowed) && !action.contains(disallowed)
+                    }),
+                    "{label}: JSON diagnostic leaked canary or mislabeled database path"
+                );
+            } else {
+                assert!(stdout.is_empty(), "{label}: expected empty stdout");
+                assert!(
+                    !stderr.contains("database."),
+                    "{label}: text refusal mislabeled database path"
+                );
+                let position = format!("{runtime}:{expected_line}:3");
+                for expected in [
+                    "config.removed-key",
+                    "/store/testOnlyPlaintext",
+                    "store.transport",
+                    position.as_str(),
+                ] {
+                    assert!(
+                        stderr.contains(expected),
+                        "{label}: text refusal missing {expected}"
+                    );
+                }
+            }
+        }
+    }
+}

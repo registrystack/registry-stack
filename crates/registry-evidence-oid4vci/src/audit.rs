@@ -10,7 +10,8 @@ use registry_platform_audit::{
     AuditDestination, AuditError, AuditKeyHasher, AuditProfile, AuditRequest, AuditUnavailable,
     AuditWriter,
 };
-use serde_json::{json, Map, Value};
+use registry_platform_httpsec::TraceId;
+use serde_json::{Map, Value};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -99,6 +100,7 @@ impl DeliveryAudit {
         &self,
         exchange_id: &str,
         authorized: &AuthorizedOffer,
+        trace_id: Option<&TraceId>,
     ) -> Result<OfferCreationAudit, DeliveryAuditError> {
         let has_client = authorized
             .client
@@ -112,10 +114,7 @@ impl DeliveryAudit {
             return Err(DeliveryAuditError::InvalidIdentity);
         }
 
-        let mut record = Map::from_iter([
-            ("operation".to_owned(), Value::from("offer_creation")),
-            ("outcome".to_owned(), Value::from("attempted")),
-        ]);
+        let mut record = audit_record("offer_creation", "attempted", trace_id);
         if let Some(client) = authorized.client.as_deref() {
             record.insert(
                 "clientPseudonym".to_owned(),
@@ -134,10 +133,13 @@ impl DeliveryAudit {
                 OID4VCI_AUDIT_SCHEMA,
                 exchange_id,
                 Value::Object(record),
-                json!({"operation":"offer_creation","outcome":"unfinished"}),
+                Value::Object(audit_record("offer_creation", "unfinished", trace_id)),
             )
             .await?;
-        Ok(OfferCreationAudit { request })
+        Ok(OfferCreationAudit {
+            request,
+            trace_id: trace_id.cloned(),
+        })
     }
 
     /// Begin the terminal wallet-delivery operation before proof processing or
@@ -146,17 +148,21 @@ impl DeliveryAudit {
     pub async fn begin_credential_delivery(
         &self,
         exchange_id: &str,
+        trace_id: Option<&TraceId>,
     ) -> Result<CredentialDeliveryAudit, DeliveryAuditError> {
         let request = self
             .writer
             .begin(
                 OID4VCI_AUDIT_SCHEMA,
                 exchange_id,
-                json!({"operation":"credential_delivery","outcome":"attempted"}),
-                json!({"operation":"credential_delivery","outcome":"unfinished"}),
+                Value::Object(audit_record("credential_delivery", "attempted", trace_id)),
+                Value::Object(audit_record("credential_delivery", "unfinished", trace_id)),
             )
             .await?;
-        Ok(CredentialDeliveryAudit { request })
+        Ok(CredentialDeliveryAudit {
+            request,
+            trace_id: trace_id.cloned(),
+        })
     }
 
     fn pseudonym(&self, class: &str, value: &str) -> Result<String, DeliveryAuditError> {
@@ -166,22 +172,42 @@ impl DeliveryAudit {
     }
 }
 
+fn audit_record(operation: &str, outcome: &str, trace_id: Option<&TraceId>) -> Map<String, Value> {
+    let mut record = Map::from_iter([
+        ("operation".to_owned(), Value::from(operation)),
+        ("outcome".to_owned(), Value::from(outcome)),
+    ]);
+    if let Some(trace_id) = trace_id {
+        record.insert("traceId".to_owned(), Value::from(trace_id.as_str()));
+    }
+    record
+}
+
 /// An offer attempt whose terminal creation decision is still owed.
 pub struct OfferCreationAudit {
     request: AuditRequest,
+    trace_id: Option<TraceId>,
 }
 
 impl OfferCreationAudit {
     pub async fn created(mut self) -> Result<(), DeliveryAuditError> {
         self.request
-            .respond(json!({"operation":"offer_creation","outcome":"created"}))
+            .respond(Value::Object(audit_record(
+                "offer_creation",
+                "created",
+                self.trace_id.as_ref(),
+            )))
             .await?;
         Ok(())
     }
 
     pub async fn refused(mut self) -> Result<(), DeliveryAuditError> {
         self.request
-            .respond(json!({"operation":"offer_creation","outcome":"refused"}))
+            .respond(Value::Object(audit_record(
+                "offer_creation",
+                "refused",
+                self.trace_id.as_ref(),
+            )))
             .await?;
         Ok(())
     }
@@ -190,6 +216,7 @@ impl OfferCreationAudit {
 /// A claimed exchange whose terminal wallet-delivery outcome is still owed.
 pub struct CredentialDeliveryAudit {
     request: AuditRequest,
+    trace_id: Option<TraceId>,
 }
 
 impl CredentialDeliveryAudit {
@@ -198,10 +225,11 @@ impl CredentialDeliveryAudit {
         outcome: CredentialDeliveryOutcome,
     ) -> Result<(), DeliveryAuditError> {
         self.request
-            .respond(json!({
-                "operation":"credential_delivery",
-                "outcome": outcome.as_str(),
-            }))
+            .respond(Value::Object(audit_record(
+                "credential_delivery",
+                outcome.as_str(),
+                self.trace_id.as_ref(),
+            )))
             .await?;
         Ok(())
     }

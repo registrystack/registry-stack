@@ -95,6 +95,10 @@ History erasure and snapshot rebaselining are migration-authority maintenance co
   Successor activation still proceeds when the only gap is a recorded standalone post-baseline erasure.
 - Follow [Restore snapshot coverage after an erasure](../../operate/breg-retention/#restore-snapshot-coverage-after-an-erasure) to run `bregctl history rebaseline` inside a maintenance window (takes `ACCESS EXCLUSIVE` locks across all Record tables to verify live rows against journal heads and install a fresh baseline, never resurrects erased revisions).
 
+Both commands take an `operatorReference` that must follow the shared identifier grammar in [operator references across BReg commands](../../operate/breg/#operator-references-across-breg-commands).
+The erasure `reason` stays separate free bounded text.
+Both are audited only as keyed hashes (`operatorReference` and `reasonReference`), so read the original reference from your external change or ticket record.
+
 {/* Evidence: crates/registry-breg/tests/postgres_history_erasure.rs;
     crates/registry-breg/tests/postgres_history_rebaseline.rs. */}
 

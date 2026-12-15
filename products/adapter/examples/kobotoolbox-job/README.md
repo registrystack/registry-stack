@@ -79,9 +79,9 @@ cargo run --locked -p registry-adapterctl -- job lock \
 KOBO_TOKEN=check cargo run --locked -p registry-adapterctl -- job check \
   products/adapter/packs/kobotoolbox/pack.yaml \
   products/adapter/examples/kobotoolbox-job/job.yaml \
-  --runtime products/adapter/examples/kobotoolbox-job/job-runtime.example.yaml \
+  --runtime-config products/adapter/examples/kobotoolbox-job/job-runtime.example.yaml \
   --profile products/adapter/examples/kobotoolbox-job/profile.yaml \
-  --project products/adapter/examples/kobotoolbox-job/project.yaml
+  --project-file products/adapter/examples/kobotoolbox-job/project.yaml
 ```
 
 `adapterctl job check` warns (`adapter.mapping.script-drift`) when the script no

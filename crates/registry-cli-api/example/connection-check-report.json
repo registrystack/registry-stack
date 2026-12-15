@@ -4,6 +4,7 @@
   "status": "complete",
   "apiVersion": "id.registrystack.org/formats/platform/cli-connection-check-report/v1alpha1",
   "kind": "PlatformCliConnectionCheckReport",
+  "version": "0.60.0",
   "filesChecked": 1,
   "errors": 0,
   "warnings": 0,

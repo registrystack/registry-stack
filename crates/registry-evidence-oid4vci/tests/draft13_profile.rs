@@ -11,6 +11,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{self, Write},
     sync::{
         atomic::{AtomicI64, Ordering},
         Arc, Mutex,
@@ -323,11 +324,47 @@ struct Harness {
     clock: TestClock,
 }
 
+#[derive(Clone, Default)]
+struct CapturedAudit(Arc<Mutex<Vec<u8>>>);
+
+impl Write for CapturedAudit {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .expect("audit capture lock")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl CapturedAudit {
+    fn entries(&self) -> Vec<Value> {
+        String::from_utf8(self.0.lock().expect("audit capture lock").clone())
+            .expect("audit is UTF-8 JSON Lines")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("audit entry is JSON"))
+            .collect()
+    }
+}
+
 fn harness(draft13: bool) -> Harness {
     harness_with_issuer(draft13, Posture::Development, SigningIssuer::new())
 }
 
 fn harness_with_issuer(draft13: bool, posture: Posture, issuer: SigningIssuer) -> Harness {
+    harness_with_issuer_and_audit(draft13, posture, issuer, Box::new(io::sink()))
+}
+
+fn harness_with_issuer_and_audit(
+    draft13: bool,
+    posture: Posture,
+    issuer: SigningIssuer,
+    audit_sink: Box<dyn Write + Send>,
+) -> Harness {
     let block = draft13.then_some("draft13Profile: {}");
     let mut config = load_config(&config_text(block)).expect("the deployment loads");
     config.posture = PostureReport::new(DeclaredPosture {
@@ -343,7 +380,7 @@ fn harness_with_issuer(draft13: bool, posture: Posture, issuer: SigningIssuer) -
         Arc::clone(&issuer) as Arc<dyn CredentialIssuer>,
         Arc::new(
             DeliveryAudit::with_writer(
-                AuditWriter::from_line_sink(Box::new(std::io::sink()), posture),
+                AuditWriter::from_line_sink(audit_sink, posture),
                 b"0123456789abcdef0123456789abcdef".to_vec(),
             )
             .expect("the test audit profile is valid"),
@@ -1385,4 +1422,293 @@ async fn inspect_shows_the_draft13_metadata_only_when_the_profile_is_on() {
             );
         }
     }
+}
+
+fn assert_no_trace_headers(response: &TestResponse) {
+    assert!(response.maybe_header("traceparent").is_none());
+    assert!(response.maybe_header("tracestate").is_none());
+}
+
+fn assert_draft13_audit_pair(
+    pair: &[Value],
+    operation: &str,
+    outcome: &str,
+    expected: Option<&str>,
+) -> String {
+    assert_eq!(
+        pair.len(),
+        2,
+        "{operation}/{outcome}: expected request and response pair"
+    );
+    assert_eq!(pair[0]["correlation"], pair[1]["correlation"]);
+    assert_eq!(pair[0]["phase"], "request");
+    assert_eq!(pair[1]["phase"], "response");
+    assert_eq!(pair[0]["record"]["operation"], operation);
+    assert_eq!(pair[0]["record"]["outcome"], "attempted");
+    assert_eq!(pair[1]["record"]["operation"], operation);
+    assert_eq!(pair[1]["record"]["outcome"], outcome);
+    for entry in pair {
+        let record = entry["record"].as_object().expect("record object");
+        assert_eq!(
+            record.get("traceId").and_then(Value::as_str),
+            expected,
+            "{operation}/{outcome}: unexpected traceId"
+        );
+        if expected.is_none() {
+            assert!(
+                !record.contains_key("traceId"),
+                "{operation}/{outcome}: traceId must be omitted"
+            );
+        }
+        assert!(
+            record.keys().all(|key| matches!(
+                key.as_str(),
+                "operation" | "outcome" | "clientPseudonym" | "subjectPseudonym" | "traceId"
+            )),
+            "{operation}/{outcome}: unexpected audit record field"
+        );
+    }
+    pair[0]["correlation"].as_str().unwrap().to_owned()
+}
+
+fn assert_draft13_audit_excludes(entries: &[Value], forbidden: &[(&str, &str)]) {
+    let rendered = serde_json::to_string(entries).expect("audit renders");
+    for (label, needle) in forbidden {
+        assert!(!rendered.contains(needle), "audit exposed {label}");
+    }
+}
+
+async fn post_draft13_traced_offer(
+    server: &TestServer,
+    traceparents: &[&str],
+    tracestate: Option<&str>,
+) -> TestResponse {
+    let mut request = server
+        .post(draft13::OFFERS_PATH)
+        .add_header("authorization", format!("Bearer {OFFER_TOKEN}"));
+    for value in traceparents {
+        request = request.add_header("traceparent", *value);
+    }
+    if let Some(state) = tracestate {
+        request = request.add_header("tracestate", state);
+    }
+    let response = request.json(&offer_body()).await;
+    assert_no_trace_headers(&response);
+    response
+}
+
+async fn post_draft13_traced_credential(
+    server: &TestServer,
+    access_token: &str,
+    proof_jwt: &str,
+    traceparents: &[&str],
+    tracestate: Option<&str>,
+) -> TestResponse {
+    let mut request = server
+        .post(draft13::CREDENTIAL_PATH)
+        .add_header("authorization", format!("Bearer {access_token}"));
+    for value in traceparents {
+        request = request.add_header("traceparent", *value);
+    }
+    if let Some(state) = tracestate {
+        request = request.add_header("tracestate", state);
+    }
+    let response = request.json(&credential_body(proof_jwt)).await;
+    assert_no_trace_headers(&response);
+    response
+}
+
+#[tokio::test]
+async fn draft13_audited_offer_and_credential_record_valid_inbound_trace_id_without_bleed() {
+    const OFFER_TRACE: &str = "0123456789abcdef0123456789abcdef";
+    const OFFER_SPAN: &str = "1122334455667788";
+    const TOKEN_TRACE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const DELIVERY_TRACE: &str = "fedcba9876543210fedcba9876543210";
+    const DELIVERY_SPAN: &str = "8877665544332211";
+
+    let offer_tp = format!("00-{OFFER_TRACE}-{OFFER_SPAN}-01");
+    let token_tp = format!("00-{TOKEN_TRACE}-1234567890abcdef-01");
+    let delivery_tp = format!("00-{DELIVERY_TRACE}-{DELIVERY_SPAN}-01");
+
+    let captured = CapturedAudit::default();
+    let harness = harness_with_issuer_and_audit(
+        true,
+        Posture::Development,
+        SigningIssuer::new(),
+        Box::new(captured.clone()),
+    );
+    let key = holder_key();
+
+    let offer_response = post_draft13_traced_offer(
+        &harness.server,
+        &[offer_tp.as_str()],
+        Some("vendor=draft13-offer-canary"),
+    )
+    .await;
+    assert_eq!(offer_response.status_code(), StatusCode::CREATED);
+    let code = code_of(&offer_response.json());
+
+    let token_response = harness
+        .server
+        .post(draft13::TOKEN_PATH)
+        .add_header("traceparent", token_tp.as_str())
+        .form(&token_form(&code))
+        .await;
+    assert_eq!(token_response.status_code(), StatusCode::OK);
+    assert_no_trace_headers(&token_response);
+    let token_body: Value = token_response.json();
+    let access_token = token_body["access_token"].as_str().unwrap().to_owned();
+    let c_nonce = token_body["c_nonce"].as_str().unwrap().to_owned();
+
+    let credential_response = post_draft13_traced_credential(
+        &harness.server,
+        &access_token,
+        &proof(&key, DRAFT13_ISSUER, &c_nonce, &harness),
+        &[delivery_tp.as_str()],
+        Some("vendor=draft13-delivery-canary"),
+    )
+    .await;
+    assert_eq!(credential_response.status_code(), StatusCode::OK);
+
+    let entries = captured.entries();
+    assert_eq!(entries.len(), 4);
+    let offer_corr = assert_draft13_audit_pair(
+        &entries[0..2],
+        "offer_creation",
+        "created",
+        Some(OFFER_TRACE),
+    );
+    let delivery_corr = assert_draft13_audit_pair(
+        &entries[2..4],
+        "credential_delivery",
+        "released",
+        Some(DELIVERY_TRACE),
+    );
+    assert_eq!(offer_corr, delivery_corr);
+
+    assert_draft13_audit_excludes(
+        &entries,
+        &[
+            ("offer-span", OFFER_SPAN),
+            ("delivery-span", DELIVERY_SPAN),
+            ("token-trace", TOKEN_TRACE),
+            ("offer-raw-traceparent", offer_tp.as_str()),
+            ("delivery-raw-traceparent", delivery_tp.as_str()),
+            ("offer-tracestate", "vendor=draft13-offer-canary"),
+            ("delivery-tracestate", "vendor=draft13-delivery-canary"),
+            ("selector-canary", SELECTOR_VALUE),
+            ("configuration-id", CONFIGURATION_ID),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn draft13_refused_and_invalid_traceparent_requests_keep_trace_boundaries() {
+    const OFFER_TRACE: &str = "44444444444444444444444444444444";
+    const REFUSED_TRACE: &str = "33333333333333333333333333333333";
+    const OFFER_SPAN: &str = "1122334455667788";
+    const DELIVERY_SPAN: &str = "8877665544332211";
+    const BAD_CASES: &[(&str, &[&str])] = &[
+        ("absent", &[]),
+        ("malformed", &["not-a-traceparent"]),
+        (
+            "duplicate",
+            &[
+                "00-0123456789abcdef0123456789abcdef-1122334455667788-01",
+                "00-fedcba9876543210fedcba9876543210-8877665544332211-00",
+            ],
+        ),
+    ];
+
+    let offer_tp = format!("00-{OFFER_TRACE}-{OFFER_SPAN}-01");
+    let refused_tp = format!("00-{REFUSED_TRACE}-{DELIVERY_SPAN}-01");
+
+    let captured = CapturedAudit::default();
+    let harness = harness_with_issuer_and_audit(
+        true,
+        Posture::Development,
+        SigningIssuer::new(),
+        Box::new(captured.clone()),
+    );
+
+    // 1. Traced Draft 13 offer does not bleed into absent/malformed/duplicate credential refusal.
+    for (label, bad_headers) in BAD_CASES {
+        let before = captured.entries().len();
+        let offer_response =
+            post_draft13_traced_offer(&harness.server, &[offer_tp.as_str()], None).await;
+        assert_eq!(offer_response.status_code(), StatusCode::CREATED, "{label}");
+        let code = code_of(&offer_response.json());
+        let access_token = harness
+            .server
+            .post(draft13::TOKEN_PATH)
+            .form(&token_form(&code))
+            .await
+            .json::<Value>()["access_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let refused = post_draft13_traced_credential(
+            &harness.server,
+            &access_token,
+            "not-a-proof",
+            bad_headers,
+            None,
+        )
+        .await;
+        assert_eq!(refused.status_code(), StatusCode::BAD_REQUEST, "{label}");
+
+        let entries = captured.entries();
+        assert_eq!(entries.len(), before + 4, "{label}");
+        assert_draft13_audit_pair(
+            &entries[before..before + 2],
+            "offer_creation",
+            "created",
+            Some(OFFER_TRACE),
+        );
+        assert_draft13_audit_pair(
+            &entries[before + 2..before + 4],
+            "credential_delivery",
+            "proof_refused",
+            None,
+        );
+    }
+
+    // 2. Untraced Draft 13 offer + traced Draft 13 post-claim refusal records traceId only on delivery.
+    let before = captured.entries().len();
+    let (access_token, _) = draft13_grant(&harness.server).await;
+    let refused = post_draft13_traced_credential(
+        &harness.server,
+        &access_token,
+        "not-a-proof",
+        &[refused_tp.as_str()],
+        None,
+    )
+    .await;
+    assert_eq!(refused.status_code(), StatusCode::BAD_REQUEST);
+    let entries = captured.entries();
+    assert_eq!(entries.len(), before + 4);
+    assert_draft13_audit_pair(
+        &entries[before..before + 2],
+        "offer_creation",
+        "created",
+        None,
+    );
+    assert_draft13_audit_pair(
+        &entries[before + 2..before + 4],
+        "credential_delivery",
+        "proof_refused",
+        Some(REFUSED_TRACE),
+    );
+
+    assert_draft13_audit_excludes(
+        &entries,
+        &[
+            ("offer-span", OFFER_SPAN),
+            ("delivery-span", DELIVERY_SPAN),
+            ("malformed-traceparent", "not-a-traceparent"),
+            ("first-duplicate-trace", "0123456789abcdef0123456789abcdef"),
+            ("second-duplicate-trace", "fedcba9876543210fedcba9876543210"),
+        ],
+    );
 }

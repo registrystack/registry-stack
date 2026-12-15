@@ -169,6 +169,11 @@ Every pull request should make the review path clear:
 - Keep changes scoped to one owning area whenever practical.
 - Call out release, security, migration, compatibility, privacy, or governance
   concerns in the pull request notes.
+- When a change is breaking, add a `- BREAKING:` line under `## Unreleased` in
+  the owning `products/<product>/CHANGELOG.md` with the concrete migration
+  steps, confirmation command, and (for configuration changes) a before-and-after
+  example so the release author can record the matching release-note section and
+  release manifest `warnings` entry (see `release/OPERATIONS.md`).
 - Run the checks that match the changed files, or state exactly which relevant
   check was skipped and why.
 - Include tests for major functionality and bug fixes. If a test cannot be

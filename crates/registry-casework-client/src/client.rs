@@ -21,7 +21,7 @@ use registry_casework_core::{
     MAXIMUM_CASEWORK_PROFILE_BYTES, SOURCE_PROFILE_HEADER, VALIDATION_ALLOWED_HEADER,
     VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER,
 };
-use registry_platform_httpsec::{response_trace_id, ProblemDocument};
+use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
     build_client, classify_keyed_attempt, read_failure_kind, retry_keyed_mutation,
     send_failure_kind, KeyedMutationAttempt, OutboundOptions, RetryAfter, ServiceBaseUrl,
@@ -35,7 +35,9 @@ use registry_review_client::{
     ReviewResultResponse as ProducerReviewResultResponse, ReviewResultsQuery,
     MAXIMUM_REVIEW_RESPONSE_BYTES,
 };
-use reqwest::header::{HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, IF_MATCH};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, IF_MATCH,
+};
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -67,6 +69,7 @@ pub struct CaseworkClient {
     maximum_response_bytes: u64,
     maximum_mutation_retries: u8,
     review: ProducerReviewClient,
+    trace: Option<TraceContext>,
 }
 
 impl fmt::Debug for CaseworkClient {
@@ -114,7 +117,24 @@ impl CaseworkClient {
             maximum_response_bytes: config.maximum_response_bytes,
             maximum_mutation_retries: config.maximum_mutation_retries,
             review,
+            trace: None,
         })
+    }
+
+    /// Scope Casework calls, keyed resends and delegated Review calls to one inbound request.
+    /// Forward only the validated `traceparent`. Pass `None` to clear the context.
+    /// The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            peer_policy: self.peer_policy,
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            maximum_response_bytes: self.maximum_response_bytes,
+            maximum_mutation_retries: self.maximum_mutation_retries,
+            review: self.review.with_trace_context(trace),
+            trace: trace.cloned(),
+        }
     }
 
     pub async fn description(
@@ -1798,7 +1818,12 @@ impl CaseworkClient {
         })
     }
 
-    async fn send(&self, request: RequestBuilder) -> Result<Response, CaseworkClientError> {
+    async fn send(&self, mut request: RequestBuilder) -> Result<Response, CaseworkClientError> {
+        if let Some(trace) = &self.trace {
+            let mut headers = HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
+        }
         let response = request
             .send()
             .await
