@@ -1504,7 +1504,7 @@ fn check_runtime_with(extra: &str) -> (ExitCode, Value) {
     let (exit, report, stderr) = run_json(&[
         "check",
         &minimal_project(),
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
     ]);
     assert!(stderr.is_empty());
@@ -1562,6 +1562,40 @@ fn check_validates_call_context_without_mounted_keys() {
         assert_refused(exit, &report, code);
         assert_eq!(diagnostic_path(&report, code), path);
     }
+}
+
+#[cfg(unix)]
+fn assert_runtime_write_policy(runtime: &Path, arguments: &[&str]) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (exit, report, stderr) = run_json(arguments);
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+
+    std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o602)).unwrap();
+    let (exit, report, stderr) = run_json(arguments);
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+    assert_refused(exit, &report, "platform.runtime-config.unsafe-file");
+}
+
+#[cfg(unix)]
+#[test]
+fn check_refuses_a_runtime_file_writable_by_others() {
+    let (root, project) = mutated_project(|_| {});
+    let directory = root.path().canonicalize().unwrap().join("minimal");
+    let runtime = write_runtime(&directory, "90");
+    assert_runtime_write_policy(
+        Path::new(&runtime),
+        &[
+            "check",
+            &project,
+            "--runtime-config",
+            &runtime,
+            "--posture",
+            "development",
+        ],
+    );
 }
 
 /// Without `--environment` the runtime file is checked the way the runtime
@@ -2104,6 +2138,34 @@ fn a_passing_job_check_reports_an_empty_diagnostics_list() {
     );
     assert_eq!(report["diagnostics"], json!([]), "{report}");
     assert_eq!(report["filesChecked"], 5, "{report}");
+}
+
+#[cfg(unix)]
+#[test]
+fn job_check_refuses_a_runtime_file_writable_by_others() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/fixtures/corpus/base-job");
+    let path = |name: &str| base.join(name).to_str().unwrap().to_owned();
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().canonicalize().unwrap().join("job-runtime.yaml");
+    std::fs::write(&runtime, base_job_text("job-runtime.yaml")).unwrap();
+    assert_runtime_write_policy(
+        &runtime,
+        &[
+            "job",
+            "check",
+            &path("pack.yaml"),
+            &path("job.yaml"),
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+            "--profile",
+            &path("profile.yaml"),
+            "--project-file",
+            &path("project.yaml"),
+            "--posture",
+            "development",
+        ],
+    );
 }
 
 /// The retired `--runtime` flag on `job check` is refused in isolation with
