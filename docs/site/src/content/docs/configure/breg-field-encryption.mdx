@@ -135,20 +135,33 @@ If a stored value cannot be opened, the read answers HTTP `503` with
 
 ## Proposals cannot change an encrypted field
 
-A Proposal stores its before and after values for review, and those must not hold plaintext. A
-Proposal may target a record that has encrypted fields, but its Plan may not set or clear one.
-`bregctl check` does not catch this. The runtime refuses when it evaluates the Plan at Proposal
-submission, with HTTP `400` `request.invalid`, before it locks or stores any target. If a
-restricted value must go through review, keep that field unencrypted. Callers granted the field in
-`writableFields` can still create and patch it directly.
+A Proposal can change other fields on the same Record while leaving the encrypted value untouched.
+If the Plan declares a write to an encrypted field, `bregctl check` refuses the project with
+`breg.proposal.effect-field-encrypted`.
+This applies even when the Proposal requires no review.
+The diagnostic names the Action, Record type and field.
+It points to the write and the field's encryption declaration.
 
-{/* Evidence: crates/registry-breg/src/proposal_prepare.rs, resolve_targets() and prepare(),
-    both returning MutationError::InvalidRequest when a mutation's field has `encryption`;
-    crates/registry-breg/src/mutation/proposal.rs, execute_proposal(), ProposalOperation::Submit;
-    crates/registry-breg/src/api/mod.rs, mutation_problem() and invalid_request();
+Keep `encrypted: true`.
+For a fixed Plan, remove the field from the effect's `set` or `clear`.
+For a scripted Plan, remove the field from `writes` and remove the write from the script.
+Run `bregctl check` again.
+
+Use an [immediate Action](../breg-actions/) for the write only if the operation requires
+neither a Proposal nor review.
+BReg encrypts the value before storing it.
+Where direct creates and patches are allowed, callers need permission for the operation
+and the field in `writableFields`.
+
+{/* Evidence: crates/registry-breg/src/immediate_actions.rs, refuse_proposal_encrypted_field();
+    crates/registry-breg/tests/field_encryption_contract.rs,
+    proposal_effects_refuse_writing_encrypted_fields_at_check_time();
+    crates/registry-breg/src/proposal_prepare.rs, resolve_targets() and prepare();
     crates/registry-breg/src/proposal_prepare/tests.rs,
     encrypted_participation_is_refused_before_targets_resolve();
+    crates/registry-breg/src/mutation/action.rs;
     crates/registry-breg/tests/postgres_field_encryption.rs,
+    immediate_action_seals_encrypted_field_while_proposal_write_is_refused_before_execution() and
     patch_replaces_the_envelope_and_test_op_is_refused(). */}
 
 ## Encrypt a field that already holds data

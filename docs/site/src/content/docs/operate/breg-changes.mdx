@@ -512,30 +512,18 @@ bregctl apply refused.
 1 error, 0 findings.
 ```
 
-The ordinary answer is to fix the cause and retry the same `apply`. When that is not possible, ask
-`migration reconcile` what the database actually holds. Without `--execute` it changes nothing:
+Fix the cause and retry the same `apply` if you can.
+Otherwise, assess the exact pinned package with `migration reconcile`.
+Without `--apply` the command takes the migration lock for the assessment and changes nothing.
 
 ```sh test-skip="needs the reader's production database"
 bregctl migration reconcile --runtime-config /etc/breg/runtime.yaml \
   --package /srv/registry/build-3/package --operator-reference change-2026-015
 ```
 
-```text
-Reconciled the migration. Outcome revertible, 0 steps.
-  outcome                  revertible
-  executed                 false
-  maintenance status       failed
-  pinned target digest     sha256:71e1800791a91c501d567762119ab15dc16139c19bc9bb09b16f40263989fb0c
-  active package digest    sha256:6efe2189c718b7383607b78fd2e3714fc54aaf630b7260e4083ac52dc2146111
-  presented target digest  sha256:71e1800791a91c501d567762119ab15dc16139c19bc9bb09b16f40263989fb0c
-  target catalog finding   none
-  active catalog finding   none
-  unresolvable reason      none
-  plan kind                reviewed
-  migration steps          0
-  reviewed plan closed     false
-  durable step progress    false
-```
+The preview says `Assessed`. With `--format json`, look for `applied: false`.
+For a failed activation that you can revert, expect `outcome` to be `revertible` and
+`maintenance status` to remain `failed` with the target still pinned.
 
 The outcome is one of five. `ready` means nothing is pinned. If you see `in_progress`, wait for the
 other apply or reconciliation to release the lock and assess again. `completable` means the target
@@ -549,34 +537,45 @@ Follow the same recovery if the diagnostic names the first field-encryption key 
 For other reasons, investigate the findings and reassess the exact pinned target.
 If you cannot safely continue, follow the [backup recovery steps](#roll-back-by-rolling-forward).
 
-Use `--execute` when the assessment reports `completable` or `revertible`.
+Run the same command with `--apply` only for `completable` or `revertible`.
 
 :::caution
-`--execute` commits the transition the assessment named, finishing or abandoning the activation, and you cannot take it back.
+`--apply` reassesses the target under the migration lock.
+It completes the activation or abandons it according to that assessment.
+You cannot undo this transition.
 :::
 
 ```sh test-skip="needs the reader's production database"
 bregctl migration reconcile --runtime-config /etc/breg/runtime.yaml \
-  --package /srv/registry/build-3/package --operator-reference change-2026-015 --execute
+  --package /srv/registry/build-3/package --operator-reference change-2026-015 --apply
 ```
 
-The report repeats the assessment with `executed true`. Its `maintenance status` is the state read
-before the transition, so confirm the result with `bregctl status`, whose first line reads:
+After either transition the report says `Reconciled` and shows `applied` as `true`.
+The `maintenance status` is now `ready` and the `pinned target digest` is `none`.
+With `--format json`, check for `applied: true`, `maintenanceStatus` of `ready` and
+`maintenanceTargetPackageDigest` of `null`.
+The `outcome` and catalogue findings still describe the assessment.
+When `applied` is `true`, use the outcome to identify which transition BReg committed.
 
-```text
-The database runs its active package and is ready.
-```
+- `revertible` means BReg abandoned the target and closed its ledger entry as `reverted`.
+  The `activePackageDigest` stays unchanged.
+  You can apply the same package again after fixing the cause.
+- `completable` means BReg activated the target.
+  The `activePackageDigest` now matches `targetPackageDigest`.
+  [Update the runtime file, verify the package and restart](#activate-the-successor).
 
-Abandoning a target closes its ledger row as `reverted` and leaves the active package in place; you
-can apply the same package again once its cause is fixed. Completing one writes what a successful
-`apply` writes, so update the runtime file and restart as after any activation.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, MigrationReconcileArgs and unresolvable_reconcile_failure();
+{/* Evidence: crates/registry-bregctl/src/lib.rs, MigrationReconcileArgs,
+    write_migration_reconcile_human() and unresolvable_reconcile_failure();
     crates/registry-breg/src/migration_reconcile.rs, classify();
     crates/registry-breg/src/migration_reconcile.rs, reconcile_under_lock();
     crates/registry-breg/src/postgres/migration_ledger.rs, record_reverted;
-    crates/registry-bregctl/src/reconcile_lifecycle.rs.
-    Outputs observed with bregctl 0.42.0 on a disposable PostgreSQL 17, by applying a successor
+    crates/registry-bregctl/src/reconcile_lifecycle.rs, ReconcileLifecycleOutcome;
+    crates/registry-bregctl/tests/cli/posture.rs,
+    migration_reconcile_reports_applied_only_after_reverting_the_pinned_target();
+    crates/registry-breg/tests/postgres_package/reconcile_predecessor.rs,
+    v059_predecessor_reconciles_applying_s1_back_to_s0() and
+    v059_predecessor_reconciles_applying_s2_to_s3().
+    Apply refusal observed with bregctl 0.42.0 on a disposable PostgreSQL 17, by applying a successor
     whose pre-assertion was false over one stored Record. */}
 
 ## Roll back by rolling forward
@@ -658,12 +657,14 @@ A Proposal-level block or a `cancelled` job overrides transient job errors in `a
 
 Both paths accept `dependency-outage`, `source-unavailable`, and retained `executor-unavailable` errors.
 For these errors, `applicationStatus` reports `dependency-outage` with recovery `retry` while the job is blocked.
-The built-in worker does not write `executor-unavailable`.
+The built-in worker never writes `executor-unavailable` and needs no executor credentials.
+For all three errors, check the [audit journal](../breg-monitor/#interpret-refusal-reasons)
+and restore the affected dependency before retrying.
 
 For an Evidence outage, `pending` with `automaticRetry.scheduled: true` means the worker will try again.
 A held Evidence fault and an exhausted outage both show `state: blocked`, `reason: dependency-outage`, `recovery: retry` and `automaticRetry.scheduled: false`.
-Before you run `retry-application` or ask an official to use Retry, check [`refusalReason` in the audit journal](../breg-monitor/#interpret-refusal-reasons).
-Look for Apply refusals with the same `actionId` around the time the job stopped. If available, use the job's last update time (`updated_at`) as a guide.
+Look for Apply refusals with the same `actionId` around the time the job stopped and check `refusalReason`.
+If available, use the job's last update time (`updated_at`) as a guide.
 The audit entry and job have no shared Proposal or job identifier, so you may be unable to distinguish concurrent jobs for the same Action.
 
 - `evidence_not_accepted` normally puts the job on hold even with attempts left. Check the provider, binding, credentials, trust settings and clock synchronisation.
@@ -736,7 +737,10 @@ bregctl review-recovery retry-application --runtime-config /etc/breg/runtime.yam
     native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exhausted_work;
     crates/registry-breg/tests/postgres_proposal_human_recovery.rs,
     automatic_retry_requires_human_and_preserves_the_exact_job_and_budget;
-    crates/registry-bregctl/src/review_recovery.rs, recover(). */}
+    crates/registry-bregctl/src/review_recovery.rs, recover();
+    crates/registry-bregctl/src/lib.rs, ReviewRecoveryCommand;
+    crates/registry-bregctl/tests/review_recovery.rs,
+    retry_application_help_explains_blocked_work_and_attempt_limits(). */}
 
 ## Resubmit or close a review the authority lost
 
