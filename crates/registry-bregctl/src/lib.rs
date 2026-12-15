@@ -20344,6 +20344,91 @@ mod tests {
         }
     }
 
+    fn junit_test_output(
+        expected_exit: ExitCode,
+        write: impl Fn(OutputFormat, &mut dyn Write, &mut dyn Write) -> ExitCode,
+    ) -> String {
+        let render = |format| {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = write(format, &mut stdout, &mut stderr);
+            (exit, stdout, stderr)
+        };
+        let (json_exit, _, json_stderr) = render(OutputFormat::Json);
+        assert_eq!(json_exit, expected_exit);
+        assert!(json_stderr.is_empty());
+
+        let (_, human_stdout, human_stderr) = render(OutputFormat::Human);
+        let (exit, xml, stderr) = render(OutputFormat::from_str("junit", false).unwrap());
+        assert_eq!(exit, json_exit);
+        assert!(!stderr.is_empty());
+        if exit == ExitCode::SUCCESS {
+            assert!(human_stderr.is_empty());
+            assert_eq!(plain(&stderr), plain(&human_stdout));
+        } else {
+            assert!(human_stdout.is_empty());
+            assert_eq!(plain(&stderr), plain(&human_stderr));
+        }
+        String::from_utf8(xml).expect("JUnit is UTF-8")
+    }
+
+    #[test]
+    fn junit_test_report_lists_each_successful_journey_as_a_passing_case() {
+        let report = SchemaTestSuccessReport {
+            ok: true,
+            command: "test",
+            profile: ProfileArg::Production,
+            registry_revision: "sha256:registry-1".to_owned(),
+            schema_fingerprint: "sha256:1111".to_owned(),
+            successful_journey_ids: vec!["package-record-list".into(), "package-record-get".into()],
+            receipt: artifact_report(
+                test_lifecycle::receipt_artifact_path(),
+                "application/json",
+                b"{}",
+            ),
+            diagnostics: Vec::new(),
+        };
+        let xml = junit_test_output(ExitCode::SUCCESS, |format, stdout, stderr| {
+            write_schema_test_success(&report, format, stdout, stderr)
+        });
+        assert_eq!(
+            xml,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bregctl test" tests="2" failures="0" errors="0">
+  <testsuite name="tests/journeys.yaml" tests="2" failures="0" errors="0" skipped="0">
+    <testcase classname="tests/journeys.yaml" name="package-record-list"/>
+    <testcase classname="tests/journeys.yaml" name="package-record-get"/>
+  </testsuite>
+</testsuites>
+"#
+        );
+    }
+
+    #[test]
+    fn junit_test_report_names_the_failing_journey_step() {
+        let report = test_lifecycle_failure(TestLifecycleError::JourneyStep {
+            path: "journeys[2].steps[1]".to_owned(),
+            message: "expected HTTP 409, received HTTP 412".to_owned(),
+        });
+        assert_eq!(report.diagnostics[0].code, "test.step.failed");
+        let refusal = report.into();
+        let xml = junit_test_output(ExitCode::from(1), |format, stdout, stderr| {
+            write_refusal(&refusal, format, stdout, stderr)
+        });
+        assert_eq!(
+            xml,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bregctl test" tests="1" failures="1" errors="0">
+  <testsuite name="tests/journeys.yaml" tests="1" failures="1" errors="0" skipped="0">
+    <testcase classname="tests/journeys.yaml" name="journeys[2].steps[1]">
+      <failure message="expected HTTP 409, received HTTP 412"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+"#
+        );
+    }
+
     #[test]
     fn a_fixture_run_names_its_journeys_the_way_an_export_names_its_fields() {
         for (journeys, expected) in [

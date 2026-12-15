@@ -9326,6 +9326,103 @@ fn package_resume_requires_the_exact_receipt_evidence() {
 }
 
 #[test]
+fn junit_reports_a_setup_failure_as_one_setup_suite() {
+    let project = packaging_project();
+    let runtime = test_runtime_config(&project);
+    write_test_secret(&project, "operator-token", b"aaa.bbb.ccc");
+    let credentials = project.path().join("credentials.yaml");
+    fs::write(
+        &credentials,
+        credential_source("type: bearer\n      tokenRef: secret:file/operator-token\n"),
+    )
+    .expect("credential fixture writes");
+
+    for (receipt, exit, code, message) in [
+        (
+            project.path().join("missing/receipt.json"),
+            1,
+            "test.output.refused",
+            "the schema-test receipt output was refused",
+        ),
+        (
+            project.path().join("receipt.json"),
+            3,
+            "test.database.unreachable",
+            "the schema-test database could not be reached; verify its address, network path, and availability",
+        ),
+    ] {
+        let run = |format| {
+            bregctl_schema_test_with_unreachable_database(&[
+                "test",
+                path(project.path()),
+                "--runtime-config",
+                path(&runtime),
+                "--credentials",
+                path(&credentials),
+                "--output",
+                path(&receipt),
+                "--format",
+                format,
+            ])
+        };
+        let json = run("json");
+        assert_eq!(json.status.code(), Some(exit));
+        assert!(json.stderr.is_empty());
+        assert_eq!(json_stdout(&json)["diagnostics"][0]["code"], code);
+
+        let human = run("human");
+        assert!(human.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&human.stderr).contains(code));
+        let junit = run("junit");
+        assert_eq!(junit.status.code(), json.status.code());
+        assert_eq!(junit.stderr, human.stderr);
+        assert_eq!(
+            String::from_utf8(junit.stdout).unwrap(),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bregctl test" tests="1" failures="1" errors="0">
+  <testsuite name="setup" tests="1" failures="1" errors="0" skipped="0">
+    <testcase classname="setup" name="bregctl test">
+      <failure message="{message}"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+"#
+            )
+        );
+    }
+}
+
+#[test]
+fn junit_is_refused_outside_test_and_for_fingerprint_only() {
+    for (command, args) in [
+        ("check", &["--format", "junit", "check", "."][..]),
+        (
+            "test",
+            &[
+                "test",
+                ".",
+                "--fingerprint-only",
+                "--runtime-config",
+                "/missing-runtime.yaml",
+                "--format",
+                "junit",
+            ],
+        ),
+    ] {
+        let output = bregctl(args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!(
+                "error[bregctl.format.unsupported] {command} $.format: The selected BReg command does not provide a JUnit report.\n  next: Rerun bregctl {command} with --format human or --format json; only bregctl test writes JUnit.\n"
+            )
+        );
+    }
+}
+
+#[test]
 fn test_help_requires_test_inputs_and_exposes_no_package_or_apply_authority() {
     let help = bregctl(&["test", "--help"]);
     assert!(help.status.success(), "{help:?}");
