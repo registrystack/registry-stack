@@ -148,36 +148,62 @@ fn payment_connections_can_be_checked_without_secrets_a_registry_project_or_netw
         .contains("PAYMENT_SIMULATOR_TOKEN"));
 }
 
+fn payment_check_in(directory: &Path, args: &[&str], expected: i32) -> Value {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_adapterctl"))
+        .current_dir(directory)
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["--format=json", "payments", "check"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(expected), "{report}");
+    report
+}
+
 #[cfg(unix)]
 #[test]
 fn payments_check_refuses_a_runtime_file_writable_by_others() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::tempdir().unwrap();
-    let runtime = root.path().canonicalize().unwrap().join("payments.yaml");
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = "payment settings.yaml";
+    let args = [file, "--posture", "development"];
+    let runtime = root.path().canonicalize().unwrap().join(file);
     std::fs::write(&runtime, collection_example()).unwrap();
-    let check = || {
-        run_json(vec![
-            "adapterctl".into(),
-            "--format=json".into(),
-            "payments".into(),
-            "check".into(),
-            runtime.to_str().unwrap().into(),
-            "--posture".into(),
-            "development".into(),
-        ])
-    };
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let (exit, report) = check();
-    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    let report = payment_check_in(root.path(), &args, 0);
+    assert_eq!(report["diagnostics"][0]["source"]["file"], file, "{report}");
 
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o602)).unwrap();
-    let (exit, report) = check();
-    assert_eq!(exit, ExitCode::from(1), "{report}");
+    let report = payment_check_in(root.path(), &args, 1);
+    let finding = &report["diagnostics"][0];
     assert_eq!(
-        report["diagnostics"][0]["code"], "platform.runtime-config.unsafe-file",
+        finding["code"], "platform.runtime-config.unsafe-file",
         "{report}"
     );
+    assert_eq!(finding["source"]["file"], file, "{report}");
+    let action = finding["suggestedAction"].as_str().unwrap();
+    assert!(
+        action.contains(&format!("chmod o-w -- '{}'", runtime.display())),
+        "{action}"
+    );
+}
+
+#[test]
+fn payment_check_keeps_the_dot_component_in_a_refused_path() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("payments.yaml"), collection_example()).unwrap();
+    let report = payment_check_in(directory.path(), &["./payments.yaml"], 1);
+    let finding = &report["diagnostics"][0];
+    assert_eq!(finding["code"], "platform.runtime-config.path", "{report}");
+    assert_eq!(finding["source"]["file"], "./payments.yaml", "{report}");
 }
 
 #[test]
@@ -185,28 +211,15 @@ fn payment_check_keeps_the_shared_reader_diagnostic_and_position() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("payments.yaml");
     std::fs::write(&file, "apiVersion: [\n").unwrap();
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let code = registry_adapterctl::main_entry_from(
-        [
-            "adapterctl",
-            "--format",
-            "json",
-            "payments",
-            "check",
-            file.to_str().unwrap(),
-        ],
-        &mut stdout,
-        &mut stderr,
-    );
-    assert_eq!(code, ExitCode::from(1));
-    let report: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    let report = payment_check_in(directory.path(), &["payments.yaml"], 1);
     assert!(report["diagnostics"][0]["code"]
         .as_str()
         .unwrap()
         .starts_with("yaml."));
-    assert!(report["diagnostics"][0]["source"]["line"].is_number());
-    assert!(stderr.is_empty());
+    let source = &report["diagnostics"][0]["source"];
+    assert_eq!(source["file"], "payments.yaml", "{report}");
+    assert!(source["line"].is_number(), "{report}");
+    assert!(source["column"].is_number(), "{report}");
 }
 
 #[test]
@@ -284,30 +297,17 @@ fn payment_provider_variants_keep_nested_source_positions() {
         ),
     )
     .unwrap();
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let code = registry_adapterctl::main_entry_from(
-        [
-            "adapterctl",
-            "--format",
-            "json",
-            "payments",
-            "check",
-            file.to_str().unwrap(),
-        ],
-        &mut stdout,
-        &mut stderr,
-    );
-    assert_eq!(code, ExitCode::from(1));
-    let report: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    let report = payment_check_in(directory.path(), &["payments.yaml"], 1);
     assert_eq!(report["diagnostics"][0]["code"], "config.unknown-key");
     assert_eq!(
         report["diagnostics"][0]["path"],
         "/connections/0/binding/provider/connection/conformanceUnknown"
     );
-    assert_eq!(report["diagnostics"][0]["source"]["line"], line);
-    assert!(report["diagnostics"][0]["source"]["column"].is_number());
-    assert!(stderr.is_empty());
+    assert_eq!(
+        report["diagnostics"][0]["source"],
+        json!({"file": "payments.yaml", "line": line, "column": 11}),
+        "{report}"
+    );
 }
 
 #[test]

@@ -7,6 +7,8 @@
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -1566,17 +1568,30 @@ fn check_validates_call_context_without_mounted_keys() {
 
 #[cfg(unix)]
 fn assert_runtime_write_policy(runtime: &Path, arguments: &[&str]) {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let (exit, report, stderr) = run_json(arguments);
-    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
-    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
-
-    std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o602)).unwrap();
-    let (exit, report, stderr) = run_json(arguments);
-    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
-    assert_refused(exit, &report, "platform.runtime-config.unsafe-file");
+    for (mode, posture, remedy) in [
+        (0o600, "development", None),
+        (0o602, "development", Some("o-w")),
+        (0o620, "development", None),
+        (0o620, "production", Some("g-w")),
+    ] {
+        std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mut args = arguments.to_vec();
+        args.extend(["--posture", posture]);
+        let (exit, report, stderr) = run_json(&args);
+        assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+        if let Some(permission) = remedy {
+            assert_refused(exit, &report, "platform.runtime-config.unsafe-file");
+            let action = report["diagnostics"][0]["suggestedAction"]
+                .as_str()
+                .unwrap();
+            assert!(
+                action.contains(&format!("chmod {permission} -- '{}'", runtime.display())),
+                "{action}"
+            );
+        } else {
+            assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1584,17 +1599,11 @@ fn assert_runtime_write_policy(runtime: &Path, arguments: &[&str]) {
 fn check_refuses_a_runtime_file_writable_by_others() {
     let (root, project) = mutated_project(|_| {});
     let directory = root.path().canonicalize().unwrap().join("minimal");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
     let runtime = write_runtime(&directory, "90");
     assert_runtime_write_policy(
         Path::new(&runtime),
-        &[
-            "check",
-            &project,
-            "--runtime-config",
-            &runtime,
-            "--posture",
-            "development",
-        ],
+        &["check", &project, "--runtime-config", &runtime],
     );
 }
 
@@ -2149,6 +2158,7 @@ fn job_check_refuses_a_runtime_file_writable_by_others() {
         .join("../../products/adapter/fixtures/corpus/base-job");
     let path = |name: &str| base.join(name).to_str().unwrap().to_owned();
     let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let runtime = root.path().canonicalize().unwrap().join("job-runtime.yaml");
     std::fs::write(&runtime, base_job_text("job-runtime.yaml")).unwrap();
     assert_runtime_write_policy(
@@ -2164,10 +2174,126 @@ fn job_check_refuses_a_runtime_file_writable_by_others() {
             &path("profile.yaml"),
             "--project-file",
             &path("project.yaml"),
-            "--posture",
-            "development",
         ],
     );
+}
+
+fn job_directory_without_runtime() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    // Keep the pack separate so a lookup beside the job cannot pass by accident.
+    let pack = root.path().join("pack");
+    std::fs::create_dir(&pack).unwrap();
+    #[cfg(unix)]
+    for directory in [root.path(), pack.as_path()] {
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for name in ["pack.yaml", "profile.yaml", "project.yaml"] {
+        std::fs::write(pack.join(name), base_job_text(name)).unwrap();
+    }
+    std::fs::write(root.path().join("job.yaml"), base_job_text("job.yaml")).unwrap();
+    root
+}
+
+fn job_check_in(directory: &Path, pack: &str, flags: &[&str], expected: u8) -> Value {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_adapterctl"))
+        .current_dir(directory)
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["--format=json", "job", "check", pack, "job.yaml"])
+        .args(flags)
+        .output()
+        .unwrap();
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(expected)),
+        "{pack} {flags:?}: {report}"
+    );
+    assert_envelope(&output.stdout, &report, ExitCode::from(expected));
+    report
+}
+
+#[test]
+fn job_check_rejects_dot_components_before_looking_for_the_runtime() {
+    let root = job_directory_without_runtime();
+    for (pack, flags, runtime) in [
+        (
+            "pack/pack.yaml",
+            &["--runtime-config", "missing/../job-runtime.yaml"][..],
+            "missing/../job-runtime.yaml",
+        ),
+        ("./pack/pack.yaml", &[][..], "./pack/job-runtime.yaml"),
+    ] {
+        let report = job_check_in(root.path(), pack, flags, 1);
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["code"], "platform.runtime-config.path", "{report}");
+        assert_eq!(finding["source"]["file"], runtime, "{report}");
+    }
+}
+
+fn assert_job_runtime_unavailable(directory: &Path) {
+    for flags in [&["--runtime-config", "pack/job-runtime.yaml"][..], &[]] {
+        let report = job_check_in(directory, "pack/pack.yaml", flags, 3);
+        assert_eq!(report["status"], "operational-failure", "{report}");
+        if !flags.is_empty() {
+            assert!(
+                !report["diagnostics"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no runtime config was given"),
+                "{report}"
+            );
+        }
+    }
+}
+
+#[test]
+fn job_check_reports_an_absent_runtime_as_unavailable() {
+    let root = job_directory_without_runtime();
+    assert_job_runtime_unavailable(root.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn job_check_reports_an_unreadable_runtime_as_unavailable() {
+    let root = job_directory_without_runtime();
+    let runtime = root.path().join("pack/job-runtime.yaml");
+    std::fs::write(&runtime, base_job_text("job-runtime.yaml")).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root and privileged test runners may still be able to read this file.
+    match std::fs::File::open(&runtime) {
+        Ok(_) => return,
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied),
+    }
+    assert_job_runtime_unavailable(root.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn job_check_refuses_a_directory_or_dangling_link_as_an_unsafe_runtime() {
+    let root = job_directory_without_runtime();
+    std::fs::create_dir(root.path().join("pack/job-runtime.yaml")).unwrap();
+    let linked = job_directory_without_runtime();
+    std::os::unix::fs::symlink("missing.yaml", linked.path().join("pack/job-runtime.yaml"))
+        .unwrap();
+    for directory in [root.path(), linked.path()] {
+        for flags in [&["--runtime-config", "pack/job-runtime.yaml"][..], &[]] {
+            let report = job_check_in(directory, "pack/pack.yaml", flags, 1);
+            let finding = &report["diagnostics"][0];
+            assert_eq!(
+                finding["code"], "platform.runtime-config.unsafe-file",
+                "{report}"
+            );
+            assert_eq!(
+                finding["source"]["file"], "pack/job-runtime.yaml",
+                "{report}"
+            );
+        }
+    }
 }
 
 /// The retired `--runtime` flag on `job check` is refused in isolation with
@@ -2370,8 +2496,26 @@ fn a_job_runtime_the_loader_refuses_reports_the_located_finding() {
     let base = base_job_text("job-runtime.yaml");
     let line = base.lines().count() as u64 + 1;
     let text = format!("{base}conformanceFirst: 1\n");
-    let (exit, report, _) = job_check_with("job-runtime.yaml", &text, &[]);
-    assert_eq!(exit, ExitCode::from(1), "{report}");
+    let root = job_directory_without_runtime();
+    std::fs::write(root.path().join("job-runtime.yaml"), text).unwrap();
+    let report = job_check_in(
+        root.path(),
+        "pack/pack.yaml",
+        &[
+            "--runtime-config",
+            "job-runtime.yaml",
+            "--profile",
+            "pack/profile.yaml",
+            "--project-file",
+            "pack/project.yaml",
+        ],
+        1,
+    );
+    assert_eq!(
+        report["diagnostics"][0]["source"],
+        json!({"file": "job-runtime.yaml", "line": line, "column": 1}),
+        "{report}"
+    );
     let found = located(&report);
     assert!(
         found.contains(&(
@@ -2745,17 +2889,20 @@ fn job_check_lists_private_transport_in_development_and_refuses_it_in_production
         "{}store:\n  runtimeUrlRef: secret:env/JOB_DB\n  transport: private-network-plaintext\n",
         base_job_text("job-runtime.yaml")
     );
+    let root = job_directory_without_runtime();
+    std::fs::write(root.path().join("job-runtime.yaml"), &runtime).unwrap();
     for (flags, expected_exit, severity) in [
-        (&[][..], ExitCode::from(1), "error"),
-        (&["--posture", "production"][..], ExitCode::from(1), "error"),
+        (&[][..], 1, "error"),
+        (&["--posture", "production"][..], 1, "error"),
         (
             &["--deny-warnings", "--posture", "development"][..],
-            ExitCode::SUCCESS,
+            0,
             "warning",
         ),
     ] {
-        let (exit, report, _) = job_check_with("job-runtime.yaml", &runtime, flags);
-        assert_eq!(exit, expected_exit, "{report}");
+        let mut args = vec!["--runtime-config", "job-runtime.yaml"];
+        args.extend_from_slice(flags);
+        let report = job_check_in(root.path(), "pack/pack.yaml", &args, expected_exit);
         assert_eq!(
             report["posture"],
             serde_json::json!({
@@ -2772,6 +2919,11 @@ fn job_check_lists_private_transport_in_development_and_refuses_it_in_production
             .unwrap_or_else(|| panic!("{report}"));
         assert_eq!(finding["severity"], severity, "{report}");
         assert_eq!(finding["path"], "/store/transport", "{report}");
+        assert_eq!(
+            finding["source"],
+            json!({"file": "job-runtime.yaml", "line": runtime.lines().count(), "column": 14}),
+            "{report}"
+        );
         if severity == "error" {
             assert_eq!(finding["message"], "store.transport selects an unencrypted connection to a private network; it is accepted only when the process declares development", "{report}");
             let action = finding["suggestedAction"].as_str().unwrap();
