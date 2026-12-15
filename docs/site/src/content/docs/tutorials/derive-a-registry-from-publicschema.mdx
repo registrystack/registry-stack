@@ -286,7 +286,7 @@ rstack dev start household-registry --ttl 4h | tee household-registry/dev-run.tx
 
 ```text test-expect
 Run <run-id> ready
-  Development data is kept after stop in <data-directory>; start this project with --clean to clear it.
+  Development data is kept after stop in <data-directory>. In the project directory, use rstack dev start . --clean only if you want to delete this project's retained development data.
   breg http://127.0.0.1:<port>
   Created kept key <data-directory>/breg-audit-key
   Created kept key <data-directory>/breg-cursor-key
@@ -595,9 +595,8 @@ correct the candidate, then run `check`, the explanations, and `diff` again.
 
 ## Stop the registry
 
-Stopping the run keeps the local development data, including the person you created. To start
-again with an empty database, pass `--clean` on the next start. For operated data, use a registry
-served with `breg serve`.
+Stopping the run keeps the local development data, including the person you created.
+For operated data, use a registry served with `breg serve`.
 
 ```sh
 rstack dev stop "$RUN"
@@ -607,15 +606,15 @@ rstack dev stop "$RUN"
 Run <run-id> stopped
 ```
 
+To resume with the same data, run `rstack dev start household-registry` from the parent directory.
+
+:::caution[Starting with an empty database]
+Use `rstack dev start household-registry --clean` only if you want to permanently delete the project's retained data and keys.
+:::
+
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs. */}
 
 ## Next
 
-The next tutorial continues from the contact directory of
-[Create your first registry](../first-breg/), not from this household registry, so create
-that one first if you have not; it takes about fifteen minutes. You can declare the same kind of
-Actions on this project later, as [Declare Actions and Proposals](../../configure/breg-actions/)
-describes.
-
-- [Change a registry with an Action](../change-a-registry-with-an-action/): change records through
-  a named operation the project declares, instead of a raw write.
+To [change a registry with an Action](../change-a-registry-with-an-action/), start the [contact directory](../first-breg/) first.
+To add Actions to your household registry, see [Declare Actions and Proposals](../../configure/breg-actions/).
