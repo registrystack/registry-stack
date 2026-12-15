@@ -39,17 +39,25 @@ fn bare_init_creates_the_editable_standalone_example_without_replacing_edits() {
     let project = workspace.path().join("age-check");
     let example =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone");
-    for relative in generated_files(&example) {
-        if relative.starts_with('.') && relative != ".gitignore" {
-            continue;
-        }
-        let copied = fs::read(project.join(&relative))
+    macro_rules! files {
+        ($($path:literal),+ $(,)?) => {
+            [$($path),+]
+        };
+    }
+    for relative in include!("../templates/standalone-files.in") {
+        let copied = fs::read(project.join(relative))
             .unwrap_or_else(|error| panic!("reading {relative}: {error}"));
         assert!(
-            copied == fs::read(example.join(&relative)).unwrap(),
+            copied == fs::read(example.join(relative)).unwrap(),
             "{relative}"
         );
     }
+    assert!(project.join(".gitignore").is_file());
+    assert!(project.join("evidence.yaml").is_file());
+    assert!(project.join("service.yaml").is_file());
+    assert!(project.join("dev-journeys.yaml").is_file());
+    assert!(project.join("dev-discovery-journeys.yaml").is_file());
+    assert!(project.join("access/clients/example-caller.yaml").is_file());
     assert!(project
         .join(".generated/secrets/signing-p256-public.jwk.json")
         .is_file());
