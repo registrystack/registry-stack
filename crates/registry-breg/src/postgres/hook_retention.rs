@@ -106,6 +106,7 @@ fn install_sql(runtime_role: &SqlIdentifier, revoke: &str) -> String {
         max_payload_days = MAX_PAYLOAD_RETENTION_DAYS,
         seconds_per_day = SECONDS_PER_DAY,
         max_batch = HOOK_RETENTION_BATCH_MAXIMUM,
+        revoke = revoke,
         role = runtime_role.quoted(),
     )
 }
