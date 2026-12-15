@@ -14,6 +14,9 @@
 // test-expect block is compared with the output of the fence it follows
 // (tutorial-runner/expect.mjs), and each test-excerpt block is looked for in
 // its file or its fence's output (tutorial-runner/excerpt.mjs).
+// A text test-excerpt with test-capture copies values from the preceding
+// command, one placeholder per line. Later shell examples use double-quoted
+// arguments like "<run-id>" or "@<editor-file>" to keep each value intact.
 //
 // Several pages replay in the order given, in the same reader directory, each
 // in a fresh shell: a tutorial that continues from another starts where the
@@ -66,6 +69,7 @@ const DOCS_ROOT = process.env.TUTORIAL_DOCS_ROOT ?? resolve(dirname(fileURLToPat
 const APPLY_EDIT = join(dirname(fileURLToPath(import.meta.url)), 'tutorial-runner/apply-edit.mjs');
 const BACKGROUND = join(dirname(fileURLToPath(import.meta.url)), 'tutorial-runner/background.mjs');
 const AGAIN = join(dirname(fileURLToPath(import.meta.url)), 'tutorial-runner/again.mjs');
+const CAPTURE = join(dirname(fileURLToPath(import.meta.url)), 'tutorial-runner/capture.mjs');
 
 function usageError(message) {
   console.error(`${message}\n${USAGE}`);
@@ -100,10 +104,13 @@ function parseArgs(argv) {
 
 const at = (step) => `${step.page ? `${step.page} ` : ''}line ${step.line}`;
 const where = (step) => `${at(step)}${step.heading ? ` (${step.heading})` : ''}`;
-const BLOCK_NAMES = { edit: 'the edit', excerpt: 'the excerpt', file: 'the file' };
+const BLOCK_NAMES = { edit: 'the edit', excerpt: 'the excerpt', file: 'the file', capture: 'the capture' };
 const blockName = (step) => BLOCK_NAMES[step.kind] ?? 'the sh fence';
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 const outName = (index) => `${String(index).padStart(3, '0')}.out`;
+// Accept a simple assignment or a double-quoted argument after another word.
+// Never turn a standalone placeholder or one after a pipe into a command.
+const COPY_ARGUMENT = /(?<!\S)([A-Za-z_][A-Za-z0-9_]*=|(?<=[^\s;&|()][ \t]+))"(@?)(<[a-z][a-z0-9-]*>)"(?=\s|\/|$)/gu;
 
 function printPlan(steps, checkout) {
   if (checkout) console.log('start in a copy of the checkout');
@@ -120,6 +127,7 @@ function printPlan(steps, checkout) {
     else if (step.kind === 'file') console.log(`${step.append ? 'append' : 'file '} ${where(step)}: ${step.path}`);
     else if (step.kind === 'excerpt' && step.path) console.log(`excerpt ${at(step)}: ${step.path}`);
     else if (step.kind === 'excerpt') console.log(`excerpt ${at(step)}: checks line ${steps[step.runIndex].line}`);
+    else if (step.kind === 'capture') console.log(`capture ${at(step)}: ${step.captures.map((c) => c.placeholder).join(', ')} from line ${steps[step.runIndex].line}`);
     else console.log(`expect ${at(step)}: checks line ${steps[step.runIndex].line}`);
   }
 }
@@ -155,16 +163,34 @@ async function journeyScript(pages, outDir, readerDir) {
   const stopBackground = `${node} ${quote(BACKGROUND)} stop ${file('background')}`;
   const lines = ['set -euo pipefail', "trap 'exit 130' HUP INT TERM"];
   const all = pages.flat();
+  const captures = new Map();
+  for (const step of all) {
+    if (step.kind === 'capture') all[step.runIndex].hideOutput = true;
+  }
   let index = 0;
   for (const [pageIndex, steps] of pages.entries()) {
+    // An assignment can expose the value in any later command in this shell.
+    let assigned = false;
     lines.push(`printf 'page %s\n' ${pageIndex} >${file('current')}`, '(');
     for (const step of steps) {
       const out = file(outName(index));
+      // Only the quoted file read enters the script. Bash treats its result
+      // as one argument, including when prefixed by @ or followed by a path.
+      const code = step.kind === 'run' && step.code.replace(COPY_ARGUMENT, (word, prefix, atSign, name) => {
+        if (!captures.has(name)) return word;
+        if (prefix.endsWith('=')) assigned = true;
+        return `${prefix}"${atSign}$(<${captures.get(name)})"`;
+      });
+      if (step.kind === 'run' && (assigned || code !== step.code)) step.hideOutput = true;
       lines.push(`printf '%s\n' ${index} >${file('current')}`);
       const cd = step.cwd ? `cd -- ${quote(join(readerDir, step.cwd))}` : undefined;
       if (cd && !step.background) lines.push(cd);
       if (step.kind === 'skip') {
         lines.push(`printf '%s\\n' ${quote(`skip  ${where(step)}: ${step.reason}`)}`);
+      } else if (step.kind === 'capture') {
+        const target = `${index}.capture`;
+        lines.push(`${node} ${quote(CAPTURE)} ${file(outName(step.runIndex))} ${file(target)} ${quote(JSON.stringify(step.captures))}`);
+        for (const [i, { placeholder }] of step.captures.entries()) captures.set(placeholder, file(`${target}.${i}`));
       } else if (step.kind === 'edit') {
         const request = join(outDir, `${String(index).padStart(3, '0')}.edit.json`);
         await writeFile(request, JSON.stringify({ path: step.path, before: step.before, after: step.after }));
@@ -195,8 +221,8 @@ async function journeyScript(pages, outDir, readerDir) {
         lines.push(`: >${out}`, 'set -m');
         // The other terminal's directory is its own, so a test-cwd here leaves
         // the reader's shell where it stands.
-        lines.push(`{\n${cd ? `${cd}\n` : ''}${step.code}\n} >>${out} 2>&1 </dev/null &`);
-        lines.push(`printf '%s\\t%s\\n' "$!" ${out} >${file('background')}`);
+        lines.push(`{\n${cd ? `${cd}\n` : ''}${code}\n} >>${out} 2>&1 </dev/null &`);
+        lines.push(`printf '%s\\t%s\\n' "$!" ${step.hideOutput ? '/dev/null' : out} >${file('background')}`);
         lines.push(`printf '%s\\n' "$!" >>${file('backgrounds')}`, 'set +m');
         lines.push(`${node} ${quote(BACKGROUND)} ready ${quote(step.background)} ${file('background')} >>${out} 2>&1`);
         lines.push(`printf 'ready: %s\\n' ${quote(step.background)}`);
@@ -207,28 +233,26 @@ async function journeyScript(pages, outDir, readerDir) {
           .filter((block) => block.runIndex === index)
           .map(({ kind, format, text }) => ({ kind, format, text }));
         await writeFile(request, JSON.stringify({ retry: step.retry, attempts: join(outDir, `${stem}.attempts`), blocks }));
-        const run = `{\n${step.code}\n} >${out} 2>&1 </dev/null`;
+        const run = `{\n${code}\n} >${out} 2>&1 </dev/null`;
         lines.push(`printf '\\n%s\\n' ${quote(`==> ${where(step)}`)}`);
         lines.push(run);
         lines.push(`while ${node} ${quote(AGAIN)} ${quote(request)} ${out}; do`, run, 'done');
-        lines.push(`cat ${out}`);
       } else if (step.kind === 'run' && step.exit === undefined) {
         lines.push(`printf '\\n%s\\n' ${quote(`==> ${where(step)}`)}`);
-        lines.push(`{\n${step.code}\n} >${out} 2>&1 </dev/null`);
-        lines.push(`cat ${out}`);
+        lines.push(`{\n${code}\n} >${out} 2>&1 </dev/null`);
       } else if (step.kind === 'run') {
         // A demonstrated refusal: the fence's final status is what the page
         // promises, and any other status, success included, stops the journey.
         lines.push(`printf '\\n%s\\n' ${quote(`==> ${where(step)}`)}`);
         lines.push('set +e');
         const status = file('status');
-        lines.push(`{\n${step.code}\n} >${out} 2>&1 </dev/null`);
+        lines.push(`{\n${code}\n} >${out} 2>&1 </dev/null`);
         lines.push(`printf '%s\\n' "$?" >${status}`, 'set -e');
         lines.push(`if [[ "$(<${status})" -ne ${step.exit} ]]; then`);
         lines.push(`  printf '%s exited %s; the page expects ${step.exit}\\n' ${quote(`the sh fence at ${where(step)}`)} "$(<${status})" >>${out}`);
         lines.push('  exit 1', 'fi');
-        lines.push(`cat ${out}`);
       }
+      if (step.kind === 'run' && !step.background && !step.hideOutput) lines.push(`cat ${out}`);
       index += 1;
     }
     const done = file(`page-${pageIndex}.done`);
@@ -279,7 +303,7 @@ async function stoppedAt(pages, outDir) {
   const index = Number.parseInt(current, 10);
   const step = pages.flat()[index];
   const out = join(outDir, outName(index));
-  return { what: `${blockName(step)} at ${where(step)}`, output: existsSync(out) ? await readFile(out, 'utf8') : '' };
+  return { what: `${blockName(step)} at ${where(step)}`, output: !step.hideOutput && existsSync(out) ? await readFile(out, 'utf8') : '' };
 }
 
 // Make every directory under root readable, writable and searchable, so that
@@ -321,7 +345,8 @@ async function checkBlocks(steps, outDir) {
       console.log(`${step.kind} ${at(step)}: ok`);
     } else {
       failures += 1;
-      console.log(`${step.kind} ${at(step)}: ${problem}`);
+      const message = steps[sourceIndex].hideOutput ? 'output mismatch (captured values hidden)' : problem;
+      console.log(`${step.kind} ${at(step)}: ${message}`);
     }
   }
   return failures;

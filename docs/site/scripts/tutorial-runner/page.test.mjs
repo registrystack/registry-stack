@@ -240,6 +240,22 @@ test('a test-excerpt block checks a file at that point, or with no path the outp
   ]);
 });
 
+test('test-capture needs one distinct named placeholder per text output line', () => {
+  for (const [meta, text] of [
+    ['text test-capture', '<id>'],
+    ['text test-excerpt="report.txt" test-capture', '<id>'],
+    ['json test-excerpt test-capture', '"<id>"'],
+    ['text test-excerpt test-capture="id"', '<id>'],
+    ['text test-excerpt test-capture', 'Run ready'],
+    ['text test-excerpt test-capture', 'Run <id> at <url>'],
+    ['text test-excerpt test-capture', 'Run <id>\nready'],
+    ['text test-excerpt test-capture', 'Run <id>\nStopped <id>'],
+  ]) {
+    const { errors } = readJourney('```sh\nstart\n```\n\n```' + meta + '\n' + text + '\n```\n');
+    assert.match(errors.join('\n'), /line 5: test-capture needs/u);
+  }
+});
+
 test('test-excerpt mistakes are errors that name the line', () => {
   const { errors } = readJourney(
     '```json test-excerpt\n{}\n```\n\n```sh test-excerpt\ntrue\n```\n\n' +

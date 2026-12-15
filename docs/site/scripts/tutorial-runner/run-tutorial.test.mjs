@@ -401,6 +401,103 @@ test('pages given together replay in one reader directory, each in a fresh shell
   });
 });
 
+test('test-capture copies one inert argument across pages and uses the latest value', async () => {
+  const capture = 'text test-excerpt test-capture';
+  const body =
+    fence('sh', 'printf "  Run first-id ready\\nextra output\\n  breg headers %s\\n" "$SAMPLE_PATH"') +
+    fence(capture, 'Run <run-id> ready\n  breg headers <editor-file>') +
+    fence('sh', 'test "<run-id>" = first-id\nprintf "Run second-id ready\\n"') +
+    fence(capture, 'Run <run-id> ready');
+  await withPage(body, async ({ dir, page }) => {
+    const second = join(dir, 'second.mdx');
+    await writeFile(second, fence('sh', [
+      'set -- "<run-id>" "@<editor-file>" "<editor-file>" "<run-id>"/path',
+      'test "$#" = 4',
+      'test "$1" = second-id',
+      'test "$2" = "@$SAMPLE_PATH"',
+      'test "$3" = "$SAMPLE_PATH"',
+      'test "$4" = second-id/path',
+      'test ! -e executed',
+      'printf "%s\\n" "$@"',
+    ].join('\n')));
+    const { code, output } = await run([page, second], {
+      SAMPLE_PATH: '/sample path/$(touch executed); `touch executed` "$HOME" \' *',
+    });
+    assert.equal(code, 0, output);
+    assert.doesNotMatch(output, /first-id|second-id|sample path/u);
+  });
+});
+
+test('test-capture supports plain and exported assignments without evaluating values', async () => {
+  const body =
+    fence('sh', 'printf "  breg headers %s\\n" "$SAMPLE_PATH"') +
+    fence('text test-excerpt test-capture', '  breg headers <editor-file>') +
+    fence('sh', 'local_file="<editor-file>"\nexport EDITOR_FILE="<editor-file>"') +
+    fence('sh', [
+      'test "$local_file" = "$SAMPLE_PATH"',
+      'bash -c \'test "$EDITOR_FILE" = "$SAMPLE_PATH"\'',
+      'test ! -e executed',
+      'printf "%s\\n" "$EDITOR_FILE"',
+    ].join('\n'));
+  await withPage(body, async ({ page }) => {
+    const { code, output } = await run([page], { SAMPLE_PATH: '/sample path/$(touch executed); *' });
+    assert.equal(code, 0, output);
+    assert.doesNotMatch(output, /sample path/u);
+  });
+});
+
+test('a captured value cannot supply the command itself', async () => {
+  const body = fence('sh', 'echo "Run true ready"') +
+    fence('text test-excerpt test-capture', 'Run <run-id> ready') +
+    fence('sh', '"<run-id>"');
+  await withPage(body, async ({ page }) => {
+    const { code, output } = await run([page]);
+    assert.notEqual(code, 0, output);
+  });
+});
+
+test('test-capture stops on missing or ambiguous lines without printing output', async () => {
+  for (const [lines, count] of [['Run  ready', 0], ['Run sample-id ready\nRun another-id ready', 2]]) {
+    const body = fence('sh', 'printf "%s\\n" "$LINES_TO_PRINT"') +
+      fence('text test-excerpt test-capture', 'Run <run-id> ready') + fence('sh', 'echo never');
+    await withPage(body, async ({ page }) => {
+      const { code, output } = await run([page], { LINES_TO_PRINT: lines });
+      assert.equal(code, 1, output);
+      assert.match(output, new RegExp(`<run-id>.*found ${count}`, 'u'));
+      assert.doesNotMatch(output, /sample-id|another-id|never/u);
+    });
+  }
+});
+
+test('test-capture requires every displayed line in order', async () => {
+  for (const [lines, reason] of [
+    ['Run example-id ready', /<url>.*found 0/u],
+    ['breg example-url\nRun example-id ready', /<url>.*out of order/u],
+    ['Run example-id ready\nbreg example-url\nbreg example-url', /<url>.*found 2/u],
+  ]) {
+    const body = fence('sh', 'printf "%s\\n" "$LINES_TO_PRINT"') +
+      fence('text test-excerpt test-capture', 'Run <id> ready\n  breg <url>') + fence('sh', 'echo never');
+    await withPage(body, async ({ page }) => {
+      const { code, output } = await run([page], { LINES_TO_PRINT: lines });
+      assert.equal(code, 1, output);
+      assert.match(output, reason);
+      assert.doesNotMatch(output, /example-id|example-url|never/u);
+    });
+  }
+});
+
+test('a failed command using a captured argument keeps the value out of diagnostics', async () => {
+  const body = fence('sh', 'echo "Run sample-id ready"') +
+    fence('text test-excerpt test-capture', 'Run <run-id> ready') +
+    fence('sh', 'echo "<run-id>" >&2\nfalse');
+  await withPage(body, async ({ page }) => {
+    const { code, output } = await run([page]);
+    assert.equal(code, 1, output);
+    assert.match(output, /sh fence at line 13 failed/u);
+    assert.doesNotMatch(output, /sample-id/u);
+  });
+});
+
 test('a file excerpt is checked against the file as it stood at that point of the journey', async () => {
   const body =
     '## Write\n\n' +

@@ -43,10 +43,10 @@ A property is written `name`, an array item `name[]`, and a map entry whose name
 `name.*`, as in `assertionDefinitions.*.acquisition.fetch[]`. A recursive
 definition appears once, where it re-enters itself. Where a key has several alternative shapes,
 Accepted values is the union of what they accept, and constraints joined by *or* are alternatives.
-Required reads **Conditional** when the rest of the document decides whether you may or must write
-the key. Bounds under *where a rule elsewhere applies* tighten whichever alternative you took once
-the rule's condition holds: in the bundle, the `sources.*.baseUrl` of a source authenticating
-with `none` must also match the loopback pattern listed there.
+A **Conditional** key depends on other settings in the document.
+Look under *where a rule elsewhere applies* for extra constraints.
+For example, if a bundle endpoint uses `authentication.type: none` and `clientIdentity: forbidden`,
+`sourceConnections.*.endpoints[].baseUrl` must match the loopback pattern shown in the table.
 
 {/* Evidence: docs/site/scripts/configuration-reference.mjs, collectFields();
     docs/site/src/components/ConfigurationReference.astro, conditional_constraints. */}
@@ -78,9 +78,9 @@ every product shares.
 
 ## Check commands
 
-Every file Evidence reads has a command that checks it offline, with no service running. Each prints
-the diagnostics, JSON output, and exit codes that
-[Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it) describes.
+Find the check for your file below.
+**None** means the format has no separate check command.
+[Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it) explains diagnostics and exit codes.
 
 <ConfigurationFormatChecks product="evidence" />
 

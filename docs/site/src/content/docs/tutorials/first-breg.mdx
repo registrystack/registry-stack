@@ -1,6 +1,6 @@
 ---
-title: Create your first registry
-description: Create a contact registry on your machine, start it, add a test contact, and see that only the callers allowed to read it can.
+title: Who can see this contact?
+description: Start a local register and check that staff can only see contacts in their district.
 status: current
 owner: registry-docs
 source_repos:
@@ -13,317 +13,133 @@ locale: en
 standards_referenced: []
 tutorial_test:
   toolset: breg
+next: false
 ---
 
-import QuickstartMeta from '../../../components/QuickstartMeta.astro';
+Two district officers search the same contact directory in Base Registry Engine (BReg).
+One finds a name.
+The other sees an empty list.
+Run both searches to see why.
 
-In about fifteen minutes you will have a registry running on your machine with one test contact
-in it, readable by your own staff and hidden from staff elsewhere. You write no code: you create
-the registry, describe two test callers, start it, and read back the contact that start adds.
-
-<QuickstartMeta
-  outcome="A running local registry holding one test contact that only the callers allowed to read it can see."
-  time="About 15 minutes, plus image downloads"
-  level="Local evaluation only"
-  prerequisites={['Running Docker', 'A shell and an editor', 'The tools required by the release verification procedure']}
-/>
+Allow about 15 minutes, plus download time.
+You'll need Docker running and a terminal.
+Use test data only.
 
 ## Install Registry Stack
 
-Download one exact `rstack-vX.Y.Z-install.sh` and the verification material from the same Registry
-Stack release. Follow the
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-before running the installer. From the verified release directory, install the `breg` component:
+Already have `rstack`? Run `rstack install breg` and [start the register](#start-the-register).
 
-```sh test-skip="uses a downloaded, independently verified release installer"
-tag="vX.Y.Z"
-bash "rstack-${tag}-install.sh" breg
+For a first install, run this in an empty directory.
+
+```sh wrap test-skip="downloads and installs the latest public release"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
+  bash rstack-install.sh breg
+export PATH="$HOME/.local/bin:$PATH"
 rstack breg --version
 ```
 
-The managed installation exposes `rstack` on your `PATH`. The `breg` component supplies the
-Base Registry Engine runtime and its command-line tools from the same release.
+The last command prints the installed version.
+The installer checks file hashes.
+To authenticate the publisher first, follow the [release verification guide](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and run the verified installer with `--asset-dir "$PWD" breg`.
 
-{/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md. */}
+{/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md;
+    crates/registry-rstack/src/install.rs; release/scripts/release_candidate.py. */}
 
-## Create a project
+## Start the register
 
-```sh
-mkdir -p tutorial-work
-rstack breg init tutorial-work/project
-cd tutorial-work/project
-```
-
-```text test-excerpt
-  registry.yaml
-  runtime.example.yaml
-  service.yaml
-  tests/journeys.yaml
-```
-
-A [project](../../reference/glossary/#registry-project) is a directory of YAML files that
-describes one registry. `registry.yaml` holds what the registry stores and who may read and change
-it, and `tests/journeys.yaml` holds the checks the registry must pass before it serves requests. Run
-the remaining commands from this directory.
-
-## Check the project
+Create a contact directory and start it.
 
 ```sh
-rstack breg check .
+rstack breg init contacts
+cd contacts
+rstack dev start .
 ```
 
-```text test-expect
-Authoring check passed; registry revision sha256:<digest>.
-0 errors, 0 warnings in 2 files
-```
+Docker may need to download PostgreSQL on the first run.
+When you see `Journey directory-contact passed`, BReg has added and read one contact in district `zone-a`.
+If the run fails, [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
 
-Open `registry.yaml`. It declares one [Record type](../../reference/glossary/#record-type),
-`contact`, with three fields. Each contact you store is a
-[Record](../../reference/glossary/#registry-record) of that type.
+Keep the output handy.
+You'll use the run ID and the address beside `breg`.
 
-```yaml title="registry.yaml" test-excerpt="registry.yaml"
-recordTypes:
-  contact:
-    route: contacts
-    primaryDataset: directory
-    mutationMode: mutable
-    label: Contact
-    description: A named institutional contact.
-    fields:
-      - id: name
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 160
-        classification: internal
-      - id: email
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 254
-        classification: internal
-      - id: jurisdiction
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 40
-        classification: internal
-```
-
-Further down, an [access profile](../../reference/glossary/#access-profile) says who may read and
-change contacts. A caller needs the `registry:directory:write` scope, may create, read, list and
-change contacts, and only reaches contacts whose `jurisdiction` equals the `jurisdiction` claim in
-its token:
-
-```yaml title="registry.yaml" test-excerpt="registry.yaml"
-accessProfiles:
-  directory-editor:
-    default: true
-    principalClaim: registry_principal
-    requiredScopes: ["registry:directory:write"]
-    requiredPurposes: [directory-administration]
-    permissions:
-      records:
-        - recordType: contact
-          operations: [create, get, list, patch]
-          readableFields: [name, email, jurisdiction]
-          writableFields: [name, email, jurisdiction]
-          rowBoundaries:
-            - field: jurisdiction
-              claim: jurisdiction
-              operator: equals
-```
-
-## Describe the test callers
-
-`rstack dev` runs the project on your machine from a development plan. The plan lists the products
-to run and the synthetic people who call them, with the claims each person's test token carries.
-`rstack breg init` already wrote the plan you need, so you do not change any file in this step.
-Open `dev.yaml`. It gives the test caller `editor` the claim `zone-a` and `foreign-editor` the
-claim `zone-b`:
-
-```yaml title="dev.yaml" test-excerpt="dev.yaml"
-issuer: https://identity.directory.example.test
-products:
-  breg:
-    projects:
-      breg:
-        path: .
-audiences:
-  breg: "urn:example:local-directory"
-people:
-  editor:
-    subject: synthetic-directory-editor
-    client: directory-editor
-    roles: [directory-editor]
-    claims:
-      breg:
-        jurisdiction: zone-a
-    purposes:
-      breg: directory-administration
-  foreign-editor:
-    subject: synthetic-foreign-editor
-    client: directory-editor
-    roles: [directory-editor]
-    claims:
-      breg:
-        jurisdiction: zone-b
-    purposes:
-      breg: directory-administration
-# Both people match the editor profile, so each schema-test step names its person.
-journeyFile: dev-journeys.yaml
-```
-
-Each person's `roles` entry refers to a role in `service.yaml`, which selects the
-`directory-editor` access profile for them. Each step in `tests/journeys.yaml` names the person who
-runs it with `actor`.
-
-The plan's `journeyFile` names the HTTP requests that `rstack dev` sends once the registry is
-running. Open `dev-journeys.yaml` at the project root. Its journey adds one contact in `zone-a` as
-`editor` and reads it back:
-
-```yaml title="dev-journeys.yaml" test-excerpt="dev-journeys.yaml"
-apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
-kind: RStackJourneys
-journeys:
-  - id: directory-contact
-    steps:
-      - id: create-contact
-        product: breg
-        as: editor
-        method: POST
-        path: /v1/records/contacts
-        headers:
-          Idempotency-Key: create-contact
-        body:
-          data:
-            name: Example contact
-            email: contact@example.test
-            jurisdiction: zone-a
-        expect:
-          status: 201
-        capture:
-          contact:
-            type: pointer
-            pointer: /data/recordId
-      - id: read-contact
-        product: breg
-        as: editor
-        method: GET
-        path: "/v1/records/contacts/{{contact}}"
-        expect:
-          status: 200
-          json:
-            /data/domainData/name: Example contact
-```
-
-Check the plan:
-
-```sh
-rstack dev check .
-```
-
-```text test-expect
-Development plan is valid
-0 errors, 0 warnings in 1 file
-```
-
-## Start the registry
-
-```sh
-rstack dev start . --ttl 4h | tee dev-run.txt
-```
-
-```text test-expect
+```text test-excerpt test-capture
 Run <run-id> ready
-  Development data is kept after stop in <data-directory>; start this project with --clean to clear it.
-  breg http://127.0.0.1:<port>
-  Created kept key <data-directory>/breg-audit-key
-  Created kept key <data-directory>/breg-cursor-key
-  Runtime config breg <runtime-config>
-  Journey directory-contact passed
-  Logs <logs-directory>
-  rstack dev token <run-id> --as editor
-  rstack dev token <run-id> --as foreign-editor
+  breg <breg-url>
 ```
 
-`rstack dev` started a PostgreSQL server in Docker for this run, ran the project's tests, started
-the registry at the `breg` address, and sent the journey, which added the test contact. The first
-start downloads the PostgreSQL image and takes longer. Each run gets a free port of its own, so your
-address differs. The run ends after four hours, or when you stop it; development data and keys stay
-in `<data-directory>` until you start the project with `--clean`.
+## Search from district A
 
-## Read the contact as two callers
-
-Keep the run ID and the registry address from the report. `token` writes a short-lived header file
-for a test caller, and `rstack breg api` sends one request with it. List the contacts as `editor`:
+Copy the line ending in `--as editor` from your terminal.
+It already includes your run ID.
 
 ```sh
-RUN="$(awk '$1 == "Run" {print $2}' dev-run.txt)"
-BREG_URL="$(awk '$1 == "breg" {print $2}' dev-run.txt)"
-EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
-rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$EDITOR_HEADERS"
+rstack dev token "<run-id>" --as editor
 ```
 
-```json test-expect
+The command prints the path to a file that lets you make requests as `editor`.
+
+```text test-excerpt test-capture
+  breg headers <editor-file>
+```
+
+Substitute your address and file path for `<breg-url>` and `<editor-file>`.
+Remove the angle brackets, but keep the quotes and the `@` before the path.
+Keep the file contents private.
+
+```sh
+rstack breg api /v1/records/contacts \
+  --url "<breg-url>" \
+  --header "@<editor-file>"
+```
+
+Look for this contact in `items`.
+
+```json test-excerpt
 {
-  "items": [
-    {
-      "domainData": {
-        "email": "contact@example.test",
-        "jurisdiction": "zone-a",
-        "name": "Example contact"
-      },
-      "recordId": "<record-id>",
-      "revisionId": "1"
-    }
-  ],
-  "meta": {
-    "datasetId": "directory",
-    "recordTypeId": "contact",
-    "registryId": "local-directory"
-  },
-  "pageInfo": {
-    "nextCursor": null
+  "domainData": {
+    "email": "contact@example.test",
+    "jurisdiction": "zone-a",
+    "name": "Example contact"
   }
 }
 ```
 
-The Record carries a stable identifier and a revision number beside the fields. Tokens expire after one hour or when the run ends, whichever comes first. If the token expires
-while the run is active, run the `token` command again. Now list the same
-contacts as `foreign-editor`, whose token says `zone-b`:
+## Search from district B
+
+Copy the other login command from the startup output.
 
 ```sh
-FOREIGN_HEADERS="$(rstack dev token "$RUN" --as foreign-editor | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
-rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$FOREIGN_HEADERS"
+rstack dev token "<run-id>" --as foreign-editor
 ```
 
-```json test-expect
-{
-  "items": [],
-  "meta": {
-    "datasetId": "directory",
-    "recordTypeId": "contact",
-    "registryId": "local-directory"
-  },
-  "pageInfo": {
-    "nextCursor": null
-  }
-}
+```text test-excerpt test-capture
+  breg headers <other-file>
 ```
 
-The registry applied the access profile: the contact exists, and `foreign-editor` cannot see it.
+Repeat the search with the second file.
+
+```sh
+rstack breg api /v1/records/contacts \
+  --url "<breg-url>" \
+  --header "@<other-file>"
+```
+
+```json test-excerpt
+{ "items": [] }
+```
+
+The contact still exists.
+Both officers have the same role, but the second works in `zone-b`.
+In `registry.yaml`, find `rowBoundaries`.
+That rule matches the contact's `jurisdiction` to the officer's district.
 
 {/* Evidence: crates/registry-bregctl/src/starters.rs; products/breg/examples/minimal/registry.yaml;
     products/breg/examples/minimal/dev.yaml; products/breg/examples/minimal/dev-journeys.yaml;
-    crates/registry-rstack-dev/src/lib.rs; crates/registry-cli-api/src/api.rs. */}
+    crates/registry-rstack-dev/src/lib.rs, emit and token_from_report; crates/registry-cli-api/src/api.rs. */}
 
-## Leave the registry running
+## Stop or keep going
 
-The next tutorial continues with this project, and its first step restarts the run. When you are
-finished with the registry, run `rstack dev stop "$RUN"` to stop it. Start the project with
-`--clean` when you want an empty database; a run you forget ends by itself after its time to live.
+Leave the register running to [change a contact's email](../change-a-registry-with-an-action/).
 
-## Next
-
-[Change a registry with an Action](../change-a-registry-with-an-action/)
+If you're finished, run `rstack dev stop "<run-id>"`.
+Stopping keeps the local data and keys.
