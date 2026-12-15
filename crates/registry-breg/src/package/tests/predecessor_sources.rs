@@ -521,6 +521,32 @@ fn marked_predecessors_follow_the_forward_release_policy() {
     }
 }
 
+#[test]
+fn v057_refusal_names_the_direct_v058_upgrade() {
+    let compiler = CompilerIdentity {
+        id: COMPILER_ID.to_owned(),
+        source_revision: "fixture-project-revision".to_owned(),
+        profile: PackageCompileProfile::Production,
+        release: Some("0.57.0".to_owned()),
+    };
+    let refusal = validate_predecessor_compiler_release(&compiler, "0.60.0").unwrap_err();
+    let message = refusal.to_string();
+    assert!(message.contains("v0.57.0"), "{message}");
+    assert!(
+        message.contains("next minor release") || message.contains("v0.58.0"),
+        "{message}"
+    );
+    for text in [message, PackageError::PredecessorUnreadable.to_string()] {
+        assert!(!text.contains("Only the immediate predecessor"), "{text}");
+        assert!(
+            !text.contains("one release at a time, up to this one"),
+            "{text}"
+        );
+        assert!(text.contains("v0.58.x"), "{text}");
+        assert!(text.contains("directly to v0.60.0"), "{text}");
+    }
+}
+
 /// The minimal example as `release` would have sealed it. `edit` changes the
 /// prepared package before it is published.
 fn package_sealed_by(
@@ -667,6 +693,7 @@ fn a_package_sealed_by_a_later_release_is_refused_even_when_it_reproduces() {
     assert!(message.contains(&format!("v{release}")), "{message}");
     assert!(message.contains("later release"), "{message}");
     assert!(!message.contains("--baseline-package"), "{message}");
+    assert!(!message.contains("v0.58.x"), "{message}");
 }
 
 #[test]

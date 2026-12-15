@@ -2274,10 +2274,28 @@ mod tests {
             "{later_action}"
         );
         assert!(later_action.contains("never downgrades"), "{later_action}");
+        assert!(!later_action.contains("v0.58.x"), "{later_action}");
         assert!(
             !later_action.contains("build and activate"),
             "{later_action}"
         );
+    }
+
+    #[test]
+    fn v057_check_action_names_the_direct_v058_upgrade() {
+        let error = PackageError::PredecessorReleaseUnsupported {
+            major: 0,
+            minor: 57,
+            patch: 0,
+        };
+        assert_eq!(package_code(&error), "breg.package.predecessor-unreadable");
+        let action = package_action(&error);
+        assert!(
+            action.contains("next minor release after v0.57.0") || action.contains("v0.58.0"),
+            "{action}"
+        );
+        assert!(action.contains("v0.58.x"), "{action}");
+        assert!(action.contains("directly to v0.60.0"), "{action}");
     }
 
     #[test]
