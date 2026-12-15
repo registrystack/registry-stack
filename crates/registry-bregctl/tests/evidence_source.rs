@@ -4,7 +4,7 @@
 )]
 // SPDX-License-Identifier: Apache-2.0
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     fs,
     path::Path,
@@ -113,6 +113,146 @@ fn prepare_source_uses_the_lookup_flag() {
     assert!(String::from_utf8(old.stderr)
         .unwrap()
         .contains("unexpected argument --selector-profile"));
+}
+
+fn ready_source_run(project: &Path, state: &Path, run_id: &str) {
+    use registry_breg::package::{
+        prepare_package, PackageBuildRequest, PackageMigrationPlanInput, PackageSourceFile,
+        FIXTURE_JOURNEYS_PATH,
+    };
+    use registry_platform_config::sha256_uri;
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/evidence/registry");
+    let run = state.join(run_id);
+    fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
+    fs::create_dir(project).unwrap();
+    for file in ["registry.yaml", "dev.yaml", "service.yaml"] {
+        fs::copy(fixture.join(file), project.join(file)).unwrap();
+    }
+    let registry = fs::read(project.join("registry.yaml")).unwrap();
+    let model: Value = serde_norway::from_slice(&registry).unwrap();
+    let dev = fs::read(project.join("dev.yaml")).unwrap();
+    let plan: Value = serde_norway::from_slice(&dev).unwrap();
+    let package = run.join("package");
+    prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: model["package"]["sourceRevision"].as_str().unwrap().into(),
+        schema_fingerprint: sha256_uri(b"fixture"),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".into(),
+            bytes: registry,
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.into(),
+            bytes: fs::read(fixture.join(FIXTURE_JOURNEYS_PATH)).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap()
+    .publish_to_directory(&package)
+    .unwrap();
+
+    let input = json!({
+        "run_id": run_id, "project": project, "ttl_seconds": 120,
+        "authored_digests": {
+            "dev": sha256_uri(&dev),
+            "service": sha256_uri(&fs::read(project.join("service.yaml")).unwrap())
+        },
+        "plan": {
+            "issuer": plan["issuer"], "people": {}, "journeyFile": plan["journeyFile"],
+            "products": [{"product": "breg", "project": ".", "audience": plan["audiences"]["breg"]}]
+        },
+        "schema_people": [], "casework_principals": {}, "binaries": {}
+    });
+    let report = json!({
+        "status": "ready", "expires_at": 9999999999_u64,
+        "products": {"breg": model["project"]["canonicalBaseIri"]}
+    });
+    let runtime = json!({
+        "package": {"root": package}, "identity": {"databaseId": "fixture"},
+        "authentication": {"authorityClaims": {"principal": "registry_principal"}}
+    });
+    fs::write(run.join("input.json"), input.to_string()).unwrap();
+    fs::write(run.join("report.json"), report.to_string()).unwrap();
+    fs::write(run.join("breg-runtime.yaml"), runtime.to_string()).unwrap();
+}
+
+#[test]
+fn prepare_source_reports_applied_only_when_it_edits_the_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    let project = state.join("registry");
+    let run_id = "0123456789abcdef0123456789abcdef";
+    ready_source_run(&project, &state, run_id);
+    let lock = state.join(run_id).join("prepare-source.lock");
+    let authored = || {
+        ["registry.yaml", "service.yaml", "dev.yaml"]
+            .map(|file| fs::read(project.join(file)).unwrap())
+    };
+    let before = authored();
+    let prepare = |flags: &[&str], outcome: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env("RSTACK_DEV_STATE_DIR", &state)
+            .args(["--format", "json", "prepare-source"])
+            .arg(&project)
+            .args(["--run-id", run_id])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{}", report["diagnostics"]);
+        assert_eq!(report["status"], "complete");
+        assert_eq!(report["outcome"], outcome);
+        if outcome != "prepared" {
+            assert!(authored() == before, "{outcome} changed authored files");
+            assert!(
+                !lock.try_exists().unwrap(),
+                "{outcome} created a write lock"
+            );
+        }
+        report
+    };
+    let inspect = prepare(&[], "inspect");
+    assert_eq!(inspect["applied"], false);
+
+    let mut selection = vec![
+        "--record-type",
+        "record",
+        "--selector-field",
+        "code",
+        "--readable-fields",
+        "label",
+        "--all-records",
+        "--client",
+        "source-reader",
+        "--access-profile",
+        "source-reader",
+    ];
+    let preview = prepare(&selection, "preview");
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["requiresRestart"], false);
+
+    selection.push("--apply");
+    let prepared = prepare(&selection, "prepared");
+    assert_eq!(prepared["applied"], true);
+    assert_eq!(prepared["requiresRestart"], true);
+    let [registry, service, dev] =
+        authored().map(|bytes| serde_norway::from_slice::<Value>(&bytes).unwrap());
+    let grant = &registry["accessProfiles"]["source-reader"]["permissions"]["records"][0];
+    assert_eq!(grant["operations"], json!(["lookup"]));
+    assert_eq!(
+        service["roles"]["source-reader"]["accessProfiles"]["breg"],
+        json!(["source-reader"])
+    );
+    assert_eq!(
+        dev["people"]["source-reader"]["roles"],
+        json!(["source-reader"])
+    );
 }
 
 #[test]
