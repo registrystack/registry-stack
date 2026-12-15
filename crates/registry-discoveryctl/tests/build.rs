@@ -413,7 +413,7 @@ async fn package_errors_identify_only_the_configured_origin() {
         let output = tempfile::tempdir().unwrap();
         let result = tokio::task::spawn_blocking(move || {
             std::process::Command::new(env!("CARGO_BIN_EXE_discoveryctl"))
-                .args(["package", "--project"])
+                .arg("package")
                 .arg(project.path())
                 .arg("--output")
                 .arg(output.path().join("package"))
