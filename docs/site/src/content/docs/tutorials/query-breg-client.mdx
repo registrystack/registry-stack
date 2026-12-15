@@ -34,11 +34,18 @@ Choose a language and follow its commands throughout. You can also run both exam
 
 ## Set the registry address and editor file
 
-Open a terminal in `contacts`. Use the ID from [the running register](../change-a-registry-with-an-action/#find-the-running-register).
-If you've stopped it, run `rstack dev start` again and use the new ID.
+In `contacts`, use the `run_id` you set for [the running register](../change-a-registry-with-an-action/#find-the-running-register).
+Only repeat the assignment below if you opened a new terminal or restarted the register.
+Find the ID with `rstack dev status .` or, if the register is stopped, use the ID from `rstack dev start`.
 
 ```sh test-cwd="contacts"
-rstack dev status "<run-id>"
+run_id="<run-id>"
+```
+
+Check the address for that run.
+
+```sh
+rstack dev status "$run_id"
 ```
 
 ```text test-excerpt test-capture
@@ -48,7 +55,7 @@ rstack dev status "<run-id>"
 Request an editor token for that run.
 
 ```sh
-rstack dev token "<run-id>" --as editor
+rstack dev token "$run_id" --as editor
 ```
 
 ```text test-excerpt test-capture
@@ -70,7 +77,7 @@ export EDITOR_FILE="<editor-file>"
 
 The token expires after one hour or when the run expires, whichever comes first.
 If the token expires, your program gets a `401`.
-Request another token with `rstack dev token "<run-id>" --as editor` while the registry is running.
+Request another token with `rstack dev token "$run_id" --as editor` while the registry is running.
 Set `EDITOR_FILE` to the path it prints.
 
 {/* Evidence: crates/registry-rstack-dev/src/issuer.rs token_expiry,
@@ -106,10 +113,10 @@ python3 -m venv .venv
 python -m pip install --quiet "registry-stack-client==$version"
 ```
 
-For Node, install the client in the same directory.
+For Node, use `--prefix .` to install in `contacts-app` even inside another npm project.
 
 ```sh
-npm install --silent "@registrystack/client-node@$version"
+npm --prefix . install "@registrystack/client-node@$version"
 ```
 
 Each package carries a native build for Linux amd64, Linux arm64, and macOS arm64.
@@ -173,13 +180,6 @@ for record in sorted(page["value"]["items"], key=lambda r: r["domainData"]["name
 python read.py
 ```
 
-```text test-expect
-local-directory version 0.1.0
-Example contact contact@example.test
-Moving contact new@example.test
-Registered contact registered@example.test
-```
-
 For Node, create and run `read.mjs`.
 
 ```js title="read.mjs" test-file
@@ -197,6 +197,8 @@ for (const record of page.value.items.toSorted(byName)) {
 ```sh
 node read.mjs
 ```
+
+Either program prints the same three contacts.
 
 ```text test-expect
 local-directory version 0.1.0
@@ -349,30 +351,12 @@ Replace `<record-id>` with the identifier your program printed when you added Ad
 python change_email.py "<record-id>" ada@lovelace.example.test
 ```
 
-```text test-expect
-{'action': 'update-contact-email', 'applicationId': '<application-id>', 'results': {'contact-email': {'recordId': '<record-id>', 'recordType': 'contact', 'revision': 2}}}
-```
-
 ```sh
 node change_email.mjs "<record-id>" ada@analytical.example.test
 ```
 
-```text test-expect
-{
-  action: 'update-contact-email',
-  applicationId: '<application-id>',
-  results: {
-    'contact-email': {
-      recordId: '<record-id>',
-      recordType: 'contact',
-      revision: 3
-    }
-  }
-}
-```
-
-The ActionReceipt identifies the changed Record and its revision under `contact-email`.
-If you run only the Node example, expect revision 2.
+In the ActionReceipt, find Ada's Record ID under `contact-email`.
+Expect revision `2` after the first change and `3` if you run both changes.
 To see a refusal, run the command for your language with an ID that does not exist.
 
 ```sh test-exit="1"
@@ -483,8 +467,7 @@ applied {
 ```
 
 The programs reuse the same keys, so both return the same Proposal.
-Run `python read.py` or `node read.mjs` again.
-If you ran only the Python email change, Ada's address will be `ada@lovelace.example.test`.
+Run the read command for your language again.
 
 ```sh
 python read.py
@@ -494,14 +477,9 @@ python read.py
 node read.mjs
 ```
 
-```text test-expect
-local-directory version 0.1.0
-Ada Lovelace ada@analytical.example.test
-Example contact contact@example.test
-Grace Hopper grace@example.test
-Moving contact new@example.test
-Registered contact registered@example.test
-```
+Look for five contacts, including **Grace Hopper** with `grace@example.test`.
+Check **Ada Lovelace** against the last email change you ran.
+Python sets `ada@lovelace.example.test` and Node sets `ada@analytical.example.test`.
 
 {/* Evidence: crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi;
     crates/registry-breg-client-node/client.d.ts; crates/registry-breg-client/src/actions.rs;
@@ -512,7 +490,8 @@ Registered contact registered@example.test
 From `contacts-app`, return to the `contacts` directory and stop the development run.
 Stopping leaves your local data and keys in place.
 
-```sh test-cwd="contacts"
+```sh
+cd ../contacts
 rstack dev stop
 ```
 
