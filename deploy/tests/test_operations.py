@@ -55,7 +55,7 @@ class CoordinatorActivationTest(unittest.TestCase):
         self.status = {
             "ok": True, "command": "deployment-status", "databaseId": "coordinator-db",
             "workflowsDigest": DIGEST, "active": self.active,
-            "diagnostics": [], "status": "checked",
+            "diagnostics": [], "status": "complete", "outcome": "checked",
         }
 
     def test_only_initial_or_exact_reopen_is_allowed(self):
@@ -66,6 +66,22 @@ class CoordinatorActivationTest(unittest.TestCase):
         plan = dict(self.plan, active=self.active, workflows=[workflow])
         self.assertFalse(coordinator_needs_activation(plan, DIGEST, "coordinator-db"))
         verify_coordinator_status(self.status, DIGEST, "coordinator-db")
+
+    def test_deployment_status_verification_requires_complete_and_outcome_checked(self):
+        from stack_operator import verify_coordinator_status
+
+        with self.subTest("complete and checked"):
+            verify_coordinator_status(self.status, DIGEST, "coordinator-db")
+        missing_outcome = self.status.copy()
+        del missing_outcome["outcome"]
+        for case, report in (
+            ("wrong status", dict(self.status, status="domain-refusal")),
+            ("wrong outcome", dict(self.status, outcome="failed")),
+            ("missing outcome", missing_outcome),
+            ("legacy status", dict(missing_outcome, status="checked")),
+        ):
+            with self.subTest(case), self.assertRaisesRegex(OperationError, "Coordinator status did not verify"):
+                verify_coordinator_status(report, DIGEST, "coordinator-db")
 
     def test_unexpected_identity_workflow_or_role_fails_closed(self):
         from stack_operator import coordinator_needs_activation, verify_coordinator_status
@@ -82,6 +98,7 @@ class CoordinatorActivationTest(unittest.TestCase):
         for status in (
             dict(self.status, active=None),
             dict(self.status, active=dict(self.active, roleMode="shared")),
+            dict(self.status, active=dict(self.active, posture="development")),
             dict(self.status, diagnostics=[{"code": "posture-mismatch"}]),
         ):
             with self.subTest(status=status), self.assertRaises(OperationError):
@@ -444,8 +461,9 @@ class CoordinatorLifecycleTest(unittest.TestCase):
                 if failed_apply:
                     raise OperationError("Apply failed")
                 return {"workflowsDigest": OTHER_DIGEST, "activation": active}, digest
-            return {"ok": True, "command": kind, "status": "checked", "databaseId": "workflows-db",
-                    "workflowsDigest": OTHER_DIGEST, "active": active, "diagnostics": []}, digest
+            return {"ok": True, "command": kind, "status": "complete", "outcome": "checked",
+                    "databaseId": "workflows-db", "workflowsDigest": OTHER_DIGEST,
+                    "active": active, "diagnostics": []}, digest
 
         installation.job = Mock(side_effect=job)
         installation.apply_release = Installation.apply_release.__get__(installation)

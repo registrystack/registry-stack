@@ -248,8 +248,9 @@ def coordinator_needs_activation(plan, digest, database_id):
 
 def verify_coordinator_status(status, digest, database_id):
     if (status.get("ok") is not True or status.get("command") != "deployment-status"
-            or status.get("status") != "checked" or status.get("databaseId") != database_id
-            or status.get("workflowsDigest") != digest or status.get("diagnostics") != []
+            or status.get("status") != "complete" or status.get("outcome") != "checked"
+            or status.get("databaseId") != database_id or status.get("workflowsDigest") != digest
+            or status.get("diagnostics") != []
             or not coordinator_active_matches(status.get("active"), digest, database_id)):
         raise OperationError("Coordinator status did not verify the reviewed database and active workflow set.")
 
