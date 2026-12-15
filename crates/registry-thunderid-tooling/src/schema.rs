@@ -479,12 +479,22 @@ fn install_deployment_constraints(schema: &mut Value) {
         "/$defs/SessionExchangeClient/properties/roles",
         json!({"maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
     );
-    // Any absolute URI, as the reader accepts: not only http or https.
     install_bounds(
         schema,
-        "/properties/personAudience",
-        json!({"pattern": RESOURCE_PATTERN, "maxLength": 4096, "not": {"pattern": USERINFO_PATTERN}}),
+        "/properties/audiences",
+        json!({"propertyNames": {"$ref": "#/$defs/LocalId"}}),
     );
+    // Any absolute URI, as the reader accepts: not only http or https.
+    for pointer in [
+        "/properties/personAudience",
+        "/properties/audiences/additionalProperties",
+    ] {
+        install_bounds(
+            schema,
+            pointer,
+            json!({"pattern": RESOURCE_PATTERN, "maxLength": 4096, "not": {"pattern": USERINFO_PATTERN}}),
+        );
+    }
     install_bounds(
         schema,
         "/$defs/SessionApp/properties/postLogoutRedirectUris",
@@ -886,7 +896,55 @@ mod tests {
     }
 
     #[test]
-    fn the_person_audience_is_any_absolute_uri_in_schema_and_reader() {
+    fn audience_names_are_local_ids_in_schema_and_reader() {
+        let mut document = Reader::new("deployment.yaml")
+            .scan(include_bytes!(
+                "../fixtures/identity/registers/deployment.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &document,
+            true,
+            "several instances of one product",
+        );
+        document["audiences"]["bad/name"] = json!("urn:registry:other");
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &document,
+            false,
+            "invalid audience name",
+        );
+    }
+
+    #[test]
+    fn deployment_schema_describes_audience_names_and_session_product_references() {
+        let schema: Value =
+            serde_json::from_str(&schema_documents().unwrap()[IDENTITY_DEPLOYMENT_SCHEMA_FILE])
+                .unwrap();
+        assert_eq!(
+            schema["properties"]["audiences"]["propertyNames"]["$ref"],
+            "#/$defs/LocalId"
+        );
+        for definition in ["SessionApp", "SessionExchangeClient"] {
+            let products = &schema["$defs"][definition]["properties"]["products"];
+            let description = products["description"].as_str().unwrap();
+            assert!(description.contains("`product`"), "{definition}");
+            assert!(description.contains("`audiences`"), "{definition}");
+            assert_eq!(products["minItems"], 1);
+            assert_eq!(products["maxItems"], 8);
+            assert_eq!(products["uniqueItems"], true);
+        }
+    }
+
+    #[test]
+    fn person_and_named_audiences_are_absolute_uris_in_schema_and_reader() {
+        let longest = format!("urn:{}", "a".repeat(4096 - "urn:".len()));
+        let too_long = format!("{longest}a");
         for (audience, accepted) in [
             ("urn:registry:person", true),
             ("https://id.registry.example/person", true),
@@ -894,16 +952,23 @@ mod tests {
             ("urn:registry:person#fragment", false),
             ("https://user:secret@id.registry.example/person", false),
             ("person", false),
+            (longest.as_str(), true),
+            (too_long.as_str(), false),
         ] {
-            let mut document = identity_example("identity-deployment.yaml");
-            document["personAudience"] = Value::String(audience.to_owned());
-            identity_judged_alike(
-                IDENTITY_DEPLOYMENT_SCHEMA_FILE,
-                reads_deployment,
-                &document,
-                accepted,
-                audience,
-            );
+            for (field, value) in [
+                ("personAudience", json!(audience)),
+                ("audiences", json!({"farmers": audience})),
+            ] {
+                let mut document = identity_example("identity-deployment.yaml");
+                document[field] = value;
+                identity_judged_alike(
+                    IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+                    reads_deployment,
+                    &document,
+                    accepted,
+                    field,
+                );
+            }
         }
     }
 
