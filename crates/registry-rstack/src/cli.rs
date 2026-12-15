@@ -351,7 +351,8 @@ enum DevCommand {
     /// Start a development environment for a registry project.
     ///
     /// Builds and serves a local browser preview when dev.yaml declares preview.
-    /// Managed development data survives a stop. Use --clean to clear it.
+    /// The Evidence-only starter needs neither PostgreSQL nor Docker.
+    /// Stopping and restarting keeps managed PostgreSQL data.
     #[command(after_help = "Example:\n  rstack dev start ./my-registry-project --ttl 1h")]
     Start {
         /// Project directory containing dev.yaml and, when it declares audiences, service.yaml.
@@ -368,12 +369,12 @@ enum DevCommand {
         /// PostgreSQL administrator URL. Defaults to verified TLS. For development, select
         /// loopback plaintext with sslmode=disable or private network plaintext with
         /// transport=private-network-plaintext.
-        /// Defaults to RSTACK_DEV_DATABASE_URL; without either, the run starts its own
-        /// PostgreSQL server in Docker.
+        /// Defaults to RSTACK_DEV_DATABASE_URL. If the project needs PostgreSQL
+        /// and neither URL is set, rstack requires Docker to run the server.
         #[arg(long, value_name = "URL")]
         database_url: Option<String>,
-        /// Remove this project's managed PostgreSQL volume and state before starting.
-        /// Requires an explicit project.
+        /// Permanently delete the managed PostgreSQL volume and state before starting.
+        /// Requires an explicit project. For the current directory, use rstack dev start . --clean.
         #[arg(long, requires = "project")]
         clean: bool,
         /// Lifetime after readiness, from 1s to 24h. Defaults to 8h.
