@@ -2,95 +2,11 @@
 
 ## Unreleased
 
-- BREAKING: `GET /v1/evidence-definitions` (`registry.evidence-definitions/v1`)
-  now publishes a required `maximumAggregateBytes` integer (`1` through `8192`)
-  on every selector, covering both primary selectors
-  (`definitions[].subjects[].selector`) and channel alternatives
-  (`definitions[].alternatives[].subjects[].selector`) for every `valueOrigin`
-  (`request`, `authenticated-context`, and `authenticated-grant`). The
-  generated TypeScript client and all native Evidence clients
-  (`registry-evidence-client`, Node, and Python), `evidence-oid4vci`, and
-  signed Evidence sources (`signed-evidence-v1`) require
-  `maximumAggregateBytes` with no default. Native contract validation
-  (`validate_for_request`, used by progressive calls, `evidence-oid4vci`, and
-  `signed-evidence-v1`) also refuses any document that sets
-  `maximumAggregateBytes` outside `1` through `8192`, declares a `string` or
-  `controlled-code` field with `maximumBytes` above `maximumAggregateBytes`,
-  or declares a `uuid` field with `maximumAggregateBytes` below `36`.
-  Separately from that published
-  metadata, request-origin selector values are preflighted against
-  `maximumAggregateBytes` before creating an offer or sending
-  `POST /v1/evidence`, using the runtime's exact byte
-  accounting: UTF-8 bytes for `string`, `date` (`10`), `uuid` (`36`), and
-  `controlled-code`, signed decimal length including any leading minus sign for
-  `integer`, and `1` for `boolean`. A combined size equal to
-  `maximumAggregateBytes` is accepted, and any sum strictly above it is
-  refused. At `evidence-oid4vci` `POST /offers` (and Draft 13
-  `POST /protocol/oid4vci/draft-13/offers`), any selector preflight refusal
-  returns HTTP `400` `invalid_request` with the value-free description
-  `"the selector values do not fit the bounds this credential configuration publishes (fields, per-field bounds, maximumAggregateBytes)"`
-  before generating an offer secret, writing store state, or writing
-  offer-creation audit entries. Progressive client `request` and Rust
-  `prepare_progressive` calls load the service snapshot and definitions first,
-  then fail with a `configuration` error before sending `POST /v1/evidence`:
-  reviewed contracts files make zero token or `GET /v1/evidence-definitions`
-  requests (though an uncached or expired snapshot may still fetch
-  unauthenticated service metadata), while live published discovery may fetch
-  service metadata and acquire a token for authenticated
-  `GET /v1/evidence-definitions` before refusing locally. Signed Evidence
-  sources (`signed-evidence-v1`) validate against their bundle-pinned contract
-  and fail closed with zero upstream token or `POST /v1/evidence` requests.
-  Migration: upgrade Evidence, its clients, `evidence-oid4vci`, and downstream
-  Evidence services using signed sources together. Update every reviewed client
-  contracts file and pinned `signed-evidence-v1` contract from an upgraded
-  deployment, or add `maximumAggregateBytes` with the upstream lookup profile's
-  value to every primary and alternative selector:
-
-  Before:
-
-  ```json
-  {
-    "profile": "record-lookup-v1",
-    "valueOrigin": "request",
-    "fields": [
-      { "type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 64 }
-    ]
-  }
-  ```
-
-  After:
-
-  ```json
-  {
-    "profile": "record-lookup-v1",
-    "valueOrigin": "request",
-    "maximumAggregateBytes": 64,
-    "fields": [
-      { "type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 64 }
-    ]
-  }
-  ```
-
-  For reviewed client contracts, fetch a refreshed candidate with
-  `evidencectl client contracts fetch --profile evidence-client.json --output evidence-contracts.candidate.json`
-  (add `--posture development` for a development deployment), review it, and
-  promote it. For signed Evidence sources, update the pinned contract artifact
-  and pack digests, check the project with
-  `evidencectl check PROJECT --target TARGET/target.yaml --production --deny-warnings`
-  and
-  `evidencectl test PROJECT --target TARGET/target.yaml --deny-warnings`,
-  repackage with
-  `evidencectl package PROJECT --target TARGET/target.yaml --output CANDIDATE`,
-  activate `compiled-authority.yaml`, and verify the installed runtime with
-  `evidence check --runtime-config RUNTIME_FILE --require-runtime-dependencies`.
-  For `evidence-oid4vci`, stop the adapter before upgrading Evidence, run
-  `evidence-oid4vci inspect --runtime-config RUNTIME_FILE` after Evidence is
-  ready to confirm the refreshed catalog, and then start
-  `evidence-oid4vci serve --runtime-config RUNTIME_FILE`. Recovery after a
-  `POST /offers` selector refusal: inspect the definition's published field
-  bounds and `maximumAggregateBytes`, adjust the values to fit at or below the
-  ceiling, and send `POST /offers` again, because no offer state or code was
-  spent and existing offers remain redeemable.
+- BREAKING: `GET /v1/evidence-definitions` now requires `maximumAggregateBytes`
+  on every primary and alternative selector, with no default. Upgrade Evidence,
+  its clients, the wallet adapter and downstream services together. Refresh
+  reviewed contracts and signed source pins using the
+  [Evidence selector upgrade procedure](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-evidence-selectors).
 
 - BREAKING: In the Node TypeScript declarations, `EvidenceClientConfig` is now
   an exclusive union type alias requiring exactly one of `token` or

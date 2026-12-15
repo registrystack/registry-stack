@@ -1048,7 +1048,7 @@ together:
   configuration conventions release and is `maximumHolderBoundBatchSize` from it on, with no alias
   on either side. The client explicitly rejects the retired spelling, and an older strict client
   rejects the replacement. Upgrade both sides together across this rename.
-- **A missing ceiling reads as 1.** The current client reads a response with no ceiling member as
+- **A missing batch ceiling reads as 1.** The current client reads a response with no batch ceiling as
   `1`, the only safe inference for a deployment that predates batch-ceiling discovery.
 - **`bounded-identifier` needs a matching version.** The governed `bounded-identifier` concept form
   gives exact, source-owned JSON string outputs with an immutable prefix and byte bounds. Discovery
@@ -1068,6 +1068,83 @@ together:
     products/evidence/contracts/bundle.schema.yaml bounded-identifier;
     crates/registry-breg/src/evidence_source.rs, export_evidence_source() and
     forwardAccessAttribution. */}
+
+### Upgrade Evidence selectors
+
+Upgrade Evidence together with the generated TypeScript client, native clients (Rust, Node,
+and Python), the wallet adapter, and downstream Evidence services that use signed sources.
+Every primary and alternative selector now requires `maximumAggregateBytes` for every
+value origin. There is no default for this limit.
+
+:::caution
+If you use `evidence-oid4vci`, stop it before upgrading the Evidence service it reads.
+The adapter caches the catalogue. Stopping it discards outstanding exchanges, so let
+wallet users finish first or issue replacement offers after the restart.
+:::
+
+Once the upgraded service is ready, fetch, review, and promote a replacement for each
+reviewed client contracts file.
+If you edit a contract by hand, copy the limit from the upstream lookup profile into
+every primary and alternative selector.
+See [published selector bounds and progressive preflight](../../../reference/client-api/#published-selector-bounds-and-progressive-preflight)
+for the fetch command, before and after examples, byte counting, and refusal details.
+
+#### Rebuild downstream services that use signed sources
+
+For each `signed-evidence-v1` source, refresh the pinned single-definition contract from
+the upgraded upstream service and update the affected pack digests in the downstream project.
+Check the production target and run its fixtures. Resolve any errors or warnings before
+packaging into a fresh candidate directory.
+
+```sh
+evidencectl check '<project>' --target '<target>/target.yaml' \
+  --require-deployment-closure --deny-warnings
+evidencectl test '<project>' --target '<target>/target.yaml' --deny-warnings
+evidencectl package '<project>' --target '<target>/target.yaml' --output '<candidate>'
+```
+
+Review and install the candidate, then activate its authority and check the installed
+runtime on the target host. Restart the downstream service only after both commands succeed.
+
+```sh
+evidence authority activate --runtime-config '<candidate>/runtime.yaml' \
+  --document '<candidate>/compiled-authority.yaml'
+evidence check --runtime-config '<candidate>/runtime.yaml' --require-runtime-dependencies
+```
+
+#### Restart the wallet adapter
+
+Use the adapter's own runtime file to inspect the catalogue from the upgraded Evidence service.
+
+```sh
+evidence-oid4vci inspect --runtime-config '<adapter-runtime>'
+```
+
+If inspection fails or expected credential configurations are missing, keep the adapter
+stopped and check the definitions available to its client identity. Once inspection shows
+the expected configurations, start the adapter.
+
+```sh
+evidence-oid4vci serve --runtime-config '<adapter-runtime>'
+```
+
+A selector refusal at `POST /offers` or Draft 13 `POST /protocol/oid4vci/draft-13/offers`
+needs no restart. It spends no code and leaves existing offers redeemable.
+Correct the fields and values to fit the published bounds and retry the same endpoint.
+
+{/* Evidence: crates/registry-evidence-client/src/definitions.rs, DefinitionSelector,
+    catalog_without_a_selector_aggregate_ceiling_fails_to_parse;
+    crates/registry-evidence/src/source_evidence.rs, validate_contract;
+    crates/registry-evidence/tests/host_protocols.rs, checked_protocol;
+    crates/registry-evidencectl/src/lib.rs, CheckArgs, TestArgs, PackageArgs;
+    products/evidence/OPERATOR-CONTRACT.md, compiled-authority.yaml;
+    crates/registry-evidence/src/cli.rs, AuthorityCommand, require_runtime_dependencies;
+    products/evidence/contracts/oid4vci-profile.yaml, coordinated cutover;
+    crates/registry-evidence-oid4vci/src/cli.rs, Inspect, Serve;
+    crates/registry-evidence-oid4vci/src/service.rs, inspect_with;
+    crates/registry-evidence-oid4vci/src/draft13.rs, OFFERS_PATH;
+    crates/registry-evidence-oid4vci/tests/state_machine_recovery.rs,
+    over_ceiling_selector_is_refused_and_leaves_offers_usable. */}
 
 ## Plan the v0.53.0 to v0.54.0 upgrade
 
