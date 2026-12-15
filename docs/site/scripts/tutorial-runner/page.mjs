@@ -31,7 +31,9 @@
 //
 // test-background="<url>" on an sh fence is a command the page leaves running
 // while the reader carries on in another terminal: the journey goes on once
-// the URL answers. test-cwd="<dir>" on an sh fence names the directory, inside
+// the URL answers with 2xx. A protected service can require an unauthenticated
+// probe to receive 401 with test-background-status="401".
+// test-cwd="<dir>" on an sh fence names the directory, inside
 // the reader directory, that the page tells the reader to return to first.
 //
 // test-retry="<seconds>" on an sh fence is for output that arrives after the
@@ -59,6 +61,7 @@ const ANNOTATIONS = new Set([
   'test-file',
   'test-append',
   'test-background',
+  'test-background-status',
   'test-cwd',
   'test-retry',
 ]);
@@ -117,7 +120,7 @@ function* walk(node) {
 }
 
 // Return { steps, errors }. A step is one of
-//   { kind: 'run', line, heading, code, exit?, background?, cwd?, retry? }
+//   { kind: 'run', line, heading, code, exit?, background?, backgroundStatus?, cwd?, retry? }
 //   { kind: 'skip', line, heading, code, reason }
 //   { kind: 'expect', line, heading, format, text, runIndex }
 //   { kind: 'edit', line, heading, path, before, after }
@@ -151,6 +154,7 @@ export function readJourney(text) {
     const file = annotations['test-file'];
     const append = annotations['test-append'];
     const background = annotations['test-background'];
+    const backgroundStatus = annotations['test-background-status'];
     const cwd = annotations['test-cwd'];
     const retry = annotations['test-retry'];
 
@@ -194,6 +198,10 @@ export function readJourney(text) {
           errors.push(`line ${line}: a test-background fence is run, so it cannot also be test-skip`);
         } else step.background = background;
       }
+      if (backgroundStatus !== undefined) {
+        if (step.background && backgroundStatus === '401') step.backgroundStatus = 401;
+        else errors.push(`line ${line}: test-background-status="401" requires a protected test-background URL`);
+      }
       if (cwd !== undefined) {
         if (typeof cwd !== 'string' || cwd === '' || cwd.startsWith('/') || cwd.split('/').includes('..')) {
           errors.push(`line ${line}: test-cwd takes a directory inside the reader directory, as test-cwd="first-project"`);
@@ -217,6 +225,7 @@ export function readJourney(text) {
     if (skip !== undefined) errors.push(`line ${line}: test-skip applies only to sh fences`);
     if (exit !== undefined) errors.push(`line ${line}: test-exit applies only to sh fences`);
     if (background !== undefined) errors.push(`line ${line}: test-background applies only to sh fences`);
+    if (backgroundStatus !== undefined) errors.push(`line ${line}: test-background-status applies only to sh fences`);
     if (cwd !== undefined) errors.push(`line ${line}: test-cwd applies only to sh fences`);
     if (retry !== undefined) errors.push(`line ${line}: test-retry applies only to sh fences`);
     if ([file, append, edit, expect, excerpt].filter((value) => value !== undefined).length > 1) {

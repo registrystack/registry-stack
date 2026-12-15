@@ -402,8 +402,14 @@ function tableText(value) {
   return mdxText(value).replaceAll('|', '\\|').replaceAll('\n', ' ');
 }
 
+// A pipe splits a Markdown table cell even inside a code span, including
+// Clap's display of alternatives such as `<--left|--right>`.
+function tableCode(value) {
+  return tableText(inlineCode(value));
+}
+
 function values(values) {
-  return values.length === 0 ? 'n/a' : values.map(inlineCode).join(', ');
+  return values.length === 0 ? 'n/a' : values.map(tableCode).join(', ');
 }
 
 function frontmatter(title, description, reviewMetadata) {
@@ -446,12 +452,12 @@ function argumentTable(entries, heading, firstColumn) {
   const showsRepeatability = entries.some((argument) => argument.repeatable);
   const rows = entries.map((argument) =>
     [
-      inlineCode(argument.display),
+      tableCode(argument.display),
       argument.always_required ? 'Yes' : 'No',
       ...(showsRepeatability ? [argument.repeatable ? 'Yes' : 'No'] : []),
       values(argument.default_values),
       values(argument.possible_values),
-      argument.environment === null ? 'n/a' : inlineCode(argument.environment),
+      argument.environment === null ? 'n/a' : tableCode(argument.environment),
       tableText(argument.description || 'n/a'),
     ].join(' | '),
   );
@@ -471,28 +477,28 @@ function constraintTable(constraints) {
   if (constraints.length === 0) return '';
   const rows = constraints.map((constraint) => {
     if (constraint.kind === 'mutually-exclusive') {
-      const [left, right] = constraint.arguments.map(inlineCode);
+      const [left, right] = constraint.arguments.map(tableCode);
       return `| Command invocation | ${left} and ${right} cannot be used together. |`;
     }
     if (constraint.kind === 'required-exactly-one') {
       const requirement =
         constraint.arguments.length === 1
-          ? `${inlineCode(constraint.arguments[0])} is required.`
+          ? `${tableCode(constraint.arguments[0])} is required.`
           : `Exactly one of ${values(constraint.arguments)} is required.`;
       return `| Command invocation | ${requirement} |`;
     }
     if (constraint.kind === 'required-one-or-more') {
       const requirement =
         constraint.arguments.length === 1
-          ? `${inlineCode(constraint.arguments[0])} is required.`
+          ? `${tableCode(constraint.arguments[0])} is required.`
           : `One or more of ${values(constraint.arguments)} are required.`;
       return `| Command invocation | ${requirement} |`;
     }
     const requirement =
       constraint.arguments.length === 1
-        ? `${inlineCode(constraint.arguments[0])} is required.`
+        ? `${tableCode(constraint.arguments[0])} is required.`
         : `All of ${values(constraint.arguments)} are required.`;
-    return `| ${inlineCode(constraint.when)} is present | ${requirement} |`;
+    return `| ${tableCode(constraint.when)} is present | ${requirement} |`;
   });
   return `
 ## Constraints

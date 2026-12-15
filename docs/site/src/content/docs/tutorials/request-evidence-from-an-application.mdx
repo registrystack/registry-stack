@@ -27,7 +27,7 @@ Verify the signed answer in Python before your application uses it, then check t
   time="About 20 minutes"
   level="Local development with synthetic data"
   prerequisites={[
-    'The running project from Control who can request evidence',
+    { label: 'Running age checker', href: '/tutorials/control-who-can-request-evidence/' },
     'Python 3.11 or later',
   ]}
 />
@@ -150,8 +150,9 @@ Use only the value in `verified.evidence`.
 
 ## Replay the decision offline
 
-Stop the local project.
-You can check the decision without contacting Evidence or fetching its current keys.
+If you haven't saved an answer yet, [request one as the age checker](#use-the-age-checker).
+You can replay the decision without contacting Evidence or fetching its current keys.
+If the project is still running, stop it from `age-check`.
 
 ```sh test-cwd="age-check"
 rstack dev stop

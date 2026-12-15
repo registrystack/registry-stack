@@ -27,7 +27,7 @@ If the age check is still running, first run `rstack dev stop` in `age-check`.
   time="About 20 minutes"
   level="Local development with a synthetic public server"
   prerequisites={[
-    'The Evidence component for rstack, v0.45.0 or later, installed as in your first Evidence assertion',
+    { label: 'Evidence for rstack', href: '/tutorials/first-evidence-assertion/#install-registry-stack' },
     'Python 3, tar, and jq',
     'Internet access',
   ]}
@@ -213,7 +213,12 @@ lookup step checks the returned record's identity and returns only `status` and
 `record-transformed` records that the API returns a broader record than the answer needs, so the
 integration claims disclosure minimisation only.
 
-The endpoint details live in `local-target.yaml`, under the connection the Source names:
+If you're adapting the [age check](../first-evidence-assertion/) to your own register,
+remove `synthetic-register` from `sourceMocks` in `dev.yaml` first.
+Otherwise the development run will still use the test records.
+Then set the register's `origin` in `local-target.yaml`.
+
+The FHIR example already points to its own endpoint in `local-target.yaml`:
 
 ```yaml test-excerpt="local-target.yaml"
 connections:
@@ -246,6 +251,7 @@ provider supplies the credential bytes. For your own description,
     crates/registry-evidencectl/src/authoring.rs, validate_source_authentication;
     products/evidence/examples/fhir/{evidence.yaml,local-target.yaml,adapter-packs/fhir-read-through/pack.yaml,
     adapter-packs/fhir-read-through/scripts/fhir.rhai,functions/derive-coverage-status.rhai};
+    products/evidence/examples/standalone/dev.yaml, sourceMocks;
     products/evidence/examples/standalone/local-target.yaml;
     products/evidence/OPERATOR-CONTRACT.md, record-transformed. */}
 

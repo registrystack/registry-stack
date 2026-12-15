@@ -52,9 +52,16 @@ cd age-check
 rstack dev start
 ```
 
-This starts Evidence and a test register on your computer.
-The example asks about the applicant called `adult`.
-Look for a verified **yes**.
+This starts Evidence and a test register on your computer using the records in `mocks/`.
+Look for these three lines. The port number varies.
+
+```text wrap test-excerpt
+Evidence connection synthetic-register calls the source mock in mocks/source.yaml at http://127.0.0.1:<port>
+Asked adult-status about adult as caller: yes (purpose age-check, signature and request binding verified)
+Repeat it with rstack evidence ask adult-status --subject adult --as caller
+```
+
+The verified **yes** means the applicant called `adult` is at least 18.
 If startup fails, [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
 
 ## Try a different applicant
@@ -92,7 +99,7 @@ It defines the question, its purpose (`age-check`) and the one value the office 
 [See how the rule handles an eighteenth birthday](../build-and-deploy-evidence-project/#test-the-age-rule).
 
 {/* Evidence: products/evidence/examples/standalone/evidence.yaml, adult-status;
-    products/evidence/examples/standalone/serve-source.py, missing and minor;
+    products/evidence/examples/standalone/mocks/source.yaml, missing and minor;
     products/evidence/examples/standalone/dev-authority.yaml, age-check;
     products/evidence/examples/standalone/functions/derive-adult-status.rhai;
     crates/registry-evidencectl/src/request.rs; crates/registry-evidencectl/src/verify.rs;

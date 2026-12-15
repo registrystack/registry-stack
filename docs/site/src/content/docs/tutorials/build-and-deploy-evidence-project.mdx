@@ -28,7 +28,7 @@ The issuer from `rstack dev` stops with the project.
   outcome="A checked Evidence package and its digest."
   time="About 40 minutes"
   level="Operator handoff with synthetic data and a local signer"
-  prerequisites={['The age-check project', 'The Evidence component for rstack', 'Python 3', 'Free ports 8081 and 18090']}
+  prerequisites={['The age-check project', 'The Evidence component for rstack', 'Free ports 8081 and 18090']}
 />
 
 ## Test the age rule
@@ -112,24 +112,14 @@ first.
 {/* Evidence: crates/registry-evidence/src/trace.rs, Stage, finding_codes;
     crates/registry-evidence/src/main.rs, diagnosticsExclude. */}
 
-## Run the test register
+## Write the deployment target
 
-The deployed service runs outside `rstack dev` and needs its own test register.
-In `age-check`, stop the development run if it is still active.
+Stop the development run in `age-check` if it is still active.
+This also stops its test register.
 
 ```sh test-cwd="age-check"
 rstack dev stop
 ```
-
-Start the test register in a second terminal in `age-check` and leave it running.
-
-```sh test-cwd="age-check" test-background="http://127.0.0.1:8081/healthz"
-python3 serve-source.py --port 8081
-```
-
-Return to the first terminal.
-
-## Write the deployment target
 
 The assertion provider owns the Evidence project: `assertionDefinitions`, `sources`, `derivations`,
 `lookups`, `outputs`, and each `grantCeiling`. You own the environment, in a
@@ -306,8 +296,8 @@ a target for another host with that host's paths.
 ## Activate on the target host
 
 Only the candidate travels to the target host, here this same directory. Provision each secret the summary named beneath
-`secretProviders.file.root`. The source token is the source owner's to issue. The synthetic source
-accepts any bearer value, so generate one:
+`secretProviders.file.root`. A register operator supplies the source token for a real deployment.
+For this example, generate one token for Evidence and the test register to share.
 
 ```sh
 rstack evidence keygen secret --output deploy-target/secrets/audit-hmac-key
@@ -353,6 +343,24 @@ warning[evidence.posture.local-assurance] <package-document> /assuranceProfile
 
 Compare the digest with the one `package` printed.
 If they match, you've finished the offline checks.
+
+## Run the test register
+
+For a live check, open a second terminal in `age-check`.
+Start the register with the token file you just created.
+The deployment target names the same file through `secret:file/synthetic-source-token`.
+
+```sh test-cwd="age-check" test-background="http://127.0.0.1:8081/" test-background-status="401"
+rstack evidence source mock serve --config mocks/source.yaml \
+  --http-addr 127.0.0.1:8081 \
+  --bearer-token-file ../deploy-target/secrets/synthetic-source-token
+```
+
+Leave it running and return to the first terminal.
+
+{/* Evidence: products/evidence/examples/standalone/local-target.yaml, synthetic-register;
+    products/evidence/examples/standalone/mocks/source.yaml;
+    crates/registry-evidencectl/src/source_mock/server.rs. */}
 
 ## Check live dependencies
 
@@ -443,6 +451,8 @@ file through the same secret-management path after the check. In production only
 deployment ships `audit.path` to an append-only audit store, confirm that the request's
 `access-attempt` and `disclosure-release` entries, which share one `correlation`, reached that
 store.
+
+When you finish, press Ctrl+C in the service terminal and the test register terminal.
 
 {/* Evidence: crates/registry-evidence/src/server.rs, READY_ROUTE;
     crates/registry-evidence/src/audit.rs, correlation;

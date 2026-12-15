@@ -12,32 +12,18 @@ standards_referenced:
   - odrl
 tutorial_test:
   toolset: breg
+  after: configure/breg
 ---
 
-If you are deciding who may read and change what in a Base Registry Engine (BReg) registry, this
-page shows you how, using the facility template. You will see how a token reaches one
-[access profile](../../reference/glossary/#access-profile), how a profile limits fields and rows,
-how related Records are disclosed, and which stricter read checks and grants a project can add.
+Use a Base Registry Engine (BReg) [access profile](../../reference/glossary/#access-profile) to limit which rows and fields a caller can read or change.
+Check how those limits apply when the caller reads a related Record.
 
 ## Start from the facility template
 
-Create the facility project in an empty directory and check it:
-
-```sh
-bregctl init --template facility-registry facility
-```
-
-```sh
-bregctl check facility
-```
-
-```text test-excerpt
-Authoring check passed; registry revision sha256:<digest>.
-```
-
-The starter check passes without warnings. It keeps operator access on direct, jurisdiction-bound
-routes. [Disclose related Records](#disclose-related-records) shows the warning you get when you
-add its optional related read.
+Use the [checked facility project](../breg/#start-from-the-facility-template).
+Run commands from the directory containing `facility`.
+The starter limits direct reads of operators to the caller's jurisdiction.
+[Add a related read](#disclose-related-records) to see when that limit no longer applies.
 
 ## How a token reaches a profile
 
@@ -339,7 +325,7 @@ the facility permission's authority instead. Add the optional path grant to see 
 Check the edited project:
 
 ```sh
-bregctl check facility
+rstack breg check facility
 ```
 
 ```text test-excerpt
@@ -461,7 +447,7 @@ characters, within the query grammar's separate 1,024-byte literal limit.
 Check the edited project:
 
 ```sh
-bregctl check facility
+rstack breg check facility
 ```
 
 ```text test-excerpt
@@ -1502,7 +1488,7 @@ a release takes effect at once, with no draft for a person to confirm, so the co
 ## Read the compiled access
 
 ```sh
-bregctl explain access facility
+rstack breg explain access facility
 ```
 
 ```text test-excerpt
@@ -1534,8 +1520,12 @@ synthetic claims to preview a decision without a token or a database. To prove t
 
 ## Export read permissions as ODRL
 
-To review access offline, run `rstack breg generate odrl facility --output access-policy-review` in the directory that contains `facility`.
+Run the export from the directory containing the [facility project](../breg/#start-from-the-facility-template).
 Choose a new output directory. The files can reveal internal field names, profiles and token requirements. Review them before sharing.
+
+```sh
+rstack breg generate odrl facility --output access-policy-review
+```
 
 Open `generated/odrl/coverage.json` in the output directory first.
 The report explains why each permission appears or was omitted.

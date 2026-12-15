@@ -118,7 +118,7 @@ function printPlan(steps, checkout) {
     const notes = [];
     if (step.cwd) notes.push(`in ${step.cwd}`);
     if (step.exit !== undefined) notes.push(`expects exit ${step.exit}`);
-    if (step.background) notes.push(`in the background until ${step.background} answers`);
+    if (step.background) notes.push(`in the background until ${step.background} answers${step.backgroundStatus ? ' ' + step.backgroundStatus : ''}`);
     if (step.retry) notes.push(`again for up to ${step.retry}s until its output arrives`);
     const note = notes.length > 0 ? ` (${notes.join(', ')})` : '';
     if (step.kind === 'run') console.log(`run   ${where(step)}: ${step.code.split('\n')[0]}${note}`);
@@ -224,7 +224,8 @@ async function journeyScript(pages, outDir, readerDir) {
         lines.push(`{\n${cd ? `${cd}\n` : ''}${code}\n} >>${out} 2>&1 </dev/null &`);
         lines.push(`printf '%s\\t%s\\n' "$!" ${step.hideOutput ? '/dev/null' : out} >${file('background')}`);
         lines.push(`printf '%s\\n' "$!" >>${file('backgrounds')}`, 'set +m');
-        lines.push(`${node} ${quote(BACKGROUND)} ready ${quote(step.background)} ${file('background')} >>${out} 2>&1`);
+        const status = step.backgroundStatus ? ' ' + step.backgroundStatus : '';
+        lines.push(`${node} ${quote(BACKGROUND)} ready ${quote(step.background)} ${file('background')}${status} >>${out} 2>&1`);
         lines.push(`printf 'ready: %s\\n' ${quote(step.background)}`);
       } else if (step.kind === 'run' && step.retry) {
         const stem = String(index).padStart(3, '0');

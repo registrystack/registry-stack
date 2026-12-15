@@ -32,6 +32,10 @@ rstack breg init --template facility-registry facility
 rstack breg check facility
 ```
 
+```text test-excerpt
+Authoring check passed; registry revision sha256:<digest>.
+```
+
 The starter passes without warnings.
 Open `facility/registry.yaml` for the rules and `facility/tests/journeys.yaml` for the examples.
 The check validates both files without running the journeys.
@@ -76,7 +80,7 @@ You can find the local test callers in `facility/dev.yaml`.
 
 ## Declare Record types
 
-In `registry.yaml`, find `facility` under `recordTypes`.
+In the [facility project](#start-from-the-facility-template), open `registry.yaml` and find `facility` under `recordTypes`.
 Each [Record type](../../reference/glossary/#record-type) has a route and belongs to a dataset.
 
 ```yaml title="facility/registry.yaml" test-excerpt="facility/registry.yaml"
@@ -119,7 +123,7 @@ To tell another service about committed changes, [declare a webhook](../../opera
 
 ## Check field values
 
-Find these fields under `facility`.
+Open `registry.yaml` in the [facility project](#start-from-the-facility-template) and find these fields under `facility`.
 
 ```yaml title="facility/registry.yaml" test-excerpt="facility/registry.yaml"
       - id: postal-code
@@ -201,7 +205,7 @@ The [record notes module](https://github.com/registrystack/registry-stack/blob/c
 adds an optional `internal-note` to a Record type called `record`.
 A [module](../../reference/glossary/#module) can add a field or constraint but cannot replace an inherited definition.
 
-To let operator editors keep a note, adapt the module in a copy of the facility project.
+To let operator editors keep a note, adapt the module in a copy of the [facility project](#start-from-the-facility-template).
 
 1. Save the file as `facility/modules/record-notes/module.yaml`.
    Change the key under `extendRecordTypes` from `record` to `operator`.

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { parse } from 'yaml';
 
 import { eventConfiguration } from '../src/lib/breg-event-reference.mjs';
+import { readJourney } from './tutorial-runner/page.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const configuration = JSON.parse(read('../src/data/generated/breg-configuration.json'));
@@ -135,6 +136,20 @@ test('the facility guide uses the generated registration journey before the sepa
   assert.deepEqual(parse(excerpt[1]).input, registration.request.input);
   assert.match(transfer, /facility-registry-actions/);
   assert.match(transfer, /transfer-facility/);
+});
+
+test('facility follow-ups reuse the checked project through rstack', () => {
+  for (const name of ['breg-access', 'breg-actions', 'breg-journeys']) {
+    const guide = read(`../src/content/docs/configure/${name}.mdx`);
+    assert.equal(parse(guide.split('---')[1]).tutorial_test.after, 'configure/breg', name);
+    assert.ok(guide.includes('../breg/#start-from-the-facility-template'), name);
+    const { steps, errors } = readJourney(guide);
+    assert.deepEqual(errors, [], name);
+    const commands = steps.filter((step) => step.kind === 'run').map((step) => step.code).join('\n');
+    assert.doesNotMatch(commands, /^(?:bregctl\b|rstack breg init\b)/mu, name);
+    if (name === 'breg-access') assert.match(commands, /^rstack breg generate odrl facility /mu);
+    if (name === 'breg-actions') assert.ok(guide.includes('../breg-journeys/#test-a-scripted-action-plan'));
+  }
 });
 
 test('the offline webhook sample and runtime binding use the same shipped event', () => {
