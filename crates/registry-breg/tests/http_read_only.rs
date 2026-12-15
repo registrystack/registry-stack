@@ -1088,6 +1088,25 @@ async fn retired_record_paging_has_a_fixed_location_after_admission() {
 }
 
 #[tokio::test]
+async fn snapshot_locates_an_undecodable_limit_before_history_io() {
+    let (app, records, snapshots) = snapshot_harness(SNAPSHOT_PROJECT, &[]);
+    let response = send_to(
+        &app,
+        Method::GET,
+        "/v1/records/assignments:snapshot?limit=%FF",
+        Some(caseworker_claims("case-management")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let problem = body_json(response).await;
+    assert_eq!(problem["code"], "query.invalid");
+    assert_eq!(problem["fieldPath"], "limit");
+    assert!(!problem.to_string().contains("%FF"));
+    assert!(snapshots.requests.lock().unwrap().is_empty());
+    assert_eq!(records.calls(), 0);
+}
+
+#[tokio::test]
 async fn snapshot_rejects_ambiguous_time_and_cursor_overrides_before_history_io() {
     let (app, records, snapshots) = snapshot_harness(SNAPSHOT_PROJECT, &[]);
     for query in [
@@ -2365,6 +2384,37 @@ async fn legacy_query_keys_are_not_accepted() {
 #[test]
 fn retired_proposal_history_query_name_is_not_advertised() {
     assert!(!registry_breg::query::QUERY_PARAMETERS.contains(&"requestHistoryAfterProposalVersion"));
+}
+
+#[tokio::test]
+async fn record_list_locates_only_known_query_parameters() {
+    let harness = Harness::new(true);
+    for (query, field_path) in [
+        ("limit", None),
+        ("limit%FF=value-canary", None),
+        ("name-canary=value-canary", None),
+        ("name-canary=value-canary%FF", None),
+        ("limit=%FF", Some("limit")),
+    ] {
+        let response = harness
+            .send(
+                Method::GET,
+                &format!("/v1/records/cases?{query}"),
+                Some(public_claims()),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "query.invalid", "{query}");
+        match field_path {
+            Some(path) => assert_eq!(problem["fieldPath"], path, "{query}"),
+            None => assert!(problem.get("fieldPath").is_none(), "{query}"),
+        }
+        let rendered = problem.to_string();
+        assert!(!rendered.contains("canary"), "{query}");
+        assert!(!rendered.contains("%FF"), "{query}");
+    }
+    assert_eq!(harness.records.calls(), 0);
 }
 
 #[tokio::test]
