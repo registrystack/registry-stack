@@ -22,7 +22,94 @@ async fn empty_membership() -> MembershipUpgrade {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_v058_proposal_membership_upgrades_directly() {
-    upgrade_membership(empty_membership().await).await;
+    let upgrade = empty_membership().await;
+    upgrade_membership(&upgrade).await;
+    upgrade.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn populated_v058_proposal_membership_upgrades_directly() {
+    let upgrade = empty_membership().await;
+    let admin = &upgrade.database.admin;
+    // The archived clerk can Start, Get and Cancel, but cannot create Records.
+    // Seed through the archived views under the fixture administrator.
+    admin
+        .batch_execute(
+            "SELECT set_config('registry.active_package_revision', active_activation_id::text, true)
+               FROM registry_internal.registry_state WHERE singleton;
+             INSERT INTO registry_source.organization (id, name)
+                 VALUES (gen_random_uuid(), 'Directory');
+             INSERT INTO registry_source.membership (id, organization, principal, active)
+                 SELECT gen_random_uuid(), id, 'fixture-clerk', true FROM registry_source.organization;
+             INSERT INTO registry_source.target (id, organization, name)
+                 SELECT gen_random_uuid(), id, 'Existing' FROM registry_source.organization;",
+        )
+        .await
+        .unwrap();
+
+    // Bind the draft to the clerk using the stored v1 owner reference.
+    let mut owner = Sha256::new();
+    for part in [
+        "breg-proposal-owner-v1",
+        DATABASE,
+        registry_breg::idempotency::EMBEDDED_CALLER_ISSUER,
+        "fixture-clerk",
+    ] {
+        owner.update((part.len() as u64).to_be_bytes());
+        owner.update(part.as_bytes());
+    }
+    let owner = format!("sha256:{:x}", owner.finalize());
+    let action = &upgrade.predecessor.migration_baseline().actions.actions[0];
+    admin
+        .execute(
+            "INSERT INTO registry_internal.registry_proposal_state
+                 (action_id, proposal_id, owner_reference, state, submission_version,
+                  workflow_revision, action_revision, input, input_targets)
+             SELECT $1, gen_random_uuid(), $2, 'draft', 1, 1, $3,
+                    jsonb_build_object('organization', id, 'value', 'Proposed'),
+                    jsonb_build_array(jsonb_build_array('organization', id))
+               FROM registry_source.organization",
+            &[&action.id, &owner, &action.definition_revision],
+        )
+        .await
+        .unwrap();
+
+    let before = populated_rows(&upgrade).await;
+    upgrade_membership(&upgrade).await;
+    assert!(
+        populated_rows(&upgrade).await == before,
+        "activation changed the records or draft"
+    );
+    upgrade.database.cleanup().await;
+}
+
+async fn populated_rows(upgrade: &MembershipUpgrade) -> Vec<Value> {
+    let admin = &upgrade.database.admin;
+    let baseline = upgrade.predecessor.migration_baseline();
+    let mut rows = Vec::new();
+    // query_one checks the exact count in each table, including inactive rows.
+    for names in baseline.physical_names.entities.values() {
+        let table = quote_identifier(&names.table);
+        let row = admin
+            .query_one(
+                &format!("SELECT to_jsonb(r) FROM registry_data.{table} r"),
+                &[],
+            )
+            .await
+            .expect("exactly one record of each type");
+        rows.push(row.get(0));
+    }
+    // Activation touches updated_at and adds nullable party columns.
+    let draft = admin
+        .query_one(
+            "SELECT jsonb_strip_nulls(to_jsonb(p) - 'updated_at')
+               FROM registry_internal.registry_proposal_state p",
+            &[],
+        )
+        .await
+        .expect("exactly one Proposal");
+    rows.push(draft.get(0));
+    rows
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -111,7 +198,8 @@ async fn v058_proposal_membership_with_apply_replaces_the_boolean_lock() {
         Some("boolean"),
     )
     .await;
-    upgrade_membership(upgrade).await;
+    upgrade_membership(&upgrade).await;
+    upgrade.database.cleanup().await;
 }
 
 struct MembershipUpgrade {
@@ -212,7 +300,7 @@ impl MembershipUpgrade {
     }
 }
 
-async fn upgrade_membership(upgrade: MembershipUpgrade) {
+async fn upgrade_membership(upgrade: &MembershipUpgrade) {
     let plan = upgrade
         .plan()
         .await
@@ -234,7 +322,7 @@ async fn upgrade_membership(upgrade: MembershipUpgrade) {
         target.manifest().schema_fingerprint
     );
     assert_eq!(
-        membership_lock_result(&database).await.as_deref(),
+        membership_lock_result(database).await.as_deref(),
         Some("TABLE(record_id uuid, record_revision bigint)")
     );
 
@@ -251,7 +339,6 @@ async fn upgrade_membership(upgrade: MembershipUpgrade) {
     .await
     .expect("startup verifies the exact successor catalog and fingerprint");
     assert_eq!(startup.expected_identity(), &activated);
-    database.cleanup().await;
 }
 
 async fn successor(
