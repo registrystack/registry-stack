@@ -748,6 +748,8 @@ impl ScalarHook for ProjectScalars {
     }
 }
 
+const DISPLAY_COLOR_MESSAGE: &str = "write backgroundColor and textColor together, each in quotes as # followed by six hexadecimal digits";
+
 /// Typed reader shared by CLI and unsaved editor buffers.
 pub fn read_project(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceProject>, Report> {
     let mut hook = ProjectScalars {
@@ -756,7 +758,26 @@ pub fn read_project(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceProject>
     };
     let mut decoded = Reader::new(file)
         .with_hook(&mut hook)
-        .decode::<EvidenceProject>(bytes, &Expect::one(&PROJECT))?;
+        .decode::<EvidenceProject>(bytes, &Expect::one(&PROJECT))
+        .map_err(|mut report| {
+            // An unquoted YAML colour starts a comment, leaving a null member.
+            for diagnostic in report.diagnostics_mut() {
+                if diagnostic.code == "config.null-value"
+                    && matches!(
+                        diagnostic
+                            .path
+                            .strip_prefix("/assertionDefinitions/")
+                            .and_then(|path| path.split_once('/')),
+                        Some((_, "display/backgroundColor" | "display/textColor"))
+                    )
+                {
+                    diagnostic.code = finding_code("project", "display-color");
+                    diagnostic.message = DISPLAY_COLOR_MESSAGE.to_owned();
+                    diagnostic.suggested_action = finding_action("display-color").to_owned();
+                }
+            }
+            report
+        })?;
     let integrity = project_integrity_diagnostics(&mut decoded);
     let mut findings = validate_project_without_id_collisions(&decoded.value);
     findings.extend(check_project_display(
@@ -1997,12 +2018,12 @@ impl DefinitionDisplay {
     ) {
         if let Some(order) = &self.order {
             let mut seen = BTreeSet::new();
-            if order
+            if let Some(index) = order
                 .iter()
-                .any(|name| !definition.outputs.contains_key(name) || !seen.insert(name))
+                .position(|name| !definition.outputs.contains_key(name) || !seen.insert(name))
             {
                 findings.push(Finding::new(
-                    at.clone().key("order"),
+                    at.clone().key("order").index(index),
                     "display-order",
                     "display.order must name outputs of this definition, each once",
                 ));
@@ -2030,7 +2051,7 @@ impl DefinitionDisplay {
                 findings.push(Finding::new(
                     at.clone().key(field),
                     "display-color",
-                    "write backgroundColor and textColor together, each as # followed by six hexadecimal digits",
+                    DISPLAY_COLOR_MESSAGE,
                 ));
             }
         }
