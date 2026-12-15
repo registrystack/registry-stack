@@ -10,6 +10,7 @@
 
 use std::io::Write as _;
 
+use registry_cli_report::junit::{render_setup_failure, render_suites, Case, Failure, Suite};
 use serde_json::Value as JsonValue;
 
 use crate::fixtures::{FixtureReport, RunReport};
@@ -51,21 +52,10 @@ pub(crate) fn print(command: &str, report: &RunReport) -> std::io::Result<()> {
     stdout.flush()
 }
 
-/// Write the JUnit document for a run that failed before it evaluated
-/// anything: one `setup` suite whose single case carries the failure.
+/// Write the setup failure document to standard output.
 pub(crate) fn print_setup_failure(command: &str, message: &str) -> std::io::Result<()> {
-    let suites = [Suite {
-        name: "setup".to_owned(),
-        cases: vec![Case {
-            name: format!("evidencectl {command}"),
-            failure: Some(Failure {
-                message: message.to_owned(),
-                detail: None,
-            }),
-        }],
-    }];
     let mut stdout = std::io::stdout().lock();
-    stdout.write_all(render_suites(command, &suites).as_bytes())?;
+    stdout.write_all(render_setup_failure("evidencectl", command, message).as_bytes())?;
     stdout.flush()
 }
 
@@ -104,81 +94,7 @@ pub(crate) fn render(command: &str, report: &RunReport) -> String {
         });
     }
 
-    render_suites(command, &suites)
-}
-
-fn render_suites(command: &str, suites: &[Suite]) -> String {
-    let tests: usize = suites.iter().map(|suite| suite.cases.len()).sum();
-    let failures: usize = suites.iter().map(Suite::failures).sum();
-    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    xml.push_str(&format!(
-        "<testsuites name=\"{}\" tests=\"{tests}\" failures=\"{failures}\" errors=\"0\">\n",
-        escape(&format!("evidencectl {command}"))
-    ));
-    for suite in suites {
-        xml.push_str(&format!(
-            "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"0\" skipped=\"0\">\n",
-            escape(&suite.name),
-            suite.cases.len(),
-            suite.failures()
-        ));
-        for case in &suite.cases {
-            let open = format!(
-                "    <testcase classname=\"{}\" name=\"{}\"",
-                escape(&suite.name),
-                escape(&case.name)
-            );
-            match &case.failure {
-                None => xml.push_str(&format!("{open}/>\n")),
-                Some(failure) => {
-                    xml.push_str(&format!("{open}>\n"));
-                    match failure
-                        .detail
-                        .as_deref()
-                        .filter(|detail| !detail.is_empty())
-                    {
-                        None => xml.push_str(&format!(
-                            "      <failure message=\"{}\"/>\n",
-                            escape(&failure.message)
-                        )),
-                        Some(detail) => xml.push_str(&format!(
-                            "      <failure message=\"{}\">{}</failure>\n",
-                            escape(&failure.message),
-                            escape(detail)
-                        )),
-                    }
-                    xml.push_str("    </testcase>\n");
-                }
-            }
-        }
-        xml.push_str("  </testsuite>\n");
-    }
-    xml.push_str("</testsuites>\n");
-    xml
-}
-
-struct Suite {
-    name: String,
-    cases: Vec<Case>,
-}
-
-impl Suite {
-    fn failures(&self) -> usize {
-        self.cases
-            .iter()
-            .filter(|case| case.failure.is_some())
-            .count()
-    }
-}
-
-struct Case {
-    name: String,
-    failure: Option<Failure>,
-}
-
-struct Failure {
-    message: String,
-    detail: Option<String>,
+    render_suites("evidencectl", command, &suites)
 }
 
 fn fixture_suite(fixture: &FixtureReport) -> Suite {
@@ -231,25 +147,6 @@ fn fixture_suite(fixture: &FixtureReport) -> Suite {
         name: fixture.path.clone(),
         cases,
     }
-}
-
-/// Escape text for an XML attribute or element, dropping the control
-/// characters XML 1.0 cannot carry at all.
-fn escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&apos;"),
-            '\t' | '\n' | '\r' => escaped.push(character),
-            control if control < ' ' => {}
-            other => escaped.push(other),
-        }
-    }
-    escaped
 }
 
 #[cfg(test)]
