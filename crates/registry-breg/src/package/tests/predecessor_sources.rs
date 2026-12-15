@@ -1368,26 +1368,31 @@ fn predecessor_sources_still_refuse_an_unrelated_retired_key() {
     assert!(error.diagnostics()[0].path.ends_with(".changeControl"));
 }
 
+fn v058_membership_project(fixture: &str) -> (VerifiedPredecessorPackage, Value) {
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture)
+        .join("package");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    let seal = load_predecessor_package(&archive, &context).unwrap();
+    let mut project = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&fs::read(archive.join("source/registry.yaml")).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    project["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
+    (seal, project)
+}
+
 #[test]
 fn v058_membership_plans_install_the_candidate_lock_from_the_sealed_baseline() {
     for (fixture, had_lock) in [
         ("v0.58.0-membership-predecessor", false),
         ("v0.58.0-membership-apply-predecessor", true),
     ] {
-        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(fixture)
-            .join("package");
-        let context = PackageLoadContext {
-            posture: registry_platform_config::Posture::Development,
-        };
-        let seal = load_predecessor_package(&archive, &context).unwrap();
-        let mut project = registry_platform_yaml::Reader::new("registry.yaml")
-            .scan(&fs::read(archive.join("source/registry.yaml")).unwrap())
-            .unwrap()
-            .unwrap()
-            .to_json_value();
-        project["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
+        let (seal, project) = v058_membership_project(fixture);
         let candidate = prepare_membership_candidate(&project).registry;
         let changes = compiled_registry_change_set_from_baseline(
             seal.migration_baseline(),
@@ -1417,6 +1422,67 @@ fn v058_membership_plans_install_the_candidate_lock_from_the_sealed_baseline() {
                 .any(|statement| statement.id == format!("{id}.drop")));
         }
     }
+}
+
+fn v058_membership_successor(fixture: &str) -> (VerifiedPredecessorPackage, PreparedPackage) {
+    let (seal, project) = v058_membership_project(fixture);
+    let successor = prepare_package(PackageBuildRequest {
+        from_package_digest: Some(seal.package_digest().to_owned()),
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(seal.migration_baseline().clone()),
+        },
+        ..membership_request(&project)
+    })
+    .unwrap();
+    (seal, successor)
+}
+
+fn membership_lock_statements(statements: &[DdlStatement]) -> Vec<&DdlStatement> {
+    statements
+        .iter()
+        .filter(|s| s.id.starts_with("registry_context.membership_lock_"))
+        .collect()
+}
+
+fn generated_membership_lock(successor: &PreparedPackage) -> &DdlStatement {
+    let generated = membership_lock_statements(&successor.registry().ddl().statements);
+    assert_eq!(generated.len(), 1);
+    assert!(generated[0]
+        .sql
+        .contains("RETURNS TABLE(record_id uuid, record_revision bigint)"));
+    generated[0]
+}
+
+#[test]
+fn v058_without_apply_creates_the_missing_membership_lock_without_a_drop() {
+    let (seal, successor) = v058_membership_successor("v0.58.0-membership-predecessor");
+    assert!(membership_lock_statements(&seal.manifest.migration_plan.statements).is_empty());
+    let planned = membership_lock_statements(&successor.manifest().migration_plan.statements);
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0], generated_membership_lock(&successor));
+}
+
+#[test]
+fn v058_with_apply_drops_the_boolean_membership_lock_before_creating_its_replacement() {
+    let (seal, successor) = v058_membership_successor("v0.58.0-membership-apply-predecessor");
+    let archived = membership_lock_statements(&seal.manifest.migration_plan.statements);
+    assert_eq!(archived.len(), 1);
+    assert!(archived[0].sql.contains("(uuid) RETURNS boolean"));
+    let generated = generated_membership_lock(&successor);
+    assert_eq!(generated.id, archived[0].id);
+    let planned = membership_lock_statements(&successor.manifest().migration_plan.statements);
+    assert_eq!(planned.len(), 2);
+    assert_eq!(planned[0].id, format!("{}.drop", archived[0].id));
+    assert_eq!(planned[0].kind, DdlStatementKind::Function);
+    let lock = crate::membership::lock_function_name("clerk", "membership");
+    assert_eq!(
+        planned[0].sql,
+        format!(
+            "DROP FUNCTION IF EXISTS registry_context.{}(uuid)",
+            quote_identifier(&lock)
+        )
+    );
+    assert_eq!(planned[1], generated);
 }
 
 #[test]
