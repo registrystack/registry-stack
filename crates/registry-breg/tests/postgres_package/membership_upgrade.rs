@@ -58,7 +58,7 @@ async fn populated_v058_proposal_membership_upgrades_directly() {
         owner.update((part.len() as u64).to_be_bytes());
         owner.update(part.as_bytes());
     }
-    let owner = format!("sha256:{:x}", owner.finalize());
+    let owner = format!("sha256:{}", hex(&owner.finalize()));
     let action = &upgrade.predecessor.migration_baseline().actions.actions[0];
     admin
         .execute(
