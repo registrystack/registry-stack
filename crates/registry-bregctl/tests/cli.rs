@@ -6399,6 +6399,36 @@ fn init_prints_the_next_command_and_what_the_example_leaves_open() {
 }
 
 #[test]
+fn init_prints_managed_next_steps_when_rstack_selects_a_generation() {
+    let generation = tempfile::tempdir().unwrap();
+    let init = |arguments: &[&str]| {
+        let parent = tempfile::tempdir().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .current_dir(parent.path())
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env("RSTACK_GENERATION_DIR", generation.path())
+            .args(arguments)
+            .args(["init", "contacts"])
+            .output()
+            .expect("bregctl starts");
+        assert!(output.status.success(), "{output:?}");
+        output
+    };
+    let expected = [
+        "wrote the `minimal-directory` template; run 'rstack breg check contacts'",
+        "inspect the compiled contract with 'rstack breg explain model contacts'",
+        "start the local registry with 'rstack dev start contacts'",
+        "replace the example registry identity and source revision before preparing a production package",
+    ];
+    let stdout = String::from_utf8(init(&[]).stdout).expect("init stdout is UTF-8");
+    for (index, step) in expected.iter().enumerate() {
+        assert_eq!(numbered_step(&stdout, index + 1), *step);
+    }
+    let report = json_stdout(&init(&["--format", "json"]));
+    assert_eq!(report["nextSteps"], json!(expected));
+}
+
+#[test]
 fn the_scaffold_links_only_documentation_pages_that_ship() {
     let project = TestProject::asset_fixture();
     let destination = project.path().join("initialized");

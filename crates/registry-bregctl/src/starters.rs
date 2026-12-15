@@ -250,13 +250,18 @@ fn materialize(starter: &Starter, path: &str, bytes: &[u8]) -> Vec<u8> {
 /// What a reader does after writing the `id` starter, named against the
 /// directory just written.
 fn next_steps(destination: &Path, id: &str) -> Vec<String> {
+    let command = if std::env::var_os("RSTACK_GENERATION_DIR").is_some() {
+        "rstack breg"
+    } else {
+        "bregctl"
+    };
     vec![
         format!(
-            "wrote the `{id}` template; run 'bregctl check {}'",
+            "wrote the `{id}` template; run '{command} check {}'",
             destination.display()
         ),
         format!(
-            "inspect the compiled contract with 'bregctl explain model {}'",
+            "inspect the compiled contract with '{command} explain model {}'",
             destination.display()
         ),
         format!("start the local registry with 'rstack dev start {}'", destination.display()),
