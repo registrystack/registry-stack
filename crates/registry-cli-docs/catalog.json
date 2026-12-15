@@ -3288,6 +3288,60 @@
           "subcommands": []
         },
         {
+          "name": "list",
+          "invocation": "bregctl list",
+          "about": "List the first page of visible records in this project's local development run",
+          "long_about": null,
+          "usage": "bregctl list [OPTIONS] --as <PERSON> <ROUTE>",
+          "arguments": [
+            {
+              "display": "<ROUTE>",
+              "description": "Record type API route",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--as <PERSON>",
+              "description": "Test person named in the run's dev.yaml",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Emit the selected command's report in this format",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
           "name": "connection",
           "invocation": "bregctl connection",
           "about": "Manage named Base Registry Engine API connections",
@@ -20750,9 +20804,9 @@
         {
           "name": "init",
           "invocation": "evidencectl init",
-          "about": "Create a new editable Evidence project",
+          "about": "Create the editable standalone Evidence example or start from an explicit source",
           "long_about": null,
-          "usage": "evidencectl init [OPTIONS] --profile <PROFILE> <--openapi <OPENAPI>|--transport <TRANSPORT>|--template-dir <DIR>> <DIRECTORY>",
+          "usage": "evidencectl init [OPTIONS] <DIRECTORY>",
           "arguments": [
             {
               "display": "<DIRECTORY>",
@@ -20796,8 +20850,8 @@
             },
             {
               "display": "--profile <PROFILE>",
-              "description": "Explicit development profile for local authoring",
-              "always_required": true,
+              "description": "Pass --profile local with --openapi, --transport or --starter",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [
@@ -20832,12 +20886,31 @@
           ],
           "constraints": [
             {
-              "kind": "required-exactly-one",
-              "when": null,
+              "kind": "requires-all",
+              "when": "--openapi <OPENAPI>",
               "arguments": [
-                "--openapi <OPENAPI>",
-                "--transport <TRANSPORT>",
-                "--template-dir <DIR>"
+                "--profile <PROFILE>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--transport <TRANSPORT>",
+              "arguments": [
+                "--profile <PROFILE>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--starter <STARTER>",
+              "arguments": [
+                "--profile <PROFILE>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--profile <PROFILE>",
+              "arguments": [
+                "<--openapi <OPENAPI>|--transport <TRANSPORT>|--starter <STARTER>>"
               ]
             },
             {
@@ -22831,6 +22904,70 @@
               "subcommands": []
             }
           ]
+        },
+        {
+          "name": "ask",
+          "invocation": "evidencectl ask",
+          "about": "Ask a running local Evidence project and verify its signed answer",
+          "long_about": null,
+          "usage": "evidencectl ask [OPTIONS] --subject <SUBJECT> --as <PERSON> <DEFINITION>",
+          "arguments": [
+            {
+              "display": "<DEFINITION>",
+              "description": "AssertionDefinition ID in this development run",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--subject <SUBJECT>",
+              "description": "Test subject for a single selector field. Otherwise repeat role:field=value",
+              "always_required": true,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--as <PERSON>",
+              "description": "Named local test identity from dev.yaml",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Emit the selected command's report in this format. `junit` is accepted only by `test` and `fixtures run`",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json",
+                "junit"
+              ],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
         },
         {
           "name": "tooling",
@@ -32735,14 +32872,16 @@
               "invocation": "rstack dev start",
               "about": "Start a development environment for a registry project",
               "long_about": "Start a development environment for a registry project. Builds and serves a local browser preview when dev.yaml declares preview. Managed development data survives a stop. Use --clean to clear it.",
-              "usage": "rstack dev start [OPTIONS] <PROJECT>",
+              "usage": "rstack dev start [OPTIONS] [PROJECT]",
               "arguments": [
                 {
-                  "display": "<PROJECT>",
+                  "display": "[PROJECT]",
                   "description": "Project directory containing dev.yaml and, when it declares audiences, service.yaml",
-                  "always_required": true,
+                  "always_required": false,
                   "repeatable": false,
-                  "default_values": [],
+                  "default_values": [
+                    "."
+                  ],
                   "possible_values": [],
                   "environment": null
                 }
@@ -32777,7 +32916,7 @@
                 },
                 {
                   "display": "--clean",
-                  "description": "Remove this project's managed PostgreSQL volume and state before starting",
+                  "description": "Remove this project's managed PostgreSQL volume and state before starting. Requires an explicit project",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -32835,7 +32974,15 @@
                   "environment": null
                 }
               ],
-              "constraints": [],
+              "constraints": [
+                {
+                  "kind": "requires-all",
+                  "when": "--clean",
+                  "arguments": [
+                    "<PROJECT>"
+                  ]
+                }
+              ],
               "subcommands": []
             },
             {
@@ -33050,14 +33197,16 @@
               "invocation": "rstack dev stop",
               "about": "Stop a development environment",
               "long_about": null,
-              "usage": "rstack dev stop [OPTIONS] <RUN_ID>",
+              "usage": "rstack dev stop [OPTIONS] [RUN_ID]",
               "arguments": [
                 {
-                  "display": "<RUN_ID>",
-                  "description": "Run ID returned by rstack dev start",
-                  "always_required": true,
+                  "display": "[RUN_ID]",
+                  "description": "Run ID returned by rstack dev start. A dot selects the current project's only live run",
+                  "always_required": false,
                   "repeatable": false,
-                  "default_values": [],
+                  "default_values": [
+                    "."
+                  ],
                   "possible_values": [],
                   "environment": null
                 }
@@ -33065,7 +33214,7 @@
               "options": [
                 {
                   "display": "--recover",
-                  "description": "Release the processes, databases and roles of a run whose supervisor was lost",
+                  "description": "Release the processes, databases and roles of a run whose supervisor was lost. Requires a run ID",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -33074,7 +33223,7 @@
                 },
                 {
                   "display": "--clean",
-                  "description": "Remove the project's managed PostgreSQL volume and state after stopping",
+                  "description": "Remove the project's managed PostgreSQL volume and state after stopping. Requires a run ID",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -33117,9 +33266,24 @@
               "constraints": [
                 {
                   "kind": "requires-all",
+                  "when": "--recover",
+                  "arguments": [
+                    "<RUN_ID>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
+                  "when": "--clean",
+                  "arguments": [
+                    "<RUN_ID>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
                   "when": "--database-url <URL>",
                   "arguments": [
-                    "--recover"
+                    "--recover",
+                    "<RUN_ID>"
                   ]
                 },
                 {
