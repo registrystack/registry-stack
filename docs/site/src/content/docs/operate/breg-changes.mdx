@@ -555,12 +555,12 @@ The `maintenance status` is now `ready` and the `pinned target digest` is `none`
 With `--format json`, check for `applied: true`, `maintenanceStatus` of `ready` and
 `maintenanceTargetPackageDigest` of `null`.
 The `outcome` and catalogue findings still describe the assessment.
-When `applied` is `true`, use the outcome to identify which transition BReg committed.
+When `applied` is `true`, use the outcome to identify which transition the registry committed.
 
-- `revertible` means BReg abandoned the target and closed its ledger entry as `reverted`.
+- `revertible` means the registry abandoned the target and closed its ledger entry as `reverted`.
   The `activePackageDigest` stays unchanged.
   You can apply the same package again after fixing the cause.
-- `completable` means BReg activated the target.
+- `completable` means the registry activated the target.
   The `activePackageDigest` now matches `targetPackageDigest`.
   [Update the runtime file, verify the package and restart](#activate-the-successor).
 

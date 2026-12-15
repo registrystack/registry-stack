@@ -208,7 +208,10 @@ fn a_removed_field_is_reported_as_retained_in_history_not_erased() {
     assert_eq!(retained[0]["suggestedAction"], "review-compiled-diff");
     let message = retained[0]["message"].as_str().expect("message is text");
     assert!(message.contains("not erasure"), "{message}");
-    assert!(message.contains("bregctl history erase --apply"), "{message}");
+    assert!(
+        message.contains("bregctl history erase --apply"),
+        "{message}"
+    );
 
     let unchanged = write_project(&directory.path, "unchanged", "internal");
     let quiet = run(&[
