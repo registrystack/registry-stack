@@ -145,13 +145,18 @@
   Registry Metadata (`query.requiredFilters`), for example
   `[{"fields": ["familyName", "nationalId"], "minimumLength": 4}, {"fields": ["homeJurisdiction"]}]`.
   `x-registry-queryProfiles` keeps `[]` and metadata omits `requiredFilters`
-  when a grant sets no required filters. BReg's client Problem body budget is
-  raised from 4 KiB to 8 KiB, and compilation refuses a grant whose serialized
-  `400 query.filter-required` Problem exceeds 8,192 bytes with
-  `breg.access-profile.required-filters-too-large`. Update callers that read
+  when a grant sets no required filters. Update callers that read
   `requiredFilters` from `400 query.filter-required` or OpenAPI query profiles
   to read `alternative.fields` (and optional `alternative.minimumLength`)
-  instead of bare string arrays. If `bregctl check` refuses a grant with
+  instead of bare string arrays.
+
+  BReg raises the client Problem body limit from 4 KiB to 8 KiB (8,192 bytes).
+  Compilation limits the whole serialized `400 query.filter-required` Problem
+  body to 8,128 bytes, leaving 64 bytes spare. If you use `requiredFilters`
+  in a project from v0.47.0 through v0.59.0, run this version's
+  `bregctl check <project>` before rebuilding the package or starting BReg.
+  Grants that now produce bodies of 8,129 to 8,192 bytes fail compilation
+  even though they fit the client limit. If `bregctl check` refuses a grant with
   `breg.access-profile.required-filters-too-large`, reduce the serialized size
   without weakening the required criteria by removing redundant alternatives,
   shortening field API names, or splitting the grant across narrower access

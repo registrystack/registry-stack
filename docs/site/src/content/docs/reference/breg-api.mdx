@@ -133,7 +133,15 @@ Cursors are signed with `cursor.secretRef`, bind the original query, and expire 
 
 Query options are gated by the profile grant (`$select` from `readableFields`, `$filter` from `filterableFields`, `$orderby` from `sortableFields`, `$count` from `allowCount`).
 Unknown and withheld fields return the same `400 query.invalid` without naming the field.
-If the grant declares `requiredFilters`, every list and `$count` must supply top-level `eq` predicates for one complete `{fields, minimumLength}` alternative or BReg returns `400 query.filter-required` carrying `requiredFilters` before running the query (see [require search criteria](../../configure/breg-access/#require-search-criteria-for-lists)).
+If the direct `list` grant declares `requiredFilters`, every list and `$count` must supply top-level `eq` predicates for one complete `{fields, minimumLength}` alternative or BReg returns `400 query.filter-required` carrying `requiredFilters` before running the query (see [require search criteria](../../configure/breg-access/#require-search-criteria-for-lists)).
+The compiler rejects a grant if the entire serialised Problem body exceeds 8,128 UTF-8 bytes (`breg.access-profile.required-filters-too-large`).
+That leaves 64 bytes spare under the BReg client's 8,192-byte limit.
+Production and development return the same fields even in the largest permitted body.
+
+{/* Evidence: crates/registry-breg/src/compiler.rs, required_filter_alternatives();
+    crates/registry-breg/src/problem.rs, MAXIMUM_FILTER_REQUIRED_BYTES and filter_required_problem_bytes();
+    crates/registry-breg-client/src/client.rs, MAXIMUM_PROBLEM_BYTES;
+    crates/registry-breg/tests/http_read_only.rs, real_client_accepts_live_largest_valid_filter_required_problem() and assert_live_filter_required_problem(). */}
 
 <ApiReferenceTable id="query-options" />
 
