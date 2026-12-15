@@ -1544,7 +1544,7 @@ fn package_action(error: &PackageError) -> String {
                 );
             }
             return format!(
-                "Start with the next patch or next minor release after v{major}.{minor}.{patch} to build and activate its successor. Then repeat one release at a time."
+                "Start with the next patch or next minor release after v{major}.{minor}.{patch} to build and activate its successor. Repeat one release at a time while the active package predates v0.58.0. From v0.58.x, upgrade directly to v0.60.0."
             );
         }
         _ => REBUILD_PACKAGE,
