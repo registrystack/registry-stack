@@ -549,18 +549,20 @@ fn check(
     let mut result = match loaded.map(|(definition, _)| definition) {
         Some(definition) if explain => definition.explain()?,
         Some(definition) => {
-            json!({"status":"valid","workflow":definition.workflow.id,"version":definition.workflow.version,"workflowRevision":definition.digest,"steps":definition.workflow.steps.len()})
+            json!({"workflow":definition.workflow.id,"workflowVersion":definition.workflow.version,"workflowRevision":definition.digest,"steps":definition.workflow.steps.len()})
         }
-        None => json!({"status":"valid"}),
+        None => json!({}),
     };
     result["diagnostics"] = report.to_json_value();
-    if report
+    result["status"] = if report
         .diagnostics()
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Warning)
     {
-        result["status"] = json!("valid-with-warnings");
-    }
+        json!("valid-with-warnings")
+    } else {
+        json!("valid")
+    };
     Ok(result)
 }
 /// Run every fixture case offline. Each case reports `passed` or `failed`,
@@ -1649,7 +1651,7 @@ pub async fn run() -> std::process::ExitCode {
                 .any(|pair| pair == ["--format", "json"])
                 || arguments.iter().any(|argument| argument == "--format=json");
             if json {
-                return report_exit(write_report(false, "usage", failure_value(&error, 2)), 2);
+                return usage_report("usage", &error);
             }
             eprint!("{}", error.report().render_human());
             return std::process::ExitCode::from(2);
@@ -1679,12 +1681,7 @@ pub async fn run() -> std::process::ExitCode {
             .with_exit(2);
         match cli.format {
             Format::Human => eprint!("{}", error.report().render_human()),
-            Format::Json => {
-                return report_exit(
-                    write_report(false, cli.command.name(), failure_value(&error, 2)),
-                    2,
-                )
-            }
+            Format::Json => return usage_report(cli.command.name(), &error),
         }
         std::process::ExitCode::from(2)
     };
@@ -1791,6 +1788,12 @@ pub async fn run() -> std::process::ExitCode {
     let mut explicit_settings = None;
     match execute(&cli, declared, &mut explicit_settings).await {
         Ok(value) => {
+            let value = match cli.command {
+                Command::Start { .. } | Command::Status { .. } | Command::Cancel { .. } => {
+                    json!({"run": value})
+                }
+                _ => value,
+            };
             let tested = matches!(cli.command, Command::Test { .. });
             let ok = !(tested && value["status"] == "failed");
             let written = match cli.format {
@@ -1798,11 +1801,12 @@ pub async fn run() -> std::process::ExitCode {
                     use std::io::Write as _;
                     writeln!(std::io::stdout().lock(), "{value}")
                 }
-                Format::Json => write_report_with_settings(
+                Format::Json => write_report(
+                    std::io::stdout().lock(),
                     ok,
                     cli.command.name(),
                     value,
-                    declared,
+                    Some(declared),
                     explicit_settings,
                 ),
                 Format::Human => {
@@ -1837,11 +1841,12 @@ pub async fn run() -> std::process::ExitCode {
                     print_explicit_settings(explicit_settings.as_deref().unwrap_or_default());
                     Ok(())
                 }
-                Format::Json => write_report_with_settings(
+                Format::Json => write_report(
+                    std::io::stdout().lock(),
                     false,
                     cli.command.name(),
                     failure_value(&e, e.exit_code),
-                    declared,
+                    Some(declared),
                     explicit_settings,
                 ),
             };
@@ -1883,9 +1888,7 @@ fn serve(
         )
         .suggest("Remove --format and retry.");
         match cli.format {
-            Format::Json => {
-                return report_exit(write_report(false, "usage", failure_value(&error, 2)), 2)
-            }
+            Format::Json => return usage_report("usage", &error),
             Format::Human => eprint!("{}", error.report().render_human()),
         }
         return std::process::ExitCode::from(2);
@@ -1963,7 +1966,7 @@ fn render_human(cli: &Cli, value: &Value) -> String {
             if let Some(workflow) = value["workflow"].as_str() {
                 out.push_str(&format!(
                     "Valid workflow {workflow} version {}\nDefinition: {}\n",
-                    text(&value["version"]),
+                    text(&value["workflowVersion"]),
                     text(&value["workflowRevision"])
                 ));
             }
@@ -2015,7 +2018,7 @@ fn render_explain(value: &Value) -> String {
     let mut out = format!(
         "Workflow {} version {}\nDefinition: {}\nDeadline: {} seconds; outcomes: {}\n",
         text(&value["workflow"]),
-        text(&value["version"]),
+        text(&value["workflowVersion"]),
         text(&value["workflowRevision"]),
         value["deadlineSeconds"],
         listed(&value["outcomes"])
@@ -2193,18 +2196,22 @@ fn text(value: &Value) -> String {
 }
 
 fn failure_value(error: &CoordinatorError, exit: u8) -> Value {
-    json!({"status": match exit { 2 => "usage-error", 3 => "operational-failure", _ => "domain-refusal" }, "diagnostics":error.report().to_json_value()})
+    json!({
+        "status": registry_cli_report::Status::from_exit(exit).as_str(),
+        "diagnostics": error.report().to_json_value(),
+    })
 }
 
-fn with_posture(mut value: Value, declared: DeclaredPosture) -> Value {
-    if !value.is_object() {
-        value = json!({"result": value});
-    }
-    value["posture"] = json!({
-        "value": declared.posture.as_str(),
-        "source": declared.source.as_str(),
-    });
-    value
+fn usage_report(command: &str, error: &CoordinatorError) -> std::process::ExitCode {
+    let written = write_report(
+        std::io::stdout().lock(),
+        false,
+        command,
+        failure_value(error, 2),
+        None,
+        None,
+    );
+    report_exit(written, 2)
 }
 
 fn print_explicit_settings(settings: &[registry_cli_report::ExplicitSettingLine]) {
@@ -2213,96 +2220,35 @@ fn print_explicit_settings(settings: &[registry_cli_report::ExplicitSettingLine]
     }
 }
 
-fn write_report_with_settings(
+/// One report envelope for local commands and authenticated operation results.
+fn write_report(
+    mut output: impl std::io::Write,
     ok: bool,
     command: &str,
     mut value: Value,
-    declared: DeclaredPosture,
+    declared: Option<DeclaredPosture>,
     settings: Option<Vec<registry_cli_report::ExplicitSettingLine>>,
 ) -> std::io::Result<()> {
-    let Some(settings) = settings else {
-        return write_report(ok, command, with_posture(value, declared));
-    };
-    report_envelope(ok, command, &mut value);
-    let report = registry_cli_report::Report::new(&value, env!("CARGO_PKG_VERSION"))
-        .map_err(std::io::Error::other)?
-        .with_posture(declared)
-        .explicit_settings(settings);
-    let explicit = serde_json::to_value(report)?;
-    value["explicitProductionSettings"] = explicit["explicitProductionSettings"].clone();
-    write_report(ok, command, with_posture(value, declared))
-}
-
-/// One report envelope for local commands and authenticated operation results.
-pub fn write_report(ok: bool, command: &str, mut value: Value) -> std::io::Result<()> {
-    use std::io::Write as _;
-
     if !value.is_object() {
         value = json!({"result":value});
-    }
-    report_envelope(ok, command, &mut value);
-    let mut stdout = std::io::stdout().lock();
-    if let (Some(posture), Some(value)) = (value.get("posture"), value.as_object()) {
-        serde_json::to_writer(&mut stdout, &PostureReport { value, posture })?;
-    } else {
-        serde_json::to_writer(&mut stdout, &value)?;
-    }
-    writeln!(stdout)?;
-    stdout.flush()
-}
-
-fn report_envelope(ok: bool, command: &str, value: &mut Value) {
-    if value.get("diagnostics").is_none() {
-        value["diagnostics"] = json!([]);
     }
     value["ok"] = json!(ok);
     value["command"] = json!(command);
     value["apiVersion"] = json!(CTL_REPORT_API_VERSION);
     value["kind"] = json!(CTL_REPORT_KIND);
-    if value.get("status").is_none() {
-        value["status"] = json!("completed");
-    }
-}
 
-struct PostureReport<'a> {
-    value: &'a serde_json::Map<String, Value>,
-    posture: &'a Value,
-}
-
-impl serde::Serialize for PostureReport<'_> {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        #[derive(serde::Serialize)]
-        struct PostureMember<'a> {
-            value: &'a Value,
-            source: &'a Value,
-        }
-        let mut map = serializer.serialize_map(Some(self.value.len()))?;
-        for (key, value) in self.value {
-            if !matches!(
-                key.as_str(),
-                "posture" | "explicitProductionSettings" | "outcome" | "diagnostics"
-            ) {
-                map.serialize_entry(key, value)?;
-            }
-        }
-        map.serialize_entry(
-            "posture",
-            &PostureMember {
-                value: &self.posture["value"],
-                source: &self.posture["source"],
-            },
-        )?;
-        for key in ["explicitProductionSettings", "outcome", "diagnostics"] {
-            if let Some(value) = self.value.get(key) {
-                map.serialize_entry(key, value)?;
-            }
-        }
-        map.end()
+    let mut report =
+        registry_cli_report::Report::new(&value, registry_platform_buildinfo::DISPLAY_VERSION)
+            .map_err(std::io::Error::other)?;
+    if let Some(declared) = declared {
+        report = report.with_posture(declared);
     }
+    if let Some(settings) = settings {
+        report = report.explicit_settings(settings);
+    }
+    serde_json::to_writer(&mut output, &report)?;
+    writeln!(output)?;
+    output.flush()
 }
 
 /// Public command tree used by the supported CLI reference generator.
@@ -2353,41 +2299,25 @@ mod tests {
 
 #[test]
 fn the_registered_example_is_the_envelope_check_writes() {
-    // The writer locks stdout, so capture its output in a separate test process.
-    const CHILD: &str = "COORDINATOR_TEST_WRITE_CHECK_REPORT";
-    if std::env::var_os(CHILD).is_some() {
-        let declared = registry_platform_config::declared_from(None, None).unwrap();
-        let check = json!({
-            "status": "valid",
-            "workflow": "follow-up",
-            "workflowVersion": "1",
-            "workflowRevision": format!("sha256:{}", "0".repeat(64)),
-            "steps": 3,
-            "diagnostics": [],
-        });
-        write_report(true, "check", with_posture(check, declared)).unwrap();
-        return;
-    }
-
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "cli::the_registered_example_is_the_envelope_check_writes",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = std::str::from_utf8(&output.stdout).unwrap();
-    let rendered = stdout
-        .lines()
-        .find(|line| line.starts_with('{'))
-        .expect("check report");
+    let declared = registry_platform_config::declared_from(None, None).unwrap();
+    let check = json!({
+        "status": "valid",
+        "workflow": "follow-up",
+        "workflowVersion": "1",
+        "workflowRevision": format!("sha256:{}", "0".repeat(64)),
+        "steps": 3,
+        "diagnostics": [],
+    });
+    let mut rendered = Vec::new();
+    write_report(&mut rendered, true, "check", check, Some(declared), None).unwrap();
     let committed = include_str!("../../../products/coordinator/examples/formats/ctl-report.json");
     let mut committed: Value = serde_json::from_str(committed).expect("example parses");
     assert!(committed["version"]
         .as_str()
         .is_some_and(|value| !value.is_empty()));
     committed["version"] = json!(registry_platform_buildinfo::DISPLAY_VERSION);
-    assert_eq!(committed, serde_json::from_str::<Value>(rendered).unwrap());
+    assert_eq!(
+        committed,
+        serde_json::from_slice::<Value>(&rendered).unwrap()
+    );
 }

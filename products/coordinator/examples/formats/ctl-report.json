@@ -1,7 +1,18 @@
 {
-  "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
-  "kind": "CoordinatorCtlReport",
   "ok": true,
   "command": "check",
-  "valid": true
+  "status": "complete",
+  "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
+  "kind": "CoordinatorCtlReport",
+  "version": "0.60.0",
+  "workflow": "follow-up",
+  "workflowVersion": "1",
+  "workflowRevision": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "steps": 3,
+  "posture": {
+    "value": "production",
+    "source": "default"
+  },
+  "outcome": "valid",
+  "diagnostics": []
 }
