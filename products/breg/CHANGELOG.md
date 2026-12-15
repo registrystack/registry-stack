@@ -136,6 +136,11 @@
   omitting `source` on `--package` instead of inventing a path. See
   [bregctl explain output](https://docs.registrystack.org/reference/bregctl-explain/#access)
   for the note fields and format details.
+- `bregctl prepare-source` reports `applied: false` on inspection and preview
+  without taking a write lock. A successful apply reports `applied: true`.
+  To finish an interrupted apply, repeat `--apply` with the same selection.
+  For a row boundary, pass the original value through `--row-value-file`.
+  The path can change. The recovery message omits the value.
 - In split-role mode, BReg revokes direct table `DELETE` from the runtime role
   on `registry_internal.registry_outbox`,
   `registry_internal.registry_webhook_deliveries`, and
