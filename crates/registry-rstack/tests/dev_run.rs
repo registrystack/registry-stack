@@ -5096,9 +5096,13 @@ fn a_failed_start_leaves_no_source_mock() {
     // Failed starts have no ready report. Capture the rewritten target and
     // group while the supervisor still owns both.
     let group = run.mock_group();
-    let target: serde_json::Value =
-        serde_norway::from_slice(&fs::read(run.root.join("evidence-target/target.yaml")).unwrap())
-            .unwrap_or_else(|_| panic!("cannot read the run target"));
+    let bytes = fs::read(run.root.join("evidence-target/target.yaml"))
+        .unwrap_or_else(|_| panic!("cannot read the run target"));
+    let target = registry_platform_yaml::Reader::new("target.yaml")
+        .scan(&bytes)
+        .unwrap_or_else(|_| panic!("cannot parse the run target"))
+        .expect("the run target is empty")
+        .to_json_value();
     let origin = &target["connections"]["synthetic-register"]["endpoints"]["register"]["origin"];
     let mock = SourceMock::listening(group, origin);
     assert!(run.supervisor.wait_for_exit().success());
