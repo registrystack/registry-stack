@@ -517,8 +517,7 @@ pub(crate) mod tests {
         assert!(metadata["display"] == display);
     }
 
-    #[test]
-    fn claims_follow_display_order_then_name_order_with_one_path_each() {
+    fn multi_output_document() -> EvidenceDefinitionsDocument {
         let mut document = document();
         let definition = &mut document.definitions[0];
         let output = &definition.concepts[0];
@@ -536,7 +535,12 @@ pub(crate) mod tests {
             ..output.clone()
         })
         .collect();
+        document
+    }
 
+    #[test]
+    fn claims_follow_display_order_then_name_order_with_one_path_each() {
+        let mut document = multi_output_document();
         let alpha = json!({"path": ["urn:example:concept:d"], "display": [{"name": "Alpha"}]});
         let bravo = json!({"path": ["urn:example:concept:a"], "display": [{"name": "Bravo"}]});
         let charlie = json!({"path": ["urn:example:concept:b"], "display": [{"name": "Charlie"}]});
@@ -552,14 +556,17 @@ pub(crate) mod tests {
         assert!(credential_metadata(&document)["claims"] == ordered);
     }
 
-    #[test]
-    fn a_projected_structured_value_is_described_under_its_claim_name() {
-        let mut document = document();
-        let output = &mut document.definitions[0].concepts[0];
+    fn project_details(output: &mut registry_evidence_client::DefinitionConcept) {
         output.form = serde_json::from_value(json!({"type": "structured"}))
             .expect("the structured form parses");
         output.sd_jwt_vc_claim = Some("decision_details".to_owned());
         output.label = Some(LocalizedText::Plain("Details".to_owned()));
+    }
+
+    #[test]
+    fn a_projected_structured_value_is_described_under_its_claim_name() {
+        let mut document = document();
+        project_details(&mut document.definitions[0].concepts[0]);
 
         let metadata = credential_metadata(&document);
         let claims = json!([{"path": ["decision_details"], "display": [{"name": "Details"}]}]);
@@ -574,6 +581,16 @@ pub(crate) mod tests {
             "display": [{"name": "Outcome"}]
         }]);
         assert!(metadata["claims"] == claims);
+
+        let mut document = multi_output_document();
+        project_details(&mut document.definitions[0].concepts[0]);
+        let claims = json!([
+            {"path": ["urn:example:concept:d"], "display": [{"name": "Alpha"}]},
+            {"path": ["urn:example:concept:a"], "display": [{"name": "Bravo"}]},
+            {"path": ["decision_details"], "display": [{"name": "Details"}]},
+            {"path": ["urn:example:concept:c"], "display": [{"name": "Delta"}]}
+        ]);
+        assert!(credential_metadata(&document)["claims"] == claims);
     }
 
     fn document_with_issuer_display() -> EvidenceDefinitionsDocument {

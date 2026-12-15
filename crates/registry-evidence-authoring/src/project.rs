@@ -2114,7 +2114,7 @@ pub(crate) fn label_finding(
         LocalizedTextError::Bounds => Finding::new(
             path,
             "display-label",
-            "write a label of 1 to 256 bytes, in at most 32 languages",
+            "write a label of 1 to 256 characters, in at most 32 languages",
         ),
         LocalizedTextError::Locale(tag) => locale(tag),
         LocalizedTextError::DuplicateLocale(first, second) => {
