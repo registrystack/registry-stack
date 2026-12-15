@@ -784,6 +784,92 @@ mod tests {
     }
 
     #[test]
+    fn the_openapi_contract_describes_display_metadata() {
+        let openapi = openapi_document();
+        let mut response = openapi["paths"][ISSUER_METADATA_PATH]["get"]["responses"]["200"]
+            ["content"]["application/json"]["schema"]
+            .clone();
+        response["components"] = openapi["components"].clone();
+        let schema = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&response)
+            .expect("Final issuer metadata schema");
+
+        let definitions = crate::metadata::tests::document();
+        let catalog = crate::metadata::CredentialCatalog::derive(&definitions).expect("catalog");
+        let mut issuer = catalog.issuer_metadata(&crate::config::tests::valid_config());
+        assert!(schema.is_valid(&issuer), "default display");
+        issuer["display"] = json!([{"name": "Registry"}]);
+        assert!(schema.is_valid(&issuer), "plain issuer name");
+
+        let configuration =
+            "/credential_configurations_supported/urn:example:requirement:holder-bound";
+        let metadata = format!("{configuration}/credential_metadata");
+        let claim = format!("{metadata}/claims/0");
+        let logo = json!({"uri": "https://example.org/logo.png"});
+        issuer["display"][0]["locale"] = json!("en");
+        issuer["display"][0]["logo"] = logo.clone();
+        let credential = issuer.pointer_mut(&metadata).expect("credential metadata");
+        credential["display"][0]["locale"] = json!("en");
+        credential["display"][0]["logo"] = logo;
+        credential["display"][0]["background_color"] = json!("#12107C");
+        credential["display"][0]["text_color"] = json!("#FFFFFF");
+        credential["claims"][0]["display"][0]["locale"] = json!("en");
+        assert!(schema.is_valid(&issuer), "logos without alternative text");
+        issuer["display"][0]["logo"]["alt_text"] = json!("Seal");
+        issuer.pointer_mut(&metadata).expect("credential metadata")["display"][0]["logo"]
+            ["alt_text"] = json!("Seal");
+        assert!(schema.is_valid(&issuer), "localized display with branding");
+
+        let check = |path: &str, required: &[&str], extra: &str, value: Value| {
+            for member in required {
+                let mut missing = issuer.clone();
+                missing
+                    .pointer_mut(path)
+                    .and_then(Value::as_object_mut)
+                    .expect("object")
+                    .remove(*member)
+                    .expect("required member");
+                assert!(!schema.is_valid(&missing), "{path} requires {member}");
+            }
+            let mut unknown = issuer.clone();
+            unknown.pointer_mut(path).expect("object")[extra] = value;
+            assert!(!schema.is_valid(&unknown), "{path} must reject {extra}");
+        };
+        let display = format!("{metadata}/display/0");
+        let logo = issuer["display"][0]["logo"].clone();
+        let names = issuer["display"].clone();
+        check("", &[], "unknown", json!(true));
+        check(
+            "/display/0",
+            &["name"],
+            "background_color",
+            json!("#12107C"),
+        );
+        check("/display/0/logo", &["uri"], "url", logo["uri"].clone());
+        check(configuration, &["credential_metadata"], "display", names);
+        check(
+            &metadata,
+            &["display", "claims"],
+            "order",
+            json!(["outcome"]),
+        );
+        check(&display, &["name"], "description", json!("Description"));
+        check(
+            &format!("{display}/logo"),
+            &["uri"],
+            "url",
+            logo["uri"].clone(),
+        );
+        check(&claim, &["path", "display"], "mandatory", json!(true));
+        check(&format!("{claim}/display/0"), &["name"], "logo", logo);
+        for path in [json!([]), json!(["output", "field"])] {
+            issuer.pointer_mut(&claim).expect("claim")["path"] = path;
+            assert!(!schema.is_valid(&issuer), "a path names exactly one claim");
+        }
+    }
+
+    #[test]
     fn final_credential_shapes_are_plural_and_accept_one_proof() {
         let document = openapi_document();
         let schemas = &document["components"]["schemas"];
