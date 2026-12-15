@@ -122,6 +122,10 @@ const DEFINITIONS: &str = r#"{
   }]
 }"#;
 
+fn definitions() -> Value {
+    serde_json::from_str(DEFINITIONS).expect("definitions are JSON")
+}
+
 struct FixtureKey {
     private: String,
     public: Value,
@@ -186,9 +190,9 @@ struct FixtureIssuer {
 }
 
 impl FixtureIssuer {
-    fn new() -> Self {
+    fn new(definitions: Value) -> Self {
         let document: EvidenceDefinitionsDocument =
-            serde_json::from_str(DEFINITIONS).expect("the definitions document parses");
+            serde_json::from_value(definitions).expect("the definitions document parses");
         let generated = SigningKey::generate();
         let point = generated.verifying_key().to_sec1_point(false);
         let public_without_kid = json!({
@@ -367,9 +371,9 @@ fn canonical_tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(base).expect("a temporary directory")
 }
 
-fn deployment() -> (tempfile::TempDir, Arc<FixtureIssuer>, TestServer) {
+fn deployment(definitions: Value) -> (tempfile::TempDir, Arc<FixtureIssuer>, TestServer) {
     let directory = canonical_tempdir();
-    let issuer = Arc::new(FixtureIssuer::new());
+    let issuer = Arc::new(FixtureIssuer::new(definitions));
     let service = Arc::new(DeliveryService::with_halves(
         write_config(directory.path()),
         Arc::new(FixtureAuthorizer),
@@ -600,11 +604,10 @@ fn verify_presentation(
         .into_iter()
         .next()
         .expect("the fixture issuer recorded its assertion");
-    assert_eq!(
-        verify_sd_jwt_vc_presentation(presentation.as_bytes(), &issuer.trusted_jwks(), policy,)
-            .expect("the holder-bound presentation verifies independently"),
-        evidence
-    );
+    let verified =
+        verify_sd_jwt_vc_presentation(presentation.as_bytes(), &issuer.trusted_jwks(), policy)
+            .expect("the holder-bound presentation verifies independently");
+    assert!(verified == evidence);
 }
 
 #[derive(Clone)]
@@ -661,7 +664,7 @@ async fn support_definitions(
     (
         StatusCode::OK,
         [("traceparent", SUPPORT_TRACEPARENT)],
-        Json(serde_json::from_str::<Value>(DEFINITIONS).expect("definitions are JSON")),
+        Json(definitions()),
     )
         .into_response()
 }
@@ -905,7 +908,7 @@ async fn copied_config_checks_starts_and_completes_the_real_binary_journey() {
     );
     println!("CONFIG CHECKED: complete delivery configuration is valid");
 
-    let issuer = Arc::new(FixtureIssuer::new());
+    let issuer = Arc::new(FixtureIssuer::new(definitions()));
     let support = HttpSupport {
         issuer: Arc::clone(&issuer),
         token_calls: Arc::new(AtomicUsize::new(0)),
@@ -1243,7 +1246,27 @@ async fn copied_config_checks_starts_and_completes_the_real_binary_journey() {
 
 #[tokio::test]
 async fn pinned_inji_shape_discovers_and_collects_plural_holder_bound_credentials() {
-    let (_directory, issuer, server) = deployment();
+    collect_and_present(definitions()).await;
+}
+
+#[tokio::test]
+async fn a_client_that_ignores_display_metadata_still_collects_and_presents() {
+    let mut document = definitions();
+    document["issuerDisplay"] = json!({"label": "Example Registry"});
+    let definition = &mut document["definitions"][0];
+    definition["label"] = json!("Decision certificate");
+    definition["concepts"][0]["label"] = json!("Approved");
+
+    // Check the labels only after the client has collected and presented.
+    let metadata = collect_and_present(document).await;
+    let expected = &profile()["metadata"];
+    let configuration = &metadata["credential_configurations_supported"][CONFIGURATION_ID];
+    assert!(metadata["display"] == expected["display"]);
+    assert!(configuration["credential_metadata"] == expected["credentialMetadata"]);
+}
+
+async fn collect_and_present(document: Value) -> Value {
+    let (_directory, issuer, server) = deployment(document);
     let profile = profile();
 
     let metadata = server.get(ISSUER_METADATA_PATH).await;
@@ -1297,7 +1320,7 @@ async fn pinned_inji_shape_discovers_and_collects_plural_holder_bound_credential
     .await;
     let status = response.status_code();
     let body: Value = response.json();
-    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(status, StatusCode::OK);
     let credentials = body["credentials"]
         .as_array()
         .expect("the response is plural");
@@ -1323,11 +1346,12 @@ async fn pinned_inji_shape_discovers_and_collects_plural_holder_bound_credential
         .as_str()
         .expect("the first credential is text");
     verify_presentation(credential, &first, &issuer, &relying_policy);
+    metadata
 }
 
 #[tokio::test]
 async fn the_negative_matrix_spends_each_authorization_before_proof_inspection() {
-    let (_directory, issuer, server) = deployment();
+    let (_directory, issuer, server) = deployment(definitions());
     let now = Utc::now().timestamp();
 
     for case in [
@@ -1440,7 +1464,7 @@ async fn the_negative_matrix_spends_each_authorization_before_proof_inspection()
 
 #[tokio::test]
 async fn a_nonce_is_reusable_across_authorizations_but_one_token_has_one_concurrent_winner() {
-    let (_directory, issuer, server) = deployment();
+    let (_directory, issuer, server) = deployment(definitions());
     let shared_nonce = nonce(&server, NONCE_PATH).await;
 
     let first_token = access_token(&server, TOKEN_PATH).await;
