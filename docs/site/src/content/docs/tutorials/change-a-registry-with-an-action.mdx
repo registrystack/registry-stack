@@ -42,8 +42,12 @@ rstack dev status .
   Run <run-id> ready
 ```
 
-Use the ID between `Run` and `ready` for `<run-id>` below.
-If you stopped the register, run `rstack dev start` and use the ID it prints.
+If you see `No active runs`, run `rstack dev start` and use the ID it prints.
+Copy the ID of your ready run into the assignment below. Keep this terminal open for both examples.
+
+```sh
+run_id="<run-id>"
+```
 
 ## Change a contact's email
 
@@ -51,23 +55,14 @@ An [Action](../../reference/glossary/#action) is a change you name and define in
 Run the example that creates **Moving contact** and calls `update-contact-email` as the editor.
 
 ```sh
-rstack breg examples run update-contact-email --run-id "<run-id>"
+rstack breg examples run update-contact-email --run-id "$run_id"
 ```
 
-The `invoke` result records the change. Look for revision `2`.
-The example then reads the contact back. Under `read-contact`, check the new address.
+In **Observed results**, find `read-contact` to see what the register saved.
+Check that **Moving contact** has `new@example.test` and `revisionId` is `2`.
 
-```json test-excerpt
-{
-  "domainData": {
-    "email": "new@example.test",
-    "jurisdiction": "zone-a",
-    "name": "Moving contact"
-  },
-  "recordId": "<record-id>",
-  "revisionId": "2"
-}
-```
+Both examples end with a **next command** starting with `bregctl`.
+It returns to the same attempt. Skip it after success.
 
 The example reads the contact's revision and asks BReg to apply the change only if that revision still matches.
 If someone else edits the record in the meantime, read their change before trying again.
@@ -81,14 +76,14 @@ If someone else edits the record in the meantime, read their change before tryin
 Run the second example as the same editor.
 
 ```sh
-rstack breg examples run register-contact --run-id "<run-id>"
+rstack breg examples run register-contact --run-id "$run_id"
 ```
 
 This Action creates a draft [Proposal](../../reference/glossary/#proposal).
 The example submits the draft and waits for the change to take effect.
 This register requires no reviewer, so BReg applies the change automatically.
 
-Under `inspect`, look for the final state.
+In **Observed results**, find `"inspect"` and check these two fields for the final state.
 
 ```json test-excerpt
 {
@@ -97,8 +92,8 @@ Under `inspect`, look for the final state.
 }
 ```
 
-If a run was interrupted, repeat the same command with the inputs unchanged.
-BReg resumes the saved attempt. Use `--new-attempt` only if you want a separate registration.
+If either example stops partway through, repeat its `rstack breg` command with the same inputs to resume the saved attempt.
+Use `--new-attempt` only if you want a separate registration.
 
 {/* Evidence: products/breg/examples/minimal/registry.yaml, register-contact;
     products/breg/examples/minimal/examples/inputs/registration.json;
@@ -111,7 +106,7 @@ BReg resumes the saved attempt. Use `--new-attempt` only if you want a separate 
 rstack breg list contacts --as editor
 ```
 
-You should see **Example contact**, **Moving contact** with `new@example.test` and **Registered contact** with `registered@example.test`.
+Under **Visible contacts**, look for **Example contact**, **Moving contact** with `new@example.test` and **Registered contact** with `registered@example.test`.
 
 Open `examples/scenarios.json` to see the steps each command ran.
 To define your own changes, see [Actions and Proposals](../../configure/breg-actions/).

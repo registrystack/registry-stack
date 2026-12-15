@@ -197,10 +197,14 @@ test('the module example pins the extension and leads to its generated keys', ()
 });
 
 test('the client tutorial ends the contacts run after the last request', () => {
-  const tutorial = read('../src/content/docs/tutorials/query-breg-client.mdx');
-  const stop = tutorial.lastIndexOf('```sh test-cwd="contacts"\nrstack dev stop\n```');
-  assert.ok(stop > tutorial.lastIndexOf('python read.py'));
-  assert.doesNotMatch(tutorial.slice(stop), /--clean/);
+  const { steps, errors } = readJourney(read('../src/content/docs/tutorials/query-breg-client.mdx'));
+  assert.deepEqual(errors, []);
+  const commands = steps.filter(({ kind }) => kind === 'run').flatMap(({ code }) => code.split('\n'));
+  const stop = commands.indexOf('rstack dev stop');
+  assert.ok(stop > commands.lastIndexOf('python read.py'));
+  assert.ok(stop > commands.lastIndexOf('node read.mjs'));
+  assert.equal(commands[stop - 1], 'cd ../contacts');
+  assert.ok(!commands.some((command) => command.includes('--clean')));
 });
 
 test('resuming the registry refreshes both settings before returning to the client', () => {
@@ -213,13 +217,15 @@ test('resuming the registry refreshes both settings before returning to the clie
 test('the Action exercise runs shipped scenarios against the contacts project without editing or restarting it', () => {
   const { steps, errors } = readJourney(read('../src/content/docs/tutorials/change-a-registry-with-an-action.mdx'));
   assert.deepEqual(errors, []);
-  const commands = steps.filter(({ kind }) => kind === 'run').map(({ code }) => code);
+  const commands = steps.filter(({ kind }) => kind === 'run').flatMap(({ code }) => code.split('\n'));
   assert.ok(!steps.some(({ kind }) => ['edit', 'append', 'file'].includes(kind)));
   assert.doesNotMatch(commands.join('\n'), /dev (?:start|stop|token)\b/u);
   const { scenarios } = JSON.parse(read('../../../products/breg/examples/minimal/examples/scenarios.json'));
+  const assignment = commands.indexOf('run_id="<run-id>"');
+  assert.ok(assignment >= 0);
   for (const action of ['update-contact-email', 'register-contact']) {
     const example = scenarios.find(({ steps }) => steps.some((step) => step.action === action));
-    assert.ok(commands.includes('rstack breg examples run ' + example.id + ' --run-id "<run-id>"'));
+    assert.ok(commands.indexOf('rstack breg examples run ' + example.id + ' --run-id "$run_id"') > assignment);
   }
   assert.ok(commands.includes('rstack breg list contacts --as editor'));
 });
