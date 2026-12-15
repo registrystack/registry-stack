@@ -4416,9 +4416,12 @@ fn evidence_only_dev(
 }
 
 /// Product dispatch needs a selected generation even when dev uses source mode.
-fn init_evidence_starter(root: &std::path::Path) {
+fn init_evidence_starter() -> tempfile::TempDir {
     use serde_json::json;
 
+    fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = scratch.path();
     let bin = root.join("bin");
     let store = registry_rstack::GenerationStore::new(root.join("install"), &bin);
     let mutation = store.lock_mutation().unwrap();
@@ -4475,17 +4478,28 @@ fn init_evidence_starter(root: &std::path::Path) {
         .output()
         .unwrap();
     assert!(init.status.success(), "evidence init: {}", init.status);
+    scratch
+}
+
+fn stop_evidence_runs(state: &std::path::Path, runs: &[String]) {
+    // Attempt every stop before checking any result, even if a start failed.
+    let stops: Vec<_> = runs
+        .iter()
+        .map(|id| {
+            evidence_only_dev(state, None, true)
+                .args(["stop", id])
+                .output()
+        })
+        .collect();
+    for stop in stops {
+        let cleanup = stop.unwrap();
+        assert!(cleanup.status.success(), "cleanup: {}", cleanup.status);
+    }
 }
 
 fn assert_no_live_evidence_runs(state: &std::path::Path) {
     let remaining = live_runs(state);
-    for id in &remaining {
-        let cleanup = evidence_only_dev(state, None, true)
-            .args(["stop", id])
-            .output()
-            .unwrap();
-        assert!(cleanup.status.success(), "cleanup: {}", cleanup.status);
-    }
+    stop_evidence_runs(state, &remaining);
     assert!(remaining.is_empty(), "unexpected live Evidence run");
 }
 
@@ -4510,12 +4524,18 @@ fn project_tree_digest(directory: &std::path::Path) -> std::io::Result<[u8; 32]>
     Ok(hash.finalize().into())
 }
 
+fn source_mock_port(origin: &str) -> Option<u16> {
+    origin
+        .strip_prefix("http://127.0.0.1:")?
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port > 0)
+}
+
 #[test]
 fn evidence_starter_runs_and_stops_without_a_separate_source() {
-    fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let scratch = init_evidence_starter();
     let root = scratch.path();
-    init_evidence_starter(root);
     let project = root.join("age-check");
     let state = root.join("state");
 
@@ -4554,11 +4574,7 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
         );
     };
 
-    let loopback_origin = |origin: &str| {
-        origin
-            .strip_prefix("http://127.0.0.1:")
-            .is_some_and(|port| port.parse::<u16>().is_ok_and(|port| port > 0))
-    };
+    let loopback_origin = |origin: &str| source_mock_port(origin).is_some();
     let started = dev("start", true);
     let report = serde_json::from_slice::<serde_json::Value>(&started.stdout);
     let probe = report
@@ -4603,6 +4619,119 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
     ] {
         assert!(text.lines().any(|line| line == expected), "missing {expected}");
     }
+}
+
+#[test]
+fn start_output_holds_no_birth_date_token_or_source_record() {
+    let scratch = init_evidence_starter();
+    let project = scratch.path().join("age-check");
+    let state = scratch.path().join("state");
+    let person = |name: &str| {
+        let case = project.join(format!("mocks/cases/people-{name}.json"));
+        let body: serde_json::Value = serde_json::from_slice(&fs::read(case).unwrap()).unwrap();
+        body["record"].clone()
+    };
+    let adult = person("adult");
+    let minor = person("minor");
+
+    for json in [false, true] {
+        let started = evidence_only_dev(&state, None, json)
+            .current_dir(&project)
+            .arg("start")
+            .output()
+            .unwrap();
+        let runs = live_runs(&state);
+        // Stop removes the run's private copy, including the actual source token.
+        let token = runs.first().map(|id| {
+            fs::read_to_string(
+                state
+                    .join(id)
+                    .join("evidence-project/.generated/secrets/synthetic-source-token"),
+            )
+        });
+        stop_evidence_runs(&state, &runs);
+        assert!(started.status.success(), "dev start: {}", started.status);
+        let token = token.expect("live Evidence run").expect("source token");
+        for bytes in [&started.stdout, &started.stderr] {
+            let text = std::str::from_utf8(bytes).unwrap();
+            for forbidden in [
+                adult["birth_date"].as_str().unwrap(),
+                minor["birth_date"].as_str().unwrap(),
+                adult["address_canary"].as_str().unwrap(),
+                "birth",
+                token.trim_end(),
+            ] {
+                assert!(!text.contains(forbidden), "dev start disclosed source data");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_failed_ask_on_start_exits_1_keeps_the_run_and_prints_recovery() {
+    let scratch = init_evidence_starter();
+    let project = scratch.path().join("age-check");
+    let state = scratch.path().join("state");
+    let plan = project.join("dev.yaml");
+    let text = fs::read_to_string(&plan).unwrap();
+    fs::write(plan, text.replace("subject: adult", "subject: missing")).unwrap();
+
+    let started = evidence_only_dev(&state, None, false)
+        .current_dir(&project)
+        .arg("start")
+        .output()
+        .unwrap();
+    let runs = live_runs(&state);
+    let status = runs.first().map(|id| {
+        evidence_only_dev(&state, None, true)
+            .args(["status", id])
+            .output()
+    });
+    stop_evidence_runs(&state, &runs);
+    assert_eq!(started.status.code(), Some(1));
+    let status = status.expect("live Evidence run").unwrap();
+    assert!(status.status.success(), "dev status: {}", status.status);
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert!(report["status"] == "ready");
+    let id = &runs[0];
+    let recovery = format!(
+        "  Run {id} is still running. Inspect it with rstack dev status {id}, stop it with rstack dev stop {id}, then fix the problem and run rstack dev start."
+    );
+    let output = std::str::from_utf8(&started.stdout).unwrap();
+    assert!(output
+        .lines()
+        .any(|line| line == "  Asked adult-status about missing as caller: no verified answer"));
+    assert!(output.contains("Evidence unavailable. This says nothing about the subject."));
+    assert!(output.lines().last() == Some(recovery.as_str()));
+}
+
+#[test]
+fn two_starter_runs_get_separate_source_mock_ports() {
+    let scratch = init_evidence_starter();
+    let state = scratch.path().join("state");
+    // Each ask resolves its run by project, so give the two copies distinct paths.
+    let first = scratch.path().join("age-check");
+    let second = scratch.path().join("second");
+    copy_tree(&first, &second);
+    let starts = [first, second].map(|project| {
+        evidence_only_dev(&state, None, true)
+            .current_dir(project)
+            .arg("start")
+            .output()
+    });
+    let runs = live_runs(&state);
+    stop_evidence_runs(&state, &runs);
+    let ports = starts.map(|start| {
+        let started = start.unwrap();
+        assert!(started.status.success(), "dev start: {}", started.status);
+        let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+        report["sourceMocks"]["synthetic-register"]["origin"]
+            .as_str()
+            .and_then(source_mock_port)
+            .expect("source mock loopback port")
+    });
+    assert_eq!(runs.len(), 2);
+    assert!(ports[0] != ports[1], "the runs shared a source mock port");
 }
 
 /// Own the supervisor directly so loss can be tested without signalling a
