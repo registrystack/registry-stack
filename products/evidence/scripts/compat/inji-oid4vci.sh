@@ -60,6 +60,16 @@ assert profile["metadata"] == {
     "anonymousPreAuthorizedGrant": True,
     "nonceEndpointRequired": True,
     "batchSize": 4,
+    "display": [{"name": "Example Registry"}],
+    "credentialMetadata": {
+        "display": [{"name": "Decision certificate"}],
+        "claims": [
+            {
+                "path": ["urn:example:concept:outcome"],
+                "display": [{"name": "Approved"}],
+            }
+        ],
+    },
 }
 assert profile["wire"] == {
     "grantType": "urn:ietf:params:oauth:grant-type:pre-authorized_code",
