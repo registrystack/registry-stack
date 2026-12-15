@@ -1271,7 +1271,7 @@ async fn reproduced_seal_reverts_an_interruption_before_target_ddl() {
     let audit = fixture.database.activation_audit_entries();
     let reference = "reproduced-seal-revert";
     let assessed = fixture.reconcile_assess(reference).await.unwrap();
-    fixture.assert_revertible_s0_report(&assessed, "applying", false);
+    fixture.assert_revertible_s0_report(&assessed, &pinned, false);
     assert_eq!(assessed.plan_kind, "compiled-additive");
     fixture
         .assert_before_target_ddl(&pinned, HookRetentionPrivileges::S3)
@@ -1279,8 +1279,8 @@ async fn reproduced_seal_reverts_an_interruption_before_target_ddl() {
     assert_eq!(fixture.database.activation_audit_entries(), audit);
 
     let reverted = fixture.reconcile_execute(reference).await.unwrap();
-    fixture.assert_revertible_s0_report(&reverted, "applying", true);
     let ready = fixture.status().await;
+    fixture.assert_revertible_s0_report(&reverted, &ready, true);
     assert_eq!(ready.identity, fixture.current);
     assert_eq!(ready.maintenance_status, "ready");
     assert!(ready.maintenance_target_package_digest.is_none());
@@ -1345,7 +1345,7 @@ async fn reproduced_seal_refuses_runtime_delete_alongside_the_retention_function
     let (_, pinned) = fixture.pin_applying_with_kind("compiled-additive").await;
     let reference = "reproduced-seal-mixed";
     let assessed = fixture.reconcile_assess(reference).await.unwrap();
-    fixture.assert_reconcile_report_identity(&assessed, "applying");
+    assert_reconcile_report_identity(&assessed, &pinned, fixture.target.package_digest());
     assert_eq!(assessed.outcome, ReconcileOutcome::Unresolvable);
     assert_eq!(
         assessed.unresolvable_reason,
