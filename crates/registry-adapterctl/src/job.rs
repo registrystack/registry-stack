@@ -150,14 +150,33 @@ pub(crate) fn run(
             ),
         });
     }
+    // Both compile forms canonicalize the runtime path. Check the operator's
+    // spelling first, before a symlink or dot component can disappear.
+    let absolute =
+        crate::check::absolute_runtime_path(&runtime).map_err(|source| JobCheckFailure::Io {
+            path: runtime.display().to_string(),
+            source,
+        })?;
+    if let Err(error) =
+        registry_platform_config::require_trusted_runtime_path(&absolute, declared.posture)
+    {
+        let mut diagnostics = error.diagnostics().to_vec();
+        for diagnostic in &mut diagnostics {
+            diagnostic.artifact = Some(registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND.to_owned());
+            if let Some(source) = &mut diagnostic.source {
+                source.file = runtime.display().to_string();
+            }
+        }
+        return Err(JobCheckFailure::Refused { diagnostics });
+    }
     let outcome = match (&args.profile, &args.project) {
         (Some(profile), Some(project)) => {
             registry_adapter::engine::job::compile_job_with_in_posture(
-                &args.pack, &args.job, &runtime, profile, project, declared,
+                &args.pack, &args.job, &absolute, profile, project, declared,
             )
         }
         (None, None) => registry_adapter::engine::job::compile_job_in_posture(
-            &args.pack, &args.job, &runtime, declared,
+            &args.pack, &args.job, &absolute, declared,
         ),
         // The parser requires the two together; a caller that builds the
         // arguments by hand still gets a refusal, never a guess.

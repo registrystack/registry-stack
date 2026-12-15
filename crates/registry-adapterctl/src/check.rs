@@ -300,9 +300,15 @@ pub(crate) fn run(
     }
 
     let loaded = match &args.runtime {
-        Some(path) => {
-            load_runtime_for_check(path, args.environment, &mut report, &mut files, declared)?
-        }
+        Some(path) => check_runtime_file(
+            path,
+            absolute_runtime_path(path),
+            registry_adapter::engine::load::runtime_loader(declared),
+            args.environment,
+            &mut report,
+            &mut files,
+            declared,
+        )?,
         None => None,
     };
     let explicit_production_settings = |report: &Report| {
@@ -875,6 +881,15 @@ pub(crate) fn read<T: serde::de::DeserializeOwned>(
     }
 }
 
+/// Keep symlinks and literal dot components visible to the runtime loader.
+pub(crate) fn absolute_runtime_path(path: &Path) -> io::Result<PathBuf> {
+    if path.is_absolute() || path.as_os_str().is_empty() {
+        Ok(path.to_owned())
+    } else {
+        Ok(std::env::current_dir()?.join(path))
+    }
+}
+
 /// Read and decode the operator runtime configuration the way the runtime
 /// reads it: through the shared loader, whose envelope, byte, and path rules
 /// the served runtime also enforces (CFG-CHECK-1). With `substitute`,
@@ -894,27 +909,18 @@ pub(crate) fn read_runtime_in_posture(
         .map(|loaded| loaded.map(|loaded| loaded.config))
 }
 
+type LoadedRuntime =
+    registry_platform_config::LoadedRuntimeConfig<registry_adapter_core::AdapterRuntimeConfig>;
+
 pub(crate) fn load_runtime_for_check(
     path: &Path,
     substitute: bool,
     report: &mut Report,
     files: &mut usize,
     declared: registry_platform_config::DeclaredPosture,
-) -> Result<
-    Option<
-        registry_platform_config::LoadedRuntimeConfig<registry_adapter_core::AdapterRuntimeConfig>,
-    >,
-    CheckFailure,
-> {
-    let shown = path.display().to_string();
-    // The loader reads absolute paths whose components are no symbolic
-    // link; the canonical form of the path as given satisfies that rule on
-    // aliased directories and keeps every reported position on the file the
-    // caller named.
-    let absolute = std::fs::canonicalize(path).map_err(|source| CheckFailure::Io {
-        path: shown.clone(),
-        source,
-    })?;
+) -> Result<Option<LoadedRuntime>, CheckFailure> {
+    // Verification and identity generation accept aliased directories.
+    // Use their canonical form for the loader and report the caller's path.
     let loader = RuntimeConfigLoader::new(
         RuntimeEnvelope {
             api_version: ADAPTER_RUNTIME_API_VERSION,
@@ -923,6 +929,31 @@ pub(crate) fn load_runtime_for_check(
         declared,
     )
     .removed_keys(registry_adapter_core::ADAPTER_FACADE_REMOVED_KEYS);
+    check_runtime_file(
+        path,
+        std::fs::canonicalize(path),
+        loader,
+        substitute,
+        report,
+        files,
+        declared,
+    )
+}
+
+fn check_runtime_file(
+    path: &Path,
+    absolute: io::Result<PathBuf>,
+    loader: RuntimeConfigLoader,
+    substitute: bool,
+    report: &mut Report,
+    files: &mut usize,
+    declared: registry_platform_config::DeclaredPosture,
+) -> Result<Option<LoadedRuntime>, CheckFailure> {
+    let shown = path.display().to_string();
+    let absolute = absolute.map_err(|source| CheckFailure::Io {
+        path: shown.clone(),
+        source,
+    })?;
     let mut check = loader.check_offline::<registry_adapter_core::AdapterRuntimeConfig>(
         &absolute,
         substitute,

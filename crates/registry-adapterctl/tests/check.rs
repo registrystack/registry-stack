@@ -2116,7 +2116,9 @@ fn a_declared_graphql_kind_must_match_the_pinned_operation() {
 #[test]
 fn a_passing_job_check_reports_an_empty_diagnostics_list() {
     let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/adapter/fixtures/corpus/base-job");
+        .join("../../products/adapter/fixtures/corpus/base-job")
+        .canonicalize()
+        .unwrap();
     let path = |name: &str| base.join(name).to_str().unwrap().to_owned();
     let (exit, report, stderr) = run_json(&[
         "job",
@@ -2272,7 +2274,9 @@ fn job_check_requires_project_file_and_profile_together() {
 /// `text`; the other artifacts stay where the fixture keeps them.
 fn job_check_with(replaced: &str, text: &str, extra: &[&str]) -> (ExitCode, Value, Vec<u8>) {
     let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/adapter/fixtures/corpus/base-job");
+        .join("../../products/adapter/fixtures/corpus/base-job")
+        .canonicalize()
+        .unwrap();
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join(replaced), text).unwrap();
     let path = |name: &str| {
