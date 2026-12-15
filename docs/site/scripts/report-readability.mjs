@@ -35,11 +35,21 @@ function markdownFiles(dir, root = dir) {
 
 const FENCE = /^[ \t]*(```|~~~)([^\n]*)\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm;
 
+// Removing markup can expose another delimiter. Each match shortens the text.
+function stripUntilStable(text, strip) {
+  let previous;
+  do {
+    previous = text;
+    text = strip(text);
+  } while (text !== previous);
+  return text;
+}
+
 function pageBody(source) {
-  return source
-    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
+  const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+  return stripUntilStable(body, (text) => text
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '');
+    .replace(/<!--[\s\S]*?-->/g, ''));
 }
 
 // Count printed examples, including skipped blocks. These are source markers,
@@ -65,11 +75,11 @@ function shellMeasures(source) {
 // The prose blocks of a page: one string per paragraph, list item, heading-free
 // table cell row or HTML text run, with everything that is not prose removed.
 export function proseBlocks(source) {
-  const text = pageBody(source)
+  const prose = pageBody(source)
     .replace(FENCE, '')
     .replace(/^(?:import|export)\s.*$/gm, '')
-    .replace(/`[^`\n]*`/g, '')
-    .replace(/<\/?[A-Za-z][^>]*>/g, ' ')
+    .replace(/`[^`\n]*`/g, '');
+  const text = stripUntilStable(prose, (body) => body.replace(/<\/?[A-Za-z][^<>]*>/g, ' '))
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\[[^\]]*\]/g, '$1')
     .replace(/<(https?:[^>\s]+)>/g, '')
