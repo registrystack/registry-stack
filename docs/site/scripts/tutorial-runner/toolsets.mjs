@@ -259,8 +259,8 @@ function productToolset({
 //   loopback port that serves only the packed tarballs, through the
 //   npm_config_<scope>:registry variable, with an npm cache of the journey's
 //   own. Every other package still comes from the reader's registry.
-// - pip installs from the same directory instead of an index, through
-//   PIP_NO_INDEX and PIP_FIND_LINKS.
+// - uv and pip install the matching wheel from this directory with index
+//   access disabled, including when a tutorial creates its own environment.
 //
 // REGISTRY_CLIENT_PACKAGES_DIR names a directory a previous
 // release/scripts/assemble-registry-client-packages.py run filled. Without
@@ -430,6 +430,8 @@ export async function clientEnvironment(steps, repoRoot, workRoot) {
       ...npmEnvironment(registry, join(workRoot, 'npm-cache')),
       PIP_NO_INDEX: '1',
       PIP_FIND_LINKS: packages,
+      UV_NO_INDEX: '1',
+      UV_FIND_LINKS: packages,
     },
     close: registry.close,
   };
@@ -717,7 +719,9 @@ const evidence = {
   async prepare({ repoRoot, binDir, workRoot, readerDir, steps = [] }) {
     const needsPythonClient = steps.some((step) =>
       (step.kind === 'run' && PYTHON_CLIENT.test(step.code)) ||
-      (step.kind === 'file' && PYTHON_CLIENT.test(step.text)),
+      (step.kind === 'file' && PYTHON_CLIENT.test(step.text)) ||
+      // An application from the example archive imports the client outside the page.
+      (step.kind === 'skip' && /\bregistry-stack-client==/u.test(step.code)),
     );
     const wheel = needsPythonClient ? clientWheel() : undefined;
     const devEnv = await evidenceProduct.prepare({ repoRoot, binDir, workRoot });

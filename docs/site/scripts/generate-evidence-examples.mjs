@@ -6,6 +6,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as tar from 'tar';
 
 export const exampleFiles = [
+  'age-check-client/age_check.py',
+  'age-check-client/age-check.mjs',
+  'age-check-client/src/main.rs',
   'fhir/.gitignore',
   'fhir/README.md',
   'fhir/adapter-packs/fhir-read-through/pack.yaml',

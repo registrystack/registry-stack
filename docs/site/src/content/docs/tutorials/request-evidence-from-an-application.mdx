@@ -1,6 +1,6 @@
 ---
 title: Request Evidence from your application
-description: Request an age check from Python and verify the signed answer before you use it.
+description: Request and verify an age check with the Python, Node.js or Rust client. Replay the decision offline.
 next: false
 status: current
 owner: registry-docs
@@ -18,28 +18,90 @@ tutorial_test:
 ---
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Ask Registry Evidence whether someone is an adult.
-Verify the signed answer in Python before your application uses it, then check the same decision offline.
+Your application needs to know whether someone is an adult.
+Ask Registry Evidence for `adult-status` and use the verified answer without handling a date of birth.
 
-<QuickstartMeta
-  outcome="An application that decides from a verified assertion and keeps it for replay."
-  time="About 20 minutes"
-  level="Local development with synthetic data"
-  prerequisites={[
-    { label: 'Running age checker', href: '/tutorials/control-who-can-request-evidence/' },
-    'Python 3.11 or later',
-  ]}
-/>
+If you have a [client profile](#create-the-client-profile), the native client gets a token,
+sends the request and checks the signature and the details of the request.
+These examples refuse development services. For a local run, [use the age checker](#use-the-age-checker).
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
+
+```python
+from registry_client.evidence import EvidenceClient
+
+client = EvidenceClient.from_profile("age-check-client.json", refuse_development_peer=True)
+answer = client.request("adult-status", **{"record-id": "adult"})
+is_adult = answer.value is True
+```
+
+</TabItem>
+<TabItem label="Node.js">
+
+```js
+import { evidence } from '@registrystack/client-node';
+
+const client = evidence.EvidenceClient.fromProfile('age-check-client.json', undefined, true);
+const answer = await client.request({
+  handle: 'adult-status',
+  selectors: { 'record-id': 'adult' },
+});
+const isAdult = answer.value === true;
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+In an async function that returns a `Result`, use the Evidence client crate.
+
+```rust
+use registry_evidence_client::{
+    AudienceScopedRequest, EvidenceClient, PeerPolicy, PublicValue, VerifiedAudienceScopedEvidence,
+};
+
+let client = EvidenceClient::from_profile_path(
+    "age-check-client.json", PeerPolicy::RefuseDevelopmentPeer,
+)?;
+let selectors = [("record-id".into(), "adult".into())].into();
+let answer = client.request(AudienceScopedRequest::new("adult-status", selectors)).await?;
+let VerifiedAudienceScopedEvidence::Assertion(assertion) = answer else {
+    return Err("expected a signed assertion".into());
+};
+let is_adult = assertion.value()? == &PublicValue::Boolean(true);
+```
+
+</TabItem>
+</Tabs>
+
+A verified `false` means the person is under age.
+If the request fails or verification fails, you have no answer.
+
+{/* Evidence: crates/registry-evidence-client/src/client.rs, request and from_profile_path;
+    crates/registry-evidence-client/src/progressive.rs, AudienceScopedRequest, VerifiedAudienceScopedEvidence;
+    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, EvidenceClient;
+    crates/registry-evidence-client-node/client.d.ts, EvidenceClient and AudienceScopedRequest;
+    products/evidence/examples/standalone/evidence.yaml, adult-status. */}
 
 ## Use the age checker
 
-Use the `age-checker` identity from [Control who can request evidence](../control-who-can-request-evidence/).
-This identity can request only `adult-status` for the purpose `age-check`.
+<QuickstartMeta
+  outcome="Request an age check, then verify it again with Evidence stopped."
+  time="About 10 minutes, plus installation"
+  level="Local development with synthetic data"
+  prerequisites={[
+    { label: 'Running age checker', href: '/tutorials/control-who-can-request-evidence/' },
+    'Python 3.11+ with uv, Node.js 24.11+ or Rust 1.95+ on Linux or macOS',
+  ]}
+/>
 
-Work in the `age-check` directory.
-If you stopped the project, run `rstack dev start .` again.
-Get a token using the ID from your latest `rstack dev start`.
+Use the `age-checker` identity from [Control who can request evidence](../control-who-can-request-evidence/).
+This identity can ask only for `adult-status` for the purpose `age-check`.
+Get a short-lived token from the local issuer.
+In `age-check`, use the ID from the latest `rstack dev start`.
+If you stopped the project, run `rstack dev start .` first.
 
 ```sh test-cwd="age-check"
 export REGISTRY_STACK_POSTURE=development
@@ -50,183 +112,148 @@ rstack dev token "<run-id>" --as age-checker
   evidence headers <age-headers>
 ```
 
-Use the file path after `evidence headers` for `<age-headers>`.
-Keep the file private.
+Keep the header file private. Use its path wherever you see `<age-headers>`.
 
-{/* Evidence: crates/registry-rstack-dev/src/plan.rs, people and grants;
+{/* Evidence: crates/registry-rstack-dev/src/issuer.rs, token_expiry;
     crates/registry-rstack-dev/src/lib.rs, token_from_report. */}
 
 ## Prepare the request
 
-Use the Evidence URL and runtime file from the same run to ask about the test record `adult`.
-The command saves the provider keys and the checks your application will apply to the answer.
-Keep the `@` before the header file path.
+Use the Evidence URL and runtime file from the same run.
+This step saves the provider's keys and the checks for the test record `adult`.
+Keep the `@` before the path.
 
 ```sh
 rstack evidence request prepare adult-status \
   --evidence-url "<evidence-url>" --header "@<age-headers>" \
   --runtime-config "<runtime-file>" \
-  --purpose age-check \
-  --subject subject:record-id=adult \
+  --purpose age-check --subject subject:record-id=adult \
   --name age-checker
 ```
 
-Look for `request.json` and `verification.json` in `.evidence/requests/age-checker/`.
-Keep the directory private because `authorization.curl` contains a token.
+Keep `.evidence/requests/age-checker/` private. It includes a copy of the token.
+The example reads `verification.json` from this directory.
+The client generates a fresh nonce for its own request so it can check that the answer belongs to it.
 
-{/* Evidence: crates/registry-evidencectl/src/request.rs, prepare_local and write_authorization. */}
+{/* Evidence: crates/registry-evidencectl/src/request.rs, prepare_local and write_authorization;
+    crates/registry-evidence-client/src/prepare.rs, PreparedEvidenceRequest. */}
 
-## Request and decide in Python
+## Run the application
 
-Stay in `age-check` and create the Python virtual environment beside it.
-On restart, `rstack dev start .` copies the project and rejects symbolic links.
-A virtual environment inside the project can contain those links.
-Install `registry-stack-client` at the version `rstack evidence --version` prints.
-
-```sh test-skip="the gate installs the matching client wheel before replaying this page"
-python3 -m venv ../age-check-venv
-. ../age-check-venv/bin/activate
-python -m pip install "registry-stack-client==<version>"
-```
-
-{/* Evidence: crates/registry-rstack-dev/src/evidence.rs, activate_evidence;
-    crates/registry-rstack-dev/src/products.rs, copy_project. */}
-
-Save this program as `request_adult_status.py`.
-It sends the request as `age-checker`.
-The program reads the value only after `verify_retained` checks the signature and request details.
-
-```python title="request_adult_status.py" test-file
-import sys
-import time
-import urllib.request
-from pathlib import Path
-
-from registry_client.evidence import verify_retained
-
-url, headers_file, prepared = sys.argv[1], sys.argv[2], Path(sys.argv[3])
-header_name, header_value = Path(headers_file).read_text().strip().split(": ", 1)
-
-request = urllib.request.Request(
-    f"{url}/v1/evidence",
-    data=(prepared / "request.json").read_bytes(),
-    headers={
-        "Content-Type": "application/json",
-        "Accept": "application/jose+json",
-        header_name: header_value,
-    },
-)
-with urllib.request.urlopen(request) as reply:
-    response = reply.read()
-decided_at = int(time.time())
-
-context = (prepared / "verification.json").read_bytes()
-verified = verify_retained(context, response)
-
-Path("adult-status.response.jws").write_bytes(response)
-retained = Path("adult-status.retained.json")
-retained.touch(mode=0o600)
-retained.chmod(0o600)
-retained.write_bytes(context)
-Path("adult-status.verified-at.txt").write_text(f"{decided_at}\n")
-
-if verified.evidence["supportedValues"][0]["value"] is not True:
-    raise RuntimeError("not an adult")
-print("VERIFIED adult=true")
-```
-
-Pass the file path to Python without the `@`.
-If the token has expired, run `rstack dev token` again and use the new path.
+Save the [Evidence examples](../../examples/evidence-examples.tar.gz) as `evidence-examples.tar.gz`
+beside the `age-check` directory. Stay in `age-check` and run these commands once.
 
 ```sh
-python3 request_adult_status.py "<evidence-url>" "<age-headers>" .evidence/requests/age-checker
+tar -xzf ../evidence-examples.tar.gz -C .. age-check-client
+cd ../age-check-client
+rstack evidence --version
+```
+
+```text test-excerpt test-capture
+evidencectl <version>
+```
+
+Choose one language. Replace `<version>` with the number after `evidencectl`.
+Pass the header file path to the program without the `@`.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
+
+```sh test-skip="the Evidence runner installs the matching wheel before running the example"
+uv venv
+. .venv/bin/activate
+uv pip install "registry-stack-client==<version>"
+```
+
+```sh
+python3 age_check.py "<evidence-url>" "<age-headers>"
 ```
 
 ```text test-expect
 VERIFIED adult=true
 ```
 
-If you get `VerificationError`, check that the request and verification context came from the same run.
-Use only the value in `verified.evidence`.
+In `age_check.py`, the application reads only the result of `verify`.
 
-{/* Evidence: crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi,
-    verify_retained, VerifiedEvidence;
-    crates/registry-rstack-dev/src/issuer.rs, token_expiry;
-    crates/registry-evidence-client/src/retained.rs, RetainedEvidenceVerification. */}
+```python test-excerpt="age_check.py"
+prepared = client.prepare(spec)
+response = client.send(prepared)
+verified = client.verify(prepared, response)
+```
+
+</TabItem>
+<TabItem label="Node.js">
+
+```sh test-skip="alternate Node.js route uses the native package for the selected release"
+npm --prefix . install "@registrystack/client-node@<version>"
+node age-check.mjs "<evidence-url>" "<age-headers>"
+```
+
+Look for `VERIFIED adult=true`. In `age-check.mjs`, `evidence.EvidenceClient` checks the answer.
+
+```js test-excerpt="age-check.mjs"
+const prepared = client.prepare(spec);
+const response = await client.send(prepared);
+const verified = client.verify(prepared, response);
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+The Rust client ships as source. Set up the downloaded program with the matching release tag.
+
+```sh test-skip="alternate Rust route builds the native crate from the selected release tag"
+cargo init --bin --vcs none
+cargo add registry-evidence-client --git https://github.com/registrystack/registry-stack --tag "v<version>"
+cargo add chrono serde_json
+cargo add tokio --features macros,rt
+cargo run -- "<evidence-url>" "<age-headers>"
+```
+
+Look for `VERIFIED adult=true`. In `src/main.rs`, `EvidenceClient` saves the checks for this request.
+
+```rust test-excerpt="src/main.rs"
+let prepared = client.prepare(adult_status(policy))?;
+let retained = client.retain_verification(&prepared);
+let response = client.send(&prepared).await?;
+let verified = client.verify(&prepared, &response)?;
+```
+
+</TabItem>
+</Tabs>
+
+If the token expired, request another from the running project and use the new header path.
+If verification fails, check that the keys, token and URL came from the same run.
+
+{/* Evidence: products/evidence/examples/age-check-client/age_check.py, request;
+    products/evidence/examples/age-check-client/age-check.mjs, request;
+    products/evidence/examples/age-check-client/src/main.rs, request;
+    crates/registry-evidence-client/src/client.rs, prepare, send, verify and retain_verification. */}
 
 ## Replay the decision offline
 
-If you haven't saved an answer yet, [request one as the age checker](#use-the-age-checker).
-You can replay the decision without contacting Evidence or fetching its current keys.
-If the project is still running, stop it from `age-check`.
+After you [run the age checker](#use-the-age-checker), protect the `decision` directory from changes.
+It holds the signed answer, the keys and checks for that request, and the decision time.
+From `age-check-client`, switch back to the project to stop Evidence.
 
-```sh test-cwd="age-check"
+```sh
+cd ../age-check
 rstack dev stop
+cd ../age-check-client
 ```
 
 ```text test-expect
 Run <run-id> stopped
 ```
 
-{/* Evidence: crates/registry-rstack-dev/src/lib.rs, stop. */}
+Run the same program with `replay`. It verifies the saved answer at the recorded time,
+then changes one character in a copy and checks it again.
 
-Keep the three files together and protect them from changes.
-
-- `adult-status.response.jws` holds the original signed answer.
-- `adult-status.retained.json` holds the trusted keys and checks from before the request.
-  Keep its permissions at `0600`.
-- `adult-status.verified-at.txt` records the decision time in Unix seconds.
-
-For a new decision, check that the answer is valid now with `verify_retained` or the command line.
-The example answer expires after five minutes.
-If it has expired, skip the current check and replay the original decision in Python.
+<Tabs syncKey="native-client">
+<TabItem label="Python">
 
 ```sh
-rstack evidence verify adult-status.response.jws \
-  --context adult-status.retained.json \
-  --output adult-status.replayed.json
-```
-
-```text test-expect
-VERIFIED
-```
-
-{/* Evidence: crates/registry-evidencectl/src/verify.rs, run (retained context only);
-    products/evidence/examples/standalone/evidence.yaml, validitySeconds. */}
-
-Save this program as `replay_adult_status.py`.
-It uses `verify_retained_as_of` to check the answer at the recorded time, even after expiry.
-It then changes one character of the signed payload and checks the copy with the same keys and time.
-
-```python title="replay_adult_status.py" test-file
-import json
-from pathlib import Path
-
-from registry_client.evidence import VerificationError, verify_retained_as_of
-
-context = Path("adult-status.retained.json").read_bytes()
-response = Path("adult-status.response.jws").read_bytes()
-decided_at = int(Path("adult-status.verified-at.txt").read_text())
-
-replayed = verify_retained_as_of(context, response, decided_at)
-value = replayed.evidence["supportedValues"][0]["value"]
-print(f"REPLAYED adult={json.dumps(value)}")
-
-document = json.loads(response)
-payload = document["payload"]
-document["payload"] = ("A" if payload[0] != "A" else "B") + payload[1:]
-try:
-    verify_retained_as_of(context, json.dumps(document).encode(), decided_at)
-except VerificationError as error:
-    print(f"REFUSED {error.code}")
-else:
-    raise RuntimeError("accepted a changed payload")
-```
-
-Run the program in the same Python environment.
-
-```sh
-python3 replay_adult_status.py
+python3 age_check.py replay
 ```
 
 ```text test-expect
@@ -234,26 +261,36 @@ REPLAYED adult=true
 REFUSED signature
 ```
 
-If the original fails, check the code on `VerificationError` and restore the three files from the same decision.
-Use a client version that can read the retained context.
+</TabItem>
+<TabItem label="Node.js">
+
+```sh test-skip="alternate Node.js replay of the saved decision"
+node age-check.mjs replay
+```
+
+Look for `REPLAYED adult=true` followed by `REFUSED signature`.
+
+</TabItem>
+<TabItem label="Rust">
+
+```sh test-skip="alternate Rust replay of the saved decision"
+cargo run -- replay
+```
+
+Look for `REPLAYED adult=true` followed by `REFUSED signature`.
+
+</TabItem>
+</Tabs>
+
 A replay checks the earlier decision only.
-For a fresh decision, move the three files to a private directory so the script cannot overwrite them.
-If you created `adult-status.replayed.json`, move it there too.
-`rstack evidence verify` refuses to overwrite an existing file.
-[Start the project again and get a fresh token](#use-the-age-checker).
-Use the new run's URL, header file and runtime file.
-Prepare the request with a different `--name` to get a fresh nonce, then pass that directory to the program.
+For a fresh answer, move `decision` to a private location. The program refuses to overwrite it.
+For a new run, move the old `.evidence/requests/age-checker/` directory out of the project and keep it private.
+[Start the project again](#use-the-age-checker), repeat the preparation step and run the installed program with the new URL and header path.
 
-In Node.js, `evidence.verifyRetainedAsOf` takes milliseconds.
-Multiply the stored time by 1,000.
-
-{/* Evidence: crates/registry-evidencectl/src/verify.rs, validate_output_path;
-    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi,
-    verify_retained, verify_retained_as_of, VerificationError;
-    crates/registry-evidence-client/src/retained.rs, from_slice and verify_as_of;
+{/* Evidence: crates/registry-evidence-client/src/retained.rs, verify_as_of;
+    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, verify_retained_as_of;
     crates/registry-evidence-client-node/index.d.ts, verifyRetainedAsOf;
-    crates/registry-stack-client-node/index.d.ts, evidence;
-    crates/registry-evidence-verifier/src/verifier.rs, verify_flattened_jws_report, kind. */}
+    crates/registry-rstack-dev/src/lib.rs, stop. */}
 
 ## Create the client profile
 
@@ -279,15 +316,8 @@ rstack evidence client profile create \
   --output age-check-client.json
 ```
 
-The profile stores a path to your private key.
-Use it to request and verify the answer in one call.
-
-```python
-from registry_client.evidence import EvidenceClient
-
-client = EvidenceClient.from_profile("age-check-client.json")
-answer = client.request("adult-status", **{"record-id": "adult"})
-```
+Keep the profile private. It points to your key file.
+[Install the matching native client](../../reference/client-api/#install-a-native-client) and run the example at the top of this page.
 
 {/* Evidence: crates/registry-evidencectl/src/client.rs, create_profile, validate_base_url;
     crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, EvidenceClient, from_profile;

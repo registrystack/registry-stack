@@ -139,9 +139,12 @@ headers_for() {
 
 ## Send an SMS
 
-Submit the reminder to an example number. The idempotency key is yours to choose: the same body
-sent again under it returns the same message instead of sending a second one. `--input` selects
-`POST`, and `--header` passes the token header file for `case-system`:
+In your application, use the [Messaging client](../../reference/client-api/#messaging-operations).
+Call `submit` with the sender's token, a key you can reuse after a timeout and the reminder.
+Call `message` with the token and the returned ID to check delivery.
+
+In the terminal, send the same reminder as `case-system`.
+Repeating this request with the same key returns the original message.
 
 {/* Evidence: crates/registry-cli-api/src/api.rs, run_api, request_method;
     crates/registry-rstack/src/cli.rs, dev token. */}

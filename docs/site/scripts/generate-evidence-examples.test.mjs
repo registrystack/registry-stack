@@ -38,7 +38,7 @@ test('the inventory names every file of the maintained example projects', async 
   const examples = join(site, '../../products/evidence/examples');
   const { readdir } = await import('node:fs/promises');
   const found = [];
-  for (const project of ['fhir', 'standalone']) {
+  for (const project of ['age-check-client', 'fhir', 'standalone']) {
     for (const entry of await readdir(join(examples, project), { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const relative = join(entry.parentPath, entry.name).slice(examples.length + 1);

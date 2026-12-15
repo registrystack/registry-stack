@@ -190,6 +190,10 @@ Preferred terms.
 
 ## Choosing examples
 
+For application code, start with the maintained client for that language. Use `registry_client` in Python, `@registrystack/client-node` in Node.js and a matching Registry Stack source crate in Rust. Keep the Fetch client for browsers and edge runtimes. Let the client handle requests, authentication and verification wherever it supports the task. Show raw HTTP when the reader needs the wire format, such as when implementing an adapter, or explain the specific gap in client support.
+
+Give readers one working path per language you offer. Use the same task and data, and try each path from a clean start. Keep longer setup in a runnable example when it would bury the application call.
+
 Use business registrations, establishments, environmental facilities, permits, and public authorities
 for general explanations and default product examples. Do not use health, social protection,
 farmer registries, or civil registration and CRVS as generic examples.
