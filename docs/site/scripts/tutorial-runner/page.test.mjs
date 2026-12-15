@@ -330,6 +330,18 @@ test('test-background leaves an sh fence running until its ready URL answers, an
   assert.equal(steps[2].cwd, 'first/project');
 });
 
+test('only a background command can opt into a protected readiness check', () => {
+  const command = 'sh test-background="http://127.0.0.1:8081/"';
+  const page = (meta) => readJourney(`\`\`\`${meta}\nserve\n\`\`\``);
+  const protectedSource = page(`${command} test-background-status="401"`);
+  assert.deepEqual(protectedSource.errors, []);
+  assert.equal(protectedSource.steps[0].backgroundStatus, 401);
+  for (const meta of ['sh test-background-status="401"', 'text test-background-status="401"',
+    `${command} test-background-status`, `${command} test-background-status="500"`]) {
+    assert.match(page(meta).errors[0], /line 1: test-background-status/u);
+  }
+});
+
 test('test-background and test-cwd mistakes are errors that name the line', () => {
   const { errors } = readJourney(
     '```sh test-background\nserve\n```\n\n```sh test-background="http://x/" test-exit="1"\nserve\n```\n\n' +

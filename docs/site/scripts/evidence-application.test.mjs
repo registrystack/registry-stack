@@ -13,6 +13,33 @@ const access = 'control-who-can-request-evidence';
 const accessPage = tutorial(access);
 const { steps: accessSteps, errors: accessErrors } = readJourney(accessPage);
 
+test('the first answer can be repeated without a separate register or caller credentials', () => {
+  const { steps: journey, errors } = readJourney(tutorial('first-evidence-assertion'));
+  assert.deepEqual(errors, []);
+  const commands = journey.filter((step) => step.kind === 'run');
+  assert.equal(commands[0].code, 'rstack evidence init age-check\ncd age-check\nrstack dev start');
+  const startup = journey.filter((step) => step.runIndex === journey.indexOf(commands[0])).map((step) => step.text).join('\n');
+  assert.ok(startup.includes('synthetic-register calls the source mock in mocks/source.yaml'));
+  assert.ok(startup.includes('Asked adult-status about adult as caller: yes'));
+  assert.ok(startup.includes('Repeat it with ' + commands[1].code));
+});
+
+test('the deployment starts its protected source with the same token file as the target', () => {
+  const { steps: journey, errors } = readJourney(tutorial('build-and-deploy-evidence-project'));
+  assert.deepEqual(errors, []);
+  const target = parse(readFileSync(new URL('../../../products/evidence/examples/standalone/local-target.yaml', import.meta.url), 'utf8'));
+  const [endpoint] = Object.values(target.connections['synthetic-register'].endpoints);
+  const file = 'deploy-target/secrets/' + endpoint.authentication.tokenRef.slice('secret:file/'.length);
+  const generated = journey.filter((step) => step.code?.includes('keygen token --output ' + file));
+  assert.equal(generated.length, 1);
+  const serve = journey.find((step) => step.background);
+  assert.ok(journey.indexOf(generated[0]) < journey.indexOf(serve));
+  assert.equal(serve.background, endpoint.origin + '/');
+  assert.equal(serve.backgroundStatus, 401);
+  assert.ok(serve.code.includes('rstack evidence source mock serve --config mocks/source.yaml'));
+  assert.ok(serve.code.includes('--bearer-token-file ../' + file));
+});
+
 test('the two applications use values from the development run without parsing terminal reports', () => {
   assert.deepEqual(accessErrors, []);
   for (const [page, journey] of [[accessPage, accessSteps], [application, steps]]) {
@@ -84,6 +111,8 @@ test('a region outside the allowed list fails the output check before the access
 });
 
 test('the application checks both the original decision and a changed payload after shutdown', () => {
+  const offline = application.split('## Replay the decision offline')[1];
+  assert.ok(offline.split('```sh')[0].includes('](#use-the-age-checker)'));
   const request = steps.findIndex((step) => step.code?.startsWith('python3 request_adult_status.py'));
   const stop = steps.findIndex((step) => step.code === 'rstack dev stop');
   const replay = steps.findIndex((step) => step.code === 'python3 replay_adult_status.py');

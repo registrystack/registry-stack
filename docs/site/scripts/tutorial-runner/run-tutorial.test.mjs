@@ -1146,6 +1146,26 @@ test('a background fence is ready only once its URL answers with success', async
   });
 });
 
+test('a protected background command must refuse the probe, and ordinary commands must accept it', async () => {
+  for (const [annotation, first, ready] of [[' test-background-status="401"', 200, 401], ['', 401, 200]]) {
+    const port = await freePort();
+    const serve = `node -e '
+      let first = true;
+      require("node:http").createServer((req, res) => {
+        if (!first) require("node:fs").writeFileSync("ready", "ok");
+        res.writeHead(first ? ${first} : ${ready}).end();
+        first = false;
+      }).listen(${port}, "127.0.0.1");
+    '`;
+    const body = fence(`sh test-background="http://127.0.0.1:${port}/"${annotation}`, serve) +
+      fence('sh', 'cat ready') + fence('text test-expect', 'ok');
+    await withPage(body, async ({ page }) => {
+      const { code, output } = await run([page]);
+      assert.equal(code, 0, output);
+    });
+  }
+});
+
 test('a background fence that ends is not ready although another service answers its URL', async () => {
   const port = await freePort();
   const stale = createHttpServer((request, response) => response.end('stale'));

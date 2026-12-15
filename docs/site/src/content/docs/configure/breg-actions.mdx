@@ -11,6 +11,7 @@ locale: en
 standards_referenced: []
 tutorial_test:
   toolset: breg
+  after: configure/breg
 ---
 
 If your Base Registry Engine (BReg) registry needs changes beyond field-by-field edits, declare
@@ -20,14 +21,15 @@ a reviewed Proposal, and how a Plan computes its effects.
 
 ## Start from the facility template
 
+Inspect the Actions in the [checked facility project](../breg/#start-from-the-facility-template).
+Run the command from the directory containing `facility`.
+
 ```sh
-bregctl init --template facility-registry facility
-bregctl check facility
+rstack breg explain actions facility
 ```
 
-The template declares three Actions: `register-facility`, `correct-address`, and
-`deactivate-facility`; `bregctl explain actions facility` shows each one compiled.
-The authored `operator-editor` access profile supplies setup authority; tooling never injects a seeding grant.
+Look for `register-facility`, `correct-address` and `deactivate-facility`.
+The `operator-editor` access profile grants permission to create the operator. The tools add no grants.
 
 {/* Evidence: crates/registry-breg/tests/postgres_facility_proposal.rs (exact authored grants, no seeding permission) */}
 
@@ -678,14 +680,10 @@ If it fails, BReg rolls back and re-observes disclosure before returning `guardR
 
 ## Test a scripted Action Plan offline
 
-```sh test-skip="uses placeholder Action and input names"
-bregctl check ./registry
-bregctl --format json explain actions ./registry
-bregctl project action-test ./registry --action <action-id> --input /path/to/input.json --evaluation-date 2026-01-31
-```
-
-`action-test` runs the Action Plan script over bounded synthetic JSON using logical input IDs, without a wire envelope.
-A handler that calls `today()` requires the fixed `--evaluation-date`; the command never reads the workstation clock.
+[Test the address correction](../breg-journeys/#test-a-scripted-action-plan) with `rstack breg project action-test`.
+Supply synthetic JSON with the Action's input IDs, without the API envelope.
+If the script calls `today()`, pass a fixed date such as `--evaluation-date 2026-01-31`.
+The command never reads the workstation clock.
 Add `--expect /path/to/expected.json` to check exact effects, a declared refusal, or a handler failure.
 The public `action-plan-branches` fixture carries all three examples.
 A handler result error is asserted as `{"failure":{"code":"action.handler.result"}}`; malformed supplied input remains an input error.

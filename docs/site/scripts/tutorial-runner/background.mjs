@@ -3,10 +3,10 @@
 //
 // The journey script starts a background fence in its own process group and
 // records `<group> <output file>` in a state file. This helper then waits for
-// the fence's ready URL to answer with success, or stops the group the state
+// the fence's ready URL to answer with the expected status, or stops the group the state
 // file names:
 //
-//   background.mjs ready <url> <state file>   wait until the URL answers 2xx
+//   background.mjs ready <url> <state file> [401]   expect 2xx by default
 //   background.mjs stop <state file>          stop the group, show its output
 //
 // A fence whose group ends before its URL answers, or that does not answer
@@ -73,7 +73,7 @@ async function readState(stateFile) {
   return { group: Number(group), output };
 }
 
-async function ready(url, stateFile) {
+async function ready(url, stateFile, expectedStatus) {
   const { group } = await readState(stateFile);
   const deadline = Date.now() + READY_TIMEOUT_MS;
   for (;;) {
@@ -84,14 +84,15 @@ async function ready(url, stateFile) {
       return 1;
     }
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      const response = await fetch(url, { signal: AbortSignal.timeout(2000), redirect: expectedStatus ? 'manual' : 'follow' });
       await response.body?.cancel();
-      if (response.ok && groupAlive(group)) return 0;
+      const matches = expectedStatus ? response.status === Number(expectedStatus) : response.ok;
+      if (matches && groupAlive(group)) return 0;
     } catch {
       // Not answering yet: the command may still be starting.
     }
     if (Date.now() > deadline) {
-      console.error(`${url} did not answer within ${READY_TIMEOUT_MS / 1000} seconds`);
+      console.error(`${url} did not answer with ${expectedStatus ?? '2xx'} within ${READY_TIMEOUT_MS / 1000} seconds`);
       return 1;
     }
     await sleep(100);
@@ -119,8 +120,8 @@ async function stop(stateFile) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...args] = process.argv.slice(2);
-  if (command === 'ready' && args.length === 2) process.exit(await ready(...args));
+  if (command === 'ready' && (args.length === 2 || (args.length === 3 && args[2] === '401'))) process.exit(await ready(...args));
   if (command === 'stop' && args.length === 1) process.exit(await stop(...args));
-  console.error('usage: background.mjs ready <url> <state file> | stop <state file>');
+  console.error('usage: background.mjs ready <url> <state file> [401] | stop <state file>');
   process.exit(2);
 }

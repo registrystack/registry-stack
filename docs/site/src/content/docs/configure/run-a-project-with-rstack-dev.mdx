@@ -1237,11 +1237,11 @@ RSTACK="$PWD/target/debug/rstack"
 Copy `products/evidence/examples/standalone` outside the checkout with `cp -pR`.
 Preserve mode `0755` on the public `access/` and `access/clients/` directories and mode
 `0644` on `access/clients/example-caller.yaml` so Evidence accepts the caller declaration.
-In your copy, start the synthetic source in its own terminal with
-`python3 serve-source.py --port 8081`. From the same copy in your build shell, use
+In your copy, the [development plan](#evidence-on-its-own) starts the test register.
+From that directory in your build shell, use
 `jq` to read the run report and pass its settings to the matching Evidence tool.
 
-```sh test-skip="needs the running standalone synthetic source and source-built Evidence binaries"
+```sh test-skip="needs the standalone example and source-built Evidence binaries"
 umask 077
 install_root="$PWD/.rstack-source"
 "$RSTACK" --install-root "$install_root" --format json dev start . > run.json
@@ -1271,7 +1271,7 @@ The `rstack evidence` command resolves its tool from the selected managed instal
 so a source-only install root gives a missing-component error for that command.
 Use the direct `evidencectl` invocation above for source-only runs.
 
-Stop the run, then interrupt the synthetic source in its terminal.
+Stop the run to stop both Evidence and the test register.
 
 ```sh test-skip="needs the running source-built Evidence example"
 "$RSTACK" --install-root "$install_root" dev stop "$run_id"
@@ -1519,32 +1519,12 @@ Casework runs on its own the same way. The `products/casework/examples/standalon
 example lists only Casework, creates a request as one test person, and has another decide it, with
 no BReg binary present.
 
-Evidence runs on its own too, and it needs no database and no Docker. The
-`products/evidence/examples/standalone` example lists only Evidence and asks it for an adult-status
-assertion as one test person. For the assertion journey, start the synthetic source in its own
-terminal in the copy of the example.
+The [age check](../../tutorials/first-evidence-assertion/) starts Evidence and a test register together.
+[Evidence on its own](#evidence-on-its-own) explains how the plan selects the register and caller.
 
-```sh test-skip="needs a Registry Stack source checkout and Evidence installed"
-python3 serve-source.py --port 8081
-```
-
-Then run the plan from another terminal in the same directory:
-
-```sh test-skip="needs a Registry Stack source checkout and Evidence installed"
-rstack dev start .
-```
-
-Success is `Journey ask-adult-status passed` and one `evidence` URL. The run is its own issuer, so
-the plan sets `issuer: run`. In `dev.yaml`, `caller` holds the `standalone-service` role defined in
-`service.yaml`, which selects the `standalone-service` access profile in `dev-authority.yaml`.
-The run derives the token's `evidence_tags` from that profile's `requesterTags`. The run uses your
-`local-target.yaml` and the authority it names, packages the project, activates its authority and
-starts `evidence serve` inside the run directory. It never writes to your project.
-`rstack dev stop RUN_ID` removes everything. [Evidence on its own](#evidence-on-its-own) has the
-details.
-
-To check discovery alone, set `journeyFile: dev-discovery-journeys.yaml` in the copy's `dev.yaml`
-and start the run with the synthetic source stopped. `Journey discover-definitions passed` confirms
+To check discovery alone, copy `products/evidence/examples/standalone`.
+In the copy's `dev.yaml`, remove `sourceMocks` and `askOnStart` and set `journeyFile: dev-discovery-journeys.yaml`.
+Run `rstack dev start` in the copy. `Journey discover-definitions passed` confirms
 that the authenticated caller can read its available definitions through `GET /v1/evidence-definitions`.
 
 Messaging runs without contacting a real provider. For each provider in the project's
@@ -1716,6 +1696,13 @@ producer to the run's issuer for a BReg and Casework pair
 Most projects need neither.
 
 ## When a run fails
+
+If the run is ready but the age check fails, the services can still be running.
+Look for this message with your run ID.
+
+```text wrap
+Run <RUN_ID> is still running. Inspect it with rstack dev status <RUN_ID>, stop it with rstack dev stop <RUN_ID>, then fix the problem and run rstack dev start.
+```
 
 A failed journey is different from a startup failure. `start` exits 1 but prints the normal run
 report, with the failed step and its reason. With the global `--format json` option, its
@@ -2108,6 +2095,26 @@ The native review example at `products/breg/acceptance/reviewed-evidence-journey
 ### Evidence on its own
 
 An Evidence plan starts no database and needs no Docker.
+The [age check](../../tutorials/first-evidence-assertion/) uses two settings at the top level of `dev.yaml`.
+
+```yaml
+sourceMocks:
+  synthetic-register:
+    configFile: mocks/source.yaml
+askOnStart:
+  definition: adult-status
+  subject: adult
+  as: caller
+```
+
+Under `sourceMocks`, use the connection name from `local-target.yaml`.
+The run starts the test register from `configFile` on a local port and supplies its token to Evidence.
+The original target stays unchanged. Stopping the run stops the register too.
+To use your own register, [remove the mock before changing the endpoint](../../tutorials/connect-an-institution-source/#read-the-operation-from-its-openapi-description).
+
+`askOnStart` asks the named question about the test subject as the person listed under `people`.
+The startup report shows the verified answer and the command to repeat the request.
+
 With `issuer: run`, the run signs each test token with a throwaway key and serves its public key set on its own loopback origin.
 An Evidence plan may not declare an application. To provide your own issuer, follow the [external issuer requirements](#use-an-issuer-you-run).
 
@@ -2119,17 +2126,13 @@ All of it lives in the run directory, and the project is never written.
 The package directory is made read-only because Evidence refuses a package that is writable.
 The run makes it writable again when it removes the run directory.
 
-Assign Evidence access through roles in `service.yaml` and `people.<alias>.roles` in `dev.yaml`.
-Each role's `accessProfiles.evidence` entry lists access profile IDs from the authority file named by `local-target.yaml`, such as `dev-authority.yaml`.
-`rstack dev` populates each token's `evidence_tags` from the `requesterTags` of the selected profiles.
-A starter generated by `evidencectl init` defines access profile ID `local-service` with `requesterTags: [local-service]` in `dev-authority.yaml`.
-In `products/evidence/examples/standalone`, `dev-authority.yaml` defines access profile ID `standalone-service` with `requesterTags: [standalone-service]`, and `service.yaml` selects `standalone-service`.
-Running `evidencectl target new DIR PROJECT --local` outside `rstack dev` writes an `authority.yaml` with numbered access profile IDs (`local-service-1`, `local-service-2`, and so on, one per assertion definition), and each profile lists `local-service` in `requesterTags`.
-List any additional claim names the role permits under `claims` in `service.yaml`, and supply their values under `people.<alias>.claims.evidence` in `dev.yaml`, such as `evidence_audience`.
-Each token carries `registry_actor_kind` from the role's `actorKind` in `service.yaml` (for example `service`), and the person's `subject` is the token's `sub`.
-To issue assertions from a standalone HTTP source, start the source as the project's README describes.
-For `products/evidence/examples/standalone`, run `python3 serve-source.py --port 8081` in the project directory.
-For discovery alone, use the [standalone discovery journey](#other-products-on-their-own) with the source stopped.
+An Evidence grant's `profile` is the requester tag the token carries in `evidence_tags`.
+Use a tag the project's access profile admits.
+A project with a `local-target.yaml` runs with that target and the authority it names, for example `dev-authority.yaml`, so use a tag one of its profiles lists in `requesterTags`.
+A project without one gets a target made from its definitions' ceilings, which admits `local-service`.
+The grant's `claims` supply the rest, for example `evidence_audience`.
+Each token also carries `registry_actor_kind: service` unless the grant's claims set another kind, and the person's `subject` is the token's `sub`.
+For discovery alone, use the [standalone discovery journey](#other-products-on-their-own).
 
 To use BReg as the source in the same development run, declare both projects
 in `service.yaml` and add [the Evidence source binding](../breg-evidence/#add-evidence-after-local-registry-use).
