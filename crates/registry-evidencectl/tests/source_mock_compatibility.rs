@@ -13,7 +13,7 @@ use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Child, ChildStdout, Command, Output, Stdio},
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -775,6 +775,124 @@ fn protected_config_args<'a>(address: &'a str, token_file: &'a Path) -> [&'a str
     ]
 }
 
+fn standalone_example() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone")
+}
+
+#[test]
+fn the_standalone_mock_configuration_checks_and_serves_every_listed_record() {
+    use serde_json::json;
+
+    let example = standalone_example();
+    let checked = run(
+        &example,
+        &["source", "mock", "check", "--config", "mocks/source.yaml"],
+    );
+    assert!(checked.status.success(), "standalone mock check failed");
+    assert!(checked.stdout == b"Mock plan valid: operations=3 cases=10\n");
+    assert!(checked.stderr.is_empty());
+
+    let person = |id: &str, birth_date: &str| {
+        json!({"total": 1, "record": {
+            "record_id": id, "birth_date": birth_date, "residence_region": "north",
+            "address_canary": "PRIVATE_ADDRESS_CANARY_DO_NOT_RELEASE"
+        }})
+    };
+    let licence =
+        |status: &str| json!({"total": 1, "record": {"record_id": status, "status": status}});
+    let cases = [
+        ("/people/adult", person("adult", "1980-01-02")),
+        ("/people/minor", person("minor", "2015-01-02")),
+        ("/people/missing", json!({"total": 0})),
+        ("/people/ambiguous", json!({"total": 2})),
+        ("/licences/active", licence("active")),
+        ("/licences/suspended", licence("suspended")),
+        ("/licences/expired", licence("expired")),
+        ("/licences/missing", json!({"total": 0})),
+        (
+            "/parents/child",
+            json!({"total": 1, "record": {
+                "record_id": "child", "complete": true, "parents": ["parent", "second-parent"]
+            }}),
+        ),
+        ("/parents/missing", json!({"total": 0})),
+    ];
+
+    let _server_test = SERVER_TEST_LOCK.lock().expect("lock server test");
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let token_file = temporary.path().join("token");
+    let token = "synthetic-test-token";
+    fs::write(&token_file, token).expect("write synthetic token");
+    let address = reserve_loopback();
+    let (mut server, mut stdout, mut log) = capture_server_start(
+        &example,
+        &protected_config_args(&address.to_string(), &token_file),
+    );
+    assert!(
+        log.starts_with("Source mock ready:"),
+        "mock failed to start"
+    );
+    let authorization = format!("Bearer {token}");
+    let get = |path| request(address, "GET", path, &[("Authorization", &authorization)]);
+    let responses = cases.each_ref().map(|(path, _)| get(path));
+    let unlisted = get("/people/unlisted");
+    server.kill().expect("stop test server");
+    let output = server.wait_with_output().expect("collect mock stderr");
+
+    // Only the readiness line may be logged. Keep captured values out of assertion failures.
+    assert!(output.stderr.is_empty());
+    stdout.read_to_string(&mut log).expect("read mock output");
+    assert!(
+        log == format!(
+            "Source mock ready: mode=materialized origin=http://{address} served=10 skipped=0\n"
+        )
+    );
+    for (index, ((_, expected), response)) in cases.into_iter().zip(responses).enumerate() {
+        assert_eq!(response.status, 200, "case {index}");
+        let body = serde_json::from_slice::<Value>(&response.body).expect("JSON response");
+        assert!(body == expected, "wrong response for case {index}");
+    }
+    assert_eq!(unlisted.status, 404);
+    assert!(unlisted.body == br#"{"type":"about:blank","title":"not found","status":404,"code":"source-mock.not-found"}
+"#);
+}
+
+#[test]
+fn every_pack_route_of_the_standalone_example_has_a_mock_operation() {
+    let read = |file: &str| {
+        let bytes = fs::read(standalone_example().join(file)).expect("read standalone YAML");
+        Reader::new(file)
+            .scan(&bytes)
+            .expect("scan standalone YAML")
+            .expect("standalone document")
+            .to_json_value()
+    };
+    let pack = read("adapter-packs/synthetic-register/pack.yaml");
+    let plan = read("mocks/source.yaml");
+    let operations = plan["operations"].as_array().expect("mock operations");
+    let routes = pack["sourceRoutes"].as_array().expect("source routes");
+    assert!(!routes.is_empty());
+    for route in routes {
+        let steps = route["steps"].as_array().expect("route steps");
+        let mut calls = steps.iter().filter_map(|step| step.get("to")).peekable();
+        assert!(calls.peek().is_some(), "expected a register call");
+        for call in calls {
+            let parameters = &call["parameters"];
+            let path = parameters["path"]
+                .as_str()
+                .expect("register path")
+                .replace("{{record-id}}", "{record-id}");
+            assert!(
+                operations
+                    .iter()
+                    .any(|operation| operation["method"] == parameters["httpMethod"]
+                        && operation["path"] == path),
+                "missing mock operation for a register call"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_request_without_the_bearer_token_is_refused_before_route_matching() {
     let _server_test = SERVER_TEST_LOCK.lock().expect("lock server test");
@@ -1130,7 +1248,10 @@ fn reserve_loopback() -> SocketAddr {
     address
 }
 
-fn start_server(directory: &Path, arguments: &[&str]) -> Child {
+fn capture_server_start(
+    directory: &Path,
+    arguments: &[&str],
+) -> (Child, BufReader<ChildStdout>, String) {
     let mut child = Command::new(evidencectl())
         .current_dir(directory)
         .args(arguments)
@@ -1141,8 +1262,13 @@ fn start_server(directory: &Path, arguments: &[&str]) -> Child {
     let stdout = child.stdout.take().expect("server stdout");
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
-    let read = reader.read_line(&mut line).expect("read readiness");
-    if read == 0 || !line.contains("Source mock ready:") {
+    reader.read_line(&mut line).expect("read readiness");
+    (child, reader, line)
+}
+
+fn start_server(directory: &Path, arguments: &[&str]) -> Child {
+    let (mut child, mut reader, line) = capture_server_start(directory, arguments);
+    if !line.contains("Source mock ready:") {
         let mut stderr = String::new();
         child
             .stderr
