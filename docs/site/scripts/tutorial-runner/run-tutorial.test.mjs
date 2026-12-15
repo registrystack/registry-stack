@@ -428,6 +428,19 @@ test('test-capture copies one inert argument across pages and uses the latest va
   });
 });
 
+test('the BReg client page reuses the captured run ID in a fresh shell without logging it', async () => {
+  const body = fence('sh', 'mkdir contacts\nprintf "Run sample-id ready\\n"') +
+    fence('text test-excerpt test-capture', 'Run <run-id> ready');
+  await withPage(body, async ({ dir, page }) => {
+    const client = join(dir, 'query-breg-client.mdx');
+    await writeFile(client, fence('sh test-cwd="contacts"', 'test "$run_id" = sample-id') +
+      fence('sh', 'printf "%s\\n" "$run_id"'));
+    const { code, output } = await run([page, client], { run_id: 'stale' });
+    assert.equal(code, 0, output);
+    assert.doesNotMatch(output, /sample-id/u);
+  });
+});
+
 test('test-capture supports plain and exported assignments without evaluating values', async () => {
   const body =
     fence('sh', 'printf "  breg headers %s\\n" "$SAMPLE_PATH"') +
