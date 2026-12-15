@@ -12,6 +12,7 @@ use std::str::FromStr;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_adapter_core::{AdapterEndpointBindings, EvidenceConnectionPolicy, RuntimeCredential};
+use registry_evidence_client::{DefinitionDisplay, DisplayLogo, IssuerDisplay};
 use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
 pub use registry_platform_config::SecretReference;
 use registry_platform_config::{
@@ -24,9 +25,9 @@ pub use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_httputil::select::{select_destination, TransportClass};
 use registry_platform_yaml::{
     local_id_collision_diagnostics, AuthoredId, BoundedU32, BoundedU64, Diagnostic, Digest,
-    DisplayText, Document, EnvelopeRule, Expect, ExternalId, FormatSpec, Invalid, LocalId, Reader,
-    Refusal, Related, Report, RetiredApiVersion, ScalarHook, ScalarSite, Severity, UniqueIdList,
-    UniqueList,
+    DisplayText, Document, EnvelopeRule, Expect, ExternalId, FormatSpec, Invalid, LocalId,
+    LocalizedText, LocalizedTextError, Reader, Refusal, Related, Report, RetiredApiVersion,
+    ScalarHook, ScalarSite, Severity, UniqueIdList, UniqueList,
 };
 use schemars::JsonSchema;
 use serde::de::{self, MapAccess, Visitor};
@@ -1457,6 +1458,14 @@ impl EvidenceConfig {
         validate_public_origin(&self.service.public_origin, self.assurance_profile)
             .at("/service/publicOrigin")?;
         validate_uri(&self.issuer.id).at("/issuer/uri")?;
+        if let Some(display) = &self.issuer.display {
+            validate_display_label(&display.label, "issuer display label")
+                .at("/issuer/display/label")?;
+            if let Some(logo) = &display.logo {
+                validate_display_logo(logo, Some(&display.label), "issuer display logo")
+                    .at("/issuer/display/logo")?;
+            }
+        }
         if let Some(publication) = &self.publication {
             publication
                 .validate(self.assurance_profile)
@@ -2342,6 +2351,55 @@ pub struct IssuerConfig {
     /// identifier (CFG-ID-1).
     #[serde(rename = "uri")]
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<IssuerDisplay>,
+}
+
+fn validate_display_label(label: &LocalizedText, field: &'static str) -> Result<(), ConfigError> {
+    label.validate().map_err(|error| {
+        let reason = match error {
+            LocalizedTextError::Bounds => {
+                "write a label of 1 to 256 bytes, in at most 32 languages"
+            }
+            LocalizedTextError::Locale(_) | LocalizedTextError::DuplicateLocale(_, _) => {
+                "write each language as a language tag such as en or pt-BR, once"
+            }
+            LocalizedTextError::DisplayText(_) => "display text contains a prohibited character",
+        };
+        ConfigError::InvalidField(reason, field)
+    })
+}
+
+fn validate_display_logo(
+    logo: &DisplayLogo,
+    label: Option<&LocalizedText>,
+    field: &'static str,
+) -> Result<(), ConfigError> {
+    if !registry_platform_yaml::Url::new(&logo.uri).is_ok_and(|url| url.is_https()) {
+        return Err(ConfigError::InvalidField(
+            "write the logo as an https URL without a user name or password",
+            field,
+        ));
+    }
+    let Some(alt) = &logo.alt_text else {
+        return Ok(());
+    };
+    validate_display_label(alt, field)?;
+    if let LocalizedText::Localized(translations) = alt {
+        let covered = match label {
+            Some(LocalizedText::Localized(names)) => translations
+                .keys()
+                .all(|tag| names.keys().any(|name| name.eq_ignore_ascii_case(tag))),
+            _ => false,
+        };
+        if !covered {
+            return Err(ConfigError::InvalidField(
+                "translate altText only into the languages of the label beside it",
+                field,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Public facts that cannot be derived from the governed Evidence service,
@@ -5128,6 +5186,10 @@ pub struct RequirementConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<DefinitionDisplay>,
     /// Package ceiling for every target grant serving this definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_ceiling: Option<GrantCeiling>,
@@ -5262,6 +5324,9 @@ impl RequirementConfig {
                 ));
             }
         }
+        if let Some(label) = &self.label {
+            validate_display_label(label, "definition label")?;
+        }
         if let Some(ceiling) = &self.grant_ceiling {
             ceiling.validate()?;
         }
@@ -5325,6 +5390,34 @@ impl RequirementConfig {
                 if !sd_jwt_claims.insert(projection.claim.as_str()) {
                     return invalid("requirement SD-JWT VC claim names must be unique");
                 }
+            }
+        }
+        if let Some(display) = &self.display {
+            if display
+                .order
+                .iter()
+                .any(|name| !concept_handles.remove(name.as_str()))
+            {
+                return Err(ConfigError::InvalidField(
+                    "display.order must name outputs of this definition, each once",
+                    "definition display order",
+                ));
+            }
+            if let Some(logo) = &display.logo {
+                validate_display_logo(logo, self.label.as_ref(), "definition display logo")?;
+            }
+            let valid_color = |color: &str| {
+                color.strip_prefix('#').is_some_and(|hex| {
+                    hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            };
+            match (&display.background_color, &display.text_color) {
+                (None, None) => {}
+                (Some(background), Some(text)) if valid_color(background) && valid_color(text) => {}
+                _ => return Err(ConfigError::InvalidField(
+                    "write backgroundColor and textColor together, each as # followed by six hexadecimal digits",
+                    "definition display color",
+                )),
             }
         }
         if let Some(fixtures) = &self.fixtures {
@@ -5552,6 +5645,8 @@ pub struct BucketBoundary {
 pub struct ConceptConfig {
     /// Stable key used in high-level client result maps.
     pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LocalizedText>,
     /// The concept's URI, written `uri`: `id` is the name of a local
     /// identifier (CFG-ID-1).
     #[serde(rename = "uri")]
@@ -5634,6 +5729,9 @@ impl ConceptConfig {
     fn validate(&self) -> Result<(), ConfigError> {
         if !valid_local_id(&self.handle) {
             return invalid("concept handle is invalid");
+        }
+        if let Some(label) = &self.label {
+            validate_display_label(label, "concept label")?;
         }
         validate_uri(&self.id)?;
         validate_len(self.constraints.len(), 0, 32, "concept constraints")?;
@@ -7694,6 +7792,7 @@ mod tests {
         let second_handle = config.requirements[1].concepts[0].handle.clone();
         config.requirements[0].concepts.push(ConceptConfig {
             handle: second_handle,
+            label: None,
             id: "urn:example:fixture:concept:another".to_owned(),
             form: ConceptForm::Boolean,
             required: false,
