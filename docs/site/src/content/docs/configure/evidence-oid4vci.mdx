@@ -538,6 +538,12 @@ Two observations apply to that build and setup.
   For this build, choose concept identifiers without dots, such as `urn:example:permit:valid` (a URN).
 - The wallet matched language tags exactly. A device set to `fil` did not select `fil-PH` as a match.
 
+With the adapter's own metadata, this build omitted the label for a structured value and
+showed its fields after the wallet's own rows.
+
+{/* Evidence: products/evidence/fixtures/interoperability/inji-oid4vci/display-receipt.json,
+    runs, remainingWalletBehaviour. */}
+
 ### Check your deployment
 
 Have your front end create a credential offer at `/offers` for a holder-bound definition.

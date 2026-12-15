@@ -1,0 +1,588 @@
+{
+  "schema": "registry.evidence-oid4vci-inji-display-receipt/v1",
+  "testedOn": "2026-12-16",
+  "result": "recorded",
+  "wallet": {
+    "modification": "One line in shared/cryptoutil/cryptoUtil.ts forced the hardware-keystore capability flag to true. The unmodified build stalled at startup on the emulator. The wallet's metadata, issuance and display code stayed unchanged.",
+    "project": "Inji Mobile",
+    "tag": "v1.0.0-rc.1",
+    "commit": "1bd8e369",
+    "package": "io.mosip.residentapp",
+    "versionName": "1.0.0",
+    "versionCode": 1,
+    "build": "arm64-v8a APK built from the tag with one modification. The APK did not establish the product flavour.",
+    "apkSha256": "b7136c09d1482911a275a25737ea3f9c502423aeee1a282055ca2379409944a4"
+  },
+  "device": {
+    "kind": "Android emulator, no physical phone",
+    "systemImage": "system-images;android-33;google_apis;arm64-v8a revision 17",
+    "android": "13",
+    "apiLevel": 33,
+    "architecture": "arm64-v8a",
+    "walletUnlock": "passcode, no biometrics"
+  },
+  "adapter": {
+    "product": "Registry Stack Evidence and evidence-oid4vci",
+    "version": "0.60.0",
+    "build": "Development build (debug, cargo build --locked)",
+    "posture": "development, validationMode supervised-local-development",
+    "credentialIssuer": "https://issuer.rig3339.test",
+    "providerId": "https://evidence.rig3339.test",
+    "metadataServed": "In all three after runs the proxy terminated TLS and forwarded the adapter's issuer metadata unchanged. The wallet received the same document on all twelve reads."
+  },
+  "credential": {
+    "subject": "a made-up company, no person data",
+    "definitions": [
+      {
+        "configuration": "urn:example:requirement:business-registration:v1",
+        "label": [
+          "en",
+          "fil"
+        ],
+        "outputLabels": [
+          "en",
+          "fil"
+        ],
+        "displayOrder": [
+          "status",
+          "registration"
+        ],
+        "logo": "uri only",
+        "colors": true,
+        "representations": [
+          "sd-jwt-vc",
+          "sd-jwt-vc-batch"
+        ]
+      },
+      {
+        "configuration": "urn:example:requirement:trading-licence:v1",
+        "label": "plain",
+        "outputLabels": "plain, one output without a label",
+        "displayOrder": [
+          "licence-status",
+          "licence-number"
+        ],
+        "logo": "none",
+        "colors": false,
+        "representations": [
+          "sd-jwt-vc",
+          "sd-jwt-vc-batch"
+        ]
+      }
+    ],
+    "issuerDisplay": {
+      "label": [
+        "en",
+        "fil"
+      ],
+      "logo": "uri only"
+    },
+    "conceptIdentifiers": "URNs"
+  },
+  "publishedMetadata": {
+    "authorization_servers": [
+      "https://issuer.rig3339.test"
+    ],
+    "credential_configurations_supported": {
+      "urn:example:requirement:business-registration:v1": {
+        "credential_metadata": {
+          "claims": [
+            {
+              "display": [
+                {
+                  "locale": "en",
+                  "name": "Registration status"
+                },
+                {
+                  "locale": "fil",
+                  "name": "Katayuan ng pagpaparehistro"
+                }
+              ],
+              "path": [
+                "urn:example:concept:business-status:v1"
+              ]
+            },
+            {
+              "display": [
+                {
+                  "locale": "en",
+                  "name": "Registered business"
+                },
+                {
+                  "locale": "fil",
+                  "name": "Rehistradong negosyo"
+                }
+              ],
+              "path": [
+                "business"
+              ]
+            }
+          ],
+          "display": [
+            {
+              "background_color": "#12355B",
+              "locale": "en",
+              "logo": {
+                "alt_text": "Kestrel Valley registry seal",
+                "uri": "https://issuer.rig3339.test/static/business-registration-logo.png"
+              },
+              "name": "Business registration",
+              "text_color": "#FFFFFF"
+            },
+            {
+              "background_color": "#12355B",
+              "locale": "fil",
+              "logo": {
+                "alt_text": "Selyo ng rehistro ng Kestrel Valley",
+                "uri": "https://issuer.rig3339.test/static/business-registration-logo.png"
+              },
+              "name": "Pagpaparehistro ng negosyo",
+              "text_color": "#FFFFFF"
+            }
+          ]
+        },
+        "credential_signing_alg_values_supported": [
+          "ES256"
+        ],
+        "cryptographic_binding_methods_supported": [
+          "jwk",
+          "did:jwk"
+        ],
+        "format": "dc+sd-jwt",
+        "proof_types_supported": {
+          "jwt": {
+            "proof_signing_alg_values_supported": [
+              "ES256"
+            ]
+          }
+        },
+        "vct": "urn:example:evidence-type:business-registration:v1"
+      },
+      "urn:example:requirement:trading-licence:v1": {
+        "credential_metadata": {
+          "claims": [
+            {
+              "display": [
+                {
+                  "name": "Licence status"
+                }
+              ],
+              "path": [
+                "urn:example:concept:trading-licence-status:v1"
+              ]
+            },
+            {
+              "display": [
+                {
+                  "name": "Licence number"
+                }
+              ],
+              "path": [
+                "urn:example:concept:trading-licence-number:v1"
+              ]
+            },
+            {
+              "display": [
+                {
+                  "name": "Licensed activity"
+                }
+              ],
+              "path": [
+                "urn:example:concept:licensed-activity:v1"
+              ]
+            }
+          ],
+          "display": [
+            {
+              "name": "Trading licence"
+            }
+          ]
+        },
+        "credential_signing_alg_values_supported": [
+          "ES256"
+        ],
+        "cryptographic_binding_methods_supported": [
+          "jwk",
+          "did:jwk"
+        ],
+        "format": "dc+sd-jwt",
+        "proof_types_supported": {
+          "jwt": {
+            "proof_signing_alg_values_supported": [
+              "ES256"
+            ]
+          }
+        },
+        "vct": "urn:example:evidence-type:trading-licence:v1"
+      }
+    },
+    "credential_endpoint": "https://issuer.rig3339.test/credential",
+    "credential_issuer": "https://issuer.rig3339.test",
+    "display": [
+      {
+        "locale": "en",
+        "logo": {
+          "alt_text": "Kestrel Valley Business Registry seal",
+          "uri": "https://issuer.rig3339.test/static/issuer-logo.png"
+        },
+        "name": "Kestrel Valley Business Registry"
+      },
+      {
+        "locale": "fil",
+        "logo": {
+          "alt_text": "Selyo ng Rehistro ng Negosyo ng Kestrel Valley",
+          "uri": "https://issuer.rig3339.test/static/issuer-logo.png"
+        },
+        "name": "Rehistro ng Negosyo ng Kestrel Valley"
+      }
+    ],
+    "nonce_endpoint": "https://issuer.rig3339.test/nonce"
+  },
+  "runs": [
+    {
+      "deviceLanguage": "en",
+      "trustPromptIssuerName": "Kestrel Valley Business Registry",
+      "homeScreen": {
+        "cards": [
+          {
+            "configuration": "urn:example:requirement:trading-licence:v1",
+            "title": "Trading licence",
+            "logo": "none",
+            "colors": "wallet default (white card, dark text)"
+          },
+          {
+            "configuration": "urn:example:requirement:business-registration:v1",
+            "title": "Business registration",
+            "logo": "none",
+            "colors": "Dark blue background (authored #12355B, approximately #29486A under the wallet overlay), white text"
+          }
+        ],
+        "typesDistinguishable": true
+      },
+      "details": {
+        "urn:example:requirement:business-registration:v1": {
+          "labelledFirst": [
+            "Registration status"
+          ],
+          "thenInWalletOrder": [
+            "Status (wallet check)",
+            "Id Type",
+            "Assurance Profile",
+            "Registration Number",
+            "Organisation Name",
+            "Registered On",
+            "Configuration Revision",
+            "Expires At",
+            "Issued At",
+            "Issuer",
+            "Issued By",
+            "JWT ID",
+            "Observed At",
+            "Provided By",
+            "Purpose",
+            "Form",
+            "Position",
+            "Provides Value For",
+            "Schema",
+            "Subject",
+            "Subject Binding",
+            "Subjects / Binding",
+            "Role",
+            "Supports Requirement",
+            "Verifiable Credential Type"
+          ],
+          "notShown": [
+            "the label of output registration (claim business)",
+            "id",
+            "cnf",
+            "_sd",
+            "_sd_alg"
+          ],
+          "note": "The wallet indented the three fields of the business object after Assurance Profile. Their order varied between issuances."
+        },
+        "urn:example:requirement:trading-licence:v1": {
+          "labelledFirst": [
+            "Licence status",
+            "Licence number",
+            "Licensed activity (default name, no label written)"
+          ],
+          "thenInWalletOrder": [
+            "Status (wallet check)",
+            "Id Type",
+            "Assurance Profile",
+            "Configuration Revision",
+            "Expires At",
+            "Issued At",
+            "Issuer",
+            "Issued By",
+            "JWT ID",
+            "Observed At",
+            "Provided By",
+            "Purpose",
+            "Subject",
+            "Subject Binding",
+            "Subjects / Binding",
+            "Role",
+            "Supports Requirement",
+            "Verifiable Credential Type"
+          ],
+          "notShown": [
+            "id",
+            "cnf",
+            "_sd",
+            "_sd_alg"
+          ]
+        }
+      },
+      "requestsForLogos": 0,
+      "issuance": "both credentials issued"
+    },
+    {
+      "deviceLanguage": "fil",
+      "trustPromptIssuerName": "Rehistro ng Negosyo ng Kestrel Valley",
+      "homeScreen": {
+        "cards": [
+          {
+            "configuration": "urn:example:requirement:trading-licence:v1",
+            "title": "Trading licence",
+            "logo": "none",
+            "colors": "wallet default (white card, dark text)"
+          },
+          {
+            "configuration": "urn:example:requirement:business-registration:v1",
+            "title": "Pagpaparehistro ng negosyo",
+            "logo": "none",
+            "colors": "Dark blue background (authored #12355B, approximately #29486A under the wallet overlay), white text"
+          }
+        ],
+        "typesDistinguishable": true
+      },
+      "details": {
+        "urn:example:requirement:business-registration:v1": {
+          "labelledFirst": [
+            "Katayuan ng pagpaparehistro"
+          ],
+          "thenInWalletOrder": [
+            "Status (wallet check)",
+            "Id Type",
+            "Assurance Profile",
+            "Registration Number",
+            "Organisation Name",
+            "Registered On",
+            "Configuration Revision",
+            "Expires At",
+            "Issued At",
+            "Issuer",
+            "Issued By",
+            "JWT ID",
+            "Observed At",
+            "Provided By",
+            "Purpose",
+            "Form",
+            "Position",
+            "Provides Value For",
+            "Schema",
+            "Subject",
+            "Subject Binding",
+            "Subjects / Binding",
+            "Role",
+            "Supports Requirement",
+            "Verifiable Credential Type"
+          ],
+          "notShown": [
+            "the label of output registration (claim business)",
+            "id",
+            "cnf",
+            "_sd",
+            "_sd_alg"
+          ],
+          "note": "The wallet indented the three fields of the business object after Assurance Profile. Their order varied between issuances."
+        },
+        "urn:example:requirement:trading-licence:v1": {
+          "labelledFirst": [
+            "Licence status",
+            "Licence number",
+            "Licensed activity (default name, no label written)"
+          ],
+          "thenInWalletOrder": [
+            "Status (wallet check)",
+            "Id Type",
+            "Assurance Profile",
+            "Configuration Revision",
+            "Expires At",
+            "Issued At",
+            "Issuer",
+            "Issued By",
+            "JWT ID",
+            "Observed At",
+            "Provided By",
+            "Purpose",
+            "Subject",
+            "Subject Binding",
+            "Subjects / Binding",
+            "Role",
+            "Supports Requirement",
+            "Verifiable Credential Type"
+          ],
+          "notShown": [
+            "id",
+            "cnf",
+            "_sd",
+            "_sd_alg"
+          ]
+        }
+      },
+      "requestsForLogos": 0,
+      "issuance": "both credentials issued"
+    },
+    {
+      "deviceLanguage": "ta",
+      "trustPromptIssuerName": "Kestrel Valley Business Registry",
+      "homeScreen": {
+        "cards": [
+          {
+            "configuration": "urn:example:requirement:trading-licence:v1",
+            "title": "Trading licence",
+            "logo": "none",
+            "colors": "wallet default (white card, dark text)"
+          },
+          {
+            "configuration": "urn:example:requirement:business-registration:v1",
+            "title": "Business registration",
+            "logo": "none",
+            "colors": "Dark blue background (authored #12355B, approximately #29486A under the wallet overlay), white text"
+          }
+        ],
+        "typesDistinguishable": true
+      },
+      "details": {
+        "urn:example:requirement:business-registration:v1": {
+          "labelledFirst": [
+            "Registration status"
+          ],
+          "thenInWalletOrder": [
+            "Status (wallet check)",
+            "Id Type",
+            "Assurance Profile",
+            "Organisation Name",
+            "Registered On",
+            "Registration Number",
+            "Configuration Revision",
+            "Expires At",
+            "Issued At",
+            "Issuer",
+            "Issued By",
+            "JWT ID",
+            "Observed At",
+            "Provided By",
+            "Purpose",
+            "Form",
+            "Position",
+            "Provides Value For",
+            "Schema",
+            "Subject",
+            "Subject Binding",
+            "Subjects / Binding",
+            "Role",
+            "Supports Requirement",
+            "Verifiable Credential Type"
+          ],
+          "notShown": [
+            "the label of output registration (claim business)",
+            "id",
+            "cnf",
+            "_sd",
+            "_sd_alg"
+          ],
+          "note": "The wallet indented the three fields of the business object after Assurance Profile. Their order varied between issuances."
+        },
+        "urn:example:requirement:trading-licence:v1": {
+          "labelledFirst": [
+            "Licence status",
+            "Licence number",
+            "Licensed activity (default name, no label written)"
+          ],
+          "thenInWalletOrder": [
+            "Status (wallet check)",
+            "Id Type",
+            "Assurance Profile",
+            "Configuration Revision",
+            "Expires At",
+            "Issued At",
+            "Issuer",
+            "Issued By",
+            "JWT ID",
+            "Observed At",
+            "Provided By",
+            "Purpose",
+            "Subject",
+            "Subject Binding",
+            "Subjects / Binding",
+            "Role",
+            "Supports Requirement",
+            "Verifiable Credential Type"
+          ],
+          "notShown": [
+            "id",
+            "cnf",
+            "_sd",
+            "_sd_alg"
+          ]
+        }
+      },
+      "requestsForLogos": 0,
+      "issuance": "both credentials issued"
+    }
+  ],
+  "passConditions": {
+    "authoredNamesAndTypesDistinguishable": "pass",
+    "labelledFactsFirstInAuthoredOrder": "Pass for the four scalar outputs. The structured output did not appear in the authored position, so the condition was not met for that output.",
+    "noNameBorrowedFromAnotherLanguageByUs": "Pass. The issuer supplied en, fil and untagged entries. The wallet selected the English entries for ta.",
+    "guardTestIssuanceAndPresentation": "The separate in-process test a_client_that_ignores_display_metadata_still_collects_and_presents passed with the pinned client request shapes. It did not use the emulator."
+  },
+  "remainingWalletBehaviour": [
+    {
+      "item": "logo member name",
+      "observed": "In the probe the wallet fetched the issuer's logo.url at the trust prompt and used it on the card. The adapter supplied only logo.uri in the after runs. The wallet requested neither logo and showed none on the prompt or cards."
+    },
+    {
+      "item": "dotted claim name",
+      "observed": "In the probe a claim name containing dots appeared under the text after the last dot when unlisted. Listing it in claims made the fact disappear from details. The after runs used URN concept identifiers without dots."
+    },
+    {
+      "item": "exact language matching",
+      "observed": "The probe showed that fil did not match fil-PH. For card titles and issuer names the wallet looked for an exact match, then en, then en-US, then the first entry."
+    },
+    {
+      "item": "label fallback",
+      "observed": "The probe showed that the wallet used a single claim label regardless of language. With several labels it used an exact match or the first entry. In the ta run the first entry was en."
+    },
+    {
+      "item": "Id Type row",
+      "observed": "The Id Type row in details repeated the card title."
+    },
+    {
+      "item": "description and credential logos",
+      "observed": "The probe showed no credential description. The wallet neither requested nor displayed a credential logo."
+    },
+    {
+      "item": "structured value",
+      "observed": "The wallet omitted the label for the structured value at path [\"business\"]. It showed the three fields under their own names after Status, Id Type and Assurance Profile."
+    },
+    {
+      "item": "wallet row labels",
+      "observed": "The wallet's own row labels, including Id Type, Assurance Profile and Issuer, stayed in English in the fil and ta runs."
+    },
+    {
+      "item": "shareable information",
+      "observed": "View Shareable Information listed disclosures under raw claim names such as Urn:example:concept:business-status:v1 and Business, without the display labels."
+    }
+  ],
+  "otherObservations": [
+    "Before display metadata, the English run at bd6e73ef84a69b609a88761eed1050cef06481ad showed two indistinguishable Identity Card titles, default colours, no logos and a blank issuer name at the trust prompt. Details began with Status, Id Type (Identity Card) and raw concept URNs. Business registration had 17 technical rows and the trading licence had 13.",
+    "A separate probe at the same revision served edited issuer metadata for business registration. The adapter still handled issuance. The wallet preferred credential_metadata.display over a configuration-level display and showed listed scalar facts in claims order. A listed zero appeared. False and empty values were not tested.",
+    "After the adapter added display metadata, each run started with an empty wallet and issued both credentials. Both cards were opened in each run. The system locales en-US, fil-PH and ta-IN corresponded to wallet languages en, fil and ta. The technical row counts stayed the same.",
+    "The wallet read the issuer metadata before the trust prompt and again immediately after download. Opening a card made no request. The wallet did not fetch type metadata, even in the probe with an HTTPS vct."
+  ],
+  "claimBoundary": "These observations cover issuance and display for two synthetic credential types on one modified Inji Mobile v1.0.0-rc.1 build on an Android 13 emulator in development. There was no presentation from the device. The runs did not test the unmodified build beyond startup, a physical phone, hardware-backed keys, camera scanning or languages outside the wallet's six. They do not isolate the effect of display changes on configurationRevision or establish OpenID conformance, certification or general Inji compatibility."
+}
