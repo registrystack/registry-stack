@@ -247,6 +247,8 @@ fn configuration_for(definition: &EvidenceDefinition) -> Option<CredentialConfig
 pub(crate) mod tests {
     use super::*;
 
+    use registry_platform_yaml::LocalizedText;
+
     use crate::config::DeliveryConfig;
 
     pub(crate) const DEFINITIONS: &str = r#"{
@@ -317,6 +319,99 @@ pub(crate) mod tests {
 
     fn catalog() -> CredentialCatalog {
         CredentialCatalog::derive(&document()).expect("the catalog is valid")
+    }
+
+    fn credential_metadata(document: &EvidenceDefinitionsDocument) -> Value {
+        let metadata = CredentialCatalog::derive(document)
+            .expect("the catalog is valid")
+            .issuer_metadata(&crate::config::tests::valid_config());
+        let configuration = &metadata["credential_configurations_supported"]
+            ["urn:example:requirement:holder-bound"];
+        assert!(configuration.get("display").is_none());
+        configuration["credential_metadata"].clone()
+    }
+
+    #[test]
+    fn the_default_credential_name_is_the_identifier_made_readable() {
+        let mut document = document();
+        let definition = &mut document.definitions[0];
+        definition.handle = "review-status_card".to_owned();
+        definition.concepts[0].handle = "review_result".to_owned();
+
+        let metadata = credential_metadata(&document);
+        let display = json!([{"name": "Review status card"}]);
+        let claims = json!([{
+            "path": ["urn:example:concept:outcome"],
+            "display": [{"name": "Review result"}]
+        }]);
+        assert!(metadata["display"] == display);
+        assert!(metadata["claims"] == claims);
+    }
+
+    fn translated_document(alt_text: Value) -> EvidenceDefinitionsDocument {
+        let mut document = document();
+        let definition = &mut document.definitions[0];
+        definition.label = Some(LocalizedText::Localized(BTreeMap::from([
+            ("fr-CA".to_owned(), "Attestation".to_owned()),
+            ("en".to_owned(), "Certificate".to_owned()),
+        ])));
+        definition.display = Some(
+            serde_json::from_value(json!({
+                "logo": {"uri": "https://registry.example.org/logo.png", "altText": alt_text}
+            }))
+            .expect("the display parses"),
+        );
+        document
+    }
+
+    #[test]
+    fn authored_names_are_published_per_language_and_a_plain_name_carries_no_locale() {
+        let mut document = translated_document(json!("Seal"));
+        document.definitions[0].concepts[0].label =
+            Some(LocalizedText::Plain("Decision".to_owned()));
+
+        let metadata = credential_metadata(&document);
+        let logo = json!({"uri": "https://registry.example.org/logo.png", "alt_text": "Seal"});
+        let display = json!([
+            {"name": "Certificate", "locale": "en", "logo": logo},
+            {"name": "Attestation", "locale": "fr-CA", "logo": logo}
+        ]);
+        let claim_display = json!([{"name": "Decision"}]);
+        assert!(metadata["display"] == display);
+        assert!(metadata["claims"][0]["display"] == claim_display);
+    }
+
+    #[test]
+    fn a_missing_translation_is_omitted_never_copied_from_another_language() {
+        let mut document = translated_document(json!({"en": "Seal"}));
+        document.definitions[0].concepts[0].label = Some(LocalizedText::Localized(BTreeMap::from(
+            [("fr-CA".to_owned(), "Décision".to_owned())],
+        )));
+
+        let metadata = credential_metadata(&document);
+        let display = json!([
+            {
+                "name": "Certificate", "locale": "en",
+                "logo": {"uri": "https://registry.example.org/logo.png", "alt_text": "Seal"}
+            },
+            {
+                "name": "Attestation", "locale": "fr-CA",
+                "logo": {"uri": "https://registry.example.org/logo.png"}
+            }
+        ]);
+        let claim_display = json!([{"name": "Décision", "locale": "fr-CA"}]);
+        assert!(metadata["display"] == display);
+        assert!(metadata["claims"][0]["display"] == claim_display);
+    }
+
+    #[test]
+    fn absent_branding_publishes_no_branding_member() {
+        let mut document = document();
+        document.definitions[0].label = Some(LocalizedText::Plain("Certificate".to_owned()));
+
+        let metadata = credential_metadata(&document);
+        let display = json!([{"name": "Certificate"}]);
+        assert!(metadata["display"] == display);
     }
 
     #[test]
