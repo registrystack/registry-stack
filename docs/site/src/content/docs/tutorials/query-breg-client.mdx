@@ -35,12 +35,16 @@ Choose a language and follow its commands throughout. You can also run both exam
 ## Set the registry address and editor file
 
 In `contacts`, use the `run_id` you set for [the running register](../change-a-registry-with-an-action/#find-the-running-register).
-Only repeat the assignment below if you opened a new terminal or restarted the register.
-Find the ID with `rstack dev status .` or, if the register is stopped, use the ID from `rstack dev start`.
+If you opened a new terminal or restarted the register, set `run_id="<run-id>"` with the ID from `rstack dev status .`.
+If the register is stopped, use the ID from `rstack dev start`.
+
+{/* The tutorial runner starts each page in a fresh shell. Restore the ID captured on the previous page.
 
 ```sh test-cwd="contacts"
 run_id="<run-id>"
 ```
+
+*/}
 
 Check the address for that run.
 
@@ -481,7 +485,7 @@ Look for five contacts, including **Grace Hopper** with `grace@example.test`.
 Check **Ada Lovelace** against the last email change you ran.
 Python sets `ada@lovelace.example.test` and Node sets `ada@analytical.example.test`.
 
-{/* Evidence: crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi;
+{/* Evidence: `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`;
     crates/registry-breg-client-node/client.d.ts; crates/registry-breg-client/src/actions.rs;
     crates/registry-breg-client/src/proposal.rs; products/breg/examples/minimal/registry.yaml; crates/registry-rstack-dev/src/lib.rs. */}
 
@@ -503,6 +507,7 @@ To resume, run `rstack dev start` in `contacts`.
 The port can change and a fresh editor token has its own header file.
 Use the new run ID to [set `REGISTRY_URL` and `EDITOR_FILE` again](#set-the-registry-address-and-editor-file)
 before returning to `contacts-app`.
+If you're using Python in a new terminal, run `. .venv/bin/activate` before `python read.py`.
 For other operations, see the [client reference](../../reference/breg-client-capabilities/).
 
 {/* Evidence: crates/registry-rstack-dev/src/products.rs, start;
