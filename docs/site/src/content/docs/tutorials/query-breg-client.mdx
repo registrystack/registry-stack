@@ -29,7 +29,7 @@ Choose Python, Node.js or Rust. You'll add Ada Lovelace, change her email addres
   outcome="Your program reads three contacts and adds two more."
   time="About 20 minutes"
   level="Application developer"
-  prerequisites={['Python 3.11+ with uv, Node.js 24.11+ or Rust 1.95+', { label: 'Running contacts project', href: '/tutorials/change-a-registry-with-an-action/' }]}
+  prerequisites={['Python, Node.js or Rust', 'Linux or macOS', { label: 'Running contacts project', href: '/tutorials/change-a-registry-with-an-action/' }]}
 />
 
 ## Set the registry address and editor file
@@ -111,7 +111,7 @@ The program reads the registry name and version from the contract.
 <Tabs syncKey="native-client">
 <TabItem label="Python">
 
-Create a virtual environment and install the client.
+Use Python 3.11 or later with uv. Create a virtual environment and install the client.
 
 ```sh
 uv venv
@@ -163,7 +163,7 @@ Registered contact registered@example.test
 </TabItem>
 <TabItem label="Node.js">
 
-Use `--prefix .` to install in `contacts-app` even inside another npm project.
+Use Node.js 24.11 or later. The `--prefix .` option installs the client in `contacts-app` even inside another npm project.
 
 ```sh
 npm --prefix . install "@registrystack/client-node@$version"
@@ -213,7 +213,7 @@ Registered contact registered@example.test
 </TabItem>
 <TabItem label="Rust">
 
-Use the Rust client from the matching release tag.
+Use Rust 1.95 or later and the client from the matching release tag.
 
 ```sh test-skip="Rust uses the client crate from the matching release tag"
 cargo init --bin --vcs none
@@ -476,7 +476,8 @@ cargo run -- change "<record-id>" ada@lovelace.example.test
 </Tabs>
 
 Find Ada's record ID under `contact-email` in the receipt. The first change gives you revision `2`.
-To see a refusal, run the command for your language with an ID that does not exist.
+Try an ID that does not exist. The client looks up the contact first.
+When the registry refuses that lookup, the program stops before it sends the Action.
 
 <Tabs syncKey="native-client">
 <TabItem label="Python">

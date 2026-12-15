@@ -93,7 +93,8 @@ If the request fails or verification fails, you have no answer.
   level="Local development with synthetic data"
   prerequisites={[
     { label: 'Running age checker', href: '/tutorials/control-who-can-request-evidence/' },
-    'Python 3.11+ with uv, Node.js 24.11+ or Rust 1.95+ on Linux or macOS',
+    'Python, Node.js or Rust',
+    'Linux or macOS',
   ]}
 />
 
@@ -159,6 +160,8 @@ Pass the header file path to the program without the `@`.
 <Tabs syncKey="native-client">
 <TabItem label="Python">
 
+Use Python 3.11 or later with uv.
+
 ```sh test-skip="the Evidence runner installs the matching wheel before running the example"
 uv venv
 . .venv/bin/activate
@@ -184,6 +187,8 @@ verified = client.verify(prepared, response)
 </TabItem>
 <TabItem label="Node.js">
 
+Use Node.js 24.11 or later.
+
 ```sh test-skip="alternate Node.js route uses the native package for the selected release"
 npm --prefix . install "@registrystack/client-node@<version>"
 node age-check.mjs "<evidence-url>" "<age-headers>"
@@ -200,7 +205,7 @@ const verified = client.verify(prepared, response);
 </TabItem>
 <TabItem label="Rust">
 
-The Rust client ships as source. Set up the downloaded program with the matching release tag.
+Use Rust 1.95 or later. Build the downloaded program with the client from the matching release tag.
 
 ```sh test-skip="alternate Rust route builds the native crate from the selected release tag"
 cargo init --bin --vcs none
@@ -282,10 +287,11 @@ Look for `REPLAYED adult=true` followed by `REFUSED signature`.
 </TabItem>
 </Tabs>
 
-A replay checks the earlier decision only.
-For a fresh answer, move `decision` to a private location. The program refuses to overwrite it.
-For a new run, move the old `.evidence/requests/age-checker/` directory out of the project and keep it private.
-[Start the project again](#use-the-age-checker), repeat the preparation step and run the installed program with the new URL and header path.
+A replay checks the earlier decision only. To get a fresh answer after stopping Evidence, start in `age-check-client`.
+
+1. Move `decision/` and `../age-check/.evidence/requests/age-checker/` to private storage. The programs refuse to overwrite them.
+2. Run `cd ../age-check` and `rstack dev start .`. Use the new run ID to [get a token](#use-the-age-checker), then [prepare the request](#prepare-the-request).
+3. Run `cd ../age-check-client`. Run your installed program again with the new URL and header path.
 
 {/* Evidence: crates/registry-evidence-client/src/retained.rs, verify_as_of;
     crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, verify_retained_as_of;
