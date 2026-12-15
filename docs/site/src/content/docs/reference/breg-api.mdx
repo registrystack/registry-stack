@@ -323,7 +323,12 @@ Immediate Action receipts and Proposal documents carry `actingFor` when created 
 Every `2xx` response to a request that carried a valid header also carries the response header `Registry-Acting-For`, equal to the value you sent, as confirmation that BReg bound that party.
 A route that would succeed without binding it answers `400 request.acting-for-not-applicable` instead, and a response whose binding BReg cannot confirm answers `503 source.unavailable`, a recurring server defect with no `Retry-After` that may follow a committed write.
 The echo confirms that the route bound the party, not that every sub-read was narrowed: Record values a grant with no membership boundary reads, such as review context values, are not narrowed to the party.
-The Registry Stack clients do not send `Registry-Acting-For` yet, and no committed generated client covers `GET /v1/acting-for/parties`.
+The generated TypeScript clients for `minimal` and `facility` expose `GET /v1/acting-for/parties` as `acting-for.parties.list`.
+Both require `register` on every response page, including empty pages.
+Registry Stack clients do not send `Registry-Acting-For` automatically.
+{/* Evidence: clients/typescript/generated/breg-minimal.ts and clients/typescript/generated/breg-facility.ts, Schema_BRegActingForPartiesPageV1;
+    clients/typescript/core.ts, Transport;
+    crates/registry-breg-client/src/client.rs. */}
 Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals, and committed membership writes record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`).
 Refusals never record `memberships`.
 
