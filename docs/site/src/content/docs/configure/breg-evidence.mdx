@@ -175,8 +175,18 @@ The import supplies no AssertionDefinition or Evidence caller grant.
 To add a dedicated lookup client, open a ready BReg run from
 [`rstack dev`](../run-a-project-with-rstack-dev/) and run `bregctl prepare-source PROJECT --run-id RUN_ID`.
 Select one unique identifier, the fields the Source may see, and an explicit row boundary or
-`--all-records`. Use `--lookup` to set the ID of the new lookup. Review the preview before adding
-`--apply`. Stop the run and generate the export with
+`--all-records`. Use `--lookup` to set the ID of the new lookup.
+Inspection and preview report `applied: false` and take no write lock.
+Review the preview, then add `--apply`. A successful apply reports `applied: true`.
+
+If an apply stops partway through, inspection and preview refuse to continue.
+Repeat `bregctl prepare-source` on the same run with `--apply` and the same
+Record type, identifier field, readable fields, lookup, client, access profile and row scope.
+For a row boundary, reuse the same field and claim. The recovery message omits the row value.
+Point `--row-value-file` at an owner-only file containing the original JSON string.
+The file path can change.
+
+After a successful apply, stop the run and generate the export with
 `--authentication oauth2-private-key-jwt`. Import it and configure the named
 connection in Evidence's `local-target.yaml` with that authentication type.
 
@@ -204,7 +214,8 @@ or without a preview.
 Maintain an already imported Source through `source diff` and `source update`.
 
 {/* Evidence: crates/registry-evidencectl/src/source_cli.rs;
-    crates/registry-bregctl/src/prepare_source.rs. */}
+    crates/registry-bregctl/src/prepare_source.rs;
+    crates/registry-bregctl/tests/evidence_source.rs. */}
 
 ## Configure the connection in Evidence
 

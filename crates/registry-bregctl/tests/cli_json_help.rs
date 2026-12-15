@@ -1,7 +1,21 @@
 //! `bregctl help --format json` publishes the machine-readable command tree
 //! with the same schema the offline CLI reference catalog uses.
 
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
+
+#[test]
+fn version_prints_one_plain_line_even_with_json_format() {
+    let expected = format!("bregctl {}\n", registry_platform_buildinfo::DISPLAY_VERSION);
+    for arguments in [&["--version"][..], &["--format", "json", "--version"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .args(arguments)
+            .output()
+            .expect("run bregctl");
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{arguments:?}: {output:?}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{arguments:?}");
+    }
+}
 
 #[test]
 fn help_honours_the_global_json_format_with_the_catalog_schema() {
