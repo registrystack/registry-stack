@@ -79,6 +79,15 @@
   `POST /v1/responses/{request_id}`) are unchanged. Migration: remove
   `Registry-Acting-For` and `Registry-Acting-For-Actor` headers from personal
   requests to `evidence-oid4vp`.
+- BREAKING: `evidence check --runtime-config <file>` now checks ownership
+  and permissions and requires a regular file named `runtime.yaml`.
+  Keep the file unchanged while the check reads it. Replace
+  `./runtime.yaml` with `runtime.yaml` or an absolute path without dot segments
+  or symbolic links. The check exits `1` for a wrong name or directory and
+  `3` for a missing or unreadable `runtime.yaml`. You can still stage the
+  file at mode `0600`. Startup and the optional `--require-runtime-dependencies`
+  check require frozen inputs. See
+  [offline runtime file checks](../../docs/site/src/content/docs/reference/configuration-files.mdx#offline-runtime-file-checks).
 
 ## 0.59.0
 

@@ -117,11 +117,12 @@ A process running in `production` enforces four boundaries:
   group-writable runtime configuration file or ancestor directory
   (`platform.runtime-config.unsafe-file`). A root-owned sticky ancestor such as `/tmp` is exempt.
   `development` permits group write access, while foreign ownership, other write access, and
-  symbolic links stay refused in both postures. Registry Evidence also refuses a writable
-  `runtime.yaml` in both postures unless the file sits on a read-only mount.
-  Offline `check` commands do not all enforce startup path and ownership checks.
-  See [how a runtime reads its file](../../reference/configuration-files/#how-a-runtime-reads-its-file)
-  for the shared rule and mounted-file fixes.
+  symbolic links stay refused in both postures.
+  The [listed offline runtime file checks](../../reference/configuration-files/#offline-runtime-file-checks)
+  for Base Registry Engine, Registry Adapter, and Registry Evidence apply these rules under the checking account.
+  Ordinary `evidence check` accepts an owner-writable `runtime.yaml` during staging.
+  In both postures, Evidence startup and `evidence check --require-runtime-dependencies` require
+  [read-only inputs](../../reference/configuration-files/#how-a-runtime-reads-its-file).
 - **Development-marked peers.** Production checks the response posture on product API calls and
   signed outbound deliveries that use the shared peer policy.
   For signed deliveries, it checks header bounds first, then refuses the exact lowercase
@@ -154,6 +155,11 @@ A process running in `production` enforces four boundaries:
     trusted_runtime_path_refuses_a_writable_ancestor,
     trusted_ownership_refuses_a_foreign_owner_in_both_postures;
     crates/registry-evidence/src/bundle.rs, validate_read_only;
+    crates/registry-evidence/src/main.rs, prove_runtime_dependencies;
+    crates/registry-evidence/tests/cli.rs, check_passes_offline_without_secrets_or_immutable_modes;
+    crates/registry-breg/tests/runtime_config.rs, offline_check_enforces_declared_posture_for_runtime_file_and_ancestor_modes;
+    crates/registry-adapterctl/tests/check.rs, assert_runtime_write_policy;
+    crates/registry-adapterctl/src/payments.rs, require_trusted_ownership;
     crates/registry-platform-httputil/src/lib.rs, PeerPolicy, validate_response_headers,
     ResponseHeaderError::DevelopmentPeer;
     crates/registry-platform-oidc/src/authorization_claims.rs, POSTURE_CLAIM,

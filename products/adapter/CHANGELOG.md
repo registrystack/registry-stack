@@ -16,6 +16,14 @@
   Payment responses continue a valid incoming trace or return a generated one.
   Both payment event tables also record verified context in `call_context`.
   Background events leave both columns `NULL`.
+- BREAKING: `adapterctl check`, `adapterctl job check`, and
+  `adapterctl payments check` now enforce runtime path and permission rules
+  offline. Replace `./runtime.yaml` with `runtime.yaml` or an absolute path
+  without dot segments or symbolic links. When you omit `--runtime-config`,
+  the job check applies the same rules to `job-runtime.yaml` beside the pack.
+  It exits `1` for a directory or dangling link and `3` for a missing or
+  unreadable file. Job and payment diagnostics keep the supplied path. See
+  [offline runtime file checks](../../docs/site/src/content/docs/reference/configuration-files.mdx#offline-runtime-file-checks).
 
 - The `openspp-api-v2` pack and [OpenSPP Consultation example](examples/openspp-consultation/README.md)
   support Retrieve and Lookup by external identifier. The example exposes only
