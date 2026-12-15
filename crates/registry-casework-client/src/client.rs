@@ -740,7 +740,7 @@ impl CaseworkClient {
                 // An empty 404 is the absent draft; a problem-bearing 404
                 // names the refusal that kept the draft from being read.
                 if exact_media_type(response.headers(), PROBLEM_MEDIA_TYPE) {
-                    return Err(self.problem_or_status(response, false).await);
+                    return Err(self.problem_or_status(response).await);
                 }
                 require_empty_response(response, status, &trace_id).await?;
                 Ok(CaseworkComplete {
@@ -748,7 +748,7 @@ impl CaseworkClient {
                     trace_id,
                 })
             }
-            _ => Err(self.problem_or_status(response, false).await),
+            _ => Err(self.problem_or_status(response).await),
         }
     }
 
@@ -1691,7 +1691,7 @@ impl CaseworkClient {
             let status = response.status();
             let retry_after = RetryAfter::from_headers(response.headers());
             keyed_attempt(
-                self.json_answer(response, expected_status, true).await,
+                self.json_answer(response, expected_status).await,
                 Some(status),
                 retry_after,
             )
@@ -1734,24 +1734,17 @@ impl CaseworkClient {
         expected_status: StatusCode,
     ) -> Result<CaseworkComplete<T>, CaseworkClientError> {
         let response = self.send(request).await?;
-        self.json_answer(response, expected_status, false).await
+        self.json_answer(response, expected_status).await
     }
 
     async fn json_answer<T: ClientResponse>(
         &self,
         response: Response,
         expected_status: StatusCode,
-        keyed_mutation: bool,
     ) -> Result<CaseworkComplete<T>, CaseworkClientError> {
         let status = response.status();
         if status != expected_status {
-            // Listing grants uses the same path without a keyed mutation.
-            let mut path = response.url().path().rsplit('/');
-            let grant_approval = keyed_mutation
-                && path.next() == Some("task-grants")
-                && path.nth(1) == Some("review-tasks")
-                && path.next() == Some("v1");
-            return Err(self.problem_or_status(response, grant_approval).await);
+            return Err(self.problem_or_status(response).await);
         }
         let trace_id = response_trace(status, response.headers())?;
         if !exact_media_type(response.headers(), JSON_MEDIA_TYPE) {
@@ -1783,7 +1776,7 @@ impl CaseworkClient {
     ) -> Result<CaseworkComplete<()>, CaseworkClientError> {
         let status = response.status();
         if status != expected_status {
-            return Err(self.problem_or_status(response, false).await);
+            return Err(self.problem_or_status(response).await);
         }
         let trace_id = response_trace(status, response.headers())?;
         let body =
@@ -1825,11 +1818,7 @@ impl CaseworkClient {
         Ok(response)
     }
 
-    async fn problem_or_status(
-        &self,
-        response: Response,
-        grant_approval: bool,
-    ) -> CaseworkClientError {
+    async fn problem_or_status(&self, response: Response) -> CaseworkClientError {
         let status = response.status();
         let trace_id = response_trace(status, response.headers()).ok();
         let original_attempt_values: Vec<HeaderValue> = response
@@ -1929,7 +1918,6 @@ impl CaseworkClient {
             document.type_uri,
             document.trace_id.as_str().to_owned(),
             validation,
-            grant_approval.then_some(document.detail.as_str()),
         )
     }
 }

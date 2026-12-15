@@ -1208,7 +1208,7 @@ async fn review_task_grant_revocation_requires_the_selected_invalidated_grant() 
 }
 
 #[tokio::test]
-async fn review_task_grant_approval_preserves_only_confirmed_assertion_limit_advice() {
+async fn task_grant_assertion_limit_advice_depends_only_on_the_validation_path_and_reason() {
     const LIMIT: &str = "The task grant assertion exceeds the 32768-byte exchange limit. Choose a template with fewer permissions, scopes or subject fields.";
     const GENERIC: &str = "The Casework request is invalid.";
     let token = BearerToken::new("fixture-token").unwrap();
@@ -1218,14 +1218,14 @@ async fn review_task_grant_approval_preserves_only_confirmed_assertion_limit_adv
         template_version: "1".into(),
     };
     for (detail, path, reason, expected) in [
-        (LIMIT, "$.assertion", "maximum-bytes-exceeded", LIMIT),
-        (GENERIC, "$.assertion", "maximum-bytes-exceeded", GENERIC),
+        (GENERIC, "$.assertion", "maximum-bytes-exceeded", LIMIT),
         (
             "remote-canary",
             "$.assertion",
             "maximum-bytes-exceeded",
-            GENERIC,
+            LIMIT,
         ),
+        (LIMIT, "$.assertion", "maximum-bytes-exceeded", LIMIT),
         (LIMIT, "$.templateId", "maximum-bytes-exceeded", GENERIC),
         (LIMIT, "$.assertion", "schema-mismatch", GENERIC),
     ] {
@@ -1251,36 +1251,37 @@ async fn review_task_grant_approval_preserves_only_confirmed_assertion_limit_adv
         ))
         .await;
         let auth = CaseworkAuth::new(&token, "staff");
-        let Err(error) = fixture
+        let Err(approval_error) = fixture
             .client
             .approve_review_task_grant(auth, task_id, 3, "fixture", &approval)
             .await
         else {
             panic!("expected approval refusal")
         };
-        assert!(!error.is_outcome_unknown());
-        assert!(!format!("{error:?}").contains("remote-canary"));
-        let CaseworkClientError::Problem {
-            status: 400,
-            code: CaseworkProblemCode::RequestInvalid,
-            detail: Some(actual),
-            validation: Some(validation),
-            ..
-        } = error
+        // Listing grants uses the same path without a keyed mutation.
+        let Err(list_error) = fixture
+            .client
+            .list_review_task_grants(CaseworkAuth::new(&token, "staff"), task_id)
+            .await
         else {
-            panic!("expected a validation refusal")
+            panic!("expected list refusal")
         };
-        assert_eq!(actual, expected);
-        assert_eq!(validation.path, path);
-        if expected == LIMIT {
-            assert_eq!(
-                validation.reason,
-                ReviewValidationReason::MaximumBytesExceeded
-            );
-            assert!(matches!(
-                fixture.client.list_review_task_grants(CaseworkAuth::new(&token, "staff"), task_id).await,
-                Err(CaseworkClientError::Problem { detail: Some(text), .. }) if text == GENERIC
-            ));
+        for error in [approval_error, list_error] {
+            assert!(!error.is_outcome_unknown());
+            assert!(!format!("{error} {error:?}").contains("remote-canary"));
+            let CaseworkClientError::Problem {
+                status: 400,
+                code: CaseworkProblemCode::RequestInvalid,
+                detail: Some(actual),
+                validation: Some(validation),
+                ..
+            } = error
+            else {
+                panic!("expected a validation refusal")
+            };
+            assert_eq!(actual, expected);
+            assert_eq!(validation.path, path);
+            assert_eq!(json!(validation.reason), reason);
         }
     }
 }

@@ -646,15 +646,12 @@ impl CaseworkClientError {
         problem_type: String,
         trace_id: String,
         validation: Option<Box<ReviewValidationError>>,
-        approval_detail: Option<&str>,
     ) -> Self {
         const ASSERTION_LIMIT: &str = "The task grant assertion exceeds the 32768-byte exchange limit. Choose a template with fewer permissions, scopes or subject fields.";
         let detail = if code == CaseworkProblemCode::RequestInvalid
-            && approval_detail == Some(ASSERTION_LIMIT)
             && validation.as_ref().is_some_and(|error| {
                 error.path == "$.assertion"
                     && error.reason == ReviewValidationReason::MaximumBytesExceeded
-                    && error.allowed.is_empty()
             }) {
             Some(ASSERTION_LIMIT.to_owned())
         } else {
@@ -845,7 +842,7 @@ impl CaseworkClientError {
                         }))
                     }
                 };
-                Self::validated_problem(status, code, problem_type, trace_id, validation, None)
+                Self::validated_problem(status, code, problem_type, trace_id, validation)
             }
             _ => Self::Protocol {
                 status: 0,
