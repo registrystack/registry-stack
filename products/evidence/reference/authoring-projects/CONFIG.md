@@ -733,6 +733,15 @@ assertionDefinitions.*.derive.selectorInputs[].alternatives[].profile
 assertionDefinitions.*.derive.selectorInputs[].role
 assertionDefinitions.*.description
 assertionDefinitions.*.disclosureGuard
+assertionDefinitions.*.display
+assertionDefinitions.*.display.backgroundColor
+assertionDefinitions.*.display.logo
+assertionDefinitions.*.display.logo.altText
+assertionDefinitions.*.display.logo.altText.*
+assertionDefinitions.*.display.logo.uri
+assertionDefinitions.*.display.order
+assertionDefinitions.*.display.order[]
+assertionDefinitions.*.display.textColor
 assertionDefinitions.*.existenceDisclosure
 assertionDefinitions.*.fixtures
 assertionDefinitions.*.grantCeiling
@@ -745,6 +754,7 @@ assertionDefinitions.*.grantCeiling.authorities[]
 assertionDefinitions.*.grantCeiling.valueOrigins
 assertionDefinitions.*.grantCeiling.valueOrigins[]
 assertionDefinitions.*.label
+assertionDefinitions.*.label.*
 assertionDefinitions.*.observationTimezone
 assertionDefinitions.*.outputs
 assertionDefinitions.*.outputs.*
@@ -755,6 +765,7 @@ assertionDefinitions.*.outputs.*.codelistVersion
 assertionDefinitions.*.outputs.*.concept
 assertionDefinitions.*.outputs.*.description
 assertionDefinitions.*.outputs.*.label
+assertionDefinitions.*.outputs.*.label.*
 assertionDefinitions.*.outputs.*.maximum
 assertionDefinitions.*.outputs.*.maximumBytes
 assertionDefinitions.*.outputs.*.maximumItems
@@ -1085,6 +1096,13 @@ secretProviders.file
 secretProviders.file.root
 service
 service.issuer
+service.issuerDisplay
+service.issuerDisplay.label
+service.issuerDisplay.label.*
+service.issuerDisplay.logo
+service.issuerDisplay.logo.altText
+service.issuerDisplay.logo.altText.*
+service.issuerDisplay.logo.uri
 service.providerId
 service.publicOrigin
 service.trustDomain
