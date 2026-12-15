@@ -375,10 +375,16 @@ async fn send(
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap();
     request.extensions_mut().insert(claims);
+    let is_openapi = method == "GET" && request.uri().path() == "/openapi.json";
     let response = app.call(request).await.unwrap();
     let status = response.status();
-    let body =
-        serde_json::from_slice(&to_bytes(response.into_body(), 128 * 1024).await.unwrap()).unwrap();
+    let limit = if is_openapi && status == StatusCode::OK {
+        1024 * 1024
+    } else {
+        128 * 1024
+    };
+    let bytes = to_bytes(response.into_body(), limit).await.unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap();
     (status, body)
 }
 
