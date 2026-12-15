@@ -4397,8 +4397,12 @@ fn coordinator_starter_starts_with_run_owned_keys() {
 /// set and none is installed, so the launcher runs the built `evidencectl` as
 /// the host. `docker_state` lets the fake Docker CLI log its calls; without it
 /// the fake answers as a CLI whose daemon is not running, so any call fails.
-fn evidence_only_dev(state: &std::path::Path, docker_state: Option<&std::path::Path>) -> Command {
-    let mut command = rstack_dev(state, true);
+fn evidence_only_dev(
+    state: &std::path::Path,
+    docker_state: Option<&std::path::Path>,
+    json: bool,
+) -> Command {
+    let mut command = rstack_dev_with_host(state, json, &missing_binary(state));
     command
         .env_remove("RSTACK_BREGCTL_BIN")
         .env_remove("RSTACK_BREG_BIN")
@@ -4495,36 +4499,81 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
     .unwrap();
     fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
 
-    let dev = |action: &str| {
-        evidence_only_dev(&state, None)
+    let dev = |action: &str, json| {
+        evidence_only_dev(&state, None, json)
             .current_dir(&project)
             .arg(action)
             .output()
             .unwrap()
     };
-    let started = dev("start");
-    // A failed journey can leave a live run. Stop before inspecting any output.
-    let stopped = dev("stop");
-    let remaining = live_runs(&state);
-    for id in &remaining {
-        let cleanup = evidence_only_dev(&state, None)
-            .args(["stop", id])
-            .output()
-            .unwrap();
-        assert!(cleanup.status.success(), "cleanup: {}", cleanup.status);
-    }
-    assert!(!marker.try_exists().unwrap(), "ran project serve-source.py");
+    // A failed journey or ask can leave a live run. Stop before asserting.
+    let stop = || {
+        let stopped = dev("stop", true);
+        let remaining = live_runs(&state);
+        for id in &remaining {
+            let cleanup = evidence_only_dev(&state, None, true)
+                .args(["stop", id])
+                .output()
+                .unwrap();
+            assert!(cleanup.status.success(), "cleanup: {}", cleanup.status);
+        }
+        assert!(!marker.try_exists().unwrap(), "ran project serve-source.py");
+        assert!(stopped.status.success(), "dev stop: {}", stopped.status);
+        assert!(remaining.is_empty(), "dev stop left a live run");
+    };
+
+    let loopback_origin = |origin: &str| {
+        origin
+            .strip_prefix("http://127.0.0.1:")
+            .is_some_and(|port| port.parse::<u16>().is_ok_and(|port| port > 0))
+    };
+    let started = dev("start", true);
+    let report = serde_json::from_slice::<serde_json::Value>(&started.stdout);
+    let probe = report
+        .as_ref()
+        .ok()
+        .and_then(|report| report["sourceMocks"]["synthetic-register"]["origin"].as_str())
+        .filter(|origin| loopback_origin(origin))
+        .map(|origin| {
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
+                .new_agent()
+                .get(origin)
+                .call()
+        });
+    stop();
     assert!(started.status.success(), "dev start: {}", started.status);
-    let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let report = report.expect("dev start JSON");
     let scenario = &report["scenarios"][0];
-    assert_eq!(scenario["id"].as_str(), Some("ask-adult-status"));
-    assert_eq!(scenario["result"].as_str(), Some("passed"));
-    assert!(stopped.status.success(), "dev stop: {}", stopped.status);
-    assert!(remaining.is_empty(), "dev stop left a live run");
+    assert!(scenario["id"] == "ask-adult-status");
+    assert!(scenario["result"] == "passed");
+    assert!(report["askOnStart"]["answer"] == "yes");
+    assert!(
+        matches!(probe, Some(Err(ureq::Error::StatusCode(401)))),
+        "the source mock must return 401 without its token"
+    );
+
+    let human = dev("start", false);
+    stop();
+    assert!(human.status.success(), "dev start: {}", human.status);
+    let text = std::str::from_utf8(&human.stdout).unwrap();
+    let connection =
+        "  Evidence connection synthetic-register calls the source mock in mocks/source.yaml at ";
+    assert!(text
+        .lines()
+        .any(|line| line.strip_prefix(connection).is_some_and(loopback_origin)));
+    for expected in [
+        "  Asked adult-status about adult as caller: yes (purpose age-check, signature and request binding verified)",
+        "  Repeat it with rstack evidence ask adult-status --subject adult --as caller",
+    ] {
+        assert!(text.lines().any(|line| line == expected), "missing {expected}");
+    }
 }
 
-/// The synthetic HTTP source the standalone Evidence example reads, run from a
-/// copy of the example on a free loopback port and stopped when dropped.
+/// A separately served register from the test fixtures, stopped when dropped.
 struct SyntheticSource(Child);
 
 impl SyntheticSource {
@@ -4532,10 +4581,18 @@ impl SyntheticSource {
     /// port and serves the source there.
     fn start(project: &std::path::Path) -> Self {
         copy_tree(&example_project("evidence/examples/standalone"), project);
+        let plan_path = project.join("dev.yaml");
+        let mut plan = registry_platform_yaml::Reader::new("dev.yaml")
+            .scan(&fs::read(&plan_path).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        plan.as_object_mut().unwrap().remove("sourceMocks").unwrap();
+        fs::write(plan_path, serde_norway::to_string(&plan).unwrap()).unwrap();
         let port = closed_loopback_port();
         let target = project.join("local-target.yaml");
         let text = fs::read_to_string(&target).unwrap();
-        assert!(text.contains("http://127.0.0.1:8081"), "{text}");
+        assert!(text.contains("http://127.0.0.1:8081"));
         fs::write(
             &target,
             text.replace("http://127.0.0.1:8081", &format!("http://127.0.0.1:{port}")),
@@ -4585,16 +4642,22 @@ fn run_evidence_alone(
             .as_secs()
     };
     let before = unix_seconds();
-    let started = evidence_only_dev(&state, docker_state)
+    let started = evidence_only_dev(&state, docker_state, true)
         .args(["start", utf8(&project)])
         .output()
         .unwrap();
     let after = unix_seconds();
     let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
     let run_id = report["run_id"].as_str().unwrap_or_default().to_owned();
+    let stop = || {
+        evidence_only_dev(&state, docker_state, true)
+            .args(["stop", &run_id])
+            .output()
+            .unwrap()
+    };
     if !started.status.success() {
-        dev_json(&state, &["stop", &run_id]);
-        panic!("{started:?}");
+        let cleanup = stop();
+        panic!("dev start: {}, cleanup: {}", started.status, cleanup.status);
     }
     let origin = report["products"]["evidence"]
         .as_str()
@@ -4608,27 +4671,24 @@ fn run_evidence_alone(
         ])
         .output()
         .unwrap();
-    let stopped = evidence_only_dev(&state, docker_state)
-        .args(["stop", &run_id])
-        .output()
-        .unwrap();
+    let stopped = stop();
     if !stopped.status.success() {
-        dev_json(&state, &["stop", &run_id]);
+        let cleanup = stop();
+        panic!("dev stop: {}, cleanup: {}", stopped.status, cleanup.status);
     }
-    assert!(stopped.status.success(), "{stopped:?}");
     assert_eq!(live_runs(&state), Vec::<String>::new());
     assert!(
         readiness.status.success(),
         "curl /ready: {}",
-        String::from_utf8_lossy(&readiness.stderr)
+        readiness.status
     );
     let ready: serde_json::Value =
         serde_json::from_slice(&readiness.stdout).expect("Evidence /ready JSON");
-    assert_eq!(ready["posture"], "development", "Evidence /ready: {ready}");
+    assert!(ready["posture"] == "development", "Evidence /ready posture");
     let expiry = report["expires_at"].as_u64().expect("run expiry");
     assert!(
         (before + 8 * 3600..=after + 8 * 3600).contains(&expiry),
-        "{report}"
+        "unexpected Evidence run expiry"
     );
     report
 }
@@ -4640,22 +4700,23 @@ fn evidence_alone_runs_end_to_end() {
     let scratch = tempfile::tempdir().unwrap();
     let report = run_evidence_alone(scratch.path(), None);
 
-    assert_eq!(report["status"], "ready", "{report}");
-    assert_eq!(report["scenarios"][0]["result"], "passed", "{report}");
+    assert!(report["status"] == "ready");
+    assert!(report["scenarios"][0]["result"] == "passed");
+    assert!(report.get("sourceMocks").is_none());
     let products = report["products"].as_object().unwrap();
-    assert_eq!(products.len(), 1, "{report}");
+    assert_eq!(products.len(), 1);
     assert!(products["evidence"]
         .as_str()
         .unwrap()
         .starts_with("http://127.0.0.1:"));
-    assert_eq!(report["database"]["mode"], "none", "{report}");
+    assert!(report["database"]["mode"] == "none");
     // The report names the runtime configuration the run wrote, so a user can
     // hand it to `evidencectl request prepare --runtime-config`.
     let config = report["runtimeConfigs"]["evidence"].as_str().unwrap();
     assert!(
         std::path::Path::new(config).is_absolute()
             && config.ends_with("/evidence-candidate/runtime.yaml"),
-        "{report}"
+        "unexpected Evidence runtime config path"
     );
 }
 
@@ -4666,7 +4727,7 @@ fn evidence_only_plan_never_calls_docker() {
     fs::create_dir(&docker_state).unwrap();
     let report = run_evidence_alone(scratch.path(), Some(&docker_state));
 
-    assert_eq!(report["status"], "ready", "{report}");
+    assert!(report["status"] == "ready");
     let calls = fs::read_to_string(docker_state.join("argv.log")).unwrap_or_default();
     assert_eq!(calls, "", "Evidence alone ran Docker: {calls}");
 }
