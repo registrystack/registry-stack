@@ -4573,6 +4573,255 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
     }
 }
 
+/// Own the supervisor directly so loss can be tested without signalling a
+/// process found by PID. Only the guard ever signals the mock's group.
+struct SourceMockRun {
+    supervisor: GuardFixture,
+    root: std::path::PathBuf,
+    _scratch: tempfile::TempDir,
+}
+
+impl SourceMockRun {
+    fn start(ttl_seconds: u64, block_package: bool) -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = scratch.path().canonicalize().unwrap();
+        let project = fixture.join("project");
+        copy_tree(&example_project("evidence/examples/standalone"), &project);
+        let state = fixture.join("state");
+        let root = state.join(RUN_ID);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&root)
+            .unwrap();
+        // Packaging refuses to replace an existing candidate. The earlier
+        // target creation, mock launch and Evidence check can all succeed.
+        if block_package {
+            fs::create_dir(root.join("evidence-candidate")).unwrap();
+        }
+        let input = serde_json::json!({
+            "run_id": RUN_ID, "project": project, "ttl_seconds": ttl_seconds,
+            "plan": {
+                "issuer": "run", "journeyFile": "dev-journeys.yaml", "people": {},
+                "products": [{"product": "evidence", "project": ".",
+                    "audience": "urn:example:resource:standalone-evidence"}],
+                "sourceMocks": {"synthetic-register": {"configFile": "mocks/source.yaml"}}
+            },
+            "schema_people": [], "breg_authority": null, "casework_principals": {},
+            "binaries": {"evidence": {"tool": host("evidencectl"), "runtime": host("evidence")}}
+        });
+        fs::write(root.join("input.json"), input.to_string()).unwrap();
+        fs::write(root.join("postgres-identity.json"), "null").unwrap();
+        let supervisor = GuardFixture::capture(
+            Command::new(host("evidencectl"))
+                .args(["rstack-dev", "supervisor"])
+                .arg(&root)
+                .env("RSTACK_DEV_STATE_DIR", state)
+                .env("REGISTRY_STACK_POSTURE", "development")
+                .env_remove("RSTACK_DEV_DATABASE_URL")
+                .env_remove("RSTACK_DEV_DATABASE_CA")
+                .env("PATH", fake_docker_path())
+                .env_remove("FAKE_DOCKER_STATE"),
+        );
+        Self {
+            supervisor,
+            root,
+            _scratch: scratch,
+        }
+    }
+
+    fn wait_for_file(&mut self, name: &str) -> serde_json::Value {
+        let file = self.root.join(name);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !file.try_exists().unwrap() {
+            assert!(
+                self.supervisor.guard.try_wait().unwrap().is_none(),
+                "supervisor exited before {name}"
+            );
+            assert!(Instant::now() < deadline, "timed out waiting for {name}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+    }
+
+    fn ready(&mut self) -> (SourceMock, u64) {
+        let report = self.wait_for_file("report.json");
+        assert!(report["status"] == "ready");
+        let origin = &report["sourceMocks"]["synthetic-register"]["origin"];
+        let mock = SourceMock::listening(self.mock_group(), origin);
+        (mock, report["expires_at"].as_u64().unwrap())
+    }
+
+    fn mock_group(&mut self) -> rustix::process::Pid {
+        let processes = self.wait_for_file("processes.json");
+        let mock = processes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["application"] == "source-mock-synthetic-register")
+            .expect("recorded mock process");
+        let raw = i32::try_from(mock["pgid"].as_u64().unwrap()).unwrap();
+        let group = rustix::process::Pid::from_raw(raw).unwrap();
+        rustix::process::test_kill_process_group(group).expect("live mock group");
+        group
+    }
+
+    fn stop(&self, arguments: &[&str]) -> serde_json::Value {
+        let mut stop = GuardFixture::capture(
+            evidence_only_dev(self.root.parent().unwrap(), None, true)
+                .arg("stop")
+                .arg(RUN_ID)
+                .args(arguments),
+        );
+        assert!(stop.wait_for_exit().success(), "dev stop failed");
+        let report = stop.reply();
+        assert!(report["status"] == "stopped");
+        report
+    }
+}
+
+impl GuardFixture {
+    fn capture(command: &mut Command) -> Self {
+        let guard = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self {
+            guard,
+            workload: None,
+        }
+    }
+
+    fn wait_for_exit(&mut self) -> std::process::ExitStatus {
+        use std::io::Read;
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = self.guard.try_wait().unwrap() {
+                let mut stderr = self.guard.stderr.take().unwrap();
+                assert_eq!(
+                    stderr.read(&mut [0]).unwrap(),
+                    0,
+                    "unexpected development command stderr"
+                );
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "development command did not exit"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn reply(&mut self) -> serde_json::Value {
+        serde_json::from_reader(self.guard.stdout.take().unwrap()).unwrap()
+    }
+}
+
+struct SourceMock {
+    address: std::net::SocketAddr,
+    group: rustix::process::Pid,
+}
+
+impl SourceMock {
+    fn listening(group: rustix::process::Pid, origin: &serde_json::Value) -> Self {
+        let address: std::net::SocketAddr = origin
+            .as_str()
+            .unwrap()
+            .strip_prefix("http://")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(address.ip().is_loopback() && address.port() != 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err() {
+            assert!(Instant::now() < deadline, "the mock never listened");
+            thread::sleep(Duration::from_millis(10));
+        }
+        Self { address, group }
+    }
+
+    fn assert_gone(&self) {
+        assert_eq!(
+            rustix::process::test_kill_process_group(self.group),
+            Err(rustix::io::Errno::SRCH)
+        );
+        assert!(
+            matches!(
+                std::net::TcpStream::connect_timeout(&self.address, Duration::from_secs(1)),
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
+            ),
+            "the mock listener was not released"
+        );
+    }
+}
+
+#[test]
+fn the_source_mock_is_gone_after_stop() {
+    let mut run = SourceMockRun::start(60, false);
+    let (mock, _) = run.ready();
+    run.stop(&[]);
+    assert!(run.supervisor.wait_for_exit().success());
+    assert!(!run.root.try_exists().unwrap());
+    mock.assert_gone();
+}
+
+#[test]
+fn a_failed_start_leaves_no_source_mock() {
+    let mut run = SourceMockRun::start(60, true);
+    // Failed starts have no ready report. Capture the rewritten target and
+    // group while the supervisor still owns both.
+    let group = run.mock_group();
+    let target: serde_json::Value =
+        serde_norway::from_slice(&fs::read(run.root.join("evidence-target/target.yaml")).unwrap())
+            .unwrap_or_else(|_| panic!("cannot read the run target"));
+    let origin = &target["connections"]["synthetic-register"]["endpoints"]["register"]["origin"];
+    let mock = SourceMock::listening(group, origin);
+    assert!(run.supervisor.wait_for_exit().success());
+    let reply = run.supervisor.reply();
+    assert!(reply["outcome"] == "failed");
+    assert!(reply["error"]
+        .as_str()
+        .unwrap()
+        .contains("evidence.package.output-exists"));
+    assert!(!run.root.try_exists().unwrap());
+    mock.assert_gone();
+}
+
+#[test]
+fn an_expired_run_stops_its_source_mock() {
+    let mut run = SourceMockRun::start(3, false);
+    let (mock, expiry) = run.ready();
+    assert!(run.supervisor.wait_for_exit().success());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert!(now.as_secs() >= expiry, "the run ended before expiry");
+    assert!(!run.root.try_exists().unwrap());
+    mock.assert_gone();
+}
+
+#[test]
+fn recovery_releases_a_source_mock_after_supervisor_loss() {
+    let mut run = SourceMockRun::start(60, false);
+    let (mock, _) = run.ready();
+    run.supervisor.guard.kill().unwrap();
+    assert!(!run.supervisor.wait_for_exit().success());
+    let report = run.stop(&["--recover"]);
+    assert!(report["recovered"]["stopped_process_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|group| *group == mock.group.as_raw_nonzero().get()));
+    assert!(!run.root.try_exists().unwrap());
+    mock.assert_gone();
+}
+
 /// A separately served register from the test fixtures, stopped when dropped.
 struct SyntheticSource(Child);
 
