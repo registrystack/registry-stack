@@ -157,7 +157,7 @@ pub(crate) fn run(
                     "arguments",
                     &format!(
                         "`init --from {model}` asks its questions at a terminal; without one, \
-                         pass `--selection <FILE>` or `--starter <NAME>` (one of {})",
+                         pass `--selection <FILE>` or `--selection-preset <NAME>` (one of {})",
                         starter_names(model)
                     ),
                 ))
@@ -242,7 +242,7 @@ fn starter_selection(model: ModelName, name: &str) -> Result<selection::Selectio
             "init.starter.unknown",
             "arguments",
             &format!(
-                "`{name}` is not a starter of `{model}`; the starters are {}",
+                "unknown selection preset `{name}` for `{model}`. Pass `--selection-preset` with one of {}",
                 starter_names(model)
             ),
         ))

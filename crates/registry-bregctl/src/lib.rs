@@ -577,8 +577,8 @@ struct InitArgs {
     #[arg(value_name = "DESTINATION")]
     destination: PathBuf,
     /// Derive the project from an embedded reference model instead of writing
-    /// the example. Without `--selection` or `--starter`, the command asks
-    /// which concepts and properties to select at the terminal.
+    /// the example. Without `--selection` or `--selection-preset`, the command
+    /// asks which concepts and properties to select at the terminal.
     #[arg(long, value_enum, value_name = "MODEL")]
     from: Option<init_from_model::ModelName>,
     /// A selection document naming the concepts and properties to derive;
@@ -587,19 +587,20 @@ struct InitArgs {
         long,
         value_name = "FILE",
         requires = "from",
-        conflicts_with = "starter"
+        conflicts_with = "selection_preset"
     )]
     selection: Option<PathBuf>,
-    /// A selection shipped with the model, by name.
+    /// Use a selection shipped with the model, for example
+    /// `--from publicschema --selection-preset household`.
     #[arg(long, value_name = "NAME", requires = "from")]
-    starter: Option<String>,
+    selection_preset: Option<String>,
     /// Write one of the shipped starter registry projects verbatim instead
     /// of the plain example or a project derived from `--from`.
     #[arg(
         long,
         value_name = "ID",
         value_parser = starters::value_parser(),
-        conflicts_with_all = ["from", "selection", "starter"]
+        conflicts_with_all = ["from", "selection", "selection_preset"]
     )]
     template: Option<String>,
 }
@@ -3528,7 +3529,7 @@ where
             (None, None) => init(&args.destination),
             (None, Some(id)) => starters::run(&args.destination, id),
             (Some(model), None) => {
-                let source = match (&args.selection, &args.starter) {
+                let source = match (&args.selection, &args.selection_preset) {
                     (Some(path), _) => init_from_model::Source::File(path),
                     (None, Some(name)) => init_from_model::Source::Starter(name),
                     (None, None) => init_from_model::Source::Interactive,
@@ -18268,8 +18269,10 @@ mod tests {
         .is_ok());
         for conflicting in [
             vec!["--from", "publicschema"],
+            vec!["--selection", "selection.yaml"],
+            vec!["--selection-preset", "household"],
             vec!["--from", "publicschema", "--selection", "selection.yaml"],
-            vec!["--from", "publicschema", "--starter", "household"],
+            vec!["--from", "publicschema", "--selection-preset", "household"],
         ] {
             let mut arguments = vec![
                 "bregctl",
@@ -18279,8 +18282,30 @@ mod tests {
                 "minimal-directory",
             ];
             arguments.extend(conflicting);
-            assert!(Cli::try_parse_from(&arguments).is_err(), "{arguments:?}");
+            let error = Cli::try_parse_from(&arguments).expect_err("template conflict");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{arguments:?}"
+            );
         }
+    }
+
+    #[test]
+    fn init_selection_file_conflicts_with_a_preset() {
+        let error = Cli::try_parse_from([
+            "bregctl",
+            "init",
+            "project",
+            "--from",
+            "publicschema",
+            "--selection",
+            "selection.yaml",
+            "--selection-preset",
+            "household",
+        ])
+        .expect_err("only one selection source is allowed");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]

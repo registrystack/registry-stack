@@ -4,7 +4,7 @@
 #
 # Use it as it is:
 #
-#   bregctl init my-registry --from publicschema --starter household
+#   bregctl init my-registry --from publicschema --selection-preset household
 #
 # or copy it, edit the copy, and pass the copy with `--selection`. Every
 # `properties` entry names a property of the concept above it, as PublicSchema
