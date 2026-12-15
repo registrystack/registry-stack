@@ -14,10 +14,10 @@ fn invalid_runtime_configuration_reports_evidence_retention_recovery_without_val
         .tempfile()
         .unwrap();
     writeln!(config, "invalid: [{CONFIG_CANARY}").unwrap();
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let status = registry_bregctl::run_from(
-        [
+    for apply in [false, true] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut args = vec![
             OsStr::new("bregctl"),
             OsStr::new("--format"),
             OsStr::new("json"),
@@ -27,26 +27,28 @@ fn invalid_runtime_configuration_reports_evidence_retention_recovery_without_val
             config.path().as_os_str(),
             OsStr::new("--before"),
             OsStr::new("2020-01-01T00:00:00Z"),
-        ],
-        &mut stdout,
-        &mut stderr,
-    );
-    assert_ne!(status, std::process::ExitCode::SUCCESS);
-    assert!(stderr.is_empty());
-    let output = String::from_utf8(stdout).unwrap();
-    for value in [PATH_CANARY, CONFIG_CANARY, "request-retention"] {
-        assert!(!output.contains(value));
+        ];
+        if apply {
+            args.push(OsStr::new("--apply"));
+        }
+        let status = registry_bregctl::run_from(args, &mut stdout, &mut stderr);
+        assert_ne!(status, std::process::ExitCode::SUCCESS);
+        assert!(stderr.is_empty());
+        let output = String::from_utf8(stdout).unwrap();
+        for value in [PATH_CANARY, CONFIG_CANARY, "request-retention"] {
+            assert!(!output.contains(value));
+        }
+        let report: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["command"], "evidence-retention erase-expired");
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "evidence-retention.unavailable");
+        assert_eq!(diagnostic["path"], "evidenceRetention");
+        assert_eq!(diagnostic["artifact"], "evidence-retention-operation");
+        assert_eq!(
+            diagnostic["suggestedAction"],
+            "verify-evidence-retention-operation"
+        );
     }
-    let report: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(report["ok"], false);
-    assert_eq!(report["command"], "evidence-retention erase-expired");
-    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
-    let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "evidence-retention.unavailable");
-    assert_eq!(diagnostic["path"], "evidenceRetention");
-    assert_eq!(diagnostic["artifact"], "evidence-retention-operation");
-    assert_eq!(
-        diagnostic["suggestedAction"],
-        "verify-evidence-retention-operation"
-    );
 }
