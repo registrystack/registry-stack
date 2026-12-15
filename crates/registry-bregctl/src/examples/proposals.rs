@@ -174,6 +174,7 @@ pub(super) async fn execute(
                 || client.get_proposal(&get, &id),
                 APPLICATION_POLL_INTERVAL,
                 APPLICATION_WAIT_LIMIT,
+                application_timer(),
             )
             .await;
         }
@@ -354,6 +355,11 @@ fn observation_refusal(
     }
 }
 
+fn application_timer() -> impl Fn() -> Duration {
+    let started = std::time::Instant::now();
+    move || started.elapsed()
+}
+
 /// Re-reads while automatic application is in progress, until it settles or
 /// `limit` elapses. Returns the last read and, when it re-read at all, how long it waited.
 async fn await_application<R, E, F>(
@@ -363,22 +369,24 @@ async fn await_application<R, E, F>(
     mut read: impl FnMut() -> F,
     interval: Duration,
     limit: Duration,
+    mut elapsed: impl FnMut() -> Duration,
 ) -> (Result<R, E>, Option<Duration>)
 where
     F: Future<Output = Result<R, E>>,
 {
-    let started = std::time::Instant::now();
-    let mut waited = None;
-    while let Ok(response) = &current {
-        if !awaits_automatic_application(expected, proposal(response)) || started.elapsed() >= limit
-        {
-            break;
+    let mut polled = false;
+    loop {
+        let waited = elapsed();
+        let pending = current
+            .as_ref()
+            .is_ok_and(|response| awaits_automatic_application(expected, proposal(response)));
+        if !pending || waited >= limit {
+            return (current, polled.then_some(waited));
         }
         tokio::time::sleep(interval).await;
         current = read().await;
-        waited = Some(started.elapsed());
+        polled = true;
     }
-    (current, waited)
 }
 
 /// A later revision of the same Proposal must not satisfy an earlier submission's wait.
@@ -506,6 +514,7 @@ mod tests {
             },
             Duration::from_millis(1),
             Duration::from_secs(10),
+            application_timer(),
         ));
         assert_eq!(reads, 3);
         assert_eq!(
@@ -518,6 +527,8 @@ mod tests {
     #[test]
     fn application_wait_is_bounded_and_skipped_when_nothing_is_pending() {
         let limit = Duration::from_millis(20);
+        // Consecutive clock readings straddle the deadline while the Proposal is pending.
+        let mut ticks = [Duration::ZERO, limit - Duration::from_nanos(1), limit].into_iter();
         let (current, waited) = block_on(await_application(
             Some("applied"),
             Ok::<_, ()>(proposal("submitted", Some(("pending", "automatic")))),
@@ -525,6 +536,7 @@ mod tests {
             || async { Ok(proposal("submitted", Some(("pending", "automatic")))) },
             Duration::from_millis(2),
             limit,
+            || ticks.next().unwrap(),
         ));
         assert_eq!(
             serde_json::to_value(current.unwrap()).unwrap()["state"],
@@ -550,6 +562,7 @@ mod tests {
             || async { panic!("a manual application is never polled") },
             Duration::from_millis(2),
             limit,
+            application_timer(),
         ));
         assert!(waited.is_none());
     }
@@ -563,6 +576,7 @@ mod tests {
             || async { Ok(proposal("submitted", Some(("blocked", "automatic")))) },
             Duration::from_millis(1),
             Duration::from_secs(10),
+            application_timer(),
         ));
         let refusal = observation_refusal(Some("applied"), &current.unwrap(), waited);
         assert!(
