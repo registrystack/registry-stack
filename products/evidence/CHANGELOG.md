@@ -3,16 +3,19 @@
 ## Unreleased
 
 - BREAKING: Definition and Output labels now require 1 to 256 UTF-8 bytes
-  per text, even without wallet delivery. Before upgrading, remove empty
-  labels, shorten any over the limit and move reviewer notes to `description`.
+  per text. Authenticated callers see these labels for definitions they can
+  use, even without wallet delivery. Before repackaging, remove empty labels,
+  shorten any over the limit and move reviewer notes to `description`.
+  [Update closed schema readers, Rust struct literals and exhaustive patterns](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#review-evidence-labels-before-repackaging).
   Review existing labels and identifiers for public use. OID4VCI 1.0 Final
   metadata publishes claim identifiers and labels, using readable definition
   IDs and Output names where labels are absent. The optional
   [wallet display settings](reference/authoring-projects/CONFIG.md#wallet-display)
   support translations, fact order, branding and `service.issuerDisplay`.
   Display changes preserve `configurationRevision`, the signed payload and
-  Draft 13 metadata. They change the bundle digest, so repackage and
-  coordinate the adapter restart with the Evidence update.
+  Draft 13 metadata. They change the bundle digest, so repackage the project.
+  If you run the adapter, stop it and discard outstanding offers before
+  updating Evidence. Inspect the public metadata before restarting the adapter.
 
 - BREAKING: `GET /v1/evidence-definitions` now requires `maximumAggregateBytes`
   on every primary and alternative selector, with no default. Upgrade Evidence,
