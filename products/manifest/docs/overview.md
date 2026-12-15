@@ -54,7 +54,7 @@ out of both the manifest and the catalogue, relationship edges included.
   counts, any publisher claim, and whether ODRL policy claims appear.
 - `select-openapi` projects chosen `operationId` entries from a local OpenAPI 3.0 or 3.1 JSON
   file to standard output. It keeps transitive local `#/components/...` definitions and referenced
-  security schemes, and strips `example` and `examples` recursively.
+  security schemes. It removes example annotations and preserves literal schema values.
 - `validate-profiles` checks profile descriptors and their fixture manifests.
 - `xroad plan` previews a disabled REST service from local DCAT and OpenAPI files.
   `xroad diff` checks a Connector and `xroad apply` adds the missing registration

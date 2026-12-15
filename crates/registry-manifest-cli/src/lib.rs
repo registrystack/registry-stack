@@ -77,15 +77,6 @@ pub fn command() -> Command {
         .version(registry_platform_buildinfo::DISPLAY_VERSION)
         .subcommand_required(true)
         .arg_required_else_help(true)
-        .subcommand(
-            Command::new("xroad")
-                .about("Prepare disabled REST services on an X-Road 8 Connector (experimental)")
-                .subcommand_required(true)
-                .arg_required_else_help(true)
-                .subcommand(xroad_command("plan", "Preview registration from local DCAT and OpenAPI files offline"))
-                .subcommand(xroad_command("diff", "Compare with an HTTPS admin API and print changes and their approval digest"))
-                .subcommand(xroad_command("apply", "Recheck the approved diff and add missing disabled configuration without granting access")),
-        )
         .subcommand(check_command(
             "validate",
             "Validate one Registry Manifest metadata document",
@@ -229,6 +220,15 @@ pub fn command() -> Command {
                         .help("Separate site root that receives .well-known discovery files"),
                 )
                 .arg(report_format()),
+        )
+        .subcommand(
+            Command::new("xroad")
+                .about("Prepare disabled REST services on an X-Road 8 Connector (experimental)")
+                .subcommand_required(true)
+                .arg_required_else_help(true)
+                .subcommand(xroad_command("plan", "Preview registration from local DCAT and OpenAPI files offline"))
+                .subcommand(xroad_command("diff", "Compare with an HTTPS admin API and print changes and their approval digest"))
+                .subcommand(xroad_command("apply", "Recheck the approved diff and add missing disabled configuration without granting access")),
         )
 }
 

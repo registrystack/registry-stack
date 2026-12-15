@@ -92,23 +92,23 @@ independent publisher can supply them directly. You need no Discovery server.
 
 #### Review the proposed service offline
 
-In this Bash example, replace the public URLs, service IRI, operation ID,
+Run these examples in the same shell. Replace the public URLs, service IRI, operation ID,
 subsystem and code with the values you reviewed. The subsystem has four
 colon-separated parts, in order of instance, member class, member code and
 subsystem code. Use letters, digits and hyphens within each part and in the
 unversioned REST code. Confirm the code is available on the target Connector.
 
-```bash
-selection=(
-  dcat.jsonld
-  --document-url https://adapter.example.org/dcat.jsonld
-  --service-id https://social.example.org/services/openspp
-  --openapi status.openapi.json
-  --operation lookupIndividuals
-  --subsystem DEV:GOV:123:Registry
-  --service-code openspp
-)
-registry-manifest xroad plan "${selection[@]}"
+```sh
+openspp_xroad() {
+  registry-manifest xroad "$@" dcat.jsonld \
+    --document-url https://adapter.example.org/dcat.jsonld \
+    --service-id https://social.example.org/services/openspp \
+    --openapi status.openapi.json \
+    --operation lookupIndividuals \
+    --subsystem DEV:GOV:123:Registry \
+    --service-code openspp
+}
+openspp_xroad plan
 ```
 
 `plan` reads only those files. Review the two source digests, the selected
@@ -145,13 +145,14 @@ also needs `ADD_OPENAPI3` and `ADD_OPENAPI3_ENDPOINT`. Obtain those rights
 through your Connector administrator. The key is sent to the configured
 admin origin on the first read, before any approval check.
 
-```bash
-admin=(
-  --admin-url https://connector.example.org:4000
-  --api-key-file /secure/xroad/admin.key
-  --ca-file /secure/xroad/ca.pem
-)
-registry-manifest xroad diff "${selection[@]}" "${admin[@]}"
+```sh
+openspp_admin() {
+  openspp_xroad "$@" \
+    --admin-url https://connector.example.org:4000 \
+    --api-key-file /secure/xroad/admin.key \
+    --ca-file /secure/xroad/ca.pem
+}
+openspp_admin diff
 ```
 
 `diff` uses read-only requests. Review the admin origin and trust setting,
@@ -173,10 +174,9 @@ the reviewed diff into the following command. Keep the same files, selection,
 admin origin and trust settings. Do not automate approval by piping the
 digest directly from `diff`.
 
-```bash
-registry-manifest xroad apply "${selection[@]}" "${admin[@]}" \
-  --approve '<approvalDigest>'
-registry-manifest xroad diff "${selection[@]}" "${admin[@]}"
+```sh
+openspp_admin apply --approve '<approvalDigest>'
+openspp_admin diff
 ```
 
 `apply` reads the Connector again before writing. A mismatch stops the

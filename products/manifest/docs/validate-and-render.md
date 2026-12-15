@@ -282,8 +282,10 @@ an artifact changes the `package_digest` because the digest covers the full arti
 
 Use `select-openapi` to project selected public operations from a local OpenAPI 3.0.x or 3.1.x
 JSON file to stdout. The command keeps only the chosen `operationId` entries, their transitive
-local `#/components/...` definitions, and referenced `securitySchemes`. It strips `example` and
-`examples` fields recursively.
+local `#/components/...` definitions, and referenced `securitySchemes`. Retained callbacks keep
+their explicit or inherited security requirements too. The command removes example
+annotations. Check schema `const`, `enum` and `default` values before publishing. These retain
+literal data, including fields named `example` and `examples`.
 
 ```sh
 cargo run --bin registry-manifest -- select-openapi \
