@@ -959,8 +959,39 @@ for (const [slug, product] of [['first-breg', 'breg'], ['first-evidence-assertio
     assert.ok(shared.includes(`rstack ${product} --version`));
     assert.match(shared, /earlier than 0\.60, stop/);
     assert.match(shared, /if the version picker lists it/);
+    assertOrdered(shared, [
+      '/crates/registry-rstack/README.md',
+      '`rstack update --release <tag> --preview`',
+      '`rstack update --release <tag>`',
+    ], product + ' exact release update');
   });
 }
+
+test('distinguishes the bundled Evidence example from an older starter with its own register', () => {
+  for (const path of [
+    'src/content/docs/tutorials/first-evidence-assertion.mdx',
+    '../../products/evidence/examples/standalone/README.md',
+  ]) {
+    const source = readFileSync(resolve(siteRoot, path), 'utf8').replace(/\s+/g, ' ');
+    assert.match(source, /own register/);
+    assert.match(source, /does not add [^.]*`sourceMocks`[^.]*`askOnStart`/);
+    assert.match(source, /`--starter` does not copy `serve-source\.py`/);
+  }
+});
+
+test('keeps the starter README commands usable with only rstack on PATH', () => {
+  const breg = readFileSync(resolve(siteRoot, '../../products/breg/README.md'), 'utf8');
+  const start = breg.split('## Start a development run')[1].split('\n## ')[0];
+  assertOrdered(start, [
+    'rstack breg init contacts', 'cd contacts', 'rstack dev start',
+    'rstack breg list contacts --as editor', 'rstack breg list contacts --as foreign-editor',
+    'rstack dev stop',
+  ], 'managed BReg run');
+  assert.doesNotMatch(start, /bregctl|rstack dev stop \S/);
+  const evidence = readFileSync(resolve(siteRoot, '../../products/evidence/examples/standalone/README.md'), 'utf8');
+  assert.doesNotMatch(evidence, /^(?:evidencectl|evidence) /m);
+  assert.match(evidence, /^rstack evidence runtime authority activate /m);
+});
 
 test('each starter runs from its own directory with one terminal and no copied values', () => {
   const commands = (slug) => {

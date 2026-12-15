@@ -44,11 +44,19 @@ Run `rstack evidence --version` after either install.
 If the version is earlier than 0.60, stop.
 Use the documentation for that older release if the version picker lists it.
 
+If the [latest release](https://github.com/registrystack/registry-stack/releases/latest) offers 0.60 or later for your platform,
+you can [update to that exact release](https://github.com/registrystack/registry-stack/blob/main/crates/registry-rstack/README.md).
+Replace `<tag>` with its release tag.
+Preview changes to all installed components with `rstack update --release <tag> --preview`.
+To apply them, run `rstack update --release <tag>` and check the version again.
+
 {/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md;
-    crates/registry-rstack/src/install.rs, install(); release/scripts/release_candidate.py;
+    crates/registry-rstack/src/install.rs, install() and update(); release/scripts/release_candidate.py;
     docs/site/src/data/docsets.yaml, published_archive_limit. */}
 
 ## Start the age check
+
+Create a fresh example outside any existing project.
 
 ```sh
 rstack evidence init age-check
@@ -67,6 +75,14 @@ Repeat it with rstack evidence ask adult-status --subject adult --as caller
 
 The verified **yes** means the applicant called `adult` is at least 18.
 If startup fails, [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
+
+If you use your own register in another project, keep running it separately.
+Updating the tools does not add the test register (`sourceMocks`) or the automatic question
+(`askOnStart`) to that project's `dev.yaml`.
+With an older standalone example, `--starter` does not copy `serve-source.py` even if the README mentions it.
+
+{/* Evidence: crates/registry-evidencectl/src/scaffold.rs; crates/registry-evidencectl/tests/scaffold.rs;
+    products/evidence/examples/standalone/dev.yaml; crates/registry-rstack-dev/src/plan.rs. */}
 
 ## Try a different applicant
 

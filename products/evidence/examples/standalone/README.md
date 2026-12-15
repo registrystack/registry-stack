@@ -20,8 +20,9 @@ Private source facts stay inside Evidence.
 ## Ask for proof of age
 
 Use one terminal and `rstack` 0.60 or later with the Evidence component.
-You need no Docker or database. Start in an empty directory. If you already
-have this project open in a writable copy, start at `rstack dev start`.
+You need no Docker or database. Start in an empty directory outside any
+existing project. If you're already in the fresh `age-check` directory
+created by the first command, skip to `rstack dev start`.
 
 ```sh
 rstack evidence init age-check
@@ -55,6 +56,14 @@ If a journey fails, the run skips `askOnStart`. If either step fails after
 the run is ready, use the printed run ID with `rstack dev status RUN_ID` and
 `rstack dev stop RUN_ID` before fixing the problem and restarting.
 
+## Use your own register
+
+If your project already uses its own register, keep running it separately.
+Updating the tools does not add the test register (`sourceMocks`) or the
+automatic question (`askOnStart`) to an existing `dev.yaml`.
+With an older standalone example, `--starter` does not copy `serve-source.py`
+even if the copied README refers to it.
+
 Before switching to your own register, review `askOnStart` and every journey
 in the file named by `journeyFile`. They would send the sample requests to
 that register automatically. Adjust or remove those requests first, then
@@ -63,25 +72,24 @@ origin in `local-target.yaml`.
 
 ## Check the project offline
 
-Use `evidencectl` and `evidence` from the same release as `rstack`. Work in
-the project directory and keep generated credentials and responses private.
+Work in the project directory and keep generated credentials and responses private.
 Skip this block if you used `init`, which already created these keys.
 Run it only for a fresh copy from the repository.
 
 ```sh
 umask 077
-evidencectl keygen signing --output-dir .generated/secrets
-evidencectl keygen secret --output .generated/secrets/audit-hmac-key
-evidencectl keygen secret --output .generated/secrets/subject-binding-hmac-key
+rstack evidence keygen signing --output-dir .generated/secrets
+rstack evidence keygen secret --output .generated/secrets/audit-hmac-key
+rstack evidence keygen secret --output .generated/secrets/subject-binding-hmac-key
 ```
 
 Check the target, run the synthetic fixtures and inspect the definitions.
 
 ```sh
-evidencectl check . --target local-target.yaml --posture development
-evidencectl test . --target local-target.yaml --posture development
-evidencectl explain . --target local-target.yaml
-evidencectl types . --language typescript --output .generated/evidence.ts
+rstack evidence check . --target local-target.yaml --posture development
+rstack evidence test . --target local-target.yaml --posture development
+rstack evidence explain . --target local-target.yaml
+rstack evidence types . --language typescript --output .generated/evidence.ts
 ```
 
 ## Discover definitions without a register
@@ -111,7 +119,7 @@ runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
 headers_for() {
   rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
-evidencectl request prepare adult-status --posture development \
+rstack evidence request prepare adult-status --posture development \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \
@@ -122,7 +130,7 @@ rstack evidence api /v1/evidence \
   --input .evidence/requests/adult/request.json \
   --accept application/jose+json \
   --output .evidence/requests/adult/response.json
-evidencectl verify .evidence/requests/adult/response.json \
+rstack evidence verify .evidence/requests/adult/response.json \
   --context .evidence/requests/adult/verification.json \
   --output .evidence/requests/adult/verified.json
 rstack dev stop "$run_id"
@@ -151,7 +159,7 @@ environment before packaging. Production requires production transport and
 signing as well as complete grants.
 
 ```sh
-evidencectl package . --target local-target.yaml --posture development --output ../evidence-candidate
+rstack evidence package . --target local-target.yaml --posture development --output ../evidence-candidate
 ```
 
 The candidate contains `bundle/`, `runtime.yaml`, and `compiled-authority.yaml`.
@@ -162,12 +170,12 @@ run `doctor` only with a separate test issuer available at the address in
 `local-target.yaml`. The development issuer stopped with the run.
 
 ```sh
-evidencectl keygen token --output .generated/secrets/synthetic-source-token
+rstack evidence keygen token --output .generated/secrets/synthetic-source-token
 candidate=$(cd ../evidence-candidate && pwd)
 cp -R "$candidate/bundle" .generated/package
-evidence authority activate --posture development --runtime-config "$candidate/runtime.yaml" \
+rstack evidence runtime authority activate --posture development --runtime-config "$candidate/runtime.yaml" \
   --document "$candidate/compiled-authority.yaml"
-evidencectl doctor --posture development --runtime-config "$candidate/runtime.yaml"
+rstack evidence doctor --posture development --runtime-config "$candidate/runtime.yaml"
 ```
 
 The immutable bundle digest covers its packaged artifacts. Target authority has

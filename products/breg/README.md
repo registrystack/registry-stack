@@ -31,14 +31,21 @@ package review or the separate migration database role.
 
 ## Start a development run
 
-With Docker running, create and start a small directory registry.
+Use `rstack` 0.60 or later with the BReg component installed and Docker running.
+From an empty directory, create a register and search it as two officers.
 
 ```sh
-bregctl init ./directory
-rstack dev start ./directory
+rstack breg init contacts
+cd contacts
+rstack dev start
+rstack breg list contacts --as editor
+rstack breg list contacts --as foreign-editor
 ```
 
-Copy the run ID to stop the run with `rstack dev stop RUN`.
+The first officer sees **Example contact** in `zone-a`. The second sees no
+contacts because `rowBoundaries` limits each officer to their own district.
+Run `rstack dev stop` in `contacts` to stop the services and keep the data.
+Run `rstack dev start` there to resume.
 
 ## First-hour local quickstart
 
@@ -53,14 +60,17 @@ Use the adopter guides for authoring, local evaluation, and operation.
 - [Base Registry Engine configuration reference](../../docs/site/src/content/docs/reference/breg-configuration.mdx)
 - [Base Registry Engine API reference](../../docs/site/src/content/docs/reference/breg-api.mdx)
 
-For a generic, domain-neutral local path, run:
+### Run the quickstart script from a source checkout
+
+Run the script from the repository root.
 
 ```bash
 products/breg/quickstart/run.sh
 ```
 
-Pass `--installed` to use released `breg` and `bregctl` binaries from `PATH`
-instead of building them from this checkout with Cargo.
+The script builds `rstack`, `breg` and `bregctl` with Cargo. Pass `--installed`
+only if all three commands are on `PATH`. A managed installation exposes only
+`rstack`.
 
 The quickstart uses `bregctl init` to create a small generic
 Registry project, replaces its package identity with a local one for the
@@ -96,17 +106,19 @@ This route is intentionally local-only: a run-scoped test issuer, loopback HTTP,
 It is the first-hour learning path, not a shortcut around production package
 review, operated database roles, TLS, migration review, or secret custody.
 
-For a disposable local run that needs no checkout, Python launcher, or shell
+### Choose a starter
+
+For a local run that needs no checkout, Python launcher, or shell
 script, `rstack dev` starts a project against installed binaries and Docker
 PostgreSQL from a `dev.yaml` plan. [Run a project with rstack dev](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/)
 describes it, and [examples/minimal](examples/minimal/README.md) shows a plan
 for a BReg project.
 
-`bregctl init <destination>` writes the complete [minimal directory](examples/minimal/README.md).
+`rstack breg init <destination>` writes the complete [minimal directory](examples/minimal/README.md).
 Use `--template facility-registry` for the complete [facility project](examples/facility/README.md).
 Both are ordinary authored projects. A project's development journeys are requests in a
 journey file that its `dev.yaml` names, and `rstack dev start` sends them once
-the registry is running. `bregctl init <destination> --from publicschema` derives
+the registry is running. `rstack breg init <destination> --from publicschema` derives
 a new project from the PublicSchema reference model snapshot pinned in
 `crates/registry-linkml`, either from the shipped `household` starter
 selection (`--selection-preset household`) or from an authored selection document
