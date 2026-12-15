@@ -1,0 +1,1 @@
+{"$id":"urn:breg:record-type:membership","$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{"active":{"type":"boolean"},"organization":{"format":"uuid","type":"string"},"principal":{"maxLength":64,"minLength":0,"type":"string"}},"required":["organization","principal","active"],"type":"object","x-registry-mutationMode":"mutable"}
