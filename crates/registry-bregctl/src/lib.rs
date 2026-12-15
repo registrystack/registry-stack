@@ -329,9 +329,9 @@ enum Command {
     ProposalRetention(ProposalRetentionArgs),
     /// Recover a lost review or retry a blocked automatic application.
     ReviewRecovery(ReviewRecoveryArgs),
-    /// Erase expired protected action Evidence using configured migration authority.
+    /// Preview or erase expired protected action Evidence using configured migration authority.
     EvidenceRetention(EvidenceRetentionArgs),
-    /// Drop held idempotency responses past their receipt horizon using configured migration authority.
+    /// Preview or drop expired idempotency responses using configured migration authority.
     IdempotencyRetention(IdempotencyRetentionArgs),
     /// Inspect or purge cached external projection values using configured migration authority.
     ExternalProjection(ExternalProjectionArgs),
@@ -485,7 +485,7 @@ struct EvidenceRetentionArgs {
 
 #[derive(Debug, Subcommand)]
 enum EvidenceRetentionCommand {
-    /// Delete expired assertion bytes and verification context; receipts remain replayable.
+    /// Count expired Evidence uses, or delete their assertion bytes and verification context with --apply. Receipts remain replayable.
     EraseExpired(EvidenceRetentionEraseArgs),
 }
 
@@ -500,6 +500,10 @@ struct EvidenceRetentionEraseArgs {
     /// RFC 3339 expiry cutoff, no later than the current time.
     #[arg(long)]
     before: String,
+
+    /// Erase expired Evidence. Without this flag, only report what would be erased.
+    #[arg(long)]
+    apply: bool,
 }
 
 #[derive(Debug, Args)]
@@ -510,7 +514,7 @@ struct IdempotencyRetentionArgs {
 
 #[derive(Debug, Subcommand)]
 enum IdempotencyRetentionCommand {
-    /// Drop held responses past their receipt horizon; every key stays spent and a retry is still refused.
+    /// Count receipts past their horizon, or drop their held responses with --apply. Every key stays spent and a retry is still refused.
     EraseExpired(IdempotencyRetentionEraseArgs),
 }
 
@@ -522,9 +526,13 @@ struct IdempotencyRetentionEraseArgs {
 
     #[command(flatten)]
     posture: PostureArgs,
-    /// RFC 3339 cutoff, no later than the current time; responses whose horizon passed before it are dropped.
+    /// RFC 3339 cutoff, no later than the current time. Includes responses whose horizon passed at or before it.
     #[arg(long)]
     before: String,
+
+    /// Drop expired responses. Without this flag, only report what would be dropped.
+    #[arg(long)]
+    apply: bool,
 }
 
 #[derive(Debug, Args)]
@@ -3812,39 +3820,50 @@ where
             };
         }
         Command::EvidenceRetention(args) => {
+            use registry_breg::action_evidence_maintenance as maintenance;
             let EvidenceRetentionCommand::EraseExpired(args) = args.command;
             let outcome = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|_| registry_breg::mutation::MutationError::Unavailable)
                 .and_then(|runtime| {
-                    runtime.block_on(registry_breg::action_evidence_maintenance::erase_expired(
-                        &args.runtime_config,
-                        &args.before,
-                        posture,
-                    ))
+                    if args.apply {
+                        runtime.block_on(maintenance::erase_expired(
+                            &args.runtime_config,
+                            &args.before,
+                            posture,
+                        ))
+                    } else {
+                        runtime.block_on(maintenance::preview_expired(
+                            &args.runtime_config,
+                            &args.before,
+                            posture,
+                        ))
+                    }
                 });
             return match outcome {
-                Ok(erased) => {
-                    let result = if format.is_json() {
-                        write_ctl_report(format, &mut *stdout, &json!({"ok":true,"command":"evidence-retention erase-expired","erased":erased}))
-                            .map_err(io::Error::other).and_then(|()| writeln!(stdout))
+                Ok(count) => write_retention_success(
+                    "evidence-retention erase-expired",
+                    if args.apply {
+                        "Erased expired action Evidence."
                     } else {
-                        render_report(
-                            "Erased expired action Evidence.",
-                            &[("erased", erased.to_string())],
-                            stdout,
-                        )
-                    };
-                    write_result(result, stderr)
-                }
+                        "Expired Evidence preview."
+                    },
+                    args.apply,
+                    count,
+                    format,
+                    stdout,
+                    stderr,
+                ),
                 Err(error) => {
                     write_failure(&evidence_retention_failure(error), format, stdout, stderr)
                 }
             };
         }
         Command::IdempotencyRetention(args) => {
-            use registry_breg::idempotency_retention::IdempotencyRetentionOperatorService;
+            use registry_breg::idempotency_retention::{
+                preview_expired, IdempotencyRetentionOperatorService,
+            };
             use registry_breg::mutation::MutationError;
             let IdempotencyRetentionCommand::EraseExpired(args) = args.command;
             let cutoff = chrono::DateTime::parse_from_rfc3339(&args.before)
@@ -3880,6 +3899,9 @@ where
                 .map_err(|_| MutationError::Unavailable)
                 .and_then(|runtime| {
                     runtime.block_on(async {
+                        if !args.apply {
+                            return preview_expired(&config, before).await;
+                        }
                         IdempotencyRetentionOperatorService::from_loaded_config(config)
                             .await?
                             .erase_expired(before)
@@ -3887,19 +3909,19 @@ where
                     })
                 });
             return match outcome {
-                Ok(erased) => {
-                    let result = if format.is_json() {
-                        write_ctl_report(format, &mut *stdout, &json!({"ok":true,"command":"idempotency-retention erase-expired","erased":erased}))
-                            .map_err(io::Error::other).and_then(|()| writeln!(stdout))
+                Ok(count) => write_retention_success(
+                    "idempotency-retention erase-expired",
+                    if args.apply {
+                        "Dropped expired held idempotency responses; the keys stay spent."
                     } else {
-                        render_report(
-                            "Dropped expired held idempotency responses; the keys stay spent.",
-                            &[("erased", erased.to_string())],
-                            stdout,
-                        )
-                    };
-                    write_result(result, stderr)
-                }
+                        "Expired idempotency response preview."
+                    },
+                    args.apply,
+                    count,
+                    format,
+                    stdout,
+                    stderr,
+                ),
                 Err(error) => write_failure(
                     &idempotency_retention_failure(error),
                     format,
@@ -4518,10 +4540,37 @@ fn idempotency_retention_failure(error: registry_breg::mutation::MutationError) 
     }
 }
 
-const EXTERNAL_PROJECTION_PURGE_PREVIEW_NOTICE: &str =
-    "Preview only. Nothing was erased. Pass --apply to erase.";
+const ERASURE_PREVIEW_NOTICE: &str = "Preview only. Nothing was erased. Pass --apply to erase.";
 const IRREVERSIBLE_ERASURE_PREVIEW_NOTICE: &str =
     "Preview only. Nothing was erased. This erasure cannot be undone. Pass --apply to erase.";
+
+fn write_retention_success(
+    command: &str,
+    lead: &str,
+    applied: bool,
+    count: u64,
+    format: OutputFormat,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    let result = if format.is_json() {
+        let report = json!({
+            "ok": true,
+            "command": command,
+            "applied": applied,
+            "erased": count,
+        });
+        write_ctl_report(format, &mut *stdout, &report)
+            .map_err(io::Error::other)
+            .and_then(|()| writeln!(stdout))
+    } else if applied {
+        render_report(lead, &[("erased", count.to_string())], stdout)
+    } else {
+        render_report(lead, &[("would erase", count.to_string())], stdout)
+            .and_then(|()| writeln!(stderr, "{ERASURE_PREVIEW_NOTICE}"))
+    };
+    write_result(result, stderr)
+}
 
 fn external_projection_runs_purge(command: &ExternalProjectionCommand) -> bool {
     matches!(command, ExternalProjectionCommand::Purge(args) if args.apply)
@@ -4571,7 +4620,7 @@ fn write_external_projection_success(
     } else {
         render_report(lead, &external_projection_pairs(scope), stdout).and_then(|()| {
             if applied == Some(false) {
-                writeln!(stderr, "{EXTERNAL_PROJECTION_PURGE_PREVIEW_NOTICE}")
+                writeln!(stderr, "{ERASURE_PREVIEW_NOTICE}")
             } else {
                 Ok(())
             }
@@ -21570,6 +21619,48 @@ fn an_active_registry_read_reports_a_held_migration_lock_as_in_progress() {
             "{}",
             diagnostic.message
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cutoff_retention_reports_distinguish_preview_from_apply() {
+    for (applied, count) in [(false, 0), (false, 3), (true, 0), (true, 3)] {
+        let command = "idempotency-retention erase-expired";
+        for format in [OutputFormat::Human, OutputFormat::Json] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = write_retention_success(
+                command,
+                "Retention report.",
+                applied,
+                count,
+                format,
+                &mut stdout,
+                &mut stderr,
+            );
+            assert_eq!(exit, ExitCode::SUCCESS);
+            if format.is_json() {
+                let report: Value = serde_json::from_slice(&stdout).unwrap();
+                assert_eq!(report["command"], command);
+                assert_eq!(report["applied"], applied);
+                assert_eq!(report["erased"], count);
+                assert!(stderr.is_empty());
+            } else {
+                let text = String::from_utf8(stdout).unwrap();
+                let label = if applied { "erased" } else { "would erase" };
+                assert!(text.contains(label));
+                assert!(text.contains(&count.to_string()));
+                if applied {
+                    assert!(stderr.is_empty());
+                } else {
+                    assert_eq!(
+                        stderr,
+                        b"Preview only. Nothing was erased. Pass --apply to erase.\n"
+                    );
+                }
+            }
+        }
     }
 }
 
