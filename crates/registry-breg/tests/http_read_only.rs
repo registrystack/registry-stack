@@ -2908,7 +2908,10 @@ async fn assert_live_filter_required_problem(
     let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
     let client = registry_breg_client::BaseRegistryClient::new(
-        registry_breg_client::BaseRegistryClientConfig::new_without_peer_policy(url),
+        registry_breg_client::BaseRegistryClientConfig::new(
+            url,
+            registry_breg_client::PeerPolicy::from_posture(posture),
+        ),
     )
     .unwrap();
     let client_error = client
