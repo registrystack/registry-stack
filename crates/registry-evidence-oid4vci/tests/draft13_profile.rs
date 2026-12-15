@@ -186,6 +186,10 @@ impl SigningIssuer {
     fn new() -> Self {
         let document: EvidenceDefinitionsDocument =
             serde_json::from_str(DEFINITIONS).expect("the definitions document parses");
+        Self::from_definitions(&document)
+    }
+
+    fn from_definitions(document: &EvidenceDefinitionsDocument) -> Self {
         let generated = SigningKey::generate();
         let point = generated.verifying_key().to_sec1_point(false);
         let signing_key = json!({
@@ -198,7 +202,7 @@ impl SigningIssuer {
             "d": URL_SAFE_NO_PAD.encode(generated.to_bytes()),
         });
         Self {
-            catalog: Arc::new(CredentialCatalog::derive(&document).expect("the catalog is valid")),
+            catalog: Arc::new(CredentialCatalog::derive(document).expect("the catalog is valid")),
             signing_key: signing_key.to_string(),
             requests: Mutex::new(Vec::new()),
             issued: Mutex::new(Vec::new()),
@@ -590,6 +594,41 @@ async fn draft13_metadata_is_plain_json_at_its_own_issuer_url() {
 }
 
 #[tokio::test]
+async fn draft13_metadata_is_unchanged_by_display() {
+    let plain = harness(true);
+    let mut definitions: Value = serde_json::from_str(DEFINITIONS).expect("definitions JSON");
+    definitions["issuerDisplay"] = json!({"label": "Registry"});
+    definitions["definitions"][0]["label"] = json!("Certificate");
+    definitions["definitions"][0]["display"] = json!({
+        "backgroundColor": "#12107C", "textColor": "#FFFFFF"
+    });
+    definitions["definitions"][0]["concepts"][0]["label"] = json!("Result");
+    let document = serde_json::from_value(definitions).expect("definitions with display");
+    let branded = harness_with_issuer(
+        true,
+        Posture::Development,
+        SigningIssuer::from_definitions(&document),
+    );
+
+    let before = plain.server.get(draft13::ISSUER_METADATA_PATH).await;
+    let after = branded.server.get(draft13::ISSUER_METADATA_PATH).await;
+    assert_eq!(before.status_code(), StatusCode::OK);
+    assert_eq!(after.status_code(), StatusCode::OK);
+    assert!(before.as_bytes() == after.as_bytes());
+
+    // Prove the same catalog actually supplied the authored names to Final.
+    let response = branded.server.get(ISSUER_METADATA_PATH).await;
+    assert_eq!(response.status_code(), StatusCode::OK);
+    let issuer = response.json::<Value>();
+    let configuration = &issuer["credential_configurations_supported"][CONFIGURATION_ID];
+    let metadata = &configuration["credential_metadata"];
+    assert!(issuer["display"][0]["name"] == "Registry");
+    assert!(metadata["display"][0]["name"] == "Certificate");
+    assert!(metadata["display"][0]["background_color"] == "#12107C");
+    assert!(metadata["claims"][0]["display"][0]["name"] == "Result");
+}
+
+#[tokio::test]
 async fn cose_key_is_advertised_only_by_the_draft13_profile() {
     let harness = harness(true);
     let draft13 = harness
@@ -658,6 +697,13 @@ async fn final_documents_are_identical_with_the_draft13_profile_on_and_off() {
                     "format": "dc+sd-jwt",
                     "vct": EVIDENCE_TYPE,
                     "cryptographic_binding_methods_supported": ["jwk", "did:jwk"],
+                    "credential_metadata": {
+                        "display": [{"name": "Holder bound"}],
+                        "claims": [{
+                            "path": ["urn:example:concept:outcome"],
+                            "display": [{"name": "Outcome"}]
+                        }]
+                    },
                     "credential_signing_alg_values_supported": ["ES256"],
                     "proof_types_supported": {
                         "jwt": {"proof_signing_alg_values_supported": ["ES256"]}
