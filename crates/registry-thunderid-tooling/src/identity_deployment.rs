@@ -171,7 +171,11 @@ pub struct BrowserApp {
     pub origin: String,
     #[serde(deserialize_with = "set")]
     pub redirect_uris: Vec<String>,
-    /// The `product` whose audience the application's tokens carry.
+    /// The product instance whose audience the application's tokens carry.
+    /// Use the `product` name for a single instance. For several instances
+    /// of one product, use the instance's name under `audiences`. In that
+    /// case, the product name works only if you explicitly assign it to
+    /// that instance.
     pub product: String,
     /// Claims the application's tokens carry from the signed-in user.
     #[serde(deserialize_with = "set")]

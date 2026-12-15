@@ -31,7 +31,7 @@
           "type": "string"
         },
         "product": {
-          "description": "The `product` whose audience the application's tokens carry.",
+          "description": "The product instance whose audience the application's tokens carry.\nUse the `product` name for a single instance. For several instances\nof one product, use the instance's name under `audiences`. In that\ncase, the product name works only if you explicitly assign it to\nthat instance.",
           "type": "string"
         },
         "redirectUris": {

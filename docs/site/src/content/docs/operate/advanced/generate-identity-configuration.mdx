@@ -185,7 +185,8 @@ rstack identity check breg-facts.yaml
 ```
 
 The deployment check runs in memory and writes nothing.
-What it checks depends on `--facts` and `--session-runtime-config`.
+Use `--session-runtime-config FILE` only when checking a deployment file.
+Pass each instance's facts with `--facts FILE` for the Session checks.
 
 - With neither flag, the command checks the deployment and client public keys.
   It checks role assignments against `service.yaml` and accepts names from `audiences` in roles.
@@ -214,7 +215,8 @@ prints the report as JSON.
     crates/registry-rstack/src/identity.rs check(),
     crates/registry-thunderid-tooling/src/identity_check.rs check_file_with_session_runtime(), check_bytes(),
     crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs apply(),
-    crates/registry-rstack/tests/identity.rs check_with_a_session_runtime_and_no_facts_is_refused(). */}
+    crates/registry-rstack/tests/identity.rs check_with_a_session_runtime_and_no_facts_is_refused(),
+    check_with_a_session_runtime_requires_a_deployment_before_reading_the_runtime(). */}
 
 ## Generate
 
@@ -313,8 +315,10 @@ The receipt is written last. If a run is interrupted, an output directory withou
 
 For a product with one facts file, keep using its product name even if you list its audience
 under `audiences`.
-Once you add a second instance, the bare product name stops working and you must use
-the names under `audiences` for every instance.
+When you add a second instance, give each instance a name under `audiences`.
+The product name then works only if you explicitly assign it to one instance.
+For example, you can keep existing `breg` references by mapping `breg` to the original
+register's audience and naming the second register `land`.
 
 Use those names in `roles.<role>.accessProfiles` in `service.yaml` and in the deployment's
 `browserApps[].product`, `sessionApps[].products`, and `sessionExchangeClients[].products`.
@@ -326,6 +330,8 @@ Generation refuses a missing or repeated product for that role with
 `identity.deployment.function-product-facts-required`.
 
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences(),
+    crates/registry-thunderid-tooling/src/identity_facts_tests.rs an_audience_name_that_another_product_uses_is_refused(),
+    a_name_for_a_product_stated_once_does_not_change_its_reference(),
     crates/registry-thunderid-tooling/src/identity_generate.rs generate_with_function_keys(),
     crates/registry-thunderid-tooling/src/identity_generate_tests.rs the_bare_product_name_of_a_repeated_product_names_nothing(),
     a_function_service_identity_does_not_reach_a_repeated_product(). */}
@@ -407,8 +413,8 @@ and an empty scope list.
   Remove a repeated file. If two instances share an audience, give each a distinct audience
   in its runtime configuration and regenerate the facts.
 - `identity.facts.instance-unnamed` means a repeated product has an audience without a name.
-  For two BReg files with different audiences, add both entries to `audiences` and replace
-  `breg` in roles and application or exchange client references.
+  For two BReg files with different audiences, name both under `audiences`.
+  Update only the references that no longer match their register's name.
 - `identity.facts.duplicate-audience` means different products share an audience outside
   the [shared person audience](../../../configure/session/#2-declare-the-identity-application).
   Configure distinct audiences and regenerate the facts.
