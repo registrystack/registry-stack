@@ -4364,8 +4364,18 @@ fn canonical_projection(
         .map_err(|_| invalid_artifact("the requirement does not project"))?;
     if let Some(definition) = requirement_value.as_object_mut() {
         definition.remove("question");
+        definition.remove("label");
+        definition.remove("display");
         definition.remove("fixtures");
         definition.remove("handle");
+        if let Some(concepts) = definition
+            .get_mut("concepts")
+            .and_then(JsonValue::as_array_mut)
+        {
+            for concept in concepts.iter_mut().filter_map(JsonValue::as_object_mut) {
+                concept.remove("label");
+            }
+        }
     }
     members.insert(
         "requirements".to_owned(),
