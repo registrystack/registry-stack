@@ -355,7 +355,7 @@ enum DevCommand {
     #[command(after_help = "Example:\n  rstack dev start ./my-registry-project --ttl 1h")]
     Start {
         /// Project directory containing dev.yaml and, when it declares audiences, service.yaml.
-        #[arg(value_name = "PROJECT")]
+        #[arg(value_name = "PROJECT", default_value = ".")]
         project: PathBuf,
         /// Root of an already-built local application when dev.yaml declares one.
         #[arg(long, value_name = "DIRECTORY")]
@@ -373,7 +373,8 @@ enum DevCommand {
         #[arg(long, value_name = "URL")]
         database_url: Option<String>,
         /// Remove this project's managed PostgreSQL volume and state before starting.
-        #[arg(long)]
+        /// Requires an explicit project.
+        #[arg(long, requires = "project")]
         clean: bool,
         /// Lifetime after readiness, from 1s to 24h. Defaults to 8h.
         #[arg(long, value_name = "DURATION")]
@@ -439,15 +440,17 @@ enum DevCommand {
     /// Stop a development environment.
     #[command(after_help = "Example:\n  rstack dev stop 0123456789abcdef0123456789abcdef")]
     Stop {
-        /// Run ID returned by rstack dev start.
-        #[arg(value_name = "RUN_ID")]
+        /// Run ID returned by rstack dev start. A dot selects the current
+        /// project's only live run.
+        #[arg(value_name = "RUN_ID", default_value = ".")]
         run_id: String,
         /// Release the processes, databases and roles of a run whose supervisor
-        /// was lost.
-        #[arg(long)]
+        /// was lost. Requires a run ID.
+        #[arg(long, requires = "run_id")]
         recover: bool,
         /// Remove the project's managed PostgreSQL volume and state after stopping.
-        #[arg(long, conflicts_with = "recover")]
+        /// Requires a run ID.
+        #[arg(long, conflicts_with = "recover", requires = "run_id")]
         clean: bool,
         /// The same PostgreSQL administrator URL used at start, including its transport
         /// choice. Defaults to RSTACK_DEV_DATABASE_URL; a run that started its own server
