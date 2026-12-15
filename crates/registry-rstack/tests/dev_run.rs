@@ -4411,6 +4411,118 @@ fn evidence_only_dev(state: &std::path::Path, docker_state: Option<&std::path::P
     command
 }
 
+/// Product dispatch needs a selected generation even when dev uses source mode.
+fn init_evidence_starter(root: &std::path::Path) {
+    use serde_json::json;
+
+    let bin = root.join("bin");
+    let store = registry_rstack::GenerationStore::new(root.join("install"), &bin);
+    let mutation = store.lock_mutation().unwrap();
+    let stage = mutation.stage_generation("starter").unwrap();
+    let tool = stage.path().join("components/evidence/evidencectl");
+    fs::create_dir_all(&tool).unwrap();
+    fs::hard_link(env!("CARGO_BIN_EXE_rstack"), stage.path().join("rstack")).unwrap();
+    fs::hard_link(host("evidencectl"), tool.join("evidencectl")).unwrap();
+
+    let platform = registry_rstack::install::platform().unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let release = format!("v{version}");
+    let suffix = if platform == "macos-arm64" {
+        ".tar.gz"
+    } else {
+        ""
+    };
+    let asset = json!({
+        "name": format!("evidencectl-{release}-{platform}{suffix}"),
+        "size": 1, "sha256": "a".repeat(64)
+    });
+    let mut payload = asset.clone();
+    payload["kind"] = json!("binary");
+    let manifest = json!({
+        "schema_version": "registry-stack.release-candidate.v2",
+        "repository": "registrystack/registry-stack",
+        "release": {"tag": release, "version": version, "source_sha": "a".repeat(40), "release_id": "test"},
+        "payloads": [payload],
+        "components": {
+            "schema_version": "registry-stack.components.v1", "release": release, "launcher": {},
+            "components": {"evidence": {
+                "entrypoint": "evidencectl", "dependencies": [],
+                "platforms": {(platform): {"assets": [asset], "capabilities": {"tooling": true}}}
+            }}
+        }
+    });
+    let selection = json!({
+        "schema_version": "registry-stack.install-selection.v1",
+        "release": release, "platform": platform, "components": ["evidence"]
+    });
+    fs::write(stage.path().join("manifest.json"), manifest.to_string()).unwrap();
+    fs::write(stage.path().join("selection.json"), selection.to_string()).unwrap();
+    let generation = stage.publish_preverified().unwrap();
+    mutation.activate(&generation).unwrap();
+    drop(mutation);
+
+    let init = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .current_dir(root)
+        .arg("--install-root")
+        .arg(store.install_root())
+        .arg("--bin-dir")
+        .arg(bin)
+        .args(["evidence", "init", "age-check"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "evidence init: {}", init.status);
+}
+
+#[test]
+fn evidence_starter_runs_and_stops_without_a_separate_source() {
+    fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = scratch.path();
+    init_evidence_starter(root);
+    let project = root.join("age-check");
+    let state = root.join("state");
+
+    // An absolute marker catches execution even from a private project copy.
+    let marker = root.join("script-ran");
+    let script = project.join("serve-source.py");
+    fs::write(
+        &script,
+        format!(
+            "#!/usr/bin/env python3\nfrom pathlib import Path\nPath({}).touch()\n",
+            serde_json::to_string(&marker).unwrap()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let dev = |action: &str| {
+        evidence_only_dev(&state, None)
+            .current_dir(&project)
+            .arg(action)
+            .output()
+            .unwrap()
+    };
+    let started = dev("start");
+    // A failed journey can leave a live run. Stop before inspecting any output.
+    let stopped = dev("stop");
+    let remaining = live_runs(&state);
+    for id in &remaining {
+        let cleanup = evidence_only_dev(&state, None)
+            .args(["stop", id])
+            .output()
+            .unwrap();
+        assert!(cleanup.status.success(), "cleanup: {}", cleanup.status);
+    }
+    assert!(!marker.try_exists().unwrap(), "ran project serve-source.py");
+    assert!(started.status.success(), "dev start: {}", started.status);
+    let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let scenario = &report["scenarios"][0];
+    assert_eq!(scenario["id"].as_str(), Some("ask-adult-status"));
+    assert_eq!(scenario["result"].as_str(), Some("passed"));
+    assert!(stopped.status.success(), "dev stop: {}", stopped.status);
+    assert!(remaining.is_empty(), "dev stop left a live run");
+}
+
 /// The synthetic HTTP source the standalone Evidence example reads, run from a
 /// copy of the example on a free loopback port and stopped when dropped.
 struct SyntheticSource(Child);
