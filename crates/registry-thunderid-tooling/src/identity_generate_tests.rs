@@ -214,48 +214,71 @@ fn refusal_codes(result: Result<Generated, ToolingError>) -> Vec<String> {
     }
 }
 
-#[test]
-fn three_registers_and_one_session_exchange_client_generate_every_resource() {
-    let registers = [
-        ("farmers", "urn:breg:farmers", &["get"][..]),
-        ("land", "urn:breg:land", &["get", "search"][..]),
-        ("vehicles", "urn:breg:vehicles", &["lookup"][..]),
-    ];
-    let files = registers.map(|(name, ..)| {
-        let label = format!("registers/facts-{name}.yaml");
-        let contents = fixture(&label);
-        (label, contents)
-    });
-    let facts = files.each_ref().map(|(label, contents)| Source {
-        label,
-        bytes: contents.as_bytes(),
-    });
-    let public_jwks = ["farm-office", "portal-exchange"]
-        .map(|client| {
-            let path = format!("keys/{client}.jwks.json");
-            let bytes = fixture(&format!("registers/{path}")).into_bytes();
-            (path, bytes)
-        })
-        .into();
-    let generated = generate_with_session_runtime(
-        &Inputs {
+struct Registers {
+    deployment: String,
+    service: String,
+    runtime: String,
+    facts: BTreeMap<&'static str, String>,
+    enforce_exchange_grants: bool,
+}
+
+fn registers() -> Registers {
+    Registers {
+        deployment: fixture("registers/deployment.yaml"),
+        service: fixture("registers/service.yaml"),
+        runtime: fixture("registers/session-runtime.yaml"),
+        facts: ["farmers", "land", "vehicles"]
+            .map(|name| (name, fixture(&format!("registers/facts-{name}.yaml"))))
+            .into(),
+        enforce_exchange_grants: false,
+    }
+}
+
+impl Registers {
+    fn run(&self) -> Result<Generated, ToolingError> {
+        let facts: Vec<_> = self
+            .facts
+            .iter()
+            .map(|(&label, contents)| Source {
+                label,
+                bytes: contents.as_bytes(),
+            })
+            .collect();
+        let public_jwks = ["farm-office", "portal-exchange"]
+            .map(|client| {
+                let path = format!("keys/{client}.jwks.json");
+                let bytes = fixture(&format!("registers/{path}")).into_bytes();
+                (path, bytes)
+            })
+            .into();
+        let inputs = Inputs {
             deployment: Source {
                 label: "deployment.yaml",
-                bytes: fixture("registers/deployment.yaml").as_bytes(),
+                bytes: self.deployment.as_bytes(),
             },
             service: Source {
                 label: "service.yaml",
-                bytes: fixture("registers/service.yaml").as_bytes(),
+                bytes: self.service.as_bytes(),
             },
             facts: &facts,
             public_jwks: &public_jwks,
-        },
-        Some(Source {
+        };
+        let runtime = Some(Source {
             label: "session-runtime.yaml",
-            bytes: fixture("registers/session-runtime.yaml").as_bytes(),
-        }),
-    )
-    .unwrap();
+            bytes: self.runtime.as_bytes(),
+        });
+        if self.enforce_exchange_grants {
+            generate_with_session_runtime_enforcement(&inputs, runtime, true)
+        } else {
+            generate_with_session_runtime(&inputs, runtime)
+        }
+    }
+}
+
+#[test]
+fn three_registers_and_one_session_exchange_client_generate_every_resource() {
+    let case = registers();
+    let generated = case.run().unwrap();
 
     assert_eq!(generated.summary.resource_servers, 3);
     let documents = resources(&generated);
@@ -283,7 +306,11 @@ fn three_registers_and_one_session_exchange_client_generate_every_resource() {
     );
     let mut ids = BTreeSet::new();
     let mut digests = BTreeSet::new();
-    for ((name, audience, expected_actions), source) in registers.into_iter().zip(facts) {
+    for (name, audience, expected_actions) in [
+        ("farmers", "urn:breg:farmers", &["get"][..]),
+        ("land", "urn:breg:land", &["get", "search"][..]),
+        ("vehicles", "urn:breg:vehicles", &["lookup"][..]),
+    ] {
         let server = servers
             .iter()
             .find(|server| server["identifier"] == audience)
@@ -302,7 +329,7 @@ fn three_registers_and_one_session_exchange_client_generate_every_resource() {
 
         let digest = inputs[name]["digest"].as_str().unwrap();
         assert!(digests.insert(digest));
-        assert_eq!(digest, digest_of(source.bytes));
+        assert_eq!(digest, digest_of(case.facts[name].as_bytes()));
         let product = &exchange["products"][name];
         assert_eq!(product["kind"], "breg");
         assert_eq!(product["audience"], audience);
@@ -310,6 +337,126 @@ fn three_registers_and_one_session_exchange_client_generate_every_resource() {
         assert_eq!(product["scopes"], json!([]));
         assert_eq!(exchange["scopes"][audience], json!([]));
     }
+}
+
+fn assert_farmers_only(generated: &Generated, client: &str) {
+    let agent = agent_for(generated, client);
+    assert_eq!(
+        grants_for(&resources(generated), &agent["id"]),
+        BTreeMap::from([("urn:breg:farmers", json!(["records:get"]))])
+    );
+}
+
+#[test]
+fn each_register_keeps_its_own_grants_when_profiles_share_a_name() {
+    let mut office = registers();
+    assert_farmers_only(&office.run().unwrap(), "farm-office");
+
+    let land = office.facts.get_mut("land").unwrap();
+    *land = land.replace("[portal-exchange]", "[portal-exchange, farm-office]");
+    office.service.push_str("      land: [reader]\n");
+    let generated = office.run().unwrap();
+    let agent = agent_for(&generated, "farm-office");
+    assert_eq!(
+        grants_for(&resources(&generated), &agent["id"]),
+        BTreeMap::from([
+            ("urn:breg:farmers", json!(["records:get"])),
+            ("urn:breg:land", json!(["records:get", "records:search"])),
+        ])
+    );
+
+    let mut portal = registers();
+    portal.enforce_exchange_grants = true;
+    portal.service.push_str(
+        "  portal-reader:\n    actorKind: human\n    accessProfiles:\n      farmers: [reader]\n",
+    );
+    portal.deployment = portal
+        .deployment
+        .replace("roles: []", "roles: [portal-reader]");
+    portal.runtime = portal
+        .runtime
+        .replace("urn:breg:farmers: []", "urn:breg:farmers: [records:get]");
+    let generated = portal.run().unwrap();
+    assert_farmers_only(&generated, "portal-exchange");
+    let receipt: Value = serde_json::from_slice(&generated.files[RECEIPT_FILE]).unwrap();
+    assert_eq!(
+        receipt["sessionExchangeClients"]["portal-exchange"]["scopes"],
+        json!({
+            "urn:breg:farmers": ["records:get"],
+            "urn:breg:land": [],
+            "urn:breg:vehicles": []
+        })
+    );
+}
+
+#[test]
+fn a_client_one_register_admits_is_refused_on_another() {
+    let mut case = registers();
+    assert_farmers_only(&case.run().unwrap(), "farm-office");
+
+    case.service.push_str("      land: [reader]\n");
+    assert_eq!(
+        refusal_codes(case.run()),
+        ["identity.deployment.client-not-admitted"]
+    );
+}
+
+#[test]
+fn the_bare_product_name_of_a_repeated_product_names_nothing() {
+    let mut role = registers();
+    role.service = role.service.replace("farmers: [reader]", "breg: [reader]");
+    assert_eq!(
+        refusal_codes(role.run()),
+        ["identity.deployment.unknown-product"]
+    );
+
+    let mut exchange = registers();
+    exchange.deployment = exchange
+        .deployment
+        .replace("[farmers, land, vehicles]", "[farmers, land, vehicles, breg]");
+    assert_eq!(
+        refusal_codes(exchange.run()),
+        ["identity.deployment.unknown-product"]
+    );
+}
+
+#[test]
+fn a_session_exchange_client_lists_exactly_the_registers_it_reaches() {
+    let mut case = registers();
+    let vehicles = case.facts.get_mut("vehicles").unwrap();
+    *vehicles = vehicles.replace("[portal-exchange]", "[vehicle-office]");
+    assert_eq!(
+        refusal_codes(case.run()),
+        ["identity.deployment.client-not-admitted"]
+    );
+
+    case.deployment = case
+        .deployment
+        .replace("[farmers, land, vehicles]", "[farmers, land]");
+    assert_eq!(
+        refusal_codes(case.run()),
+        ["identity.session.exchange-grant-audience"]
+    );
+
+    // Align Session with the two listed registers before restoring admission on the third.
+    let mut runtime = parse(&case.runtime);
+    runtime["modules"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|module| module["id"] != "vehicles");
+    runtime["signIns"]["citizen"]["productTokens"]["scopes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("urn:breg:vehicles")
+        .unwrap();
+    case.runtime = runtime.to_string();
+    case.run().unwrap();
+    case.facts
+        .insert("vehicles", fixture("registers/facts-vehicles.yaml"));
+    assert_eq!(
+        refusal_codes(case.run()),
+        ["identity.deployment.delegating-client-not-allowed"]
+    );
 }
 
 #[test]
@@ -1562,9 +1709,8 @@ fn grants_for<'a>(documents: &'a [Value], subject: &Value) -> BTreeMap<&'a str, 
         })
         .expect("the subject has a rendered permission role");
     let servers = of_type(documents, "resource_server");
-    role["permissions"]
-        .as_array()
-        .unwrap()
+    let permissions = role["permissions"].as_array().unwrap();
+    let grants: BTreeMap<_, _> = permissions
         .iter()
         .map(|grant| {
             let server = servers
@@ -1576,7 +1722,9 @@ fn grants_for<'a>(documents: &'a [Value], subject: &Value) -> BTreeMap<&'a str, 
                 grant["permissions"].clone(),
             )
         })
-        .collect()
+        .collect();
+    assert_eq!(grants.len(), permissions.len(), "one entry per audience");
+    grants
 }
 
 #[test]
