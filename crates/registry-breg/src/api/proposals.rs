@@ -11,6 +11,7 @@ use crate::model::{
     CompiledRegistry, HttpMethod, ProposalOperation, ProposalParty,
 };
 use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation, RowBoundaryContext};
+use crate::problem_location::ProposalApplyMember;
 pub(super) use answers::answer;
 mod forms;
 mod target_titles;
@@ -850,25 +851,140 @@ fn review_include_options(
     Ok((selected_profile(ordinary.as_deref())?, included))
 }
 
-fn parse_input(action: &CompiledAction, value: &Value) -> Result<Map<String, Value>, ()> {
-    let supplied = value.as_object().ok_or(())?;
+fn parse_input(
+    action: &CompiledAction,
+    value: &Value,
+) -> Result<Map<String, Value>, RequestLocation> {
+    let supplied = value.as_object().ok_or_else(RequestLocation::input)?;
     let mut input = Map::new();
     for (name, value) in supplied {
         let declared = action
             .inputs
             .iter()
             .find(|input| input.api_name == *name)
-            .ok_or(())?;
+            .ok_or_else(RequestLocation::input)?;
         if !(crate::data::validate_field_value(
             crate::data::FieldValue::Json(value),
             &declared.field_type,
         ) || value.is_null() && !declared.required && action.handler.is_some())
         {
-            return Err(());
+            return Err(RequestLocation::action_input(&declared.api_name));
         }
         input.insert(declared.id.clone(), value.clone());
     }
     Ok(input)
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct ParsedTransitionBody {
+    input: Option<Map<String, Value>>,
+    submission_version: Option<u32>,
+    effect_digest: Option<String>,
+    reason: Option<String>,
+}
+
+/// Parse a Proposal Start body, naming `/input` or `/input/<apiName>` when the
+/// fixed `input` member or a declared input value is missing or malformed.
+/// Unparseable or duplicate-key JSON, non-object roots, and unknown top-level
+/// members stay unlocated.
+fn parse_start_body(
+    action: &CompiledAction,
+    bytes: &[u8],
+) -> Result<Map<String, Value>, Option<RequestLocation>> {
+    let Value::Object(envelope) = parse_json_strict(bytes).map_err(|_| None)? else {
+        return Err(None);
+    };
+    if envelope.keys().any(|key| key != "input") {
+        return Err(None);
+    }
+    let raw_input = envelope
+        .get("input")
+        .ok_or_else(|| Some(RequestLocation::input()))?;
+    parse_input(action, raw_input).map_err(Some)
+}
+
+/// Parse a Proposal transition body, naming `/input`, `/input/<apiName>`, or
+/// one fixed Apply member (`/submissionVersion`, `/effectDigest`, `/reason`)
+/// when that member is missing or malformed. Unparseable or duplicate-key JSON,
+/// non-object roots, and unknown top-level members stay unlocated.
+fn parse_transition_body(
+    action: &CompiledAction,
+    operation: ProposalOperation,
+    bytes: &[u8],
+) -> Result<ParsedTransitionBody, Option<RequestLocation>> {
+    let Value::Object(mut envelope) = parse_json_strict(bytes).map_err(|_| None)? else {
+        return Err(None);
+    };
+    let allowed = |key: &str| match operation {
+        ProposalOperation::Edit | ProposalOperation::Revise | ProposalOperation::Rebase => {
+            key == "input"
+        }
+        ProposalOperation::Apply => ProposalApplyMember::ALL
+            .iter()
+            .any(|member| member.name() == key),
+        _ => false,
+    };
+    if envelope.keys().any(|key| !allowed(key)) {
+        return Err(None);
+    }
+    let mut parsed = ParsedTransitionBody {
+        input: None,
+        submission_version: None,
+        effect_digest: None,
+        reason: None,
+    };
+    match operation {
+        ProposalOperation::Edit | ProposalOperation::Rebase => {
+            let raw_input = envelope
+                .get("input")
+                .ok_or_else(|| Some(RequestLocation::input()))?;
+            parsed.input = Some(parse_input(action, raw_input).map_err(Some)?);
+        }
+        ProposalOperation::Revise => {
+            if let Some(raw_input) = envelope.get("input") {
+                parsed.input = Some(parse_input(action, raw_input).map_err(Some)?);
+            }
+        }
+        ProposalOperation::Apply => {
+            parsed.submission_version = Some(
+                envelope
+                    .get(ProposalApplyMember::SubmissionVersion.name())
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|v| *v > 0)
+                    .ok_or_else(|| {
+                        Some(RequestLocation::proposal_apply(
+                            ProposalApplyMember::SubmissionVersion,
+                        ))
+                    })?,
+            );
+            parsed.effect_digest = Some(
+                match envelope.remove(ProposalApplyMember::EffectDigest.name()) {
+                    Some(Value::String(digest)) => digest,
+                    _ => {
+                        return Err(Some(RequestLocation::proposal_apply(
+                            ProposalApplyMember::EffectDigest,
+                        )));
+                    }
+                },
+            );
+            parsed.reason = match envelope.remove(ProposalApplyMember::Reason.name()) {
+                Some(Value::String(reason))
+                    if crate::proposal_workflow::valid_application_reason(&reason) =>
+                {
+                    Some(reason)
+                }
+                None => None,
+                _ => {
+                    return Err(Some(RequestLocation::proposal_apply(
+                        ProposalApplyMember::Reason,
+                    )));
+                }
+            };
+        }
+        _ => {}
+    }
+    Ok(parsed)
 }
 
 pub(super) fn json_response(value: Value, etag: Option<&str>) -> Response {
@@ -1524,45 +1640,18 @@ pub(super) async fn start(
         )
         .await;
     };
-    let Ok(value) = parse_json_strict(&bytes) else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    };
-    let Some(envelope) = value.as_object().filter(|object| object.len() == 1) else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    };
-    let Some(raw_input) = envelope.get("input") else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    };
-    let Ok(input) = parse_input(action, raw_input) else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
+    let input = match parse_start_body(action, &bytes) {
+        Ok(input) => input,
+        Err(location) => {
+            return admitted_http_refusal(
+                mutations,
+                &authority,
+                HttpMethod::Post,
+                &correlation,
+                body_refusal(location),
+            )
+            .await;
+        }
     };
     match mutations
         .proposal_mutation(ProposalMutationInput {
@@ -1834,103 +1923,15 @@ pub(super) async fn transition(
         )
         .await;
     };
-    let Ok(value) = parse_json_strict(&bytes) else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    };
-    let Some(envelope) = value.as_object() else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    };
-    let allowed = match operation {
-        ProposalOperation::Edit | ProposalOperation::Revise | ProposalOperation::Rebase => {
-            vec!["input"]
-        }
-        ProposalOperation::Apply => vec!["submissionVersion", "effectDigest", "reason"],
-        _ => vec![],
-    };
-    if envelope.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    }
-    let input = match envelope.get("input") {
-        Some(value) => match parse_input(action, value) {
-            Ok(input) => Some(input),
-            Err(_) => {
-                return admitted_http_refusal(
-                    mutations,
-                    &authority,
-                    HttpMethod::Post,
-                    &correlation,
-                    invalid_request(),
-                )
-                .await;
-            }
-        },
-        None => None,
-    };
-    if matches!(
-        operation,
-        ProposalOperation::Edit | ProposalOperation::Rebase
-    ) && input.is_none()
-    {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    }
-    let version = envelope
-        .get("submissionVersion")
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok())
-        .filter(|v| *v > 0);
-    let digest = envelope.get("effectDigest").and_then(Value::as_str);
-    if operation == ProposalOperation::Apply && (version.is_none() || digest.is_none()) {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    }
-    let reason = match envelope.get("reason") {
-        Some(Value::String(reason))
-            if crate::proposal_workflow::valid_application_reason(reason) =>
-        {
-            Some(reason.as_str())
-        }
-        None => None,
-        _ => {
+    let parsed = match parse_transition_body(action, operation, &bytes) {
+        Ok(parsed) => parsed,
+        Err(location) => {
             return admitted_http_refusal(
                 mutations,
                 &authority,
                 HttpMethod::Post,
                 &correlation,
-                invalid_request(),
+                body_refusal(location),
             )
             .await;
         }
@@ -1943,10 +1944,10 @@ pub(super) async fn transition(
             authority: &authority,
             idempotency_key: key,
             expected_etag: Some(etag),
-            input,
-            submission_version: version,
-            effect_digest: digest,
-            reason,
+            input: parsed.input,
+            submission_version: parsed.submission_version,
+            effect_digest: parsed.effect_digest.as_deref(),
+            reason: parsed.reason.as_deref(),
             executor_lease: None,
             rebase_start_authority: rebase_start_authority.as_ref(),
             attachment: None,
@@ -2192,6 +2193,57 @@ pub(super) async fn review_status(
     .await
 }
 
+fn parse_task_context_body(
+    body: &[u8],
+) -> Result<ProposalTaskContextRequest, Option<RequestLocation>> {
+    let value = parse_json_strict(body).map_err(|_| None)?;
+    value.as_object().ok_or(None)?;
+    let request = serde_path_to_error::deserialize(&value)
+        .map_err(|error| task_context_deserialize_location(&value, &error))?;
+
+    // Serde also accepts positional arrays for structs. Check nested objects
+    // after decoding so unknown members retain their existing location rules.
+    for key in ["expected", "policy"] {
+        if !value[key].is_object() {
+            return Err(RequestLocation::task_context_member(None, key));
+        }
+    }
+    for key in ["subject", "contract"] {
+        if !value["expected"][key].is_object() {
+            let expected = RequestLocation::task_context_member(None, "expected");
+            return Err(RequestLocation::task_context_member(expected.as_ref(), key));
+        }
+    }
+    Ok(request)
+}
+
+fn task_context_deserialize_location(
+    mut value: &Value,
+    error: &serde_path_to_error::Error<serde_json::Error>,
+) -> Option<RequestLocation> {
+    let mut path = error.path().iter();
+    let mut location = None;
+    while let Some(object) = value.as_object() {
+        let members = RequestLocation::task_context_members(location.as_ref());
+        if members.is_empty() || object.keys().any(|key| !members.contains(&key.as_str())) {
+            return location;
+        }
+        match path.next() {
+            Some(serde_path_to_error::Segment::Map { key }) => {
+                location = RequestLocation::task_context_member(location.as_ref(), key);
+                value = object.get(key)?;
+            }
+            // Serde reports a missing member at its enclosing object.
+            None => {
+                let missing = members.iter().find(|&&name| !object.contains_key(name))?;
+                return RequestLocation::task_context_member(location.as_ref(), missing);
+            }
+            Some(_) => break,
+        }
+    }
+    location
+}
+
 pub(super) async fn task_grant_context(
     State(service): State<Arc<HttpService>>,
     Path(id): Path<String>,
@@ -2247,25 +2299,18 @@ pub(super) async fn task_grant_context(
         )
         .await;
     };
-    let Ok(value) = parse_json_strict(&bytes) else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
-    };
-    let Ok(request) = serde_json::from_value::<ProposalTaskContextRequest>(value) else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            invalid_request(),
-        )
-        .await;
+    let request = match parse_task_context_body(&bytes) {
+        Ok(request) => request,
+        Err(location) => {
+            return admitted_http_refusal(
+                mutations,
+                &authority,
+                HttpMethod::Post,
+                &correlation,
+                body_refusal(location),
+            )
+            .await;
+        }
     };
     if !request.valid()
         || request.expected.action_id != action.id
@@ -2897,6 +2942,424 @@ mod party_tests {
                 .with_contextual_authority(Some(kind), None, None, None, BTreeMap::new())
                 .unwrap();
             assert!(!acts_for_self(&claims), "{kind:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod request_location_tests {
+    use super::*;
+    use crate::compiler::{compile_project, CompileProfile};
+    use crate::contract::parse_project_yaml;
+
+    const PROJECT: &str = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: proposal-locations, version: "1", defaultLanguage: en, canonicalBaseIri: https://proposal-locations.example.test}
+datasets: {test-dataset: {}}
+recordTypes:
+  item:
+    primaryDataset: test-dataset
+    route: items
+    mutationMode: mutable
+    classification: restricted
+    fields:
+      - {id: label, type: string, maximumLength: 40, required: true, classification: restricted}
+actions:
+  correct-label:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: operator-erase}
+    inputs:
+      - {id: target, type: reference, target: item, required: true, classification: restricted}
+      - {id: value, type: string, maximumLength: 40, required: true, classification: restricted}
+      - {id: change-note, type: string, maximumLength: 64, required: false, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: updated
+          target: {fromInput: target}
+          operation: patch
+          set: {label: {fromInput: value}}
+accessProfiles:
+  clerk:
+    default: true
+    principalClaim: sub
+    requiredScopes: [item.propose]
+    requiredPurposes: [item-review]
+    permissions:
+      actions:
+        - action: correct-label
+          operations: [start]
+          targets: [{recordType: item, rowBoundaries: unrestricted}]
+          results: [updated]
+      proposals:
+        - action: correct-label
+          operations: [get, edit, submit, revise, cancel, apply, rebase, retry]
+          party: owner
+          readableInputs: [target, value, change-note]
+          targets: [{recordType: item, rowBoundaries: unrestricted}]
+"#;
+
+    fn proposal_action() -> CompiledAction {
+        let project = parse_project_yaml(PROJECT.as_bytes()).expect("valid proposal test project");
+        let registry = compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("compiled test project");
+        registry.actions().actions[0].clone()
+    }
+
+    #[test]
+    fn start_and_input_transitions_locate_fixed_and_declared_input_faults() {
+        let action = proposal_action();
+        let overlong = format!(r#"{{"input":{{"value":"{}"}}}}"#, "v".repeat(41));
+
+        let valid_start = parse_start_body(
+            &action,
+            br#"{"input":{"value":"New label","changeNote":"Fixed typo"}}"#,
+        )
+        .expect("valid start body");
+        assert_eq!(valid_start.get("value"), Some(&json!("New label")));
+        assert_eq!(valid_start.get("change-note"), Some(&json!("Fixed typo")));
+
+        let cases = [
+            ("missing input", "{}", Some(RequestLocation::input())),
+            (
+                "input array",
+                r#"{"input":["shape-array-canary"]}"#,
+                Some(RequestLocation::input()),
+            ),
+            (
+                "input string",
+                r#"{"input":"shape-str-canary"}"#,
+                Some(RequestLocation::input()),
+            ),
+            (
+                "input null",
+                r#"{"input":null}"#,
+                Some(RequestLocation::input()),
+            ),
+            (
+                "unknown nested key",
+                r#"{"input":{"unknownNestedKeyCanary":"nested-val-canary"}}"#,
+                Some(RequestLocation::input()),
+            ),
+            (
+                "kebab logical id stays at input container",
+                r#"{"input":{"change-note":"kebab-val-canary"}}"#,
+                Some(RequestLocation::input()),
+            ),
+            (
+                "invalid target reference",
+                r#"{"input":{"target":"bad-uuid-canary"}}"#,
+                Some(RequestLocation::action_input("target")),
+            ),
+            (
+                "invalid value type",
+                r#"{"input":{"value":["bad-value-canary"]}}"#,
+                Some(RequestLocation::action_input("value")),
+            ),
+            (
+                "overlong value",
+                overlong.as_str(),
+                Some(RequestLocation::action_input("value")),
+            ),
+            (
+                "invalid camel apiName",
+                r#"{"input":{"changeNote":42}}"#,
+                Some(RequestLocation::action_input("changeNote")),
+            ),
+            ("malformed json", "{malformed-canary", None),
+            ("duplicate key", r#"{"input":{},"input":{}}"#, None),
+            ("non-object root", r#"["non-object-canary"]"#, None),
+            (
+                "unknown envelope key alone",
+                r#"{"extraOnlyCanary":1}"#,
+                None,
+            ),
+            (
+                "unknown envelope key beside input",
+                r#"{"input":{},"extraTopKeyCanary":1}"#,
+                None,
+            ),
+        ];
+
+        for (label, body, expected) in cases {
+            assert_eq!(
+                parse_start_body(&action, body.as_bytes()),
+                Err(expected.clone()),
+                "start: {label}"
+            );
+            for op in [ProposalOperation::Edit, ProposalOperation::Rebase] {
+                assert_eq!(
+                    parse_transition_body(&action, op, body.as_bytes()),
+                    Err(expected.clone()),
+                    "{op:?}: {label}"
+                );
+            }
+            if label != "missing input" {
+                assert_eq!(
+                    parse_transition_body(&action, ProposalOperation::Revise, body.as_bytes()),
+                    Err(expected),
+                    "revise: {label}"
+                );
+            }
+        }
+
+        // Revise preserves omission of `input`.
+        let omitted = parse_transition_body(&action, ProposalOperation::Revise, b"{}")
+            .expect("revise allows omitted input");
+        assert_eq!(omitted.input, None);
+
+        // Submit/Cancel/Retry allow empty object and leave unknown envelope keys unlocated.
+        for op in [
+            ProposalOperation::Submit,
+            ProposalOperation::Cancel,
+            ProposalOperation::Retry,
+        ] {
+            assert_eq!(
+                parse_transition_body(&action, op, b"{}"),
+                Ok(ParsedTransitionBody {
+                    input: None,
+                    submission_version: None,
+                    effect_digest: None,
+                    reason: None,
+                }),
+                "{op:?}: empty object"
+            );
+            assert_eq!(
+                parse_transition_body(&action, op, br#"{"extraKeyCanary":1}"#),
+                Err(None),
+                "{op:?}: extra key"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_transition_locates_members_in_order_and_accepts_mismatched_digest_string() {
+        let action = proposal_action();
+        let overlong_reason = json!({
+            "submissionVersion": 1,
+            "effectDigest": "sha256:any",
+            "reason": format!("overlong-reason-canary-{}", "r".repeat(4096)),
+        })
+        .to_string();
+
+        // Any JSON string effectDigest parses cleanly so downstream 412 semantics stay unchanged.
+        let valid = parse_transition_body(
+            &action,
+            ProposalOperation::Apply,
+            br#"{"submissionVersion":2,"effectDigest":"mismatched-digest-canary","reason":"Approved"}"#,
+        )
+        .expect("apply accepts string digest and valid reason");
+        assert_eq!(valid.submission_version, Some(2));
+        assert_eq!(
+            valid.effect_digest.as_deref(),
+            Some("mismatched-digest-canary")
+        );
+        assert_eq!(valid.reason.as_deref(), Some("Approved"));
+
+        let version_loc = Some(RequestLocation::proposal_apply(
+            ProposalApplyMember::SubmissionVersion,
+        ));
+        let digest_loc = Some(RequestLocation::proposal_apply(
+            ProposalApplyMember::EffectDigest,
+        ));
+        let reason_loc = Some(RequestLocation::proposal_apply(ProposalApplyMember::Reason));
+
+        let cases = [
+            (
+                "empty object prefers submissionVersion",
+                "{}",
+                version_loc.clone(),
+            ),
+            (
+                "all invalid prefers submissionVersion",
+                r#"{"submissionVersion":0,"effectDigest":123,"reason":42}"#,
+                version_loc.clone(),
+            ),
+            (
+                "missing submissionVersion",
+                r#"{"effectDigest":"sha256:abc"}"#,
+                version_loc.clone(),
+            ),
+            (
+                "zero submissionVersion",
+                r#"{"submissionVersion":0,"effectDigest":"sha256:abc"}"#,
+                version_loc.clone(),
+            ),
+            (
+                "string submissionVersion",
+                r#"{"submissionVersion":"1","effectDigest":"sha256:abc"}"#,
+                version_loc.clone(),
+            ),
+            (
+                "null submissionVersion",
+                r#"{"submissionVersion":null,"effectDigest":"sha256:abc"}"#,
+                version_loc.clone(),
+            ),
+            (
+                "overflow submissionVersion",
+                r#"{"submissionVersion":4294967296,"effectDigest":"sha256:abc"}"#,
+                version_loc.clone(),
+            ),
+            (
+                "negative submissionVersion",
+                r#"{"submissionVersion":-1,"effectDigest":"sha256:abc"}"#,
+                version_loc,
+            ),
+            (
+                "invalid effectDigest precedes invalid reason",
+                r#"{"submissionVersion":1,"effectDigest":123,"reason":42}"#,
+                digest_loc.clone(),
+            ),
+            (
+                "missing effectDigest",
+                r#"{"submissionVersion":1}"#,
+                digest_loc.clone(),
+            ),
+            (
+                "null effectDigest",
+                r#"{"submissionVersion":1,"effectDigest":null}"#,
+                digest_loc.clone(),
+            ),
+            (
+                "array effectDigest",
+                r#"{"submissionVersion":1,"effectDigest":["digest-canary"]}"#,
+                digest_loc,
+            ),
+            (
+                "non-string reason",
+                r#"{"submissionVersion":1,"effectDigest":"sha256:abc","reason":42}"#,
+                reason_loc.clone(),
+            ),
+            (
+                "null reason",
+                r#"{"submissionVersion":1,"effectDigest":"sha256:abc","reason":null}"#,
+                reason_loc.clone(),
+            ),
+            (
+                "nul-byte reason",
+                r#"{"submissionVersion":1,"effectDigest":"sha256:abc","reason":"bad\u0000canary"}"#,
+                reason_loc.clone(),
+            ),
+            ("overlong reason", overlong_reason.as_str(), reason_loc),
+            ("malformed json", "{malformed-apply-canary", None),
+            (
+                "duplicate key",
+                r#"{"submissionVersion":1,"submissionVersion":2,"effectDigest":"sha256:abc"}"#,
+                None,
+            ),
+            ("non-object root", r#"["non-object-apply-canary"]"#, None),
+            (
+                "unknown envelope key alone",
+                r#"{"extraApplyCanary":"extra-val"}"#,
+                None,
+            ),
+            (
+                "unknown envelope key beside valid apply members",
+                r#"{"submissionVersion":1,"effectDigest":"sha256:abc","extraApplyCanary":"extra-val"}"#,
+                None,
+            ),
+        ];
+
+        for (label, body, expected) in cases {
+            assert_eq!(
+                parse_transition_body(&action, ProposalOperation::Apply, body.as_bytes()),
+                Err(expected),
+                "apply: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_context_rejects_positional_objects_but_accepts_field_arrays() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let id = Uuid::new_v4();
+        let subject = json!({
+            "source": "source", "subjectType": "proposal", "id": id,
+            "version": "1", "digest": digest,
+        });
+        let contract = json!({
+            "id": "urn:registry:breg:review-context:test", "revision": digest, "schemaDigest": digest,
+        });
+        let expected = json!({"actionId": "change", "subject": subject, "contract": contract});
+        let policy = json!({"id": "review", "version": "1", "digest": digest});
+        let valid = json!({
+            "expected": expected, "requestId": id, "taskId": id, "taskRevision": 1,
+            "policy": policy, "purpose": "review", "fields": ["name"],
+        });
+        let parse = |value: &Value| parse_task_context_body(&serde_json::to_vec(value).unwrap());
+        assert!(parse(&valid).unwrap().valid());
+        for (path, positional) in [
+            ("", json!([expected, id, id, 1, policy, "review", ["name"]])),
+            ("/expected", json!(["change", subject, contract])),
+            (
+                "/expected/subject",
+                json!(["source", "proposal", id, "1", digest]),
+            ),
+            (
+                "/expected/contract",
+                json!([contract["id"], digest, digest]),
+            ),
+            ("/policy", json!(["review", "1", digest])),
+        ] {
+            let mut body = valid.clone();
+            *body.pointer_mut(path).unwrap() = positional;
+            let location = parse(&body).expect_err("positional object");
+            assert_eq!(
+                location.as_ref().map(RequestLocation::as_str),
+                (!path.is_empty()).then_some(path)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn body_refusal_renders_located_and_unlocated_proposal_problems_without_canaries() {
+        let action = proposal_action();
+        let cases = [
+            (
+                "located input",
+                parse_start_body(&action, br#"{"input":{"changeNote":42}}"#).unwrap_err(),
+                Some("/input/changeNote"),
+                "change-note",
+            ),
+            (
+                "located apply member",
+                parse_transition_body(&action, ProposalOperation::Apply, b"{}").unwrap_err(),
+                Some("/submissionVersion"),
+                "submissionVersion-canary",
+            ),
+            (
+                "unlocated extra key",
+                parse_start_body(
+                    &action,
+                    br#"{"input":{},"extraKeyCanary":"extra-value-canary"}"#,
+                )
+                .unwrap_err(),
+                None,
+                "extraKeyCanary",
+            ),
+        ];
+
+        for (label, location, expected_path, canary) in cases {
+            let response = body_refusal(location);
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{label}");
+            let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+            let problem = parse_json_strict(&bytes).unwrap();
+            assert_eq!(problem["code"], "request.invalid", "{label}");
+            assert_eq!(problem["detail"], "The request is invalid.", "{label}");
+            assert_eq!(
+                problem.get("fieldPath"),
+                expected_path.map(Value::from).as_ref(),
+                "{label}"
+            );
+            assert!(
+                !problem.to_string().contains(canary),
+                "{label}: problem echoed canary"
+            );
         }
     }
 }

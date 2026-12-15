@@ -409,6 +409,63 @@ async fn history(app: &Router, token: &str, record: &str, query: &str) -> (Statu
     .await
 }
 
+async fn send_json_bytes(
+    app: &Router,
+    token: &str,
+    method: Method,
+    uri: &str,
+    body: Vec<u8>,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let parsed = serde_json::from_slice(&bytes).expect("problem response is valid JSON");
+    (status, parsed)
+}
+
+fn assert_bad_request_problem(
+    case: &str,
+    (status, problem): &(StatusCode, Value),
+    code: &str,
+    detail: &str,
+    field_path: Option<&str>,
+    forbidden_canaries: &[&str],
+) {
+    assert_eq!(*status, StatusCode::BAD_REQUEST, "{case}: status");
+    assert_eq!(problem["code"].as_str(), Some(code), "{case}: code");
+    assert_eq!(problem["detail"].as_str(), Some(detail), "{case}: detail");
+    assert_eq!(
+        problem["title"].as_str(),
+        Some("Bad Request"),
+        "{case}: title"
+    );
+    assert_eq!(
+        problem.get("fieldPath").and_then(Value::as_str),
+        field_path,
+        "{case}: fieldPath"
+    );
+    if field_path.is_none() {
+        assert!(
+            problem.get("fieldPath").is_none(),
+            "{case}: unexpected fieldPath member"
+        );
+    }
+    let rendered = problem.to_string();
+    for canary in forbidden_canaries {
+        assert!(
+            !rendered.contains(canary),
+            "{case}: response echoed forbidden canary"
+        );
+    }
+}
+
 #[tokio::test]
 async fn direct_client_is_distinguished_in_allowed_and_refused_request_audit() {
     let (db, app, idp) = setup().await;
@@ -525,26 +582,103 @@ async fn batch_get_preserves_get_concealment_order_and_access_logging() {
         json!({"id": unknown, "problem":{"code":"resource.not-found"}})
     );
     assert_eq!(page["items"].as_array().unwrap().len(), 3);
-    for ids in [
-        vec![RECORD_A.to_owned(); 2],
-        (0..101)
-            .map(|id| uuid::Uuid::from_u128(id).to_string())
-            .collect(),
-        vec![],
-    ] {
-        let (status, problem) = send(
-            &app,
-            &bearer,
-            Method::POST,
-            path,
-            Some(json!({"ids":ids})),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
-        assert_eq!(problem["code"], "request.invalid");
+    let over_limit_ids: Vec<String> = (0..101)
+        .map(|id| uuid::Uuid::from_u128(id).to_string())
+        .collect();
+    let invalid_bodies: [(&str, Value, &[&str]); 8] = [
+        (
+            "non-array ids",
+            json!({"ids": "batch-shape-canary"}),
+            &["batch-shape-canary"],
+        ),
+        ("non-string id element", json!({"ids": [123]}), &[]),
+        ("missing ids in empty object", json!({}), &[]),
+        (
+            "duplicate uuid",
+            json!({"ids": [RECORD_A, RECORD_A]}),
+            &[RECORD_A],
+        ),
+        (
+            "noncanonical uuid",
+            json!({"ids": ["00000000-0000-4000-8000-0000000000AA"]}),
+            &["00000000-0000-4000-8000-0000000000AA"],
+        ),
+        (
+            "malformed uuid",
+            json!({"ids": ["batch-uuid-canary"]}),
+            &["batch-uuid-canary"],
+        ),
+        ("empty ids", json!({"ids": []}), &[]),
+        ("over 100 ids", json!({"ids": over_limit_ids}), &[]),
+    ];
+    for (case, body, canaries) in invalid_bodies {
+        let response = send(&app, &bearer, Method::POST, path, Some(body), None).await;
+        assert_bad_request_problem(
+            case,
+            &response,
+            "request.invalid",
+            "The request is invalid.",
+            Some("/ids"),
+            canaries,
+        );
     }
+
+    let oversized_canary = "batch-oversized-canary";
+    let oversized_canaries = [oversized_canary];
+    let oversized_body = format!("{{\"ids\":[\"{}\"]}}", oversized_canary.repeat(800)).into_bytes();
+    let unlocated_bodies: [(&str, Vec<u8>, &[&str]); 2] = [
+        (
+            "non-json batch body",
+            b"{\"ids\":[\"batch-non-json-canary\"".to_vec(),
+            &["batch-non-json-canary"],
+        ),
+        ("oversized batch body", oversized_body, &oversized_canaries),
+    ];
+    for (case, body, canaries) in unlocated_bodies {
+        let response = send_json_bytes(&app, &bearer, Method::POST, path, body).await;
+        assert_bad_request_problem(
+            case,
+            &response,
+            "request.invalid",
+            "The request is invalid.",
+            None,
+            canaries,
+        );
+    }
+
+    let duplicate_profile = send(
+        &app,
+        &bearer,
+        Method::POST,
+        "/v1/records/entries:get?accessProfile=reader&accessProfile=batch-profile-canary",
+        Some(json!({"ids": [RECORD_A]})),
+        None,
+    )
+    .await;
+    assert_bad_request_problem(
+        "batch get duplicate accessProfile",
+        &duplicate_profile,
+        "query.invalid",
+        "The query request is invalid.",
+        Some("accessProfile"),
+        &["batch-profile-canary", "reader"],
+    );
     assert_eq!(access_log_rows(&db).await, 1);
+    let audit = db
+        .audit_entries()
+        .into_iter()
+        .map(|entry| entry.to_string())
+        .collect::<String>();
+    for canary in [
+        "batch-shape-canary",
+        "00000000-0000-4000-8000-0000000000AA",
+        "batch-uuid-canary",
+        "batch-non-json-canary",
+        oversized_canary,
+        "batch-profile-canary",
+    ] {
+        assert!(!audit.contains(canary), "audit journal echoed canary");
+    }
     db.cleanup().await;
 }
 
@@ -645,12 +779,80 @@ async fn subject_access_log_requires_current_record_ownership_and_records_each_r
         1,
         "a returned page records a separate access for each subject"
     );
+    let access_rows_before = access_log_rows(&db).await;
+    let duplicate_cursor = format!("?cursor={next}&cursor={next}");
+    let duplicate_cursor_canaries = [next];
+    let invalid_queries: [(&str, &str, &str, &[&str]); 9] = [
+        ("zero limit", "?limit=0", "limit", &[]),
+        ("over-max limit", "?limit=101", "limit", &[]),
+        (
+            "non-numeric limit",
+            "?limit=access-log-limit-canary",
+            "limit",
+            &["access-log-limit-canary"],
+        ),
+        ("duplicate limit", "?limit=1&limit=2", "limit", &[]),
+        (
+            "malformed cursor",
+            "?cursor=access-log-cursor-canary",
+            "cursor",
+            &["access-log-cursor-canary"],
+        ),
+        (
+            "noncanonical cursor",
+            "?cursor=00000000-0000-4000-8000-0000000000AA",
+            "cursor",
+            &["00000000-0000-4000-8000-0000000000AA"],
+        ),
+        (
+            "duplicate cursor",
+            duplicate_cursor.as_str(),
+            "cursor",
+            &duplicate_cursor_canaries,
+        ),
+        (
+            "duplicate accessProfile",
+            "?accessProfile=reader&accessProfile=access-log-profile-canary",
+            "accessProfile",
+            &["access-log-profile-canary", "reader"],
+        ),
+        (
+            "unknown parameter",
+            "?unknownParamCanary=unknown-value-canary",
+            "query",
+            &["unknownParamCanary", "unknown-value-canary"],
+        ),
+    ];
+    for (case, query, field_path, canaries) in invalid_queries {
+        let response = history(&app, &owner, RECORD_A, query).await;
+        assert_bad_request_problem(
+            case,
+            &response,
+            "query.invalid",
+            "The query request is invalid.",
+            Some(field_path),
+            canaries,
+        );
+    }
+    assert_eq!(access_log_rows(&db).await, access_rows_before);
     let audit = db
         .audit_entries()
         .into_iter()
         .map(|entry| entry.to_string())
         .collect::<String>();
-    for secret in [SUBJECT, PURPOSE, "officer", RECORD_A, "protected-label"] {
+    for secret in [
+        SUBJECT,
+        PURPOSE,
+        "officer",
+        RECORD_A,
+        "protected-label",
+        "access-log-limit-canary",
+        "access-log-cursor-canary",
+        "00000000-0000-4000-8000-0000000000AA",
+        "access-log-profile-canary",
+        "unknownParamCanary",
+        "unknown-value-canary",
+    ] {
         assert!(!audit.contains(secret));
     }
     db.assert_every_audit_request_answered_once();

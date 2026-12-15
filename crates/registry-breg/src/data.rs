@@ -886,7 +886,6 @@ fn plan_chunks(
 /// The chunk-planning algorithm a durable ingestion run must be announced
 /// with. The run refuses any other algorithm so remaining source bytes are
 /// never reinterpreted under a different chunking contract.
-#[cfg(feature = "runtime")]
 pub(crate) const RUN_CHUNK_ALGORITHM_VERSION: &str = CHUNK_ALGORITHM_VERSION;
 
 /// The compiled bulk route one ingestion run drives: the `batch` route, or

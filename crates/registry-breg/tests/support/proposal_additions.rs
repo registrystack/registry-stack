@@ -984,11 +984,15 @@ async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limi
         "household-details":{
             "maximumCount":1,
             "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]
+        },
+        "housing-details":{
+            "maximumCount":1,
+            "inputs":[{"id":"rented","type":"boolean","required":false,"classification":"restricted"}]
         }
     });
     let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
     grant["readableForms"] = json!(["household-details"]);
-    grant["writableForms"] = json!(["household-details"]);
+    grant["writableForms"] = json!(["household-details", "housing-details"]);
     let fixture = authority::with_source(source).await;
     let submitted = submitted_addition_proposal(&fixture, "form-entries").await;
     let before = serde_json::to_value(&submitted).unwrap();
@@ -1054,6 +1058,20 @@ async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limi
             assert!(!problem.to_string().contains("extraCanary"), "{problem}");
         }
     }
+    // No required field is missing, but an entry must still contain a value.
+    let empty = add_form(
+        &fixture.http.base_url,
+        submitted.id(),
+        "housing-details",
+        etag,
+        "empty-optional-form",
+        json!({}),
+    )
+    .await;
+    assert_eq!(empty.status(), 400);
+    let problem: Value = empty.json().await.unwrap();
+    assert_eq!(problem["code"], "request.invalid");
+    assert_eq!(problem["fieldPath"], "/input");
     let input = json!({"householdSize":4});
     let missing = add(None, "missing-if-match", input.clone()).await.unwrap();
     assert_eq!(missing.status(), 428);

@@ -49,8 +49,7 @@ const FIELD_BINDING_ENTRY_BYTES: usize = 2 + 64 + 1 + 2 + 64 + 1;
 pub(crate) const MAX_FIELD_BINDINGS_BYTES: usize =
     2 + crate::contract::MAX_ENCRYPTED_FIELDS_PER_ENTITY * FIELD_BINDING_ENTRY_BYTES - 1;
 /// Runs are operator-driven and few; one page stays explicitly bounded.
-pub(crate) const MAX_RUN_PAGE_SIZE: i64 = 100;
-pub(crate) const DEFAULT_RUN_PAGE_SIZE: i64 = 25;
+pub(crate) use crate::ingestion_artifacts::{DEFAULT_RUN_PAGE_SIZE, MAX_RUN_PAGE_SIZE};
 
 const RUN_DIGEST_PATTERN: &str = "^[0-9a-f]{64}$";
 

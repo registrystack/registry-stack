@@ -1560,10 +1560,17 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         .send(Method::GET, "/v1/acting-for/parties", &member, &[], None)
         .await;
     assert_eq!(s, StatusCode::OK, "{all}");
-    assert_eq!(all["pageInfo"]["hasMore"], false);
-    assert!(all["pageInfo"]["nextCursor"].is_null());
     let parties = all["parties"].as_array().unwrap();
     assert_eq!(parties.len(), 2, "{all}");
+    assert_eq!(
+        all,
+        json!({
+            "register": AUDIENCE,
+            "parties": parties,
+            "pageInfo": {"hasMore": false, "nextCursor": null},
+        }),
+        "{all}"
+    );
     let raw_all = all.to_string();
     assert!(!raw_all.contains("Windowed"), "no display label: {all}");
     assert!(!raw_all.contains(&org_expired), "expired omitted: {all}");
@@ -1574,27 +1581,37 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         .iter()
         .find(|p| p["party"] == org_windowed)
         .expect("windowed party listed");
-    assert_eq!(windowed_entry["recordType"], "organization");
-    assert_eq!(windowed_entry["sources"][0]["recordType"], "membership");
     assert_eq!(
-        windowed_entry["sources"][0]["profiles"],
-        json!(["limited", "member", "observer"])
-    );
-    assert_eq!(
-        windowed_entry["sources"][0]["validFrom"],
-        "2020-01-01T00:00:00Z"
-    );
-    assert_eq!(
-        windowed_entry["sources"][0]["validUntil"],
-        "2099-01-01T00:00:00Z"
+        windowed_entry,
+        &json!({
+            "party": &org_windowed,
+            "recordType": "organization",
+            "sources": [{
+                "recordType": "membership",
+                "profiles": ["limited", "member", "observer"],
+                "validFrom": "2020-01-01T00:00:00Z",
+                "validUntil": "2099-01-01T00:00:00Z",
+            }],
+        }),
+        "{windowed_entry}"
     );
 
     let open_entry = parties
         .iter()
         .find(|p| p["party"] == org_open)
         .expect("open party listed");
-    assert!(open_entry["sources"][0].get("validFrom").is_none());
-    assert!(open_entry["sources"][0].get("validUntil").is_none());
+    assert_eq!(
+        open_entry,
+        &json!({
+            "party": &org_open,
+            "recordType": "organization",
+            "sources": [{
+                "recordType": "membership",
+                "profiles": ["limited", "member", "observer"],
+            }],
+        }),
+        "{open_entry}"
+    );
 
     // 2. Pagination with limit=1 + cursor stability + cross-principal cursor refusal.
     let (s, _, p1) = fixture
@@ -1607,9 +1624,16 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{p1}");
-    assert_eq!(p1["parties"].as_array().unwrap().len(), 1);
-    assert_eq!(p1["pageInfo"]["hasMore"], true);
     let cursor = p1["pageInfo"]["nextCursor"].as_str().unwrap().to_owned();
+    assert_eq!(
+        p1,
+        json!({
+            "register": AUDIENCE,
+            "parties": [&parties[0]],
+            "pageInfo": {"hasMore": true, "nextCursor": &cursor},
+        }),
+        "{p1}"
+    );
 
     let (s, _, p2) = fixture
         .send(
@@ -1621,9 +1645,15 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{p2}");
-    assert_eq!(p2["parties"].as_array().unwrap().len(), 1);
-    assert_eq!(p2["pageInfo"]["hasMore"], false);
-    assert!(p2["pageInfo"]["nextCursor"].is_null());
+    assert_eq!(
+        p2,
+        json!({
+            "register": AUDIENCE,
+            "parties": [&parties[1]],
+            "pageInfo": {"hasMore": false, "nextCursor": null},
+        }),
+        "{p2}"
+    );
     assert_ne!(p1["parties"][0]["party"], p2["parties"][0]["party"]);
 
     // Replaying member-list's cursor as member-nobody -> 400 query.cursor-invalid.
@@ -1650,9 +1680,15 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{empty}");
-    assert_eq!(empty["parties"], json!([]));
-    assert_eq!(empty["pageInfo"]["hasMore"], false);
-    assert!(empty["pageInfo"]["nextCursor"].is_null());
+    assert_eq!(
+        empty,
+        json!({
+            "register": AUDIENCE,
+            "parties": [],
+            "pageInfo": {"hasMore": false, "nextCursor": null},
+        }),
+        "{empty}"
+    );
 
     // 4. Sending Registry-Acting-For on /v1/acting-for/parties is refused.
     // The shared gate refuses a malformed header before the route runs and
@@ -2661,8 +2697,26 @@ async fn real_postgres_acting_for_parties_refusals_cursor_without_limit_and_task
         "invalid cursor must record a refusal audit entry"
     );
 
-    // 4. Invalid limit (0, 201, non-number) and unknown query param -> 400 query.invalid.
-    for query in ["limit=0", "limit=201", "limit=abc", "unknown=1"] {
+    // 4. Invalid limit, malformed percent-encoding on known params, and unknown
+    //    query params return 400 query.invalid without echoing caller values.
+    let query_audit_before = fixture.audit_capture.entries().len();
+    let query_cases: [(&str, Option<&str>, &[&str]); 6] = [
+        ("limit=0", Some("limit"), &[]),
+        ("limit=201", Some("limit"), &[]),
+        ("limit=abc", Some("limit"), &[]),
+        (
+            "limit=%GG-limit-canary",
+            Some("limit"),
+            &["%GG-limit-canary", "%GG"],
+        ),
+        (
+            "cursor=%GG-cursor-canary",
+            Some("cursor"),
+            &["%GG-cursor-canary", "%GG"],
+        ),
+        ("unknown=1", None, &["unknown"]),
+    ];
+    for (query, expected_field_path, canaries) in query_cases {
         let (s, _, bad_q) = fixture
             .send(
                 Method::GET,
@@ -2672,8 +2726,27 @@ async fn real_postgres_acting_for_parties_refusals_cursor_without_limit_and_task
                 None,
             )
             .await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{query}: {bad_q}");
-        assert_eq!(bad_q["code"], "query.invalid");
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(bad_q["code"], "query.invalid", "{query}");
+        assert_eq!(bad_q["detail"], "The query request is invalid.", "{query}");
+        assert_eq!(
+            bad_q.get("fieldPath"),
+            expected_field_path.map(Value::from).as_ref(),
+            "{query}"
+        );
+        let rendered = bad_q.to_string();
+        for &canary in canaries {
+            assert!(!rendered.contains(canary), "{query}: echoed canary");
+        }
+    }
+    let query_audit_entries = fixture.audit_capture.entries();
+    let query_audit_text = serde_json::to_string(&query_audit_entries[query_audit_before..])
+        .expect("audit serializes");
+    for canary in ["%GG-limit-canary", "%GG-cursor-canary", "%GG", "unknown"] {
+        assert!(
+            !query_audit_text.contains(canary),
+            "query refusal audit echoed canary"
+        );
     }
 
     // 5. Non-delegated ActorKind::Service and ActorKind::Agent tokens are

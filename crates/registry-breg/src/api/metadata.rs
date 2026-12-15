@@ -282,21 +282,7 @@ fn query_metadata(surface: &AuthorizedSurface<'_>, query: &CompiledQueryOperatio
         "temporal": temporal_metadata(query),
     });
     if !query.required_filters.is_empty() {
-        value["requiredFilters"] = json!(query
-            .required_filters
-            .iter()
-            .map(|alternative| {
-                let mut item = json!({"fields": alternative.fields().iter().map(|id| {
-                    field_identity(entity, id)
-                        .and_then(|field| field.get("apiName").cloned())
-                        .unwrap_or_else(|| json!(id))
-                }).collect::<Vec<_>>()});
-                if let Some(minimum_length) = alternative.minimum_length() {
-                    item["minimumLength"] = json!(minimum_length);
-                }
-                item
-            })
-            .collect::<Vec<_>>());
+        value["requiredFilters"] = json!(query.projected_required_filters(entity));
     }
     if let Some(bbox) = query
         .spatial

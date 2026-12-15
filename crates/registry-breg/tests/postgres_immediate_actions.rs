@@ -878,39 +878,144 @@ async fn set_journal_operation(
     assert_eq!(changed, 1, "the journal fixture revision exists");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn absent_optional_inputs_are_skipped_on_create_and_patch_while_null_and_required_inputs_refuse(
-) {
+fn optional_entry_registry() -> registry_breg::CompiledRegistry {
     let project = registry_breg::contract::parse_project_yaml(include_bytes!(
         "fixtures/absent-optional-action-inputs.yaml"
     ))
     .expect("absent optional input fixture parses");
-    let registry =
-        compile_project(&project, &[], CompileProfile::Authoring).expect("fixture compiles");
+    compile_project(&project, &[], CompileProfile::Authoring).expect("fixture compiles")
+}
+
+async fn post_entry_action(
+    app: &axum::Router,
+    route: &str,
+    key: &str,
+    claims: VerifiedRequestClaims,
+    body: Value,
+) -> ResponseParts {
+    let mut headers = vec![("content-type", "application/json")];
+    if !key.is_empty() {
+        headers.push(("idempotency-key", key));
+    }
+    response_parts(
+        send(
+            app,
+            Method::POST,
+            route,
+            Some(claims),
+            &headers,
+            serde_json::to_vec(&body).expect("action body serializes"),
+        )
+        .await,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn omitted_optional_reference_keeps_a_populated_link_on_patch() {
+    let (database, registry, identity) = install_action_registry(optional_entry_registry()).await;
+    let app = action_router(&database, registry.clone(), identity);
+    let invoke = |route, key, body| post_entry_action(&app, route, key, action_claims(), body);
+    let first = invoke(
+        "/v1/actions/create-entry",
+        "first-entry",
+        json!({"input":{"label":"First","jurisdiction":"zone-a"}}),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let first_id = first.body["results"]["created"]["recordId"]
+        .as_str()
+        .unwrap();
+    let linked = invoke(
+        "/v1/actions/create-entry",
+        "linked-entry",
+        json!({"input":{"label":"Linked","jurisdiction":"zone-a","relatedEntry":first_id}}),
+    )
+    .await;
+    assert_eq!(linked.status, StatusCode::OK, "{}", linked.body);
+    let id = linked.body["results"]["created"]["recordId"]
+        .as_str()
+        .unwrap();
+    let before = entry_values(&database, &registry, id).await;
+    assert_eq!(before.4.as_deref(), Some(first_id));
+    let condition = invoke(
+        "/v1/actions/update-entry/target-conditions",
+        "",
+        json!({"input":{"entryId":id}}),
+    )
+    .await;
+    assert_eq!(condition.status, StatusCode::OK, "{}", condition.body);
+    let updated = invoke(
+        "/v1/actions/update-entry",
+        "omit-link",
+        json!({"input":{"entryId":id,"status":"reviewed"},
+            "preconditions":condition.body["preconditions"]}),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    let after = entry_values(&database, &registry, id).await;
+    assert_eq!(after.3.as_deref(), Some("reviewed"));
+    assert_eq!(after.4.as_deref(), Some(first_id));
+    assert_eq!(after.5, before.5 + 1);
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn create_with_a_generated_identifier_and_every_optional_source_omitted_still_creates() {
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!("fixtures/fixed-optional-action-input.yaml"))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["recordTypes"]["entry"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"number","type":"string","minimumLength":8,"maximumLength":32,
+            "required":true,"classification":"internal",
+            "generate":{"type":"sequence","prefix":"ENT-","minimumDigits":4}
+        }));
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
     let (database, registry, identity) = install_action_registry(registry).await;
     let app = action_router(&database, registry.clone(), identity);
-    let invoke =
-        |route: &'static str, key: &'static str, claims: VerifiedRequestClaims, body: Value| {
-            let app = app.clone();
-            async move {
-                let mut headers = vec![("content-type", "application/json")];
-                if !key.is_empty() {
-                    headers.push(("idempotency-key", key));
-                }
-                response_parts(
-                    send(
-                        &app,
-                        Method::POST,
-                        route,
-                        Some(claims),
-                        &headers,
-                        serde_json::to_vec(&body).expect("action body serializes"),
-                    )
-                    .await,
-                )
-                .await
-            }
-        };
+    let created = post_entry_action(
+        &app,
+        "/v1/actions/create-entry",
+        "generated-only",
+        action_claims_for("records:write", "zone-a"),
+        json!({"input":{}}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let id = created.body["results"]["created"]["recordId"]
+        .as_str()
+        .unwrap();
+    let entry = &registry.entities()["entry"];
+    let row = database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT {}, {} FROM registry_data.{} WHERE record_id = $1",
+                q(&entry.fields["number"].physical_name),
+                q(&entry.fields["label"].physical_name),
+                q(&entry.physical_table),
+            ),
+            &[&Uuid::parse_str(id).unwrap()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "ENT-0001");
+    assert_eq!(row.get::<_, Option<String>>(1), None);
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn absent_optional_inputs_are_skipped_on_create_and_patch_while_null_and_required_inputs_refuse(
+) {
+    let (database, registry, identity) = install_action_registry(optional_entry_registry()).await;
+    let app = action_router(&database, registry.clone(), identity);
+    let invoke = |route, key, claims, body| post_entry_action(&app, route, key, claims, body);
 
     let created = invoke(
         "/v1/actions/create-entry",

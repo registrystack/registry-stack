@@ -14,16 +14,19 @@ pub(super) async fn dispatch(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let Ok(options) = QueryOptions::for_admission(raw_query.as_deref()) else {
-        return audited_known_read_refusal(
-            &service,
-            &route,
-            &claims,
-            None,
-            invalid_query(),
-            &correlation,
-        )
-        .await;
+    let options = match QueryOptions::for_admission(raw_query.as_deref()) {
+        Ok(options) => options,
+        Err(error) => {
+            return audited_known_read_refusal(
+                &service,
+                &route,
+                &claims,
+                None,
+                error.problem(),
+                &correlation,
+            )
+            .await;
+        }
     };
     let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
         Ok(surface) => surface,
@@ -137,21 +140,101 @@ async fn batch_input(
     let bytes = bounded_body_to(body, MAX_LOOKUP_BODY_BYTES)
         .await
         .map_err(|_| invalid_request())?;
-    parse_ids(&bytes).ok_or_else(invalid_request)
+    parse_ids(&bytes).map_err(body_refusal)
 }
 
-fn parse_ids(bytes: &[u8]) -> Option<Vec<String>> {
-    let value = parse_json_strict(bytes).ok()?;
-    let object = value.as_object().filter(|object| object.len() == 1)?;
-    let ids = object.get("ids")?.as_array()?;
+/// Parse a batch get body, naming `/ids` when that fixed member is absent or
+/// malformed. Unparseable JSON, non-object bodies, and unknown top-level
+/// members stay unlocated.
+fn parse_ids(bytes: &[u8]) -> Result<Vec<String>, Option<RequestLocation>> {
+    let value = parse_json_strict(bytes).map_err(|_| None)?;
+    let object = value.as_object().ok_or(None)?;
+    if object.keys().any(|key| key.as_str() != "ids") {
+        return Err(None);
+    }
+    let ids = object
+        .get("ids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Some(RequestLocation::batch_ids()))?;
     if !(1..=MAXIMUM_BATCH_IDS).contains(&ids.len()) {
-        return None;
+        return Err(Some(RequestLocation::batch_ids()));
     }
     let mut seen = BTreeSet::new();
     ids.iter()
         .map(|id| {
-            let id = id.as_str()?;
-            (valid_canonical_record_uuid(id) && seen.insert(id)).then(|| id.to_owned())
+            let id = id
+                .as_str()
+                .ok_or_else(|| Some(RequestLocation::batch_ids()))?;
+            if valid_canonical_record_uuid(id) && seen.insert(id) {
+                Ok(id.to_owned())
+            } else {
+                Err(Some(RequestLocation::batch_ids()))
+            }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECORD_A: &str = "00000000-0000-4000-8000-000000000001";
+    const RECORD_B: &str = "00000000-0000-4000-8000-000000000002";
+
+    #[test]
+    fn parse_ids_accepts_bounded_unique_canonical_uuids() {
+        let body = serde_json::to_vec(&serde_json::json!({"ids": [RECORD_B, RECORD_A]})).unwrap();
+        assert_eq!(
+            parse_ids(&body),
+            Ok(vec![RECORD_B.to_owned(), RECORD_A.to_owned()])
+        );
+    }
+
+    #[test]
+    fn parse_ids_locates_only_fixed_ids_member_and_leaves_unlocatable_bodies_unlocated() {
+        let over_limit_ids: Vec<String> = (0_u128..=MAXIMUM_BATCH_IDS as u128)
+            .map(|id| uuid::Uuid::from_u128(id).to_string())
+            .collect();
+        let over_limit = serde_json::to_vec(&serde_json::json!({"ids": over_limit_ids})).unwrap();
+        let duplicate =
+            serde_json::to_vec(&serde_json::json!({"ids": [RECORD_A, RECORD_A]})).unwrap();
+        let extra_with_ids =
+            serde_json::to_vec(&serde_json::json!({"ids": [RECORD_A], "extraCanary": true}))
+                .unwrap();
+
+        let ids_cases: &[(&str, &[u8])] = &[
+            ("empty object", br#"{}"#),
+            ("non-array ids", br#"{"ids":"batch-shape-canary"}"#),
+            ("null ids", br#"{"ids":null}"#),
+            ("non-string id element", br#"{"ids":[123]}"#),
+            ("duplicate uuid", &duplicate),
+            (
+                "noncanonical uuid",
+                br#"{"ids":["00000000-0000-4000-8000-0000000000AA"]}"#,
+            ),
+            ("malformed uuid", br#"{"ids":["batch-uuid-canary"]}"#),
+            ("empty ids", br#"{"ids":[]}"#),
+            ("over max ids", &over_limit),
+        ];
+        for &(case, body) in ids_cases {
+            assert_eq!(
+                parse_ids(body),
+                Err(Some(RequestLocation::batch_ids())),
+                "{case}"
+            );
+        }
+
+        let unlocated_cases: &[(&str, &[u8])] = &[
+            ("non-json body", br#"{"ids":["batch-non-json-canary""#),
+            (
+                "non-object json",
+                br#"["00000000-0000-4000-8000-000000000001"]"#,
+            ),
+            ("unknown member only", br#"{"unknownCanary":1}"#),
+            ("extra unknown member alongside ids", &extra_with_ids),
+        ];
+        for &(case, body) in unlocated_cases {
+            assert_eq!(parse_ids(body), Err(None), "{case}");
+        }
+    }
 }

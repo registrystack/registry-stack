@@ -41,8 +41,7 @@ fn permission_targets_without_discriminators_are_refused() {
     );
 }
 
-#[test]
-fn invoke_schema_requires_fixed_patch_targets_even_when_the_input_is_optional() {
+fn optional_patch_target_project() -> serde_json::Value {
     let mut source: serde_json::Value =
         serde_json::from_str(&household_contact_project("")).unwrap();
     source["actions"]["register-household-contact"]["inputs"][0]["required"] =
@@ -50,7 +49,95 @@ fn invoke_schema_requires_fixed_patch_targets_even_when_the_input_is_optional() 
     // This input also supplies a membership link. Keep that link nullable so
     // the fixture reaches patch-target admission rather than value typing.
     source["recordTypes"]["group-membership"]["fields"][1]["required"] = serde_json::json!(false);
-    let compiled = compile_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    source
+}
+
+fn assert_optional_patch_target_refused(source: serde_json::Value) {
+    let failure = compile_json(&serde_json::to_vec(&source).unwrap())
+        .expect_err("a fixed patch target must be required");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.action.effect-target-required"
+                && diagnostic.path
+                    == "actions[register-household-contact].plan.effects[].target.fromInput"
+                && diagnostic.message.contains("`household`")
+        }),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn fixed_patch_target_from_an_optional_input_is_refused_at_compile() {
+    assert_optional_patch_target_refused(optional_patch_target_project());
+}
+
+#[test]
+fn proposal_patch_target_from_an_optional_input_is_refused_at_compile() {
+    use serde_json::json;
+
+    let mut source = optional_patch_target_project();
+    source["actions"]["register-household-contact"]["execution"] = json!({
+        "mode": "proposal",
+        "proposal": {
+            "review": {"type": "none"},
+            "application": {"mode": "manual"},
+            "retention": {"mode": "retain"}
+        }
+    });
+    source["accessProfiles"]["contact-registrar"]["permissions"]["actions"][0]["operations"] =
+        json!(["start"]);
+    assert_optional_patch_target_refused(source);
+}
+
+fn structured_input_project(schema: serde_json::Value) -> serde_json::Value {
+    let mut source: serde_json::Value =
+        serde_json::from_str(&household_contact_project("")).unwrap();
+    source["actions"]["register-household-contact"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "details", "type": "structured", "classification": "restricted",
+            "maximumBytes": 1024, "schema": schema
+        }));
+    source
+}
+
+#[test]
+fn structured_input_schema_accepting_null_is_refused_at_compile() {
+    use serde_json::json;
+
+    // Structured schemas must declare a closed object at the root even with anyOf.
+    for schema in [
+        json!({"type": ["object", "null"], "additionalProperties": false}),
+        json!({
+            "type": ["object", "null"], "additionalProperties": false,
+            "anyOf": [{"type": "object", "additionalProperties": false}, {"type": "null"}]
+        }),
+    ] {
+        let source = structured_input_project(schema);
+        let failure = compile_json(&serde_json::to_vec(&source).unwrap())
+            .expect_err("a structured input must reject null");
+        assert!(
+            failure.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "breg.action.input-structured-nullable"
+                    && diagnostic.path == "actions[register-household-contact].inputs[]"
+            }),
+            "{failure:?}"
+        );
+    }
+}
+
+#[test]
+fn structured_input_schema_without_null_still_compiles() {
+    let source = structured_input_project(serde_json::json!({
+        "type": "object", "additionalProperties": false
+    }));
+    compile_json(&serde_json::to_vec(&source).unwrap()).expect("non-null structured input");
+}
+
+#[test]
+fn invoke_schema_requires_fixed_patch_targets() {
+    let compiled = compile_json(household_contact_project("").as_bytes()).unwrap();
     let schema: serde_json::Value = serde_json::from_slice(
         &compiled
             .artifacts()

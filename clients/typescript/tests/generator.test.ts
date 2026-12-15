@@ -915,3 +915,256 @@ client.call('records.enrolments.asOf', { query: { cursor: 'next', limit: 3 } })
     [path, { accessProfile: 'operator', cursor: 'opaque+/=' }],
   ])
 })
+
+const bearerSchemes = { bearerAuth: { type: 'http', scheme: 'bearer' } }
+const bearerSecurity = [{ bearerAuth: [] }]
+const escapePointerSegment = (segment: string) => segment.replaceAll('~', '~0').replaceAll('/', '~1')
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+const bregDocument = (paths: Record<string, object>) => ({
+  openapi: '3.1.0', info: { title: 'fixture' },
+  components: { schemas: { Thing: { type: 'string' } }, securitySchemes: bearerSchemes },
+  paths,
+})
+const jsonResponse = (schema: object, media = 'application/json') =>
+  ({ 200: { description: 'ok', content: { [media]: { schema } } } })
+const statusSchema = (status?: string) => ({
+  type: 'object', additionalProperties: false, required: ['status'],
+  properties: { status: status ? { const: status } : { type: 'string' } },
+})
+const optionalProfile = { in: 'query', name: 'accessProfile', required: false, schema: { type: 'string' } }
+const recordTypeIdParam = { in: 'path', name: 'record_type_id', required: true, schema: { type: 'string' } }
+const gisCollectionParam = { in: 'path', name: 'collection', required: true, schema: { type: 'string' } }
+const objectSchema = statusSchema()
+const notReadyProblem = {
+  description: 'Runtime is not ready.',
+  content: { 'application/problem+json': { schema: {
+    type: 'object', additionalProperties: false, required: ['status', 'code'],
+    properties: { status: { const: 503 }, code: { enum: ['runtime.not-ready'] } },
+  } } },
+}
+
+const bregMetadataRoutes = [
+  ['/openapi.json', 'getOpenApiDocument', [optionalProfile], false],
+  ['/v1/registry', 'getRegistryMetadata', [optionalProfile], false],
+  ['/v1/schemas/{record_type_id}', 'getRecordTypeSchema', [recordTypeIdParam, optionalProfile], true],
+] as const
+
+const bregProbeRoutes = [
+  ['/health', 'get', 'getHealth', jsonResponse(statusSchema('alive')), false, false],
+  ['/health', 'head', 'headHealth', { 200: { description: 'Process is alive. The response body is empty.' } }, true, false],
+  ['/ready', 'get', 'getReady', { ...jsonResponse(statusSchema('ready')), 503: notReadyProblem }, false, true],
+  ['/ready', 'head', 'headReady', {
+    200: { description: 'Runtime is ready. The response body is empty.' },
+    503: { description: 'Runtime is not ready. The response body is empty.' },
+  }, true, false],
+] as const
+
+const bregGisRoutes = [
+  ['/v1/gis', 'getGisLanding', [], jsonResponse(objectSchema)],
+  ['/v1/gis/api', 'getGisServiceDescription', [], jsonResponse(objectSchema, 'application/vnd.oai.openapi+json;version=3.0')],
+  ['/v1/gis/conformance', 'getGisConformance', [], jsonResponse(objectSchema)],
+  ['/v1/gis/collections', 'listGisCollections', [], jsonResponse(objectSchema)],
+  ['/v1/gis/collections/{collection}', 'getGisCollection', [gisCollectionParam], jsonResponse(objectSchema)],
+  ['/v1/gis/collections/{collection}/items', 'listGisCollectionItems', [gisCollectionParam], jsonResponse(objectSchema, 'application/geo+json')],
+] as const
+
+const facilityListItem = {
+  get: { operationId: 'records.facility.list', 'x-registry-recordType': 'facility', security: bearerSecurity, responses: jsonResponse(objectSchema) },
+}
+
+function mergePathOperations(entries: ReadonlyArray<readonly [string, string, object]>): Record<string, Record<string, object>> {
+  const paths: Record<string, Record<string, object>> = {}
+  for (const [path, method, operation] of entries) {
+    paths[path] ??= {}
+    paths[path]![method] = operation
+  }
+  return paths
+}
+
+test('BReg generates read-only bearer-protected metadata calls', async t => {
+  for (const [path, operationId, parameters, requiresPath] of bregMetadataRoutes) {
+    await t.test('GET ' + path + ' (' + operationId + ')', () => {
+      const source = bregDocument({ [path]: { get: {
+        operationId, security: bearerSecurity, parameters, responses: jsonResponse(objectSchema),
+      } } })
+      const output = generate(JSON.stringify(source), { breg: true })
+      const definitions = definitionsOf(output)
+      assert.deepEqual(Object.keys(definitions), [operationId])
+      const definition = definitions[operationId]!
+      assert.equal(definition.method, 'GET')
+      assert.equal(definition.path, path)
+      assert.equal(definition.mutating, false)
+      assert.equal(definition.keyed, false)
+      assert.equal(definition.anonymous, undefined)
+      assert.equal(definition.signed, undefined)
+      assert.equal(definition.accessProfileParameter, true)
+      assert.equal(definition.accessProfileRequired, undefined)
+      assert.match(output, new RegExp('"' + operationId + '": \\{ input: .*"accessProfile"\\?: \\(string\\).*; required: ' + String(requiresPath) + ';', 'u'))
+      if (requiresPath) {
+        assert.match(output, new RegExp('"' + operationId + '": \\{ input: .*"record_type_id": \\(string\\)', 'u'))
+      }
+    })
+  }
+  await t.test('narrows typed accessProfile when declared on a metadata GET', () => {
+    const source = bregDocument({ '/v1/registry': { get: {
+      operationId: 'getRegistryMetadata', security: bearerSecurity,
+      'x-registry-accessProfiles': ['reader', 'editor'],
+      parameters: [optionalProfile], responses: jsonResponse(objectSchema),
+    } } })
+    const output = generate(JSON.stringify(source), { breg: true })
+    assert.match(output, /"getRegistryMetadata": \{ input: .*"accessProfile"\?: "reader" \| "editor"/u)
+    assert.match(output, /^export const profiles = \["editor","reader"\] as const$/mu)
+  })
+})
+
+test('BReg marks explicitly public operational probes anonymous, read-only, and empty for HEAD', async t => {
+  for (const [path, method, operationId, responses, emptySuccess, readyProblem] of bregProbeRoutes) {
+    await t.test(method.toUpperCase() + ' ' + path + ' (' + operationId + ')', () => {
+      const source = bregDocument({ [path]: { [method]: { operationId, security: [], responses } } })
+      const output = generate(JSON.stringify(source), { breg: true })
+      const definitions = definitionsOf(output)
+      assert.deepEqual(Object.keys(definitions), [operationId])
+      const definition = definitions[operationId]!
+      assert.equal(definition.method, method.toUpperCase())
+      assert.equal(definition.path, path)
+      assert.equal(definition.anonymous, true)
+      assert.equal(definition.mutating, false)
+      assert.equal(definition.keyed, false)
+      if (emptySuccess) {
+        assert.deepEqual(definition.responses, { 200: [{ mode: 'empty' }] })
+        assert.equal(definition.problems, undefined)
+        assert.match(output, new RegExp('"' + operationId + '": \\{ input: [^;]+; required: false; output: undefined \\}', 'u'))
+      } else {
+        const variants = (definition.responses as Record<string, Array<{ mode?: string }>>)['200']
+        assert.equal(variants?.[0]?.mode, 'json')
+        if (readyProblem) {
+          assert.equal((definition.problems as Record<string, string> | undefined)?.['503'],
+            '/paths/~1ready/get/responses/503/content/application~1problem+json/schema')
+        }
+      }
+    })
+  }
+  await t.test('refuses non-empty response content on HEAD probes', () => {
+    const source = bregDocument({ '/health': { head: { operationId: 'headHealth', security: [], responses: jsonResponse(objectSchema) } } })
+    assert.throws(() => generate(JSON.stringify(source), { breg: true }), /\/paths\/~1health\/head\/responses\/200\/content/u)
+  })
+})
+
+test('BReg omits the six QGIS adapter GET routes while generating native routes', async t => {
+  for (const [path, operationId, parameters, responses] of bregGisRoutes) {
+    await t.test('omits GET ' + path + ' (' + operationId + ')', () => {
+      const source = bregDocument({
+        '/v1/records/facilities': facilityListItem,
+        [path]: { get: { operationId, security: bearerSecurity, parameters, responses } },
+      })
+      const output = generate(JSON.stringify(source), { breg: true })
+      const definitions = definitionsOf(output)
+      assert.deepEqual(Object.keys(definitions), ['records.facility.list'])
+      assert.equal(Object.hasOwn(definitions, operationId), false)
+      assert.doesNotMatch(output, new RegExp('^  "' + operationId + '":', 'mu'))
+    })
+  }
+
+  await t.test('full BReg document with probes, metadata, records, and all six QGIS GET routes', () => {
+    const source = bregDocument({
+      ...mergePathOperations([
+        ...bregProbeRoutes.map(([path, method, operationId, responses]) => [path, method, { operationId, security: [], responses }] as const),
+        ...bregMetadataRoutes.map(([path, operationId, parameters]) =>
+          [path, 'get', { operationId, security: bearerSecurity, parameters, responses: jsonResponse(objectSchema) }] as const),
+        ...bregGisRoutes.map(([path, operationId, parameters, responses]) =>
+          [path, 'get', { operationId, security: bearerSecurity, parameters, responses }] as const),
+      ]),
+      '/v1/records/facilities': facilityListItem,
+    })
+    const output = generate(JSON.stringify(source), { breg: true })
+    const definitions = definitionsOf(output)
+    assert.deepEqual(Object.keys(definitions).sort(), [
+      'getHealth', 'getOpenApiDocument', 'getReady', 'getRecordTypeSchema',
+      'getRegistryMetadata', 'headHealth', 'headReady', 'records.facility.list',
+    ])
+    for (const [, id] of bregGisRoutes) {
+      assert.equal(Object.hasOwn(definitions, id), false, id)
+      assert.doesNotMatch(output, new RegExp('^  "' + id + '":', 'mu'), id)
+    }
+    for (const definition of Object.values(definitions)) {
+      assert.equal(String(definition.path).startsWith('/v1/gis'), false, String(definition.path))
+    }
+    for (const id of ['getHealth', 'headHealth', 'getReady', 'headReady']) {
+      assert.equal(definitions[id]!.anonymous, true, id)
+      assert.equal(definitions[id]!.mutating, false, id)
+    }
+    for (const id of ['getOpenApiDocument', 'getRegistryMetadata', 'getRecordTypeSchema', 'records.facility.list']) {
+      assert.equal(definitions[id]!.anonymous, undefined, id)
+      assert.equal(definitions[id]!.mutating, false, id)
+    }
+  })
+})
+
+test('BReg refuses near-miss paths and wrong methods on probe, metadata, and GIS routes', async t => {
+  const nearMissPaths = [
+    '/healthz', '/health/live', '/readyz', '/ready/check', '/v1/health', '/v1/ready',
+    '/openapi.yaml', '/openapi.json/extra', '/v1/openapi.json', '/v1/registry/extra', '/v1/registries',
+    '/v1/schemas', '/v1/schemas/{other_id}', '/v1/schemas/{record_type_id}/extra',
+    '/v1/gis/unknown', '/v1/gis/api/v3', '/v1/gis/conformance/extra', '/v1/gis/collections/{other}',
+    '/v1/gis/collections/{collection}/items/{item_id}', '/v1/gis/collections/{collection}/queryables', '/v1/gis-extra',
+  ] as const
+  for (const path of nearMissPaths) {
+    await t.test('refuses near-miss path ' + path, () => {
+      const source = bregDocument({ [path]: { get: { operationId: 'nearMiss', security: bearerSecurity, responses: success } } })
+      const pointer = escapeRegExp('/paths/' + escapePointerSegment(path))
+      assert.throws(() => generate(JSON.stringify(source), { breg: true }), new RegExp(pointer + ': outside BReg route scheme', 'u'))
+    })
+  }
+
+  const wrongMethods = [
+    ['/health', 'post'], ['/health', 'delete'], ['/ready', 'post'], ['/ready', 'put'],
+    ['/openapi.json', 'head'], ['/openapi.json', 'post'], ['/v1/registry', 'head'], ['/v1/registry', 'post'],
+    ['/v1/schemas/{record_type_id}', 'head'], ['/v1/schemas/{record_type_id}', 'put'],
+    ['/v1/gis', 'post'], ['/v1/gis', 'head'], ['/v1/gis/api', 'post'], ['/v1/gis/conformance', 'delete'],
+    ['/v1/gis/collections', 'post'], ['/v1/gis/collections/{collection}', 'patch'], ['/v1/gis/collections/{collection}/items', 'post'],
+  ] as const
+  for (const [path, method] of wrongMethods) {
+    await t.test('refuses ' + method.toUpperCase() + ' ' + path, () => {
+      const source = bregDocument({ [path]: { [method]: { operationId: 'wrongMethod', security: bearerSecurity, responses: success } } })
+      const pointer = escapeRegExp('/paths/' + escapePointerSegment(path))
+      assert.throws(() => generate(JSON.stringify(source), { breg: true }), new RegExp(pointer + '(?:/' + method + ')?:', 'u'))
+    })
+  }
+
+  const mixedMethods = [
+    ['/v1/gis', 'getGisLanding', 'post', 'excluded GIS GET'],
+    ['/health', 'getHealth', 'post', 'probe GET'],
+    ['/openapi.json', 'getOpenApiDocument', 'post', 'metadata GET'],
+    ['/v1/registry', 'getRegistryMetadata', 'head', 'metadata GET'],
+    ['/v1/schemas/{record_type_id}', 'getRecordTypeSchema', 'put', 'metadata GET'],
+  ] as const
+  for (const [path, validId, badMethod, label] of mixedMethods) {
+    await t.test('refuses ' + badMethod.toUpperCase() + ' beside ' + label + ' on ' + path, () => {
+      const source = bregDocument({ [path]: {
+        get: { operationId: validId, security: path === '/health' ? [] : bearerSecurity, responses: jsonResponse(objectSchema) },
+        [badMethod]: { operationId: 'forbiddenOp', security: bearerSecurity, responses: success },
+      } })
+      const pointer = escapeRegExp('/paths/' + escapePointerSegment(path) + '/' + badMethod)
+      assert.throws(() => generate(JSON.stringify(source), { breg: true }), new RegExp(pointer + ':', 'u'))
+    })
+  }
+})
+
+test('BReg explicit public security and GIS exclusion do not change other products or unannotated BReg routes', () => {
+  const otherProductProbe = { ...document({ type: 'string' }), paths: { '/health': { get: { operationId: 'getHealth', security: [], responses: success } } } }
+  assert.equal(definitionsOf(generate(JSON.stringify(otherProductProbe))).getHealth!.anonymous, undefined)
+
+  const otherProductGis = { ...document({ type: 'string' }), paths: { '/v1/gis': { get: { operationId: 'getGisLanding', responses: success } } } }
+  assert.equal(definitionsOf(generate(JSON.stringify(otherProductGis))).getGisLanding!.path, '/v1/gis')
+
+  for (const [label, path, operationId, security] of [
+    ['unannotated record', '/v1/records/entries', 'records.entry.list', undefined],
+    ['public non-probe without root default', '/v1/records/entries', 'records.entry.list', []],
+    ['unannotated probe', '/health', 'getHealth', undefined],
+    ['bearer probe', '/health', 'getHealth', bearerSecurity],
+  ] as const) {
+    const operation = { operationId, responses: success, ...(security !== undefined ? { security } : {}) }
+    const defs = definitionsOf(generate(JSON.stringify(bregDocument({ [path]: { get: operation } })), { breg: true }))
+    assert.equal(defs[operationId]!.anonymous, undefined, label)
+  }
+})

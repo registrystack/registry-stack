@@ -18,6 +18,12 @@ fn patch_effect() -> Value {
     json!({"id":"patch-first","target":{"fromInput":"one"},"operation":"patch","set":{"first":{"fromInput":"value"}}})
 }
 fn source(effects: Value) -> Value {
+    let is_patch_target =
+        |input: &str| {
+            effects.as_array().unwrap().iter().any(|effect| {
+                effect["operation"] == "patch" && effect["target"]["fromInput"] == input
+            })
+        };
     json!({
         "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"proposal-preparation","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
@@ -29,8 +35,8 @@ fn source(effects: Value) -> Value {
             {"id":"notes","type":"text","maximumLength":1048576,"classification":"internal"}
         ]}},
         "actions":{"change-target": {"execution":{"mode":"proposal","proposal":{"review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"retain"}}},"inputs":[
-            {"id":"one","type":"reference","target":"target","classification":"internal"},
-            {"id":"two","type":"reference","target":"target","classification":"internal"},
+            {"id":"one","type":"reference","target":"target","required":is_patch_target("one"),"classification":"internal"},
+            {"id":"two","type":"reference","target":"target","required":is_patch_target("two"),"classification":"internal"},
             {"id":"value","type":"string","maximumLength":64,"required":true,"classification":"internal"}
         ],"plan":{"type":"fixed","effects":effects}}},
         "accessProfiles":{"submitter": {"default":true,"principalClaim":"sub","requiredScopes":["proposals:write"],"permissions":{
@@ -266,6 +272,94 @@ fn aliased_effects_merge_disjoint_fields_and_refuse_overlapping_writes() {
     assert!(matches!(
         existing(&registry, input, before),
         Err(MutationError::InvalidRequest)
+    ));
+}
+
+fn patch_with_optional_parent() -> Value {
+    let mut effect = patch_effect();
+    effect["set"]["parent"] = json!({"fromInput":"two"});
+    effect
+}
+
+#[test]
+fn omitted_optional_patch_field_is_absent_from_the_frozen_changes() {
+    let registry = fixture(json!([patch_with_optional_parent()]));
+    let prepared = existing(
+        &registry,
+        map(json!({"one":TARGET,"value":"changed"})),
+        map(json!({"first":"old","parent":OTHER_TARGET})),
+    )
+    .unwrap();
+    assert_eq!(
+        prepared.targets[0].after,
+        map(json!({"first":"changed","parent":OTHER_TARGET}))
+    );
+    let changes = prepared.proposal.effects()[0].field_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].field().as_str(), "first");
+}
+
+#[test]
+fn omitted_optional_create_field_is_absent_from_the_frozen_changes() {
+    let registry = fixture(json!([{
+        "id":"created","target":{"recordType":"target"},"operation":"create",
+        "set":{"first":{"fromInput":"value"},"parent":{"fromInput":"two"}}
+    }]));
+    let input = map(json!({"one":TARGET,"value":"created"}));
+    let resolved = resolve_targets(
+        &registry,
+        action(&registry),
+        &input,
+        candidate(&registry, &input).unwrap(),
+        &BTreeMap::from([("created".into(), Uuid::new_v4())]),
+    )
+    .unwrap();
+    let prepared = prepare(
+        &registry,
+        action(&registry),
+        &input,
+        1,
+        ACTIVATION_ID,
+        &resolved,
+        BTreeMap::new(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(prepared.targets[0].after, map(json!({"first":"created"})));
+    let changes = prepared.proposal.effects()[0].field_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].field().as_str(), "first");
+}
+
+#[test]
+fn supplied_optional_field_is_frozen_as_a_set() {
+    let registry = fixture(json!([patch_with_optional_parent()]));
+    let prepared = existing(
+        &registry,
+        map(json!({"one":TARGET,"two":OTHER_TARGET,"value":"changed"})),
+        map(json!({"first":"old"})),
+    )
+    .unwrap();
+    let changes = prepared.proposal.effects()[0].field_changes();
+    assert_eq!(changes.len(), 2);
+    let parent = changes
+        .iter()
+        .find(|c| c.field().as_str() == "parent")
+        .unwrap();
+    assert_eq!(parent.after(), &FieldValue::present(json!(OTHER_TARGET)));
+}
+
+#[test]
+fn validate_inputs_refuses_an_effect_with_no_write_at_its_first_optional_input() {
+    let registry = fixture_with(json!([patch_with_optional_parent()]), |source| {
+        let inputs = &mut source["actions"]["change-target"]["inputs"];
+        inputs[1]["apiName"] = json!("parentId");
+        inputs[2]["required"] = json!(false);
+    });
+    let input = map(json!({"one":TARGET}));
+    assert!(matches!(
+        validate_inputs(&registry, action(&registry), &input),
+        Err(MutationError::InvalidRequestAt(location)) if location.as_str() == "/input/parentId"
     ));
 }
 

@@ -31,6 +31,35 @@ fn compile_with_assets(value: &Value, assets: &[ModuleAssetSource]) -> CompiledR
     compile_project_with_assets(&project, &[], assets, CompileProfile::Authoring).unwrap()
 }
 
+fn generated_openapi(compiled: &CompiledRegistry) -> Value {
+    serde_json::from_slice(
+        &compiled
+            .artifacts()
+            .get("generated/openapi.json")
+            .unwrap()
+            .bytes,
+    )
+    .unwrap()
+}
+
+fn assert_narrowed_problem_codes(response: &Value, expected_codes: &[&str], context: &str) {
+    assert_eq!(
+        response["content"]["application/problem+json"]["schema"],
+        json!({
+            "allOf": [
+                {"$ref": "#/components/schemas/Problem"},
+                {
+                    "type": "object",
+                    "properties": {
+                        "code": {"enum": expected_codes}
+                    }
+                }
+            ]
+        }),
+        "{context}"
+    );
+}
+
 fn source_without_actions() -> Value {
     let mut value = source();
     value["actions"] = json!({});
@@ -392,10 +421,123 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
             .bytes,
     )
     .unwrap();
-    let availability_examples = &openapi["paths"][&route.path]["post"]["responses"]["503"]
-        ["content"]["application/problem+json"]["examples"];
+    fn problem_examples<'a>(doc: &'a Value, path: &str, status: &str) -> &'a Value {
+        &doc["paths"][path]["post"]["responses"][status]["content"]["application/problem+json"]
+            ["examples"]
+    }
+
+    let invoke = compiled
+        .actions()
+        .routes
+        .iter()
+        .find(|route| route.kind == ActionRouteKind::Invoke)
+        .unwrap();
+    let target_conditions = compiled
+        .actions()
+        .routes
+        .iter()
+        .find(|route| route.kind == ActionRouteKind::TargetConditions)
+        .unwrap();
+    for path in [&route.path, &invoke.path, &target_conditions.path] {
+        let examples_503 = problem_examples(&openapi, path, "503");
+        assert!(examples_503["service.unavailable"].is_object());
+        assert_eq!(
+            examples_503["source.unavailable"]["value"]["detail"],
+            crate::problem::ProblemCode::SourceUnavailable.description()
+        );
+        assert!(examples_503
+            .get("runtime.field-encryption.unavailable")
+            .is_none());
+        let bad_request = problem_examples(&openapi, path, "400");
+        for code in [
+            crate::problem::ProblemCode::RequestInvalid,
+            crate::problem::ProblemCode::AccessProfileAmbiguous,
+            crate::problem::ProblemCode::RequestActingForInvalid,
+            crate::problem::ProblemCode::RequestActingForNotApplicable,
+        ] {
+            assert_eq!(
+                bad_request[code.code()]["value"]["detail"],
+                code.description(),
+                "{path} 400 {}",
+                code.code()
+            );
+        }
+        assert!(
+            bad_request.get("request.access-reason-required").is_none(),
+            "{path} omits unreachable request.access-reason-required"
+        );
+        assert_narrowed_problem_codes(
+            &openapi["paths"][path]["post"]["responses"]["400"],
+            &[
+                "access-profile.ambiguous",
+                "request.acting-for-invalid",
+                "request.acting-for-not-applicable",
+                "request.invalid",
+            ],
+            &format!("{path} 400 narrows code.enum"),
+        );
+        assert_narrowed_problem_codes(
+            &openapi["paths"][path]["post"]["responses"]["503"],
+            &["service.unavailable", "source.unavailable"],
+            &format!("{path} 503 omits runtime.field-encryption.unavailable"),
+        );
+    }
+    for path in [&route.path, &target_conditions.path] {
+        assert!(openapi["paths"][path]["post"]["responses"]
+            .get("412")
+            .is_none());
+    }
+    let invoke_precondition_examples = problem_examples(&openapi, &invoke.path, "412");
     assert_eq!(
-        availability_examples["runtime.field-encryption.unavailable"]["value"],
+        invoke_precondition_examples["precondition.failed"]["value"]["detail"],
+        crate::problem::ProblemCode::PreconditionFailed.description()
+    );
+    assert!(invoke_precondition_examples
+        .get("action.guard-failed")
+        .is_none());
+    assert_narrowed_problem_codes(
+        &openapi["paths"][&invoke.path]["post"]["responses"]["412"],
+        &["precondition.failed"],
+        "guardless invoke 412 narrows code.enum",
+    );
+
+    let mut guarded_encrypted = source();
+    guarded_encrypted["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "secret",
+            "type": "string",
+            "maximumLength": 40,
+            "required": false,
+            "classification": "restricted",
+            "encrypted": true
+        }));
+    guarded_encrypted["actions"]["rename-item"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "secret",
+            "type": "string",
+            "maximumLength": 40,
+            "required": false,
+            "classification": "restricted"
+        }));
+    guarded_encrypted["actions"]["rename-item"]["plan"]["effects"][0]["set"]["secret"] =
+        json!({"fromInput": "secret"});
+    guarded_encrypted["actions"]["rename-item"]["commitGuards"] = json!({
+        "targets": [{"input": "item", "field": "label", "equals": "draft"}]
+    });
+    guarded_encrypted["accessProfiles"]["operator"]["permissions"]["records"] = json!([{
+        "recordType": "item",
+        "operations": ["get"],
+        "readableFields": ["label"],
+        "rowBoundaries": "unrestricted"
+    }]);
+    let guarded_openapi = generated_openapi(&compile(&guarded_encrypted));
+    assert_eq!(
+        problem_examples(&guarded_openapi, &route.path, "503")
+            ["runtime.field-encryption.unavailable"]["value"],
         json!({
             "type": "https://id.registrystack.org/problems/registry-breg/runtime/field-encryption/unavailable",
             "title": "Service Unavailable",
@@ -405,23 +547,32 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
             "traceId": "11111111111111111111111111111111",
         })
     );
-    assert!(availability_examples["service.unavailable"].is_object());
-    assert!(openapi["paths"][&route.path]["post"]["responses"]
-        .get("412")
-        .is_none());
-
-    let invoke = compiled
-        .actions()
-        .routes
-        .iter()
-        .find(|route| route.kind == ActionRouteKind::Invoke)
-        .unwrap();
-    let invoke_examples = &openapi["paths"][&invoke.path]["post"]["responses"]["503"]["content"]
-        ["application/problem+json"]["examples"];
-    assert!(invoke_examples["runtime.field-encryption.unavailable"].is_object());
+    assert!(problem_examples(&guarded_openapi, &invoke.path, "503")
+        ["runtime.field-encryption.unavailable"]
+        .is_object());
+    for path in [&route.path, &invoke.path] {
+        assert_narrowed_problem_codes(
+            &guarded_openapi["paths"][path]["post"]["responses"]["503"],
+            &[
+                "runtime.field-encryption.unavailable",
+                "service.unavailable",
+                "source.unavailable",
+            ],
+            &format!("{path} 503 includes runtime.field-encryption.unavailable"),
+        );
+    }
+    assert!(
+        problem_examples(&guarded_openapi, &target_conditions.path, "503")
+            .get("runtime.field-encryption.unavailable")
+            .is_none()
+    );
+    assert_narrowed_problem_codes(
+        &guarded_openapi["paths"][&target_conditions.path]["post"]["responses"]["503"],
+        &["service.unavailable", "source.unavailable"],
+        "target-conditions 503 omits runtime.field-encryption.unavailable",
+    );
     assert_eq!(
-        openapi["paths"][&invoke.path]["post"]["responses"]["412"]["content"]
-            ["application/problem+json"]["examples"]["action.guard-failed"]["value"],
+        problem_examples(&guarded_openapi, &invoke.path, "412")["action.guard-failed"]["value"],
         json!({
             "type": "https://id.registrystack.org/problems/registry-breg/action/guard-failed",
             "title": "Precondition Failed",
@@ -431,23 +582,16 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
             "traceId": "11111111111111111111111111111111",
         })
     );
-
-    let target_conditions = compiled
-        .actions()
-        .routes
-        .iter()
-        .find(|route| route.kind == ActionRouteKind::TargetConditions)
-        .unwrap();
-    let target_condition_examples = &openapi["paths"][&target_conditions.path]["post"]["responses"]
-        ["503"]["content"]["application/problem+json"]["examples"];
-    assert!(target_condition_examples
-        .get("runtime.field-encryption.unavailable")
-        .is_none());
-    assert!(
-        openapi["paths"][&target_conditions.path]["post"]["responses"]
-            .get("412")
-            .is_none()
+    assert_narrowed_problem_codes(
+        &guarded_openapi["paths"][&invoke.path]["post"]["responses"]["412"],
+        &["action.guard-failed", "precondition.failed"],
+        "guarded invoke 412 includes action.guard-failed",
     );
+    for path in [&route.path, &target_conditions.path] {
+        assert!(guarded_openapi["paths"][path]["post"]["responses"]
+            .get("412")
+            .is_none());
+    }
 
     let proposal = compile(&proposal_source(
         &["get", "edit", "submit", "cancel", "apply"],
@@ -1262,6 +1406,11 @@ fn action_problem_examples_follow_the_execution_that_can_emit_them() {
             .get("action.evidence-failed")
             .is_none()
     );
+    assert_narrowed_problem_codes(
+        &proposal_responses["503"],
+        &["service.unavailable", "source.unavailable"],
+        "proposal start 503 omits action.evidence-failed",
+    );
 
     let commit_evidence =
         compile_with_assets(&commit_evidence_source(), &[evidence_contract_asset()]);
@@ -1283,10 +1432,163 @@ fn action_problem_examples_follow_the_execution_that_can_emit_them() {
             .bytes,
     )
     .unwrap();
+    let invoke_503 = &openapi["paths"][&invoke.path]["post"]["responses"]["503"];
     assert!(
-        openapi["paths"][&invoke.path]["post"]["responses"]["503"]["content"]
-            ["application/problem+json"]["examples"]["action.evidence-failed"]
+        invoke_503["content"]["application/problem+json"]["examples"]["action.evidence-failed"]
             .is_object()
+    );
+    assert_narrowed_problem_codes(
+        invoke_503,
+        &[
+            "action.evidence-failed",
+            "service.unavailable",
+            "source.unavailable",
+        ],
+        "commit-evidence invoke 503 includes action.evidence-failed",
+    );
+}
+
+#[test]
+fn immediate_action_422_examples_and_schema_follow_declared_refusals() {
+    let mut scripted = source();
+    scripted["actionPlans"] = json!({"rename-plan": {
+        "runtime": "rhai",
+        "source": "handlers/rename.rhai",
+        "entrypoint": "plan",
+        "abi": "registry.action-plan/v1",
+    }});
+    scripted["actions"]["rename-item"]["plan"] = json!({
+        "type": "scripted",
+        "actionPlan": "rename-plan",
+        "inputs": ["item", "label"],
+        "refusals": [
+            {"code": "blank-label", "label": "A non-empty label is required."},
+            {"code": "reserved-label", "label": "That label is reserved."}
+        ],
+        "writes": [{
+            "id": "renamed",
+            "target": {"fromInput": "item"},
+            "operation": "patch",
+            "fields": ["label"],
+        }],
+    });
+    let script_asset = ModuleAssetSource {
+        module: None,
+        path: "handlers/rename.rhai".into(),
+        bytes: b"fn plan(ctx) { #{effects: []} }".to_vec(),
+    };
+    let compiled = compile_with_assets(&scripted, std::slice::from_ref(&script_asset));
+    let openapi = generated_openapi(&compiled);
+    let invoke_responses = &openapi["paths"]["/v1/actions/rename-item"]["post"]["responses"];
+    let unprocessable = &invoke_responses["422"]["content"]["application/problem+json"];
+    let examples = unprocessable["examples"].as_object().unwrap();
+    assert_eq!(
+        examples.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec![
+            "action.refused/blank-label",
+            "action.refused/reserved-label"
+        ]
+    );
+    for (refusal_code, label) in [
+        ("blank-label", "A non-empty label is required."),
+        ("reserved-label", "That label is reserved."),
+    ] {
+        let key = format!("action.refused/{refusal_code}");
+        assert!(examples.get(refusal_code).is_none());
+        let body = &examples[&key]["value"];
+        assert_eq!(body["status"], 422);
+        assert_eq!(body["code"], "action.refused");
+        assert_eq!(body["refusalCode"], refusal_code);
+        assert_eq!(body["detail"], label);
+        assert_eq!(
+            body["type"],
+            crate::problem::ProblemCode::ActionRefused.type_uri()
+        );
+    }
+    assert_eq!(
+        unprocessable["schema"],
+        json!({
+            "allOf": [
+                {"$ref": "#/components/schemas/Problem"},
+                {
+                    "type": "object",
+                    "properties": {
+                        "code": {"enum": ["action.refused"]}
+                    }
+                }
+            ]
+        })
+    );
+    for (status, expected_codes) in [
+        (
+            "400",
+            &[
+                "access-profile.ambiguous",
+                "request.acting-for-invalid",
+                "request.acting-for-not-applicable",
+                "request.invalid",
+            ][..],
+        ),
+        ("401", &["authentication.refused"][..]),
+        ("403", &["profile.not-authorized"][..]),
+        ("404", &["resource.not-found"][..]),
+        ("409", &["idempotency.key-reused", "mutation.conflict"][..]),
+        ("410", &["idempotency.expired"][..]),
+        ("412", &["precondition.failed"][..]),
+        ("415", &["unsupported.media-type"][..]),
+        ("500", &["action.handler-failed"][..]),
+        ("503", &["service.unavailable", "source.unavailable"][..]),
+        ("504", &["request.timeout"][..]),
+    ] {
+        assert_narrowed_problem_codes(
+            &invoke_responses[status],
+            expected_codes,
+            &format!(
+                "status {status} retains shared Problem $ref under allOf with narrowed code.enum"
+            ),
+        );
+    }
+    assert!(
+        openapi["paths"]["/v1/actions/rename-item/availability"]["post"]["responses"]
+            .get("422")
+            .is_none()
+    );
+
+    // A scripted immediate Action without declared refusals and a fixed immediate
+    // Action without attachments both omit 422.
+    let mut no_refusals = scripted;
+    no_refusals["actions"]["rename-item"]["plan"]["refusals"] = json!([]);
+    for compiled_without_422 in [
+        compile_with_assets(&no_refusals, std::slice::from_ref(&script_asset)),
+        compile(&source()),
+    ] {
+        let doc = generated_openapi(&compiled_without_422);
+        assert!(doc["paths"]["/v1/actions/rename-item"]["post"]["responses"]
+            .get("422")
+            .is_none());
+    }
+
+    // Proposal separation: Proposal start omits 422 while Proposal submit keeps
+    // its action.refused/<refusalCode> key and narrowed 422 schema.
+    let proposal = compile_with_assets(
+        &proposal_handler_evidence_source(),
+        &[script_asset, evidence_contract_asset()],
+    );
+    let proposal_openapi = generated_openapi(&proposal);
+    assert!(
+        proposal_openapi["paths"]["/v1/actions/rename-item/proposals"]["post"]["responses"]
+            .get("422")
+            .is_none()
+    );
+    let submit_422 = &proposal_openapi["paths"]["/v1/proposals/{proposal_id}/submit"]["post"]
+        ["responses"]["422"]["content"]["application/problem+json"];
+    assert_eq!(
+        submit_422["examples"]["action.refused/rename-refused"]["value"]["refusalCode"],
+        "rename-refused"
+    );
+    assert_eq!(
+        submit_422["schema"]["allOf"][1]["properties"]["code"]["enum"],
+        json!(["action.refused"])
     );
 }
 

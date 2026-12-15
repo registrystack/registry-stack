@@ -843,7 +843,7 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
     let registry = compiled();
     let action = &registry.actions().actions[0];
     let body = br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#;
-    let parsed = parse_body(action, ActionRouteKind::Invoke, body).unwrap();
+    let parsed = parse_body(&registry, action, ActionRouteKind::Invoke, body).unwrap();
     assert_eq!(parsed.input["case-label"], "Changed");
     assert!(parsed.input.contains_key("case-ref"));
     assert_eq!(parsed.preconditions["case-ref"], "\"opaque\"");
@@ -859,7 +859,7 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
         br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}},"results":["renamed"]}"#,
         br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed","newLabel":"Duplicate"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#,
     ] {
-        assert!(parse_body(action, ActionRouteKind::Invoke, refused).is_err());
+        assert!(parse_body(&registry, action, ActionRouteKind::Invoke, refused).is_err());
     }
 }
 
@@ -908,21 +908,44 @@ fn only_an_invocation_that_takes_files_reads_past_the_snapshot_budget() {
             json!({"input":{"caseId":"00000000-0000-4000-8000-000000000001"}}),
         ),
     ] {
-        assert!(parse_body(&action, kind, &serde_json::to_vec(&body).unwrap()).is_ok());
+        assert!(parse_body(
+            &registry,
+            &action,
+            kind,
+            &serde_json::to_vec(&body).unwrap()
+        )
+        .is_ok());
         body["attachments"] = json!({"evidence":{
             "contentType":"text/plain", "sha256":"0".repeat(64), "content":"ZmlsZQ=="}});
-        assert!(parse_body(&action, kind, &serde_json::to_vec(&body).unwrap()).is_err());
+        assert!(parse_body(
+            &registry,
+            &action,
+            kind,
+            &serde_json::to_vec(&body).unwrap()
+        )
+        .is_err());
     }
 }
 
 #[test]
-fn a_fixed_patch_target_remains_required_when_its_input_is_declared_optional() {
+fn a_fixed_patch_target_declared_optional_is_refused_at_compile() {
     let mut project = parse_project_yaml(PROJECT.as_bytes()).unwrap();
     project.actions[0].inputs[0].required = false;
-    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let failure = compile_project(&project, &[], CompileProfile::Authoring)
+        .expect_err("a fixed patch target must be required");
+    assert!(failure.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code == "breg.action.effect-target-required"
+            && diagnostic.path == "actions[rename-case].plan.effects[].target.fromInput"
+            && diagnostic.message == "an Action patch target must refer to a required reference input; add `required: true` to input `case-ref`"
+    }), "{failure:?}");
+}
+
+#[test]
+fn invoke_and_target_conditions_require_a_non_null_fixed_patch_target() {
+    let registry = compiled();
     let action = &registry.actions().actions[0];
     assert!(
-        !action
+        action
             .inputs
             .iter()
             .find(|input| input.id == "case-ref")
@@ -930,13 +953,13 @@ fn a_fixed_patch_target_remains_required_when_its_input_is_declared_optional() {
             .required
     );
     let complete = br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#;
-    assert!(parse_body(action, ActionRouteKind::Invoke, complete).is_ok());
+    assert!(parse_body(&registry, action, ActionRouteKind::Invoke, complete).is_ok());
     for refused in [
         br#"{"input":{"newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#.as_slice(),
         br#"{"input":{"caseId":null,"newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#,
     ] {
         assert_eq!(
-            parse_error_path(action, ActionRouteKind::Invoke, refused),
+            parse_error_path(&registry, action, ActionRouteKind::Invoke, refused),
             "/input/caseId"
         );
     }
@@ -945,10 +968,96 @@ fn a_fixed_patch_target_remains_required_when_its_input_is_declared_optional() {
         br#"{"input":{"caseId":null}}"#,
     ] {
         assert_eq!(
-            parse_error_path(action, ActionRouteKind::TargetConditions, refused),
+            parse_error_path(
+                &registry,
+                action,
+                ActionRouteKind::TargetConditions,
+                refused
+            ),
             "/input/caseId"
         );
     }
+}
+
+#[test]
+fn invoke_with_every_optional_source_omitted_is_refused_at_the_first_input() {
+    let project = parse_project_yaml(include_bytes!(
+        "../../../tests/fixtures/fixed-optional-action-input.yaml"
+    ))
+    .unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let action = &registry.actions().actions[0];
+    assert_eq!(
+        parse_error_path(
+            &registry,
+            action,
+            ActionRouteKind::Invoke,
+            br#"{"input":{}}"#
+        ),
+        "/input/displayLabel"
+    );
+}
+
+fn optional_patch_registry() -> CompiledRegistry {
+    let mut project = parse_project_yaml(PROJECT.as_bytes()).unwrap();
+    let fields = &mut project.entities[0].fields;
+    let action = &mut project.actions[0];
+    fields[0].required = false;
+    action.inputs[1].required = false;
+    // The set map visits alias before label, but newLabel is declared first.
+    for (id, api_name) in [("alias", "newAlias"), ("note", "newNote")] {
+        let mut field = fields[0].clone();
+        field.id = id.into();
+        fields.push(field);
+        let mut input = action.inputs[1].clone();
+        input.id = id.into();
+        input.api_name = Some(api_name.into());
+        action.inputs.push(input);
+    }
+    let crate::contract::ActionPlanSource::Fixed { effects } = &mut action.plan else {
+        panic!("expected a fixed plan")
+    };
+    effects[0].set = serde_json::from_value(json!({
+        "alias":{"fromInput":"alias"},
+        "label":{"fromInput":"case-label"},
+        "note":{"fromInput":"note"}
+    }))
+    .unwrap();
+    compile_project(&project, &[], CompileProfile::Authoring).unwrap()
+}
+
+#[test]
+fn invoke_patch_with_all_optional_sources_omitted_names_the_first_declared_input() {
+    let registry = optional_patch_registry();
+    let action = &registry.actions().actions[0];
+    let body = br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001"}}"#;
+    assert_eq!(
+        parse_error_path(&registry, action, ActionRouteKind::Invoke, body),
+        "/input/newLabel"
+    );
+}
+
+#[test]
+fn target_conditions_and_availability_ignore_the_empty_write_rule() {
+    let registry = optional_patch_registry();
+    let action = &registry.actions().actions[0];
+    let conditions = br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001"}}"#;
+    let availability =
+        br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001"},"targetInput":"caseId"}"#;
+    parse_body(
+        &registry,
+        action,
+        ActionRouteKind::TargetConditions,
+        conditions,
+    )
+    .unwrap();
+    parse_body(
+        &registry,
+        action,
+        ActionRouteKind::Availability,
+        availability,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -969,9 +1078,9 @@ fn fixed_optional_from_input_is_typed_and_rejects_null_at_http_admission() {
         .unwrap();
     assert!(validator.is_valid(&serde_json::from_slice::<Value>(complete).unwrap()));
     assert!(!validator.is_valid(&serde_json::from_slice::<Value>(null).unwrap()));
-    assert!(parse_body(action, ActionRouteKind::Invoke, complete).is_ok());
+    assert!(parse_body(&registry, action, ActionRouteKind::Invoke, complete).is_ok());
     assert_eq!(
-        parse_error_path(action, ActionRouteKind::Invoke, null),
+        parse_error_path(&registry, action, ActionRouteKind::Invoke, null),
         "/input/displayLabel"
     );
 }
@@ -990,6 +1099,7 @@ fn handler_timestamp_admission_enforces_the_kernel_string_bound_without_changing
     .unwrap();
     let fixed = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
     assert!(parse_body(
+        &fixed,
         &fixed.actions().actions[0],
         ActionRouteKind::Invoke,
         &oversized
@@ -1023,10 +1133,10 @@ fn handler_timestamp_admission_enforces_the_kernel_string_bound_without_changing
         br#"{"input":{"displayLabel":null}}"#,
         br#"{"input":{}}"#,
     ] {
-        assert!(parse_body(action, ActionRouteKind::Invoke, accepted).is_ok());
+        assert!(parse_body(&handler, action, ActionRouteKind::Invoke, accepted).is_ok());
     }
     assert_eq!(
-        parse_error_path(action, ActionRouteKind::Invoke, &oversized),
+        parse_error_path(&handler, action, ActionRouteKind::Invoke, &oversized),
         "/input/displayLabel"
     );
 }
@@ -1038,6 +1148,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
 
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001"}}"#
@@ -1046,6 +1157,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
     );
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":4},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#
@@ -1054,6 +1166,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
     );
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed","secret_claim":"north"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}}}"#
@@ -1062,6 +1175,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
     );
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"}}"#
@@ -1070,6 +1184,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
     );
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"*"}}}"#
@@ -1078,6 +1193,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
     );
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"\"opaque\"","secret_claim":"north"}}}"#
@@ -1086,6 +1202,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
     );
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"caseId":{"secret_claim":"north"}}}"#
@@ -1094,6 +1211,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
     );
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"secret_claim":{"ifMatch":"\"opaque\""}}}"#
@@ -1102,6 +1220,7 @@ fn malformed_action_body_reports_only_safe_field_paths() {
     );
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001","newLabel":"Changed"},"preconditions":{"caseId":{"ifMatch":"\"opaque\""}},"secret_claim":"north"}"#
@@ -1137,6 +1256,7 @@ fn condition_read_accepts_only_exact_patch_role_identifiers() {
     let registry = compiled();
     let action = &registry.actions().actions[0];
     let parsed = parse_body(
+        &registry,
         action,
         ActionRouteKind::TargetConditions,
         br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001"}}"#,
@@ -1151,12 +1271,23 @@ fn condition_read_accepts_only_exact_patch_role_identifiers() {
         br#"{"input":{"caseId":"00000000-0000-4000-8000-000000000001"},"preconditions":{}}"#,
         br#"{"input":{"caseId":["00000000-0000-4000-8000-000000000001"]}}"#,
     ] {
-        assert!(parse_body(action, ActionRouteKind::TargetConditions, refused).is_err());
+        assert!(parse_body(
+            &registry,
+            action,
+            ActionRouteKind::TargetConditions,
+            refused
+        )
+        .is_err());
     }
 }
 
-fn parse_error_path(action: &CompiledAction, kind: ActionRouteKind, body: &[u8]) -> String {
-    match parse_body(action, kind, body) {
+fn parse_error_path(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    kind: ActionRouteKind,
+    body: &[u8],
+) -> String {
+    match parse_body(registry, action, kind, body) {
         Ok(_) => panic!("body is refused"),
         Err(error) => error.field_path,
     }
@@ -1392,12 +1523,13 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
 
     let response = super::super::registry_metadata(
         State(service.clone()),
-        Authenticated(registrar),
+        Authenticated(registrar.clone()),
         RawQuery(None),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
+    assert_matches_emitted_registry_metadata_schema(&service, registrar, None, &body).await;
     assert_eq!(body["recordTypes"], json!([]));
     assert_eq!(body["actions"][0]["id"], "rename-case");
     assert_eq!(
@@ -1409,7 +1541,7 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
 
     let response = super::super::openapi(
         State(service.clone()),
-        Authenticated(supervisor),
+        Authenticated(supervisor.clone()),
         RawQuery(Some("accessProfile=supervisor".to_owned())),
     )
     .await;
@@ -1417,11 +1549,57 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
     let body = response_json(response).await;
     assert!(body["paths"]["/v1/actions/rename-case"]["post"].is_object());
     assert!(body["paths"]["/v1/actions/rename-case/target-conditions"]["post"].is_object());
+    assert!(body["paths"]["/v1/registry"]["get"].is_object());
+    for gis_path in [
+        "/v1/gis",
+        "/v1/gis/api",
+        "/v1/gis/conformance",
+        "/v1/gis/collections",
+    ] {
+        assert!(
+            body["paths"][gis_path]["get"].is_object(),
+            "action-only OpenAPI includes unconditional GIS metadata route {gis_path}"
+        );
+    }
+    assert!(body["paths"]
+        .get("/v1/gis/collections/{collection}")
+        .is_none());
+    assert!(body["paths"]
+        .get("/v1/gis/collections/{collection}/items")
+        .is_none());
+    assert!(body["paths"].get("/v1/schemas/{record_type_id}").is_none());
     assert!(body["paths"]
         .as_object()
         .unwrap()
         .keys()
-        .all(|path| path.starts_with("/v1/actions/")));
+        .all(|path| path.starts_with("/v1/actions/")
+            || matches!(
+                path.as_str(),
+                "/health"
+                    | "/ready"
+                    | "/openapi.json"
+                    | "/v1/registry"
+                    | "/v1/gis"
+                    | "/v1/gis/api"
+                    | "/v1/gis/conformance"
+                    | "/v1/gis/collections"
+            )));
+    let supervisor_metadata = response_json(
+        super::super::registry_metadata(
+            State(service.clone()),
+            Authenticated(supervisor.clone()),
+            RawQuery(Some("accessProfile=supervisor".to_owned())),
+        )
+        .await,
+    )
+    .await;
+    assert_matches_emitted_registry_metadata_schema(
+        &service,
+        supervisor,
+        Some("accessProfile=supervisor"),
+        &supervisor_metadata,
+    )
+    .await;
     let result_schema = crate::artifacts::openapi_action_response_schema_id("rename-case");
     assert_eq!(
         body["components"]["schemas"][&result_schema]["properties"]["results"]["properties"],
@@ -1531,6 +1709,13 @@ async fn proposal_metadata_roundtrips_exact_profile_inventory_and_document_requi
         assert_eq!(response.status(), StatusCode::OK, "{profile}");
         assert_eq!(response.headers()["cache-control"], "no-store");
         let document = response_json(response).await;
+        assert_matches_emitted_registry_metadata_schema(
+            &service,
+            caller.clone(),
+            Some(&format!("accessProfile={profile}")),
+            &document,
+        )
+        .await;
         assert_eq!(document["metadataVersion"], "2");
         let rendered = document.to_string();
         for hidden in [
@@ -1673,26 +1858,33 @@ async fn proposal_metadata_serves_party_entries_writable_inputs_and_reader_effec
     let document = |scope: &'static str, profile: &'static str| {
         let service = service.clone();
         async move {
+            let caller = VerifiedRequestClaims::authenticated_with_actor_kind(
+                "registry_principal",
+                "person-canary",
+                BTreeSet::from([scope.to_owned()]),
+                None,
+                BTreeMap::new(),
+                registry_platform_oidc::ActorKind::Human,
+            )
+            .unwrap();
             let mut request = axum::http::Request::builder()
                 .uri(format!("/v1/registry?accessProfile={profile}"))
                 .body(Body::empty())
                 .unwrap();
-            request.extensions_mut().insert(
-                VerifiedRequestClaims::authenticated_with_actor_kind(
-                    "registry_principal",
-                    "person-canary",
-                    BTreeSet::from([scope.to_owned()]),
-                    None,
-                    BTreeMap::new(),
-                    registry_platform_oidc::ActorKind::Human,
-                )
-                .unwrap(),
-            );
-            let response = super::super::router(service)
+            request.extensions_mut().insert(caller.clone());
+            let response = super::super::router(service.clone())
                 .oneshot(request)
                 .await
                 .unwrap();
-            response_json(response).await
+            let body = response_json(response).await;
+            assert_matches_emitted_registry_metadata_schema(
+                &service,
+                caller,
+                Some(&format!("accessProfile={profile}")),
+                &body,
+            )
+            .await;
+            body
         }
     };
 
@@ -1749,6 +1941,221 @@ async fn proposal_metadata_serves_party_entries_writable_inputs_and_reader_effec
     assert_eq!(metadata.actions()[0].inputs().len(), 1);
     assert_eq!(metadata.actions()[0].inputs()[0].identifier(), "holder");
     assert_eq!(metadata.actions()[0].subject_input(), Some("holder"));
+}
+
+#[tokio::test]
+async fn emitted_registry_metadata_schema_validates_scripted_actions_messages_and_forms() {
+    let source = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "metadata-options",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://metadata-options.example.test"
+        },
+        "datasets": {"items": {}},
+        "reviewAuthorities": {
+            "casework": {"protocol": "id.registrystack.org/protocols/review/v1"}
+        },
+        "recordTypes": {
+            "item": {
+                "route": "items",
+                "primaryDataset": "items",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    {"id": "label", "type": "string", "maximumLength": 64, "required": true, "classification": "internal"},
+                    {"id": "note", "type": "string", "maximumLength": 64, "required": false, "classification": "internal"}
+                ]
+            }
+        },
+        "actionPlans": {
+            "create-item-plan": {
+                "runtime": "rhai",
+                "source": "scripts/create.rhai",
+                "entrypoint": "plan",
+                "abi": "registry.action-plan/v1"
+            }
+        },
+        "actions": {
+            "scripted-create": {
+                "execution": {"mode": "immediate"},
+                "inputs": [
+                    {"id": "label", "type": "string", "maximumLength": 64, "required": true, "classification": "internal"},
+                    {"id": "note", "type": "string", "maximumLength": 64, "required": false, "classification": "internal"}
+                ],
+                "plan": {
+                    "type": "scripted",
+                    "actionPlan": "create-item-plan",
+                    "inputs": ["label", "note"],
+                    "writes": [
+                        {"id": "created", "target": {"recordType": "item"}, "operation": "create", "fields": ["label", "note"]}
+                    ]
+                }
+            },
+            "form-proposal": {
+                "execution": {
+                    "mode": "proposal",
+                    "proposal": {
+                        "review": {
+                            "type": "required",
+                            "authority": "casework",
+                            "source": "metadata-options",
+                            "policy": {"id": "item-review"}
+                        },
+                        "reviewContext": {
+                            "id": "item-review-context",
+                            "fields": {
+                                "requestedLabel": {"type": "input", "input": "label"}
+                            }
+                        },
+                        "application": {"mode": "automatic"},
+                        "retention": {"mode": "retain"},
+                        "messages": {"maximumCount": 12},
+                        "additionalForms": {
+                            "extra-info": {
+                                "maximumCount": 1,
+                                "inputs": [
+                                    {"id": "reason", "type": "string", "maximumLength": 64, "required": true, "classification": "internal"}
+                                ]
+                            }
+                        }
+                    }
+                },
+                "inputs": [
+                    {"id": "label", "type": "string", "maximumLength": 64, "required": true, "classification": "internal"}
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [
+                        {"id": "created", "target": {"recordType": "item"}, "operation": "create", "set": {"label": {"fromInput": "label"}}}
+                    ]
+                }
+            }
+        },
+        "accessProfiles": {
+            "operator": {
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["items:write"],
+                "actorKind": "human",
+                "permissions": {
+                    "actions": [
+                        {"action": "scripted-create", "operations": ["invoke"], "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}], "results": ["created"]},
+                        {"action": "form-proposal", "operations": ["start"], "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}]}
+                    ],
+                    "proposals": [
+                        {
+                            "action": "form-proposal",
+                            "operations": ["get", "list", "message", "add", "get-review-context"],
+                            "readableInputs": ["label"],
+                            "readableContextFields": ["requestedLabel"],
+                            "readableForms": ["extra-info"],
+                            "writableForms": ["extra-info"],
+                            "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}]
+                        }
+                    ]
+                }
+            }
+        }
+    });
+    let project = crate::contract::parse_project_json(&serde_json::to_vec(&source).unwrap())
+        .expect("metadata options project parses");
+    let assets = [crate::contract::ModuleAssetSource {
+        module: None,
+        path: "scripts/create.rhai".to_owned(),
+        bytes: br#"fn plan(ctx) { #{effects:[#{id:"created",set:#{label:ctx.input.label}}]} }"#
+            .to_vec(),
+    }];
+    let registry = Arc::new(
+        crate::compiler::compile_project_with_assets(
+            &project,
+            &[],
+            &assets,
+            CompileProfile::Authoring,
+        )
+        .expect("metadata options project compiles"),
+    );
+    let service = Arc::new(service_for(registry, true));
+    let caller = VerifiedRequestClaims::authenticated_with_actor_kind(
+        "registry_principal",
+        "operator-1",
+        BTreeSet::from(["items:write".to_owned()]),
+        None,
+        BTreeMap::new(),
+        registry_platform_oidc::ActorKind::Human,
+    )
+    .unwrap();
+    let metadata = response_json(
+        super::super::registry_metadata(
+            State(service.clone()),
+            Authenticated(caller.clone()),
+            RawQuery(Some("accessProfile=operator".to_owned())),
+        )
+        .await,
+    )
+    .await;
+    assert_matches_emitted_registry_metadata_schema(
+        &service,
+        caller,
+        Some("accessProfile=operator"),
+        &metadata,
+    )
+    .await;
+    let actions = metadata["actions"].as_array().expect("actions array");
+    let scripted = actions
+        .iter()
+        .find(|action| action["id"] == "scripted-create")
+        .expect("scripted action");
+    assert_eq!(scripted["inputMode"], "handler");
+    assert!(scripted["maximumInputStringBytes"].as_u64().is_some());
+    let proposal = actions
+        .iter()
+        .find(|action| action["id"] == "form-proposal")
+        .expect("proposal action");
+    assert_eq!(
+        proposal["messages"],
+        json!({"maximumCount": 12, "maximumTextBytes": 2000})
+    );
+    assert!(proposal["additionalForms"]["extra-info"]["inputs"].is_array());
+}
+
+async fn assert_matches_emitted_registry_metadata_schema(
+    service: &Arc<HttpService>,
+    caller: VerifiedRequestClaims,
+    query: Option<&str>,
+    metadata: &Value,
+) {
+    let openapi = response_json(
+        super::super::openapi(
+            State(service.clone()),
+            Authenticated(caller),
+            RawQuery(query.map(str::to_owned)),
+        )
+        .await,
+    )
+    .await;
+    let schema = &openapi["paths"]["/v1/registry"]["get"]["responses"]["200"]["content"]
+        ["application/json"]["schema"];
+    let compiled = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/response",
+            "$defs": {"response": schema},
+            "components": openapi["components"].clone(),
+        }))
+        .expect("emitted RegistryMetadata schema compiles");
+    if let Err(errors) = compiled.validate(metadata) {
+        let messages = errors
+            .map(|err| format!("{} at {}", err, err.instance_path))
+            .collect::<Vec<_>>();
+        panic!(
+            "emitted GET /v1/registry metadata failed RegistryMetadata schema: {}\ndocument: {}",
+            messages.join("; "),
+            metadata
+        );
+    };
 }
 
 async fn response_json(response: Response) -> Value {
@@ -1912,15 +2319,19 @@ fn fixed_action_optional_values_reject_explicit_null_in_schema_and_admission() {
         "preconditions": {"caseId": {"ifMatch": "\"opaque\""}}
     });
     assert!(validator.is_valid(&body));
-    assert!(parse_body(
-        action,
-        ActionRouteKind::Invoke,
-        &serde_json::to_vec(&body).unwrap()
-    )
-    .is_ok());
+    assert_eq!(
+        parse_error_path(
+            &registry,
+            action,
+            ActionRouteKind::Invoke,
+            &serde_json::to_vec(&body).unwrap()
+        ),
+        "/input/newLabel"
+    );
     body["input"]["newLabel"] = json!("Changed");
     assert!(validator.is_valid(&body));
     assert!(parse_body(
+        &registry,
         action,
         ActionRouteKind::Invoke,
         &serde_json::to_vec(&body).unwrap()
@@ -1930,6 +2341,7 @@ fn fixed_action_optional_values_reject_explicit_null_in_schema_and_admission() {
     assert!(!validator.is_valid(&body));
     assert_eq!(
         parse_error_path(
+            &registry,
             action,
             ActionRouteKind::Invoke,
             &serde_json::to_vec(&body).unwrap()
@@ -2368,6 +2780,7 @@ fn availability_accepts_partial_inputs_but_requires_one_declared_reference() {
     let id = "00000000-0000-4000-8000-000000000101";
     let valid = json!({"targetInput":"caseId","input":{"caseId":id}});
     let parsed = parse_body(
+        &registry,
         action,
         ActionRouteKind::Availability,
         &serde_json::to_vec(&valid).unwrap(),
@@ -2413,6 +2826,7 @@ fn availability_accepts_partial_inputs_but_requires_one_declared_reference() {
     ] {
         assert_eq!(
             parse_error_path(
+                &registry,
                 action,
                 ActionRouteKind::Availability,
                 &serde_json::to_vec(&body).unwrap()

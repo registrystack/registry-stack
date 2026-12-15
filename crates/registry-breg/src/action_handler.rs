@@ -359,6 +359,13 @@ pub(crate) fn validate_input_value(
     {
         return Err("Use a handler input string of at most 16,384 UTF-8 bytes.");
     }
+    validate_declared_input_value(value, field_type)
+}
+
+fn validate_declared_input_value(
+    value: &Value,
+    field_type: &FieldTypeSource,
+) -> Result<(), &'static str> {
     if !validate_field_value(FieldValue::Json(value), field_type) {
         return Err("Use an input value matching the declared type and bounds.");
     }
@@ -416,7 +423,12 @@ fn validate_inputs(
                 });
             }
             Some(value) if !value.is_null() => {
-                if let Err(message) = validate_input_value(value, &input.field_type) {
+                let result = if action.handler.is_some() {
+                    validate_input_value(value, &input.field_type)
+                } else {
+                    validate_declared_input_value(value, &input.field_type)
+                };
+                if let Err(message) = result {
                     return Err(ActionHandlerDiagnostic {
                         kind: ActionHandlerError::Input,
                         evidence_capability: None,
@@ -900,4 +912,37 @@ pub(crate) fn evaluate_with_cached_program(
         resolver,
         cancellation,
     )
+}
+
+#[cfg(all(test, feature = "runtime"))]
+#[test]
+fn fixed_plan_accepts_strings_past_the_scripted_byte_limit_within_declared_bounds() {
+    use crate::compiler::{compile_project, CompileProfile};
+
+    let source = include_str!("../tests/fixtures/fixed-optional-action-input.yaml")
+        .replace("maximumLength: 40", "maximumLength: 20000")
+        .replace("required: false", "required: true");
+    let project = crate::contract::parse_project_yaml(source.as_bytes()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let action = &registry.actions().actions[0];
+    let evaluate = |label| {
+        let inputs = JsonMap::from_iter([("label".to_owned(), label)]);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        evaluate_plan_detailed(action, &inputs, None, deadline)
+    };
+    for length in [16_384, 16_385, 20_000] {
+        assert_eq!(
+            evaluate(Value::String("x".repeat(length))).unwrap(),
+            ActionHandlerOutcome::Effects(action.effects.clone())
+        );
+    }
+    for invalid in [
+        Value::Null,
+        Value::Bool(true),
+        Value::String("x".repeat(20_001)),
+    ] {
+        let error = evaluate(invalid).unwrap_err();
+        assert_eq!(error.kind, ActionHandlerError::Input);
+        assert_eq!(error.field.as_deref(), Some("label"));
+    }
 }

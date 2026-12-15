@@ -33,7 +33,7 @@ use registry_platform_httpsec::{security_headers, CspBuilder};
 use serde_json::{json, Map, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-pub(crate) use context::Authenticated;
+pub(crate) use context::{Authenticated, AuthenticatedBearer};
 pub use context::{
     AuthorizedActionContext, AuthorizedRequestContext, RowBoundaryOperator, VerifiedClaimValue,
     VerifiedContextError, VerifiedRequestClaims, VerifiedRowBoundary,
@@ -73,7 +73,7 @@ use crate::model::{
 };
 use crate::mutation::{parse_json_patch_document, BatchMutationItem, MutationError};
 use crate::problem::ProblemCode;
-use crate::problem_location::{BatchItemMember, RequestLocation};
+use crate::problem_location::{BatchItemMember, RequestLocation, ReviewCompletionMember};
 use crate::query as strict_query;
 use crate::query_binding::CursorBindingQuery;
 use crate::record_profile::{self, RecordRepresentation};
@@ -406,29 +406,90 @@ async fn review_completion(
     if !single_content_type(&headers, "application/json") {
         return unsupported_media_type();
     }
-    let Ok(value) = parse_json_strict(&body) else {
-        return invalid_request();
+    let completion = match parse_review_completion_body(&body) {
+        Ok(completion) => completion,
+        Err(location) => return body_refusal(location),
     };
-    let Ok(completion) = serde_json::from_value::<registry_review_client::ReviewCompletion>(value)
-    else {
-        return invalid_request();
-    };
-    if id != completion.event_id.to_string()
-        || completion.event_id.is_nil()
-        || completion.request_id.is_nil()
-        || completion.result_id.is_nil()
+    if let Err(location) =
+        validate_review_completion(id, &completion, chrono::Utc::now(), recovery_days)
     {
-        return invalid_request();
-    }
-    let now = chrono::Utc::now();
-    if !completion_timestamp_is_acceptable(completion.completed_at, now, recovery_days) {
-        return invalid_request();
+        return body_refusal(location);
     }
     match receiver.receive(authority, &completion).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(MutationError::InvalidRequest | MutationError::PreconditionFailed) => invalid_request(),
         Err(_) => unavailable(),
     }
+}
+
+/// Parse a review completion body against the protocol `ReviewCompletion` type,
+/// naming one closed fixed member when that member is missing or malformed.
+/// Invalid or duplicate-key JSON, non-object roots, and unknown top-level
+/// members stay unlocated.
+fn parse_review_completion_body(
+    body: &[u8],
+) -> Result<registry_review_client::ReviewCompletion, Option<RequestLocation>> {
+    let value = parse_json_strict(body).map_err(|_| None)?;
+    let object = value.as_object().ok_or(None)?;
+    serde_path_to_error::deserialize(&value)
+        .map_err(|error| review_completion_deserialize_location(object, &error))
+}
+
+fn review_completion_deserialize_location(
+    object: &Map<String, Value>,
+    error: &serde_path_to_error::Error<serde_json::Error>,
+) -> Option<RequestLocation> {
+    if object
+        .keys()
+        .any(|key| ReviewCompletionMember::from_wire_name(key).is_none())
+    {
+        return None;
+    }
+    match error.path().iter().next() {
+        Some(serde_path_to_error::Segment::Map { key }) => {
+            ReviewCompletionMember::from_wire_name(key).map(RequestLocation::review_completion)
+        }
+        Some(_) => None,
+        None => ReviewCompletionMember::ALL
+            .into_iter()
+            .find(|member| !object.contains_key(member.name()))
+            .map(RequestLocation::review_completion),
+    }
+}
+
+/// Validate post-deserialization review completion invariants, naming one
+/// closed fixed member for nil UUIDs or an out-of-window `completedAt` while
+/// leaving the `webhook-id` / `eventId` mismatch unlocated.
+fn validate_review_completion(
+    webhook_id: &str,
+    completion: &registry_review_client::ReviewCompletion,
+    now: chrono::DateTime<chrono::Utc>,
+    recovery_days: u32,
+) -> Result<(), Option<RequestLocation>> {
+    if webhook_id != completion.event_id.to_string() {
+        return Err(None);
+    }
+    if completion.event_id.is_nil() {
+        return Err(Some(RequestLocation::review_completion(
+            ReviewCompletionMember::EventId,
+        )));
+    }
+    if completion.request_id.is_nil() {
+        return Err(Some(RequestLocation::review_completion(
+            ReviewCompletionMember::RequestId,
+        )));
+    }
+    if completion.result_id.is_nil() {
+        return Err(Some(RequestLocation::review_completion(
+            ReviewCompletionMember::ResultId,
+        )));
+    }
+    if !completion_timestamp_is_acceptable(completion.completed_at, now, recovery_days) {
+        return Err(Some(RequestLocation::review_completion(
+            ReviewCompletionMember::CompletedAt,
+        )));
+    }
+    Ok(())
 }
 
 fn completion_timestamp_is_acceptable(
@@ -442,7 +503,27 @@ fn completion_timestamp_is_acceptable(
 
 #[cfg(test)]
 mod review_completion_tests {
-    use super::completion_timestamp_is_acceptable;
+    use super::{
+        completion_timestamp_is_acceptable, parse_review_completion_body,
+        validate_review_completion,
+    };
+    use crate::problem_location::{RequestLocation, ReviewCompletionMember};
+    use serde_json::{json, Value};
+    use uuid::Uuid;
+
+    const EVENT_ID: &str = "00000000-0000-4000-8000-000000000001";
+    const REQUEST_ID: &str = "00000000-0000-4000-8000-000000000002";
+    const RESULT_ID: &str = "00000000-0000-4000-8000-000000000003";
+
+    fn valid_body(now: chrono::DateTime<chrono::Utc>) -> Value {
+        json!({
+            "type": "review.completed",
+            "eventId": EVENT_ID,
+            "requestId": REQUEST_ID,
+            "resultId": RESULT_ID,
+            "completedAt": now,
+        })
+    }
 
     #[test]
     fn completion_age_uses_the_configured_authority_recovery_window() {
@@ -455,6 +536,139 @@ mod review_completion_tests {
             now,
             365,
         ));
+    }
+
+    #[test]
+    fn parse_review_completion_body_locates_fixed_members_and_leaves_roots_unlocated() {
+        let now = chrono::Utc::now();
+        let valid_bytes = serde_json::to_vec(&valid_body(now)).expect("valid body serializes");
+        let parsed = parse_review_completion_body(&valid_bytes).expect("valid body parses");
+        assert_eq!(parsed.event_id.to_string(), EVENT_ID);
+
+        for (member, bad_value) in [
+            (ReviewCompletionMember::Type, json!("review.unknown")),
+            (ReviewCompletionMember::EventId, json!("not-a-uuid")),
+            (ReviewCompletionMember::RequestId, json!(false)),
+            (
+                ReviewCompletionMember::ResultId,
+                json!({"nested": "invalid"}),
+            ),
+            (ReviewCompletionMember::CompletedAt, json!(1_700_000_000)),
+        ] {
+            let expected = Some(RequestLocation::review_completion(member));
+            let mut missing = valid_body(now);
+            missing
+                .as_object_mut()
+                .expect("object")
+                .remove(member.name());
+            assert_eq!(
+                parse_review_completion_body(&serde_json::to_vec(&missing).unwrap()),
+                Err(expected.clone()),
+                "missing {}",
+                member.name()
+            );
+
+            let mut malformed = valid_body(now);
+            malformed
+                .as_object_mut()
+                .expect("object")
+                .insert(member.name().to_owned(), bad_value);
+            assert_eq!(
+                parse_review_completion_body(&serde_json::to_vec(&malformed).unwrap()),
+                Err(expected),
+                "malformed {}",
+                member.name()
+            );
+        }
+
+        let mut extra = valid_body(now);
+        extra
+            .as_object_mut()
+            .expect("object")
+            .insert("unknownExtra".to_owned(), json!("value"));
+        let mut extra_with_bad_type = extra.clone();
+        extra_with_bad_type
+            .as_object_mut()
+            .expect("object")
+            .insert("type".to_owned(), json!(42));
+        let duplicate = format!(
+            r#"{{"type":"review.completed","type":"review.completed","eventId":"{EVENT_ID}","requestId":"{REQUEST_ID}","resultId":"{RESULT_ID}","completedAt":"{}"}}"#,
+            now.to_rfc3339()
+        );
+        for (label, raw) in [
+            ("empty", Vec::new()),
+            ("malformed json", br#"{"type":"review.completed""#.to_vec()),
+            ("array root", br#"[]"#.to_vec()),
+            ("scalar root", br#""scalar""#.to_vec()),
+            ("unknown extra", serde_json::to_vec(&extra).unwrap()),
+            (
+                "unknown extra with bad known member",
+                serde_json::to_vec(&extra_with_bad_type).unwrap(),
+            ),
+            ("duplicate key", duplicate.into_bytes()),
+        ] {
+            assert_eq!(parse_review_completion_body(&raw), Err(None), "{label}");
+        }
+    }
+
+    #[test]
+    fn validate_review_completion_locates_nil_uuids_and_timestamp_window_only() {
+        let now = chrono::Utc::now();
+        let valid_bytes = serde_json::to_vec(&valid_body(now)).expect("valid body serializes");
+        let completion = parse_review_completion_body(&valid_bytes).expect("valid body parses");
+        assert_eq!(
+            validate_review_completion(EVENT_ID, &completion, now, 7),
+            Ok(())
+        );
+        assert_eq!(
+            validate_review_completion("00000000-0000-4000-8000-000000000099", &completion, now, 7),
+            Err(None)
+        );
+
+        let mut nil_event = completion.clone();
+        nil_event.event_id = Uuid::nil();
+        assert_eq!(
+            validate_review_completion(&Uuid::nil().to_string(), &nil_event, now, 7),
+            Err(Some(RequestLocation::review_completion(
+                ReviewCompletionMember::EventId
+            )))
+        );
+
+        let mut nil_request = completion.clone();
+        nil_request.request_id = Uuid::nil();
+        assert_eq!(
+            validate_review_completion(EVENT_ID, &nil_request, now, 7),
+            Err(Some(RequestLocation::review_completion(
+                ReviewCompletionMember::RequestId
+            )))
+        );
+
+        let mut nil_result = completion.clone();
+        nil_result.result_id = Uuid::nil();
+        assert_eq!(
+            validate_review_completion(EVENT_ID, &nil_result, now, 7),
+            Err(Some(RequestLocation::review_completion(
+                ReviewCompletionMember::ResultId
+            )))
+        );
+
+        let mut stale = completion.clone();
+        stale.completed_at = now - chrono::Duration::days(8);
+        assert_eq!(
+            validate_review_completion(EVENT_ID, &stale, now, 7),
+            Err(Some(RequestLocation::review_completion(
+                ReviewCompletionMember::CompletedAt
+            )))
+        );
+
+        let mut future = completion;
+        future.completed_at = now + chrono::Duration::minutes(10);
+        assert_eq!(
+            validate_review_completion(EVENT_ID, &future, now, 7),
+            Err(Some(RequestLocation::review_completion(
+                ReviewCompletionMember::CompletedAt
+            )))
+        );
     }
 }
 
@@ -618,6 +832,12 @@ async fn openapi(
             filtered_schema(&service, entity_id, readable).map(|schema| (entity_id.clone(), schema))
         })
         .collect::<Map<String, Value>>();
+    let has_record_schemas = !schemas.is_empty();
+    let has_registry_metadata = !visible_metadata_entries_from_surfaces(&service, &visible)
+        .is_empty()
+        || !visible_actions.is_empty()
+        || !visible_statistics.is_empty()
+        || !visible_proposals.is_empty();
     schemas.extend(writable_by_input_schema.iter().filter_map(
         |(schema_id, (entity_id, writable))| {
             service.registry.entities().get(entity_id).map(|entity| {
@@ -666,6 +886,20 @@ async fn openapi(
             },
         );
     }
+    crate::artifacts::append_probe_openapi(&mut paths, &mut schemas);
+    crate::artifacts::append_discovery_openapi(
+        &mut paths,
+        &mut schemas,
+        has_record_schemas,
+        has_registry_metadata,
+    );
+    crate::artifacts::append_gis_metadata_openapi(&mut paths, &mut schemas);
+    let visible_gis = gis::visible_gis_openapi_targets(
+        &service,
+        &claims,
+        options.access_profile().map(String::as_str),
+    );
+    crate::artifacts::append_gis_collection_openapi(&mut paths, &mut schemas, &visible_gis);
     if service.review_completions.is_some() {
         crate::artifacts::append_review_completion_openapi(&mut paths, &mut schemas);
     }
@@ -1549,13 +1783,13 @@ async fn lookup_dispatch(
     };
     let body = match parse_lookup_body(&body) {
         Ok(body) => body,
-        Err(()) => {
+        Err(location) => {
             return audited_read_refusal(
                 &service,
                 &route,
                 &surface,
                 None,
-                invalid_request(),
+                body_refusal(location),
                 &correlation,
             )
             .await;
@@ -1563,18 +1797,7 @@ async fn lookup_dispatch(
     };
     let selector = match resolve_lookup_selector(&service, &route, &surface, &claims, &body) {
         Ok(selector) => selector,
-        Err(LookupResolutionError::InvalidRequest) => {
-            return audited_read_refusal(
-                &service,
-                &route,
-                &surface,
-                None,
-                invalid_request(),
-                &correlation,
-            )
-            .await;
-        }
-        Err(LookupResolutionError::ValuesNotAccepted) => {
+        Err(LookupResolutionError::InvalidValues | LookupResolutionError::ValuesNotAccepted) => {
             return audited_read_refusal(
                 &service,
                 &route,
@@ -3064,7 +3287,7 @@ async fn audited_mutation_refusal_response(
 
 async fn not_found(
     State(service): State<Arc<HttpService>>,
-    claims: Option<Extension<VerifiedRequestClaims>>,
+    claims: Option<Authenticated>,
     Extension(correlation): Extension<RequestCorrelation>,
     uri: axum::http::Uri,
     method: axum::http::Method,
@@ -3072,7 +3295,7 @@ async fn not_found(
     // Without verified claims there is no caller whose statistics refusal the
     // journal could hold, so the request takes the concealed answer.
     match claims {
-        Some(Extension(claims))
+        Some(Authenticated(claims))
             if uri.path().starts_with("/v1/statistics/") && service.statistics.is_some() =>
         {
             statistics::unknown(&service, &claims, &correlation, &method).await
@@ -4184,7 +4407,7 @@ async fn read_query(
     .map_err(|error| error.at("$filter"))?;
     if !required_filters_satisfied(operation, filter.as_ref()) {
         return Err(ReadQueryError::FilterRequired(
-            operation.required_filter_api_names(surface.response_entity),
+            operation.projected_required_filters(surface.response_entity),
         ));
     }
     let spatial = first_page_spatial_query(surface, operation, query_options.bbox.as_ref())
@@ -5305,19 +5528,27 @@ struct LookupBody {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LookupResolutionError {
-    InvalidRequest,
+    /// The admitted selector's `values` member is missing, has an unexpected
+    /// key set, or carries an invalid scalar value.
+    InvalidValues,
     /// The selector takes its values from a verified claim, so the body must
     /// not carry `values`.
     ValuesNotAccepted,
     Unresolved,
 }
 
-fn parse_lookup_body(body: &[u8]) -> Result<LookupBody, ()> {
-    let value = parse_json_strict(body).map_err(|_| ())?;
-    let object = value.as_object().ok_or(())?;
-    let selector_id = object.get("selector").and_then(Value::as_str).ok_or(())?;
+/// Parse a lookup body, naming `/selector` or `/values` when one of those
+/// fixed members is missing or malformed. Unparseable JSON, non-object bodies,
+/// and extra top-level caller-named members stay unlocated.
+fn parse_lookup_body(body: &[u8]) -> Result<LookupBody, Option<RequestLocation>> {
+    let value = parse_json_strict(body).map_err(|_| None)?;
+    let object = value.as_object().ok_or(None)?;
+    let selector_id = object
+        .get("selector")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Some(RequestLocation::lookup_selector()))?;
     if selector_id.is_empty() {
-        return Err(());
+        return Err(Some(RequestLocation::lookup_selector()));
     }
     let values = match object.get("values") {
         Some(Value::Object(values)) => Some(
@@ -5326,12 +5557,12 @@ fn parse_lookup_body(body: &[u8]) -> Result<LookupBody, ()> {
                 .map(|(field, value)| (field.clone(), value.clone()))
                 .collect(),
         ),
-        Some(_) => return Err(()),
+        Some(_) => return Err(Some(RequestLocation::lookup_values())),
         None => None,
     };
     let expected_len = if values.is_some() { 2 } else { 1 };
     if object.len() != expected_len {
-        return Err(());
+        return Err(None);
     }
     Ok(LookupBody {
         selector_id: selector_id.to_owned(),
@@ -5368,7 +5599,7 @@ fn resolve_lookup_selector(
             let values = body
                 .values
                 .as_ref()
-                .ok_or(LookupResolutionError::InvalidRequest)?;
+                .ok_or(LookupResolutionError::InvalidValues)?;
             lookup_request_values(surface.entity, selector, values)?
         }
         LookupValueOrigin::VerifiedClaim => {
@@ -5406,7 +5637,7 @@ fn lookup_request_values(
         .collect::<Result<BTreeSet<_>, _>>()?;
     let actual = values.keys().map(String::as_str).collect::<BTreeSet<_>>();
     if expected != actual {
-        return Err(LookupResolutionError::InvalidRequest);
+        return Err(LookupResolutionError::InvalidValues);
     }
     selector
         .fields
@@ -5425,7 +5656,7 @@ fn lookup_request_values(
             let value = lookup_json_scalar(
                 values
                     .get(api_name)
-                    .ok_or(LookupResolutionError::InvalidRequest)?,
+                    .ok_or(LookupResolutionError::InvalidValues)?,
                 &field.field_type,
             )?;
             Ok(LookupSelectorValue {
@@ -5485,11 +5716,11 @@ fn lookup_json_scalar(
         FieldTypeSource::Boolean => value
             .as_bool()
             .map(|value| value.to_string())
-            .ok_or(LookupResolutionError::InvalidRequest)?,
+            .ok_or(LookupResolutionError::InvalidValues)?,
         FieldTypeSource::Int64 => value
             .as_i64()
             .map(|value| value.to_string())
-            .ok_or(LookupResolutionError::InvalidRequest)?,
+            .ok_or(LookupResolutionError::InvalidValues)?,
         FieldTypeSource::String { .. }
         | FieldTypeSource::Text { .. }
         | FieldTypeSource::Decimal { .. }
@@ -5500,15 +5731,15 @@ fn lookup_json_scalar(
         | FieldTypeSource::VocabularyCode { .. } => value
             .as_str()
             .map(str::to_owned)
-            .ok_or(LookupResolutionError::InvalidRequest)?,
+            .ok_or(LookupResolutionError::InvalidValues)?,
         FieldTypeSource::Crs84Point { .. }
         | FieldTypeSource::Crs84Polygon { .. }
         | FieldTypeSource::Structured { .. } => {
-            return Err(LookupResolutionError::InvalidRequest);
+            return Err(LookupResolutionError::InvalidValues);
         }
     };
     crate::postgres::validate_field_value(&value, field_type)
-        .map_err(|_| LookupResolutionError::InvalidRequest)?;
+        .map_err(|_| LookupResolutionError::InvalidValues)?;
     Ok(value)
 }
 
@@ -5754,8 +5985,8 @@ enum ReadQueryError {
     Invalid,
     InvalidAt(&'static str),
     /// The grant requires search criteria the list did not carry. Holds the
-    /// acceptable field sets as API names.
-    FilterRequired(Vec<Vec<String>>),
+    /// acceptable `{fields, minimumLength?}` alternatives using API names.
+    FilterRequired(Vec<crate::model::RequiredFilterAlternative>),
     CursorInvalid,
 }
 
@@ -5811,9 +6042,10 @@ fn retired_page_admission_profile(raw: Option<&str>) -> Result<Option<String>, Q
         if percent_decode(name).ok().as_deref() != Some("accessProfile") {
             continue;
         }
-        let value = percent_decode(value.ok_or(QueryParseError::Invalid)?)?;
+        let value = percent_decode(value.ok_or(QueryParseError::InvalidAt("accessProfile"))?)
+            .map_err(|_| QueryParseError::InvalidAt("accessProfile"))?;
         if !strict_query::valid_config_identifier(&value) || selected.replace(value).is_some() {
-            return Err(QueryParseError::Invalid);
+            return Err(QueryParseError::InvalidAt("accessProfile"));
         }
     }
     Ok(selected)
@@ -6461,7 +6693,7 @@ fn parse_create_body(body: &[u8]) -> Result<Map<String, Value>, Option<RequestLo
     Ok(data.clone())
 }
 
-/// The `request.invalid` refusal of a write body, located when one fixed
+/// The `request.invalid` refusal of a request body, located when one fixed
 /// member is at fault.
 fn body_refusal(location: Option<RequestLocation>) -> Response {
     location.map_or_else(invalid_request, |location| invalid_request_at(&location))
@@ -7482,5 +7714,99 @@ mod refusal_check_tests {
         ));
         assert_eq!(admission.reason, ReadRefusalReason::ProfileAdmission);
         assert_eq!(admission.check, FailedCheck::TaskGrantExpired);
+    }
+
+    #[test]
+    fn lookup_body_parsing_locates_only_fixed_members() {
+        for (case, body, expected) in [
+            ("non-JSON", br#"{"selector":"by-code""#.as_slice(), None),
+            ("non-object JSON", br#"["by-code"]"#.as_slice(), None),
+            (
+                "missing selector",
+                br#"{}"#.as_slice(),
+                Some(RequestLocation::lookup_selector()),
+            ),
+            (
+                "empty selector",
+                br#"{"selector":""}"#.as_slice(),
+                Some(RequestLocation::lookup_selector()),
+            ),
+            (
+                "wrong selector type",
+                br#"{"selector":123}"#.as_slice(),
+                Some(RequestLocation::lookup_selector()),
+            ),
+            (
+                "wrong values type",
+                br#"{"selector":"by-code","values":["x"]}"#.as_slice(),
+                Some(RequestLocation::lookup_values()),
+            ),
+            (
+                "null values",
+                br#"{"selector":"by-code","values":null}"#.as_slice(),
+                Some(RequestLocation::lookup_values()),
+            ),
+            (
+                "extra top-level member with values",
+                br#"{"selector":"by-code","values":{"code":"1"},"extra":true}"#.as_slice(),
+                None,
+            ),
+            (
+                "extra top-level member without values",
+                br#"{"selector":"by-code","extra":true}"#.as_slice(),
+                None,
+            ),
+        ] {
+            let error = parse_lookup_body(body)
+                .err()
+                .expect("malformed lookup body must be rejected");
+            assert_eq!(error, expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn admission_profile_parsing_locates_invalid_or_duplicate_access_profile() {
+        for (case, query, expected) in [
+            ("absent", None, None),
+            ("single", Some("accessProfile=reader"), Some("reader")),
+            (
+                "with other param",
+                Some("accessProfile=reader&limit=10"),
+                Some("reader"),
+            ),
+        ] {
+            assert_eq!(
+                retired_page_admission_profile(query),
+                Ok(expected.map(str::to_owned)),
+                "{case}"
+            );
+        }
+        let assert_err = |case: &str, query: &str, expected: QueryParseError| {
+            assert_eq!(
+                retired_page_admission_profile(Some(query)),
+                Err(expected),
+                "{case}"
+            );
+            assert_eq!(
+                QueryOptions::for_admission(Some(query)).err(),
+                Some(expected),
+                "{case}: for_admission"
+            );
+        };
+        for (case, query) in [
+            ("duplicate", "accessProfile=reader&accessProfile=other"),
+            (
+                "encoded duplicate",
+                "accessProfile=reader&%61ccessProfile=other",
+            ),
+            ("missing value", "accessProfile"),
+            ("empty value", "accessProfile="),
+            ("malformed encoding", "accessProfile=%ff"),
+            ("invalid identifier", "accessProfile=badProfile"),
+        ] {
+            assert_err(case, query, QueryParseError::InvalidAt("accessProfile"));
+        }
+        let oversized = format!("accessProfile={}", "a".repeat(MAX_RAW_QUERY_BYTES));
+        assert_err("oversized", &oversized, QueryParseError::Invalid);
     }
 }

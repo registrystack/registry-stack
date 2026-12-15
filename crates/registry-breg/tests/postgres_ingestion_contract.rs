@@ -352,6 +352,100 @@ async fn sdk_preflight_uses_effective_writes_from_live_generated_scope_metadata(
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn immutable_generated_scope_reports_direct_and_batch_patch_paths() {
+    let harness = ContractHarness::create(compiled_registry()).await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let app = harness.app.layer(axum::Extension(claims));
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let widgets = format!(
+        "http://{}/v1/records/widgets",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let widget = |label: &str| json!({"jurisdiction":"zone-a", "label":label, "quantity":1});
+    let created = client
+        .post(&widgets)
+        .header("idempotency-key", "scope-create")
+        .json(&json!({"data":widget("scope-original")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let etag = created.headers()["etag"].to_str().unwrap().to_owned();
+    let seed = created.json::<Value>().await.unwrap();
+    let id = seed["data"]["recordId"].as_str().unwrap();
+    let record = format!("{widgets}/{id}");
+
+    // Keep the scope inside the row boundary. Testing it is allowed, writing it is not.
+    let patch = |path: &str, value: &str| {
+        json!([
+            {"op":"test", "path":"/data/jurisdiction", "value":"zone-a"},
+            {"op":"replace", "path":path, "value":value}
+        ])
+    };
+    let refused = patch("/data/jurisdiction", "zone-a");
+    let direct = client
+        .patch(&record)
+        .header("content-type", "application/json-patch+json")
+        .header("idempotency-key", "scope-direct")
+        .header("if-match", &etag)
+        .json(&refused);
+    let batch = |key: &str, operations: &Value| {
+        client
+            .post(format!("{widgets}:batch"))
+            .header("idempotency-key", key)
+            .json(&json!({"items":[
+                {"operation":"create", "data":widget("scope-first-item")},
+                {"operation":"patch", "recordId":id, "ifMatch":etag, "patch":operations}
+            ]}))
+    };
+    let mut paths = Vec::new();
+    for request in [direct, batch("scope-batch", &refused)] {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = response.json::<Value>().await.unwrap();
+        let wire = problem.to_string();
+        for raw in [
+            "jurisdiction",
+            "zone-a",
+            "scope-first-item",
+            "scope-original",
+            "scope-direct",
+            "scope-batch",
+            "registrationCode",
+            PRINCIPAL,
+            id,
+            etag.trim_matches('"'),
+        ] {
+            assert!(!wire.contains(raw), "problem disclosed request data");
+        }
+        assert_eq!(problem["code"], "request.invalid");
+        paths.push(problem["fieldPath"].clone());
+
+        let read = client.get(&record).send().await.unwrap();
+        assert_eq!(read.status(), StatusCode::OK);
+        assert_eq!(read.headers()["etag"].to_str().unwrap(), etag);
+        assert_eq!(read.json::<Value>().await.unwrap()["data"], seed["data"]);
+    }
+
+    // Reusing the unique first label also proves the refused batch did not insert it.
+    let control = batch("scope-control", &patch("/data/label", "scope-updated"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(control.status(), StatusCode::OK);
+    let result = control.json::<Value>().await.unwrap();
+    let updated = &result["results"][1]["record"]["domainData"];
+    assert_eq!(updated["jurisdiction"], "zone-a");
+    assert_eq!(updated["label"], "scope-updated");
+    server.abort();
+    assert_eq!(paths, [json!("/1/path"), json!("/items/1/patch/1/path")]);
+}
+
 /// The run creation document publishes the count range the service enforces.
 /// The run store admits only a positive announced source size, so a schema
 /// that admitted zero would advertise a request the service always answers
@@ -379,6 +473,86 @@ async fn create_run_schema_publishes_the_enforced_count_range() {
     // The sibling announcement counts carry the same enforced range.
     assert_eq!(schema["properties"]["itemCount"], range);
     assert_eq!(schema["properties"]["chunkCount"], range);
+}
+
+/// The static compiled OpenAPI document and the live runtime `/openapi.json`
+/// share one ingestion emitter: for the single batch-granted `operator`
+/// profile in this contract fixture, their ingestion paths, operations,
+/// security, responses, and component schemas match apart from the
+/// static `x-registry-accessProfiles` list vs the caller-selected
+/// `x-registry-accessProfile`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn static_compiled_openapi_matches_runtime_ingestion_contract() {
+    let registry = compiled_registry();
+    let static_document: Value = serde_json::from_slice(
+        &registry
+            .artifacts()
+            .get("generated/openapi.json")
+            .expect("compiled OpenAPI artifact")
+            .bytes,
+    )
+    .expect("compiled OpenAPI JSON");
+    let harness = ContractHarness::create(registry).await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let response = harness.get_json("/openapi.json", &claims).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let runtime_document = body_json(response).await;
+
+    let static_ingestion: BTreeMap<String, Value> = static_document["paths"]
+        .as_object()
+        .expect("static paths")
+        .iter()
+        .filter(|(path, _)| path.contains("/ingestion-runs"))
+        .map(|(path, item)| (path.clone(), item.clone()))
+        .collect();
+    let runtime_ingestion: BTreeMap<String, Value> = runtime_document["paths"]
+        .as_object()
+        .expect("runtime paths")
+        .iter()
+        .filter(|(path, _)| path.contains("/ingestion-runs"))
+        .map(|(path, item)| {
+            let methods = item
+                .as_object()
+                .expect("runtime path item")
+                .iter()
+                .map(|(method, op)| {
+                    let mut op = op.clone();
+                    let map = op.as_object_mut().expect("operation object");
+                    let profile = map
+                        .remove("x-registry-accessProfile")
+                        .expect("runtime x-registry-accessProfile");
+                    map.insert("x-registry-accessProfiles".to_owned(), json!([profile]));
+                    (method.clone(), op)
+                })
+                .collect();
+            (path.clone(), Value::Object(methods))
+        })
+        .collect();
+
+    assert_eq!(static_ingestion.len(), 5);
+    assert_eq!(static_ingestion, runtime_ingestion);
+    let static_schemas = static_document["components"]["schemas"]
+        .as_object()
+        .expect("static components.schemas");
+    let runtime_schemas = runtime_document["components"]["schemas"]
+        .as_object()
+        .expect("runtime components.schemas");
+    for schema_id in [
+        "IngestionRun",
+        "IngestionChunkReceipt",
+        "widget-batch-input",
+    ] {
+        let static_schema = static_schemas
+            .get(schema_id)
+            .unwrap_or_else(|| panic!("static OpenAPI missing expected schema {schema_id}"));
+        let runtime_schema = runtime_schemas
+            .get(schema_id)
+            .unwrap_or_else(|| panic!("runtime OpenAPI missing expected schema {schema_id}"));
+        assert_eq!(
+            static_schema, runtime_schema,
+            "static and runtime schema {schema_id} match"
+        );
+    }
 }
 
 /// The catalogue's concealed-404 entries are producible on the operations

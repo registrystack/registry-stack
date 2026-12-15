@@ -2144,6 +2144,21 @@ async fn answer_refusals_name_only_fields_and_preserve_the_open_ask() {
             json!({"text":"explanation","additions":[file],"unknown":"secret"}),
             None,
         ),
+        (
+            7,
+            json!({"text":"explanation","additions":null}),
+            Some("/additions"),
+        ),
+        (
+            8,
+            json!({"text":"explanation","additions":"malformed-canary"}),
+            Some("/additions"),
+        ),
+        (
+            9,
+            json!({"text":"explanation","additions":[file,"malformed-canary"]}),
+            Some("/additions"),
+        ),
     ] {
         let response = request(
             &fixture,
@@ -2158,8 +2173,13 @@ async fn answer_refusals_name_only_fields_and_preserve_the_open_ask() {
         assert_eq!(response.2["code"], "request.invalid");
         if let Some(field) = field {
             assert_eq!(response.2["fieldPath"], field);
+        } else {
+            assert!(response.2.get("fieldPath").is_none());
         }
-        assert!(!response.2.to_string().contains("cited bytes"));
+        let problem = response.2.to_string();
+        for value in ["cited bytes", "explanation", "secret", "malformed-canary"] {
+            assert!(!problem.contains(value));
+        }
     }
     let unchanged = request(
         &fixture,

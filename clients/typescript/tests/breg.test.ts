@@ -1,7 +1,7 @@
 import test from 'node:test'
 import { make } from './helpers.ts'
 import assert from 'node:assert/strict'
-import { allPages, RegistryError } from '../core.ts'
+import { allPages, RegistryError, type Answer, type ClientOptions } from '../core.ts'
 import { Client } from '../generated/breg-minimal.ts'
 import { Client as FacilityClient } from '../generated/breg-facility.ts'
 
@@ -140,6 +140,18 @@ function typeChecks(client: Client, facility: FacilityClient) {
     // @ts-expect-error record fields are project-defined.
     return page.items[0]?.domainData.missing
   })
+  client.call('getHealth')
+  client.call('headHealth')
+  client.call('getReady')
+  client.call('headReady')
+  client.call('getOpenApiDocument', { query: { accessProfile: 'directory-editor' } })
+  client.call('getRegistryMetadata', { query: { accessProfile: 'directory-editor' } })
+  client.call('getRecordTypeSchema', { path: { record_type_id: 'contact' }, query: { accessProfile: 'directory-editor' } })
+  facility.call('getRecordTypeSchema', { path: { record_type_id: 'facility' }, query: { accessProfile: 'facility-reader' } })
+  // @ts-expect-error record_type_id is required on getRecordTypeSchema.
+  client.call('getRecordTypeSchema')
+  // @ts-expect-error QGIS adapter routes are omitted from generated BReg clients.
+  facility.call('getGisLanding')
 }
 void typeChecks
 
@@ -151,4 +163,163 @@ test('invoke refuses a reviewed Action before dispatch and points to proposals',
   await assert.rejects(client.invoke('correct-address', {}), {
     name: 'TypeError', message: 'This Action starts a proposal. Use proposals to start it.',
   })
+})
+
+const exampleBaseUrl = 'https://registry.example.org'
+
+interface ProbeMetadataClient {
+  call(operation: 'getHealth'): Promise<Answer<{ status: 'alive' }>>
+  call(operation: 'headHealth' | 'headReady'): Promise<Answer<undefined>>
+  call(operation: 'getReady'): Promise<Answer<{ status: 'ready'; posture: 'development' | 'production'; developmentSettings: Array<{ code: string; pointer?: string }> }>>
+  call(operation: 'getOpenApiDocument', options?: { query?: { accessProfile?: string } }): Promise<Answer<{ openapi: '3.1.0' }>>
+  call(operation: 'getRegistryMetadata', options?: { query?: { accessProfile?: string } }): Promise<Answer<{ metadataVersion: '2' }>>
+  call(operation: 'getRecordTypeSchema', options: { path: { record_type_id: string }; query?: { accessProfile?: string } }): Promise<Answer<{ type: 'object' }>>
+}
+
+const bregClients: ReadonlyArray<{
+  name: string
+  recordType: string
+  profile: string
+  build: (options: ClientOptions) => ProbeMetadataClient
+}> = [
+  { name: 'minimal', recordType: 'contact', profile: 'directory-editor', build: options => make(Client, options) },
+  { name: 'facility', recordType: 'facility', profile: 'facility-reader', build: options => make(FacilityClient, options) },
+]
+
+test('BReg GET and HEAD probes work without credentials and require empty HEAD success', async () => {
+  const alive = { status: 'alive' }
+  const ready = { status: 'ready', posture: 'production', developmentSettings: [] }
+  const notReady = {
+    type: 'https://id.registrystack.org/problems/registry-breg/runtime/not-ready',
+    title: 'Service Unavailable', status: 503, code: 'runtime.not-ready',
+    detail: 'Runtime is not ready.', traceId: '1'.repeat(32),
+  }
+
+  for (const mode of ['no-token', 'unused-token'] as const) {
+    let tokenCalls = 0
+    let readyUnavailable = false
+    let nonEmptyHead = false
+    let dispatches = 0
+    const options: ClientOptions = {
+      baseUrl: exampleBaseUrl,
+      ...(mode === 'unused-token' ? { token: () => { tokenCalls++; return assert.fail('probe must not request credentials') } } : {}),
+      fetch: async (url, init, operation) => {
+        const { pathname } = new URL(String(url))
+        const headers = new Headers(init?.headers)
+        const method = init?.method ?? ''
+        assert.equal(operation?.mutating, false)
+        assert.equal(init?.credentials, 'omit')
+        assert.equal(headers.has('authorization'), false)
+        assert.equal(headers.has('registry-client'), false)
+        dispatches++
+        if (pathname === '/health' && method === 'GET') return json(alive)
+        if (pathname === '/health' && method === 'HEAD') return new Response(nonEmptyHead ? 'unexpected' : null, { status: 200 })
+        if (pathname === '/ready' && method === 'HEAD') return new Response(null, { status: readyUnavailable ? 503 : 200 })
+        if (pathname === '/ready' && method === 'GET') {
+          if (!readyUnavailable) return json(ready)
+          return new Response(JSON.stringify(notReady), {
+            status: 503,
+            headers: { 'Content-Type': 'application/problem+json', traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01' },
+          })
+        }
+        return assert.fail('unexpected probe route ' + method + ' ' + pathname)
+      },
+    }
+
+    for (const { name, build } of bregClients) {
+      const client = build(options)
+      readyUnavailable = false
+      nonEmptyHead = false
+
+      const health = await client.call('getHealth')
+      assert.equal(health.status, 200, name)
+      assert.deepEqual(health.data, alive, name)
+
+      const headHealth = await client.call('headHealth')
+      assert.equal(headHealth.status, 200, name)
+      assert.equal(headHealth.data, undefined, name)
+
+      const readiness = await client.call('getReady')
+      assert.equal(readiness.status, 200, name)
+      assert.deepEqual(readiness.data, ready, name)
+
+      const headReady = await client.call('headReady')
+      assert.equal(headReady.status, 200, name)
+      assert.equal(headReady.data, undefined, name)
+
+      nonEmptyHead = true
+      await assert.rejects(client.call('headHealth'), { name: 'RegistryError', kind: 'unexpected', reason: 'schema', outcomeUnknown: false })
+      nonEmptyHead = false
+
+      readyUnavailable = true
+      await assert.rejects(client.call('getReady'), {
+        name: 'RegistryError', kind: 'unreachable', reason: 'status', status: 503, code: 'runtime.not-ready', outcomeUnknown: false,
+      })
+      await assert.rejects(client.call('headReady'), {
+        name: 'RegistryError', kind: 'unreachable', reason: 'status', status: 503, outcomeUnknown: false,
+      })
+    }
+    assert.equal(tokenCalls, 0, mode)
+    assert.equal(dispatches, 14, mode)
+  }
+})
+
+test('BReg protected metadata retains bearer auth and accessProfile query behavior', async () => {
+  const syntheticToken = 'fixture'
+  const expectedAuth = 'Bearer ' + syntheticToken
+  const openApiDoc = {
+    openapi: '3.1.0', info: { title: 'fixture', version: '1.0.0' },
+    servers: [{ url: exampleBaseUrl }], paths: {}, components: { schemas: {}, securitySchemes: {} },
+  }
+  const registryMetadata = {
+    id: 'fixture', version: '1.0.0', revision: 'sha256:' + 'a'.repeat(64),
+    metadataVersion: '2', recordTypes: [], operations: [],
+  }
+
+  for (const { name, recordType, profile: defaultProfile, build } of bregClients) {
+    let tokenCalls = 0
+    const seen: Array<{ pathname: string; accessProfile: string | null }> = []
+    const recordTypeSchema = {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      $id: 'urn:breg:record-type:' + recordType,
+      type: 'object', additionalProperties: false, properties: {}, required: [], 'x-registry-mutationMode': 'mutable',
+    }
+    const baseOptions: ClientOptions = {
+      baseUrl: exampleBaseUrl,
+      token: () => { tokenCalls++; return syntheticToken },
+      fetch: async (url, init, operation) => {
+        const parsed = new URL(String(url))
+        const headers = new Headers(init?.headers)
+        assert.equal(init?.method, 'GET')
+        assert.equal(operation?.mutating, false)
+        assert.ok(headers.get('authorization') === expectedAuth, 'expected bearer authorization header')
+        seen.push({ pathname: parsed.pathname, accessProfile: parsed.searchParams.get('accessProfile') })
+        if (parsed.pathname === '/openapi.json') return json(openApiDoc)
+        if (parsed.pathname === '/v1/registry') return json(registryMetadata)
+        if (parsed.pathname === '/v1/schemas/' + recordType) return json(recordTypeSchema)
+        return assert.fail('unexpected metadata route ' + parsed.pathname)
+      },
+    }
+    const withDefault = build({ ...baseOptions, profile: defaultProfile })
+    const withoutDefault = build(baseOptions)
+
+    assert.deepEqual((await withDefault.call('getOpenApiDocument')).data, openApiDoc, name)
+    assert.equal((await withDefault.call('getOpenApiDocument', { query: { accessProfile: 'explicit-profile' } })).status, 200, name)
+    assert.deepEqual((await withDefault.call('getRegistryMetadata')).data, registryMetadata, name)
+    assert.equal((await withoutDefault.call('getRegistryMetadata')).status, 200, name)
+    assert.deepEqual((await withDefault.call('getRecordTypeSchema', { path: { record_type_id: recordType } })).data, recordTypeSchema, name)
+    assert.deepEqual((await withoutDefault.call('getRecordTypeSchema', {
+      path: { record_type_id: recordType }, query: { accessProfile: 'explicit-profile' },
+    })).data, recordTypeSchema, name)
+
+    assert.equal(tokenCalls, 6, name)
+    assert.deepEqual(seen, [
+      { pathname: '/openapi.json', accessProfile: defaultProfile },
+      { pathname: '/openapi.json', accessProfile: 'explicit-profile' },
+      { pathname: '/v1/registry', accessProfile: defaultProfile },
+      { pathname: '/v1/registry', accessProfile: null },
+      { pathname: '/v1/schemas/' + recordType, accessProfile: defaultProfile },
+      { pathname: '/v1/schemas/' + recordType, accessProfile: 'explicit-profile' },
+    ], name)
+  }
 })

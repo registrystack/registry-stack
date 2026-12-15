@@ -482,7 +482,30 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
         serde_json::to_vec(&json!({"status":"final"})).expect("publish body serializes"),
     )
     .await;
-    assert_eq!(missing_key.status(), StatusCode::BAD_REQUEST);
+    assert_problem(
+        "publish missing idempotency key",
+        missing_key,
+        (
+            StatusCode::BAD_REQUEST,
+            "request.invalid",
+            Some("Idempotency-Key"),
+        ),
+        &[],
+    )
+    .await;
+    assert_statistical_body_refusals(
+        &database,
+        &app,
+        &format!("/v1/statistics/records-by-category/releases/{prior_period}/versions"),
+        "statistics.records-by-category.publish-release",
+        ("status", "final"),
+        Some("release-one"),
+    )
+    .await;
+    assert_eq!(
+        release_row_count(&database, "registry_statistical_release_versions").await,
+        0
+    );
 
     let first = publish(
         &app,
@@ -667,6 +690,34 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     )
     .await;
     assert_eq!(unauthorized_publish.status(), StatusCode::FORBIDDEN);
+
+    assert_statistical_body_refusals(
+        &database,
+        &app,
+        &format!(
+            "/v1/statistics/records-by-category/releases/{prior_period}/versions/1/withdrawal"
+        ),
+        "statistics.records-by-category.withdraw-release",
+        ("reason", "source-data-error"),
+        Some("withdraw-one"),
+    )
+    .await;
+    assert_eq!(
+        release_row_count(&database, "registry_statistical_release_withdrawals").await,
+        0
+    );
+    let still_present = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category/releases/{prior_period}/versions/1?accessProfile=reader"
+        ),
+        Some(reader.clone()),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(still_present.status(), StatusCode::OK);
 
     let withdrawn = withdraw(&app, &prior_period, 1, "withdraw-one", publisher.clone()).await;
     assert_eq!(withdrawn.status(), StatusCode::OK);
@@ -5042,6 +5093,30 @@ async fn a_dry_run_reports_minimum_count_suppressions_and_stores_nothing() {
     assert_eq!(dry_runs[0]["periodFrom"], period);
     assert_eq!(dry_runs[0]["periodTo"], period);
     assert!(dry_runs[0].get("cells").is_none());
+
+    assert_statistical_body_refusals(
+        &database,
+        &app,
+        &format!("/v1/statistics/records-by-category/releases/{period}/versions:dry-run"),
+        "statistics.records-by-category.dry-run-release",
+        ("status", "final"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        release_row_count(&database, "registry_statistical_release_versions").await,
+        1
+    );
+    assert_eq!(
+        release_versions(&app).await["items"]
+            .as_array()
+            .expect("release items")
+            .len(),
+        1
+    );
+    database.assert_every_audit_request_answered_once();
+    let audit_text = serde_json::to_string(&database.audit_entries()).expect("audit serializes");
+    assert!(!audit_text.contains(PRINCIPAL_CANARY));
     database.cleanup().await;
 }
 
@@ -5256,6 +5331,273 @@ async fn withdraw(
             .expect("withdrawal body serializes"),
     )
     .await
+}
+
+async fn assert_problem(
+    case: &str,
+    response: Response<Body>,
+    expected: (StatusCode, &str, Option<&str>),
+    canaries: &[&str],
+) {
+    let (status, code, field_path) = expected;
+    let detail = match code {
+        "request.invalid" => "The request is invalid.",
+        "query.invalid" => "The query request is invalid.",
+        "unsupported.media-type" => "The request media type is not supported.",
+        "profile.not-authorized" => "No access profile admits this caller for this request.",
+        _ => unreachable!("unexpected problem code {code}"),
+    };
+    assert_eq!(response.status(), status, "{case}: status");
+    let problem = body_json(response).await;
+    assert_eq!(problem["code"].as_str(), Some(code), "{case}: code");
+    assert_eq!(problem["detail"].as_str(), Some(detail), "{case}: detail");
+    assert_eq!(
+        problem.get("fieldPath"),
+        field_path.map(Value::from).as_ref(),
+        "{case}: fieldPath"
+    );
+    let rendered = problem.to_string();
+    for canary in canaries {
+        assert!(!rendered.contains(canary), "{case}: echoed canary");
+    }
+}
+
+async fn assert_statistical_body_refusals(
+    database: &TestDatabase,
+    app: &axum::Router,
+    base_uri: &str,
+    operation_id: &str,
+    (field, valid_value): (&str, &str),
+    idempotency_key: Option<&str>,
+) {
+    let before = database.audit_records();
+    let pre_io_before = before
+        .iter()
+        .filter(|r| r["operationId"] == operation_id && r["phase"] == "refusal")
+        .count();
+    let terminal_before = before
+        .iter()
+        .filter(|r| {
+            r["operationId"] == operation_id
+                && r["phase"] == "terminal"
+                && r["outcome"] == "refused"
+        })
+        .count();
+
+    let mut json_headers = vec![("content-type", "application/json")];
+    let mut text_headers = vec![("content-type", "text/plain")];
+    if let Some(key) = idempotency_key {
+        json_headers.push(("idempotency-key", key));
+        text_headers.push(("idempotency-key", key));
+    }
+    let text_only = [("content-type", "text/plain")];
+    let query_canaries = ["unknownQueryKeyCanary", "unknown-query-value-canary"];
+    let mut audit_canaries = query_canaries.to_vec();
+
+    type PrecedenceCase<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        (StatusCode, &'a str, Option<&'a str>),
+    );
+    let mut precedence: Vec<PrecedenceCase<'_>> = vec![
+        (
+            "unauthorized precedes body",
+            "?accessProfile=reader",
+            "reader",
+            &json_headers,
+            (StatusCode::FORBIDDEN, "profile.not-authorized", None),
+        ),
+        (
+            "query precedes headers and body",
+            "?accessProfile=publisher&unknownQueryKeyCanary=unknown-query-value-canary",
+            "publisher",
+            &text_only,
+            (StatusCode::BAD_REQUEST, "query.invalid", Some("query")),
+        ),
+        (
+            "media type precedes body",
+            "?accessProfile=publisher",
+            "publisher",
+            &text_headers,
+            (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported.media-type",
+                None,
+            ),
+        ),
+    ];
+    if idempotency_key.is_some() {
+        precedence.insert(
+            2,
+            (
+                "idempotency key precedes media type and body",
+                "?accessProfile=publisher",
+                "publisher",
+                &text_only,
+                (
+                    StatusCode::BAD_REQUEST,
+                    "request.invalid",
+                    Some("Idempotency-Key"),
+                ),
+            ),
+        );
+    }
+    for (label, query, profile, headers, expected) in precedence {
+        let uri = format!("{base_uri}{query}");
+        let response = send(
+            app,
+            Method::POST,
+            &uri,
+            Some(claims(profile, false)),
+            headers,
+            b"{}".to_vec(),
+        )
+        .await;
+        let canaries: &[&str] = if expected.1 == "query.invalid" {
+            &query_canaries
+        } else {
+            &[]
+        };
+        assert_problem(label, response, expected, canaries).await;
+    }
+
+    let field_path = format!("/{field}");
+    let oversized = format!(r#"{{"{field}":"{}"}}"#, "oversized-body-canary".repeat(200));
+    type BodyCase<'a> = (&'a str, Vec<u8>, Option<&'a str>, &'a [&'a str]);
+    let body_cases: [BodyCase<'_>; 11] = [
+        ("empty object", b"{}".to_vec(), Some(&field_path), &[]),
+        (
+            "invalid string",
+            format!(r#"{{"{field}":"invalid-member-canary"}}"#).into_bytes(),
+            Some(&field_path),
+            &["invalid-member-canary"],
+        ),
+        (
+            "non-string",
+            format!(r#"{{"{field}":123}}"#).into_bytes(),
+            Some(&field_path),
+            &[],
+        ),
+        (
+            "null",
+            format!(r#"{{"{field}":null}}"#).into_bytes(),
+            Some(&field_path),
+            &[],
+        ),
+        (
+            "nested object",
+            format!(r#"{{"{field}":{{"nestedKeyCanary":"nested-value-canary"}}}}"#).into_bytes(),
+            Some(&field_path),
+            &["nestedKeyCanary", "nested-value-canary"],
+        ),
+        (
+            "malformed json",
+            format!(r#"{{"{field}":"bad-json-canary""#).into_bytes(),
+            None,
+            &["bad-json-canary"],
+        ),
+        (
+            "non-object root",
+            serde_json::to_vec(&json!(["array-root-canary"])).unwrap(),
+            None,
+            &["array-root-canary"],
+        ),
+        (
+            "oversized body",
+            oversized.into_bytes(),
+            None,
+            &["oversized-body-canary"],
+        ),
+        (
+            "unknown key instead of required member",
+            br#"{"unknownKeyCanary":"unknown-value-canary"}"#.to_vec(),
+            None,
+            &["unknownKeyCanary", "unknown-value-canary"],
+        ),
+        (
+            "extra key precedes invalid member",
+            format!(
+                r#"{{"{field}":"invalid-member-canary","extraKeyCanary":"extra-value-canary"}}"#
+            )
+            .into_bytes(),
+            None,
+            &[
+                "invalid-member-canary",
+                "extraKeyCanary",
+                "extra-value-canary",
+            ],
+        ),
+        (
+            "extra key",
+            format!(r#"{{"{field}":"{valid_value}","extraKeyCanary":"extra-value-canary"}}"#)
+                .into_bytes(),
+            None,
+            &["extraKeyCanary", "extra-value-canary"],
+        ),
+    ];
+    let expected_terminal = body_cases.len() + 1 + usize::from(idempotency_key.is_some());
+    let publisher_uri = format!("{base_uri}?accessProfile=publisher");
+    for (label, body, expected_field_path, canaries) in body_cases {
+        let response = send(
+            app,
+            Method::POST,
+            &publisher_uri,
+            Some(claims("publisher", false)),
+            &json_headers,
+            body,
+        )
+        .await;
+        assert_problem(
+            label,
+            response,
+            (
+                StatusCode::BAD_REQUEST,
+                "request.invalid",
+                expected_field_path,
+            ),
+            canaries,
+        )
+        .await;
+        audit_canaries.extend_from_slice(canaries);
+    }
+
+    let after = database.audit_records();
+    let pre_io_after = after
+        .iter()
+        .filter(|r| r["operationId"] == operation_id && r["phase"] == "refusal")
+        .count();
+    assert_eq!(pre_io_after, pre_io_before + 2, "{operation_id}");
+    let terminal_refusals: Vec<&Value> = after
+        .iter()
+        .filter(|r| {
+            r["operationId"] == operation_id
+                && r["phase"] == "terminal"
+                && r["outcome"] == "refused"
+        })
+        .collect();
+    assert_eq!(
+        terminal_refusals.len(),
+        terminal_before + expected_terminal,
+        "{operation_id}"
+    );
+    for record in &terminal_refusals[terminal_before..] {
+        assert_eq!(record["resultCount"], 0, "{operation_id}: resultCount");
+        assert!(record.get("cells").is_none(), "{operation_id}: cells");
+        assert!(
+            record.get("contentDigest").is_none(),
+            "{operation_id}: contentDigest"
+        );
+    }
+
+    let audit_text = serde_json::to_string(&database.audit_entries()).expect("audit serializes");
+    for canary in audit_canaries {
+        assert!(
+            !audit_text.contains(canary),
+            "{operation_id}: audit journal echoed canary"
+        );
+    }
 }
 
 async fn send(

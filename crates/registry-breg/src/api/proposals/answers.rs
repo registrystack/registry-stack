@@ -66,6 +66,11 @@ pub(in crate::api) async fn answer(
         }
         let answer: AnswerBody = serde_path_to_error::deserialize(value).map_err(|error| {
             match error.path().iter().next() {
+                Some(serde_path_to_error::Segment::Map { key }) if key == "additions" => {
+                    invalid_request_at(
+                        &crate::problem_location::RequestLocation::proposal_answer_additions(),
+                    )
+                }
                 Some(serde_path_to_error::Segment::Map { key }) if key == "formEntries" => {
                     invalid_request_at(
                         &crate::problem_location::RequestLocation::proposal_answer_form_entries(),

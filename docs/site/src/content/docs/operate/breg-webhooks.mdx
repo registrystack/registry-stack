@@ -352,7 +352,8 @@ has the new key, remove the previous reference and restart BReg.
 ## Build the receiver against a sample
 
 `bregctl hook sample` prints the request one event produces, without a runtime or a database,
-so you can build the receiver before the registry serves:
+so you can build the receiver before the registry serves.
+For a Record hook, pass the hook's declared `id` to `--event`:
 
 ```sh test-skip="needs your own registry project with an event"
 bregctl hook sample ./my-registry --event contact-created-v1
@@ -372,24 +373,105 @@ webhook-timestamp: 1767225600
 {"causation":{"hop":0,"root":"00000000-0000-4000-8000-000000000001"},"data":{"packageRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","recordId":"00000000-0000-4000-8000-000000000002","recordType":"contact","revision":1,"trigger":"created","values":{"name":"x"}},"dataschema":"urn:breg:event-schema:local-directory:contact:contact-created-v1:sha256:644104a736a00be2962cf3682f869cc1a6d17b101a2d747927302dddb49d9f34","id":"00000000-0000-4000-8000-000000000001","source":"urn:registrystack:registry:local-directory:instance:<configured-instance>","subject":{"recordReference":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000002","recordRevision":1},"time":"2026-01-01T00:00:00Z","type":"contact-created-v1"}
 ```
 
-The event type, data schema, registry id, and projected field names come from your project.
-`bregctl` fills in the rest: fixed placeholder identifiers, time, and signature, and a synthetic
-value for each projected field (here `"name":"x"`). `--format json` returns the same request as a
-document with the method, request target, headers, body, and canonical body.
+For a Record hook, the event type, data schema, registry ID, and projected field names come from
+your project.
+`bregctl` fills in fixed placeholder identifiers, time, and signature, plus a synthetic value for
+each projected field (such as `"name":"x"`).
+`--format json` returns the same request as a document with the method, request target, headers,
+body, and canonical body.
 
-The receiver should:
+### Sample a Proposal lifecycle hook
+
+Use the same command for a Proposal lifecycle hook declared under
+`actions.<action-id>.execution.proposal.hooks`.
+Pass the hook's declared `id` to `--event`, not the wire `type` (`proposal.<transition>`).
+Passing an undeclared name or a wire event type such as `proposal.cancelled` fails with
+`hook.sample.event-refused` and lists the declared event IDs in your project.
+This example uses a hook with declared `id` `local` on the `correct-name` Action.
+Substitute your own project directory and hook ID.
+If two Actions share a hook ID, pass the compiled delivery ID instead, such as
+`events.proposals.correct-name.local.webhook`:
+
+```sh test-skip="needs your own registry project with a Proposal hook"
+bregctl --format json hook sample ./my-registry --event local
+```
+
+`bregctl` selects the first transition matched by the hook's `transitions` list in canonical order
+(`started` when `transitions` is omitted).
+This excerpt of `request.body` shows the Proposal-specific fields when `local` filters to
+`cancelled`.
+The omitted outer fields (`id`, `source`, `time`, and `causation`) and the Standard Webhooks
+headers keep the same structure as the Record sample:
+
+```json
+{
+  "type": "proposal.cancelled",
+  "dataschema": "https://id.registrystack.org/contracts/breg/proposal-event/v1",
+  "subject": {
+    "proposalReference": "/v1/proposals/00000000-0000-4000-8000-000000000002",
+    "proposalRevision": 1
+  },
+  "data": {
+    "actionId": "correct-name",
+    "actionRevision": "sha256:d4ffd1ea922d7c4fa74bc344b458f518656b89af8826e69f6fd45c88baff52fc",
+    "authorityKind": "caller",
+    "effectDigest": null,
+    "fromState": "draft",
+    "proposalId": "00000000-0000-4000-8000-000000000002",
+    "revision": 1,
+    "state": "cancelled",
+    "submissionVersion": 1,
+    "systemApplyGrantRevision": null,
+    "transition": "cancelled",
+    "turn": "nobody"
+  }
+}
+```
+
+In this excerpt, `actionId` and `actionRevision` come from the compiled Action.
+`proposalId` and `proposalReference` use the fixed sample UUID.
+A Proposal event differs from a Record event in four places:
+
+- `type` is `proposal.<transition>`, not the hook's declared `id`.
+- `dataschema` is the shared Proposal schema
+  `https://id.registrystack.org/contracts/breg/proposal-event/v1`, not a per-event
+  `urn:breg:event-schema:...` URN.
+- `subject` carries `proposalReference` (`/v1/proposals/<proposal-id>`) and `proposalRevision`,
+  not `recordReference` and `recordRevision`.
+- `data` carries closed, value-free Proposal metadata instead of `recordType`, `recordId`, or
+  `values`.
+  A `proposal.messaged` event also adds `messageFrom` (`party` or `official`).
+
+### Verify and handle deliveries
+
+Your receiver must:
 
 1. Verify `webhook-signature` over `webhook-id.webhook-timestamp.body` using the exact body bytes.
    See the [delivery signing reference](../../reference/delivery-signing/).
 2. Check that `webhook-timestamp` is within 300 seconds of the receiver clock in either direction.
-3. Read the Record type from `data.recordType` and the record from `data.recordId`. Use
-   `data.revision` to order events for one record.
+3. Check `dataschema` and `subject` before reading `data`:
+   - For a Record event, match the per-event `urn:breg:event-schema:...` schema and read
+     `subject.recordReference`, `subject.recordRevision`, `data.recordType`, and `data.recordId`.
+     Use `data.revision` to order events for one Record.
+   - For a Proposal event, match `https://id.registrystack.org/contracts/breg/proposal-event/v1`,
+     `type` (`proposal.<transition>`), `subject.proposalReference`, and `subject.proposalRevision`.
+     Read `data.actionId`, `data.proposalId`, `data.transition`, and `data.state`, and use
+     `data.revision` to order events for one Proposal.
+     Do not read `data.recordType`, `data.recordId`, or `data.values` from a Proposal event.
 4. Deduplicate by `webhook-id` and answer `2xx` after recording the event durably.
 
 The [client API reference](../../reference/client-api/) describes the client verifiers.
 
-{/* Evidence: crates/registry-bregctl/src/lib.rs, HookSampleArgs and hook_sample();
+{/* Evidence: crates/registry-bregctl/src/lib.rs, HookSampleArgs, hook_sample(), and
+    unavailable_hook_event();
     crates/registry-bregctl/src/hook_lifecycle.rs, sample() and synthetic_field_value();
+    crates/registry-bregctl/tests/proposal_hooks.rs,
+    native_observers_load_owned_assets_generate_schema_and_sample_the_real_transition;
+    crates/registry-breg/tests/support/proposal_hooks_model.rs, local_hook() and url_hook();
+    crates/registry-breg/src/proposal_hooks.rs, PROPOSAL_EVENT_SCHEMA, proposal_event_schema(),
+    and matching_transitions();
+    crates/registry-breg/src/proposal_events.rs, insert_proposal_lifecycle_event();
+    crates/registry-platform-hooks/src/envelope.rs, EventSubject and HookEnvelope;
     crates/registry-platform-crypto/src/delivery_signature.rs, verify(), DELIVERY_TOLERANCE;
     crates/registry-platform-hooks/src/receiver.rs, verify_hook_delivery(). */}
 

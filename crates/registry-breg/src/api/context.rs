@@ -98,6 +98,14 @@ struct ScopeDeclaration {
     slot: crate::correlation::DeclaredScopeSlot,
 }
 
+fn extract_claims(parts: &axum::http::request::Parts) -> Option<VerifiedRequestClaims> {
+    parts
+        .extensions
+        .get::<crate::auth::VerifiedBearer>()
+        .map(|verified| verified.claims().clone())
+        .or_else(|| parts.extensions.get::<VerifiedRequestClaims>().cloned())
+}
+
 /// The verified claims of an authenticated caller, as a handler extractor.
 ///
 /// A request that reaches a handler without verified claims is refused as
@@ -112,9 +120,44 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Authenticated {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
+        extract_claims(parts).map(Self).ok_or_else(|| {
+            crate::auth::authentication_refused(registry_platform_authcommon::RefusalNote::new(
+                registry_platform_authcommon::FailedCheck::CredentialMissing,
+            ))
+        })
+    }
+}
+
+impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Authenticated {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        Ok(extract_claims(parts).map(Self))
+    }
+}
+
+/// One verified HTTP bearer token, as a handler extractor for routes that
+/// require verified bearer metadata (such as the authenticating issuer rule's
+/// accepted audience) in addition to the mapped claims.
+///
+/// A request without a verified bearer is refused as unauthenticated, even
+/// when bare [`VerifiedRequestClaims`] was injected on the low-level test
+/// router.
+pub(crate) struct AuthenticatedBearer(pub(crate) crate::auth::VerifiedBearer);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for AuthenticatedBearer {
+    type Rejection = axum::response::Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
         parts
             .extensions
-            .get::<VerifiedRequestClaims>()
+            .get::<crate::auth::VerifiedBearer>()
             .cloned()
             .map(Self)
             .ok_or_else(|| {

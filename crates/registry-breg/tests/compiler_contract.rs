@@ -6928,6 +6928,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "request.timeout",
             "resource.not-found",
             "runtime.field-encryption.unavailable",
+            "runtime.not-ready",
             "service.unavailable",
             "source.unavailable",
             "statistical-dataset.domain-violation",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::problem_location::QUERY_CONTAINER;
 
 pub(super) fn routes(service: &HttpService) -> Router<Arc<HttpService>> {
     let mut app = Router::new();
@@ -35,13 +36,13 @@ async fn read(
     let parsed = parse_options(raw_query.as_deref());
     let (options, cursor, limit) = match parsed {
         Ok(value) => value,
-        Err(()) => {
+        Err(error) => {
             return audited_known_read_refusal(
                 &service,
                 &route,
                 &claims,
                 path.get("record_id"),
-                invalid_query(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -159,34 +160,63 @@ async fn read(
     }
 }
 
-fn parse_options(raw: Option<&str>) -> Result<(QueryOptions, Option<String>, u16), ()> {
+fn access_log_parameter(name: &str) -> Option<&'static str> {
+    match name {
+        "accessProfile" => Some("accessProfile"),
+        "cursor" => Some("cursor"),
+        "limit" => Some("limit"),
+        _ => None,
+    }
+}
+
+fn parse_options(
+    raw: Option<&str>,
+) -> Result<(QueryOptions, Option<String>, u16), QueryParseError> {
     let mut profile = None;
     let mut cursor = None;
     let mut limit = None;
     if raw.is_some_and(|value| value.len() > 2048) {
-        return Err(());
+        return Err(QueryParseError::InvalidAt(QUERY_CONTAINER));
     }
     for pair in raw
         .unwrap_or_default()
         .split('&')
         .filter(|pair| !pair.is_empty())
     {
-        let (name, value) = pair.split_once('=').ok_or(())?;
-        let name = percent_decode(name).map_err(|_| ())?;
-        let value = percent_decode(value).map_err(|_| ())?;
-        match name.as_str() {
-            "accessProfile" if profile.is_none() => profile = Some(value),
-            "cursor" if cursor.is_none() && valid_canonical_record_uuid(&value) => {
-                cursor = Some(value)
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or(QueryParseError::InvalidAt(QUERY_CONTAINER))?;
+        let name = percent_decode(name).map_err(|_| QueryParseError::InvalidAt(QUERY_CONTAINER))?;
+        let Some(parameter) = access_log_parameter(&name) else {
+            return Err(QueryParseError::InvalidAt(QUERY_CONTAINER));
+        };
+        let value = percent_decode(value).map_err(|_| QueryParseError::InvalidAt(parameter))?;
+        match parameter {
+            "accessProfile" => {
+                if profile.is_some() {
+                    return Err(QueryParseError::InvalidAt("accessProfile"));
+                }
+                profile = Some(value);
             }
-            "limit" if limit.is_none() => {
-                let parsed: u16 = value.parse().map_err(|_| ())?;
+            "cursor" => {
+                if cursor.is_some() || !valid_canonical_record_uuid(&value) {
+                    return Err(QueryParseError::InvalidAt("cursor"));
+                }
+                cursor = Some(value);
+            }
+            "limit" => {
+                if limit.is_some() {
+                    return Err(QueryParseError::InvalidAt("limit"));
+                }
+                let parsed: u16 = value
+                    .parse()
+                    .map_err(|_| QueryParseError::InvalidAt("limit"))?;
                 if !(1..=100).contains(&parsed) || parsed.to_string() != value {
-                    return Err(());
+                    return Err(QueryParseError::InvalidAt("limit"));
                 }
                 limit = Some(parsed);
             }
-            _ => return Err(()),
+            _ => unreachable!("access_log_parameter returns only accessProfile, cursor, or limit"),
         }
     }
     let mut options = QueryOptions::default();
@@ -369,6 +399,60 @@ mod tests {
                     "raw principal {raw_principal:?} must record TokenClaims"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn parse_options_accepts_valid_parameters_and_defaults_limit() {
+        let (options, cursor, limit) = parse_options(None).unwrap();
+        assert_eq!((options.access_profile(), cursor, limit), (None, None, 50));
+
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let query = format!("accessProfile=reader&limit=25&cursor={uuid}");
+        let (options, cursor, limit) = parse_options(Some(&query)).unwrap();
+        assert_eq!(options.access_profile().map(String::as_str), Some("reader"));
+        assert_eq!((cursor.as_deref(), limit), (Some(uuid), 25));
+    }
+
+    #[test]
+    fn parse_options_locates_known_parameters_and_uses_query_container_otherwise() {
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let duplicate_cursor = format!("cursor={uuid}&cursor={uuid}");
+        let duplicate_profile = "accessProfile=reader&accessProfile=profile-canary";
+        let oversized = format!("limit={}", "1".repeat(2049));
+
+        for (case, query, expected_key) in [
+            ("zero limit", "limit=0", "limit"),
+            ("over-max limit", "limit=101", "limit"),
+            ("leading-zero limit", "limit=01", "limit"),
+            ("non-numeric limit", "limit=limit-canary", "limit"),
+            ("duplicate limit", "limit=1&limit=2", "limit"),
+            ("bad limit encoding", "limit=%ff", "limit"),
+            ("malformed cursor", "cursor=cursor-canary", "cursor"),
+            (
+                "noncanonical cursor",
+                "cursor=00000000-0000-4000-8000-0000000000AA",
+                "cursor",
+            ),
+            ("duplicate cursor", duplicate_cursor.as_str(), "cursor"),
+            ("bad cursor encoding", "cursor=%ff", "cursor"),
+            ("dup accessProfile", duplicate_profile, "accessProfile"),
+            ("bad profile encoding", "accessProfile=%ff", "accessProfile"),
+            (
+                "unknown param",
+                "unknownCanary=value-canary",
+                QUERY_CONTAINER,
+            ),
+            ("retired top", "$top=1", QUERY_CONTAINER),
+            ("missing equals", "unknownCanary", QUERY_CONTAINER),
+            ("bad name encoding", "%ff=1", QUERY_CONTAINER),
+            ("oversized query", oversized.as_str(), QUERY_CONTAINER),
+        ] {
+            assert_eq!(
+                parse_options(Some(query)).err(),
+                Some(QueryParseError::InvalidAt(expected_key)),
+                "{case}"
+            );
         }
     }
 }

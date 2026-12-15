@@ -362,13 +362,18 @@
             "selectorProperties": [],
             "temporal": null,
             "requiredFilters": [
-              [
-                "holderId"
-              ],
-              [
-                "licenceNumber",
-                "status"
-              ]
+              {
+                "fields": [
+                  "holderId"
+                ]
+              },
+              {
+                "fields": [
+                  "licenceNumber",
+                  "status"
+                ],
+                "minimumLength": 3
+              }
             ]
           },
           "licence-officer": {

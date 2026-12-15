@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! One bounded dependency validator for authored and evaluated action plans.
+#[cfg(feature = "runtime")]
+use crate::model::{
+    CompiledAction, CompiledEntity, CompiledPlanMutation, CompiledPlanValue, CompiledRegistry,
+};
 use crate::{diagnostics::Diagnostic, model::CompiledPlanEffect};
+#[cfg(feature = "runtime")]
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn condition_inputs(action: &crate::model::CompiledAction) -> BTreeSet<&str> {
@@ -13,6 +19,58 @@ pub fn condition_inputs(action: &crate::model::CompiledAction) -> BTreeSet<&str>
             crate::model::CompiledActionTargetUseSource::Effect { .. } => None,
         })
         .collect()
+}
+
+/// A fixed effect leaves an optional field absent on create or unchanged on
+/// patch when its optional input is missing. A handler's result stands as written.
+/// Return the declaration position so a refusal follows input order, not set order.
+#[cfg(feature = "runtime")]
+pub(crate) fn omitted_optional_input_index(
+    action: &CompiledAction,
+    entity: &CompiledEntity,
+    inputs: &Map<String, Value>,
+    mutation: &CompiledPlanMutation,
+) -> Option<usize> {
+    let CompiledPlanMutation::Set {
+        field,
+        value: CompiledPlanValue::FromInput { input },
+    } = mutation
+    else {
+        return None;
+    };
+    if action.handler.is_some() || inputs.contains_key(input) || entity.fields.get(field)?.required
+    {
+        return None;
+    }
+    action
+        .inputs
+        .iter()
+        .position(|source| source.id == *input && !source.required)
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn input_for_empty_effect<'a>(
+    registry: &CompiledRegistry,
+    action: &'a CompiledAction,
+    inputs: &Map<String, Value>,
+) -> Option<&'a str> {
+    action.effects.iter().find_map(|effect| {
+        let entity = registry.entities().get(&effect.target.entity_id)?;
+        if effect.operation == crate::contract::Operation::Create
+            && entity.generated_fields().next().is_some()
+        {
+            return None;
+        }
+        let mut first = action.inputs.len();
+        for mutation in &effect.mutations {
+            let index = omitted_optional_input_index(action, entity, inputs, mutation)?;
+            first = first.min(index);
+        }
+        action
+            .inputs
+            .get(first)
+            .map(|input| input.api_name.as_str())
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]

@@ -115,6 +115,7 @@ pub mod idempotency_retention;
 pub mod immediate_actions;
 #[cfg(feature = "runtime")]
 pub mod import_authority;
+pub(crate) mod ingestion_artifacts;
 #[cfg(feature = "runtime")]
 mod ingestion_store;
 #[cfg(feature = "runtime")]

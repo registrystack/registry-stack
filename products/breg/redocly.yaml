@@ -1,0 +1,7 @@
+extends:
+  - recommended
+telemetry: "off"
+rules:
+  no-empty-servers: "off"
+  operation-summary: warn
+  security-defined: error

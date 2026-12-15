@@ -59,7 +59,7 @@ test('the generator types list options from each query profile', () => {
   assert.match(output, /"site": \(CallOptions & \{ accessProfile\?: never; where\?: \{ "siteCode"\?: /u)
 })
 
-test('an empty requiredFilters list, as BReg publishes for a profile without one, requires no filter', () => {
+test('an empty or absent requiredFilters list, as BReg publishes for a profile without one, requires no filter', () => {
   const doc = fixture()
   const officer = doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-officer']
   assert.deepEqual(officer.requiredFilters, [])
@@ -67,18 +67,76 @@ test('an empty requiredFilters list, as BReg publishes for a profile without one
   assert.match(output, /accessProfile\?: "licence-officer"; where\?: \{/u)
   assert.match(output, /\\"licence-officer\\":\{[^}]*\\"maximumPageSize\\":50/u)
   assert.doesNotMatch(output, /\\"licence-officer\\":\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\\"requiredFilters\\"/u)
+
+  delete officer.requiredFilters
+  const withoutKey = generate(JSON.stringify(doc), { breg: true })
+  assert.match(withoutKey, /accessProfile\?: "licence-officer"; where\?: \{/u)
+  assert.doesNotMatch(withoutKey, /\\"licence-officer\\":\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\\"requiredFilters\\"/u)
+})
+
+test('the generator preserves requiredFilters objects and minimumLength bounds in listRules', () => {
+  const doc = fixture()
+  doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [
+    { fields: ['holderId'] },
+    { fields: ['licenceNumber', 'status'], minimumLength: 1 },
+    { fields: ['licenceNumber'], minimumLength: 1024 },
+  ]
+  const output = generate(JSON.stringify(doc), { breg: true })
+  assert.match(output, /\\"requiredFilters\\":\[\{\\"fields\\":\[\\"holderId\\"\]\},\{\\"fields\\":\[\\"licenceNumber\\",\\"status\\"\],\\"minimumLength\\":1\},\{\\"fields\\":\[\\"licenceNumber\\"\],\\"minimumLength\\":1024\}\]/u)
 })
 
 for (const [name, change, pointer] of [
   ['a required filter that is not an equality filter', (doc: any) => {
-    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-officer'].requiredFilters = [['holderName']]
-  }, 'licence-officer/requiredFilters/0/0'],
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-officer'].requiredFilters = [{ fields: ['holderName'] }]
+  }, 'licence-officer/requiredFilters/0/fields/0'],
   ['an empty required filter alternative', (doc: any) => {
-    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [[]]
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: [] }]
+  }, 'licence-holder/requiredFilters/0/fields'],
+  ['a required filter alternative without fields', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{}]
+  }, 'licence-holder/requiredFilters/0/fields'],
+  ['a duplicate field in a required filter alternative', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId', 'holderId'] }]
+  }, 'licence-holder/requiredFilters/0/fields/1'],
+  ['an invalid property name in a required filter alternative', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ["holderId') or (1 eq 1"] }]
+  }, 'licence-holder/requiredFilters/0/fields/0'],
+  ['a legacy array-of-arrays required filter alternative', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [['holderId']]
   }, 'licence-holder/requiredFilters/0'],
-  ['required filters that are not a list of lists', (doc: any) => {
+  ['required filters that are not alternative objects', (doc: any) => {
     doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = ['holderId']
+  }, 'licence-holder/requiredFilters/0'],
+  ['required filters that are not a list', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = { fields: ['holderId'] }
   }, 'licence-holder/requiredFilters'],
+  ['required filters set to null', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = null
+  }, 'licence-holder/requiredFilters'],
+  ['an unknown property on a required filter alternative', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId'], unknown: true }]
+  }, 'licence-holder/requiredFilters/0/unknown'],
+  ['a minimumLength of zero', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId'], minimumLength: 0 }]
+  }, 'licence-holder/requiredFilters/0/minimumLength'],
+  ['a negative minimumLength', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId'], minimumLength: -1 }]
+  }, 'licence-holder/requiredFilters/0/minimumLength'],
+  ['a fractional minimumLength', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId'], minimumLength: 1.5 }]
+  }, 'licence-holder/requiredFilters/0/minimumLength'],
+  ['a minimumLength above the contract bound', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId'], minimumLength: 1025 }]
+  }, 'licence-holder/requiredFilters/0/minimumLength'],
+  ['a string minimumLength', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId'], minimumLength: '3' }]
+  }, 'licence-holder/requiredFilters/0/minimumLength'],
+  ['a null minimumLength', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId'], minimumLength: null }]
+  }, 'licence-holder/requiredFilters/0/minimumLength'],
+  ['a boolean minimumLength', (doc: any) => {
+    doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-holder'].requiredFilters = [{ fields: ['holderId'], minimumLength: true }]
+  }, 'licence-holder/requiredFilters/0/minimumLength'],
   ['an unknown filter operator', (doc: any) => {
     doc.paths['/v1/records/licences'].get['x-registry-queryProfiles']['licence-officer'].filterableProperties[0].operators = ['between']
   }, 'licence-officer/filterableProperties/0'],
@@ -176,18 +234,38 @@ test('a single-profile route sends no access profile', async () => {
     { cursor: 'next-3' }])
 })
 
-test('a profile with required filters lists only with one of its alternatives', async () => {
+test('a profile with required filters lists only with one of its alternatives and enforces minimumLength', async () => {
   const { urls, client } = recording(() => Response.json({ items: [], pageInfo: { nextCursor: null } }))
-  const refusal = 'Profile `licence-holder` lists only with an equality filter on `holderId`, or on `licenceNumber` and `status`'
-  for (const where of [undefined, { licenceNumber: 'L-1' }, { licenceNumber: ['L-1'], status: 'active' }]) {
+  const refusal = 'Profile `licence-holder` lists only with an equality filter on `holderId`, or on `licenceNumber` and `status` (at least 3 characters)'
+  for (const where of [
+    undefined,
+    { licenceNumber: 'L-1' },
+    { licenceNumber: ['L-1'], status: 'active' },
+    { licenceNumber: 'L1', status: 'active' },
+    { licenceNumber: 'L-1', status: 'ok' },
+    { licenceNumber: '😀😀', status: 'active' },
+    { licenceNumber: "a'", status: 'active' },
+  ]) {
     await assert.rejects(client.list('licence', { accessProfile: 'licence-holder', where } as never),
-      { name: 'TypeError', message: refusal })
+      (error: unknown) => {
+        assert.ok(error instanceof TypeError)
+        assert.equal(error.message, refusal)
+        return true
+      })
   }
   assert.equal(urls.length, 0)
   await client.list('licence', { accessProfile: 'licence-holder', where: { holderId } })
   await client.list('licence', { accessProfile: 'licence-holder', where: { status: 'active', licenceNumber: 'L-1' } })
-  assert.deepEqual(urls.map(url => url.searchParams.get('$filter')),
-    [`holderId eq '${holderId}'`, "status eq 'active' and licenceNumber eq 'L-1'"])
+  await client.list('licence', { accessProfile: 'licence-holder', where: { status: 'active', licenceNumber: '😀😀😀' } })
+  await client.list('licence', { accessProfile: 'licence-holder', where: { status: 'active', licenceNumber: "a'b" } })
+  await client.list('licence', { accessProfile: 'licence-holder', where: { holderId, licenceNumber: 'L1', status: 'ok' } as never })
+  assert.deepEqual(urls.map(url => url.searchParams.get('$filter')), [
+    `holderId eq '${holderId}'`,
+    "status eq 'active' and licenceNumber eq 'L-1'",
+    "status eq 'active' and licenceNumber eq '😀😀😀'",
+    "status eq 'active' and licenceNumber eq 'a''b'",
+    `holderId eq '${holderId}' and licenceNumber eq 'L1' and status eq 'ok'`,
+  ])
 })
 
 test('list explains a refusal from the profile and never repeats a value', async () => {

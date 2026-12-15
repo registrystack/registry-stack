@@ -2989,20 +2989,25 @@ mod postgres_tests {
                 .get(0)
         }
 
-        /// POST `body` to the named action of the `holders` refresh plan,
+        /// POST a raw body to the named path (and optional query) of the
+        /// `holders` refresh plan with an explicit optional `Content-Type`,
         /// returning the status and the JSON body (null when empty).
-        async fn post_plan(
+        async fn post_plan_raw(
             &self,
             action: &str,
             claims: crate::api::VerifiedRequestClaims,
-            body: Value,
+            content_type: Option<&str>,
+            body: &str,
         ) -> (axum::http::StatusCode, Value) {
             use tower::ServiceExt;
-            let mut request =
-                axum::http::Request::post(format!("/v1/external-refresh-plans/holders/{action}"))
-                    .header(axum::http::header::CONTENT_TYPE, "application/json")
-                    .body(axum::body::Body::from(body.to_string()))
-                    .unwrap();
+            let mut builder =
+                axum::http::Request::post(format!("/v1/external-refresh-plans/holders/{action}"));
+            if let Some(content_type) = content_type {
+                builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
+            }
+            let mut request = builder
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap();
             request.extensions_mut().insert(claims);
             let response = self.router.clone().oneshot(request).await.unwrap();
             let status = response.status();
@@ -3013,6 +3018,18 @@ mod postgres_tests {
                 status,
                 serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
             )
+        }
+
+        /// POST `body` to the named action of the `holders` refresh plan,
+        /// returning the status and the JSON body (null when empty).
+        async fn post_plan(
+            &self,
+            action: &str,
+            claims: crate::api::VerifiedRequestClaims,
+            body: Value,
+        ) -> (axum::http::StatusCode, Value) {
+            self.post_plan_raw(action, claims, Some("application/json"), &body.to_string())
+                .await
         }
 
         async fn generation(&self) -> i64 {
@@ -4376,13 +4393,204 @@ mod postgres_tests {
         let worker = service_actor("worker", "worker-principal", "registry.refresh");
         let notifier = service_actor("people-notifier", "notifier-principal", "people.changed");
         let change = |selector: &str| json!({"projection":"people", "selector":selector});
+        #[derive(Clone, Copy)]
+        enum RefusalKind {
+            Invalid,
+            Concealed,
+        }
+        #[derive(Clone, Copy)]
+        struct SourceChangeRefusal<'a> {
+            case: &'a str,
+            claims: &'a VerifiedRequestClaims,
+            action: &'a str,
+            content_type: Option<&'a str>,
+            body: &'a str,
+            kind: RefusalKind,
+            field_path: Option<&'a str>,
+            canaries: &'a [&'a str],
+        }
+        let oversized_body = format!(
+            r#"{{"projection":"people","selector":"oversized-selector-canary"{}}}"#,
+            " ".repeat(4096)
+        );
+        let invalid = SourceChangeRefusal {
+            case: "",
+            claims: &notifier,
+            action: "source-changes",
+            content_type: Some("application/json"),
+            body: r#"{"projection":"people","selector":"first"}"#,
+            kind: RefusalKind::Invalid,
+            field_path: None,
+            canaries: &[],
+        };
+        let concealed = SourceChangeRefusal {
+            claims: &worker,
+            kind: RefusalKind::Concealed,
+            ..invalid
+        };
+        let before_audit = served.audit.entries().len();
+        let refusal_cases = [
+            SourceChangeRefusal {
+                case: "wrong notifier",
+                canaries: &["people", "first"],
+                ..concealed
+            },
+            SourceChangeRefusal {
+                case: "wrong notifier before validation",
+                action: "source-changes?workerQueryCanary=worker-query-value",
+                content_type: Some("text/plain; charset=worker-ct-canary"),
+                body: r#"{"selector":" padded-worker-canary "}"#,
+                canaries: &[
+                    "workerQueryCanary",
+                    "worker-query-value",
+                    "worker-ct-canary",
+                    "padded-worker-canary",
+                ],
+                ..concealed
+            },
+            SourceChangeRefusal {
+                case: "unknown projection before selector validation",
+                claims: &notifier,
+                body: r#"{"projection":"unknown-projection-canary","selector":" padded-unknown-selector-canary "}"#,
+                canaries: &[
+                    "unknown-projection-canary",
+                    "padded-unknown-selector-canary",
+                ],
+                ..concealed
+            },
+            SourceChangeRefusal {
+                case: "missing projection",
+                body: r#"{"selector":"first"}"#,
+                field_path: Some("/projection"),
+                canaries: &["first"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "wrong-type projection",
+                body: r#"{"projection":["wrong-projection-canary"],"selector":"first"}"#,
+                field_path: Some("/projection"),
+                canaries: &["wrong-projection-canary", "first"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "missing selector",
+                body: r#"{"projection":"people"}"#,
+                field_path: Some("/selector"),
+                canaries: &["people"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "wrong-type selector",
+                body: r#"{"projection":"people","selector":["wrong-selector-canary"]}"#,
+                field_path: Some("/selector"),
+                canaries: &["wrong-selector-canary", "people"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "invalid selector token",
+                body: r#"{"projection":"people","selector":" padded-selector-canary "}"#,
+                field_path: Some("/selector"),
+                canaries: &["padded-selector-canary", "people"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "query present",
+                action: "source-changes?unknownQueryKeyCanary=query-value-canary",
+                field_path: Some("query"),
+                canaries: &["unknownQueryKeyCanary", "query-value-canary"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "wrong content type",
+                content_type: Some("text/plain; charset=content-type-canary"),
+                field_path: Some("Content-Type"),
+                canaries: &["text/plain", "content-type-canary"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "missing content type",
+                content_type: None,
+                field_path: Some("Content-Type"),
+                canaries: &["people", "first"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "oversized json",
+                body: &oversized_body,
+                canaries: &["oversized-selector-canary", "people"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "malformed json",
+                body: "{malformed-body-canary",
+                canaries: &["malformed-body-canary"],
+                ..invalid
+            },
+            SourceChangeRefusal {
+                case: "unknown extra member",
+                body: r#"{"projection":"people","selector":"first","unknownKeyCanary":"unknown-value-canary"}"#,
+                canaries: &["unknownKeyCanary", "unknown-value-canary"],
+                ..invalid
+            },
+        ];
+        for case in refusal_cases {
+            let (expected_status, expected_code, expected_detail) = match case.kind {
+                RefusalKind::Invalid => (
+                    StatusCode::BAD_REQUEST,
+                    "request.invalid",
+                    "The request is invalid.",
+                ),
+                RefusalKind::Concealed => (
+                    StatusCode::NOT_FOUND,
+                    "resource.not-found",
+                    "The requested resource was not found.",
+                ),
+            };
+            let (status, problem) = served
+                .post_plan_raw(
+                    case.action,
+                    case.claims.clone(),
+                    case.content_type,
+                    case.body,
+                )
+                .await;
+            assert_eq!(status, expected_status, "{}: status", case.case);
+            assert_eq!(
+                problem["code"].as_str(),
+                Some(expected_code),
+                "{}: code",
+                case.case
+            );
+            assert_eq!(
+                problem["detail"].as_str(),
+                Some(expected_detail),
+                "{}: detail",
+                case.case
+            );
+            assert_eq!(
+                problem.get("fieldPath"),
+                case.field_path.map(Value::from).as_ref(),
+                "{}: fieldPath",
+                case.case
+            );
+            let rendered = problem.to_string();
+            for &canary in case.canaries {
+                assert!(
+                    !rendered.contains(canary),
+                    "{}: response echoed caller input",
+                    case.case
+                );
+            }
+        }
         assert_eq!(
-            served
-                .post_plan("source-changes", worker, change("first"))
-                .await
-                .0,
-            StatusCode::NOT_FOUND,
-            "the worker identity is not a notifier"
+            served.queued().await,
+            0,
+            "refused source changes queue no work"
+        );
+        assert_eq!(
+            served.audit.entries().len(),
+            before_audit,
+            "refused source changes write no admission audit"
         );
 
         // A registered plan whose epoch has no snapshots is due, so the

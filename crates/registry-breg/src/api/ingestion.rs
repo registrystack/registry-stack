@@ -13,7 +13,7 @@
 //! `Idempotency-Key` is accepted on these routes.
 
 use super::*;
-use crate::compiler::IngestionApiOperation;
+use crate::ingestion_artifacts::MAXIMUM_JAVASCRIPT_SAFE_INTEGER;
 use crate::postgres::{
     IngestionChunkSubmitInput, IngestionRunCreateInput, IngestionRunListQuery,
     IngestionServiceError,
@@ -23,12 +23,6 @@ use crate::problem_location::IngestionMember;
 /// The create-run document is a small fixed-shape binding, not a bulk input:
 /// the source bytes stay with the caller and only digests travel.
 const MAX_RUN_DOCUMENT_BYTES: usize = 4 * 1024;
-
-/// The largest integer every JSON-number consumer decodes exactly (2^53 - 1,
-/// the JavaScript safe-integer bound). The announced run counts travel as
-/// JSON numbers, so a count above it would round silently in a downstream
-/// client and misreport the run's own checkpoint metadata.
-const MAXIMUM_JAVASCRIPT_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 /// One compiled batch route every run of an entity is bound to, layered as a
 /// request extension exactly like the attachment routes bind their base.
@@ -241,7 +235,7 @@ async fn create_run(
             &binding.base,
             &surface.context,
             None,
-            invalid_request(),
+            invalid_idempotency_key(),
             &correlation,
         )
         .await;
@@ -480,7 +474,7 @@ async fn cancel_run(
             &binding.base,
             &surface.context,
             None,
-            invalid_request(),
+            invalid_idempotency_key(),
             &correlation,
         )
         .await;
@@ -605,7 +599,7 @@ async fn submit_chunk(
             &binding.base,
             &surface.context,
             None,
-            invalid_request(),
+            invalid_idempotency_key(),
             &correlation,
         )
         .await;
@@ -1215,551 +1209,25 @@ pub(super) fn append_openapi(
     paths: &mut Map<String, Value>,
     schemas: &mut Map<String, Value>,
 ) {
-    let mut advertised = false;
-    for surface in surfaces.iter().filter(|surface| {
-        matches!(
-            surface.route.operation,
-            Operation::Batch | Operation::Import
-        ) && surface.read_path.is_none()
-            && surface.context.principal().is_some()
-    }) {
-        let Some(batch) = surface.entity.batch.as_ref() else {
-            continue;
-        };
-        let profile = &surface.entity.access_profiles[surface.context.selected_profile()];
-        let through_batch = surface.route.operation == Operation::Batch;
-        let requires_reason = through_batch && profile.require_access_reason;
-        let parameters = |mut parameters: Vec<Value>, supplies_target_reason| {
-            if through_batch && (requires_reason || supplies_target_reason) {
-                parameters.push(access_reason_parameter(requires_reason));
-            }
-            parameters
-        };
-        let responses = |status, schema, operation: IngestionApiOperation| {
-            ingestion_responses(status, schema, operation.problem_codes(), requires_reason)
-        };
-        let input_schema_id =
-            crate::artifacts::openapi_input_schema_id(&surface.entity.id, surface.route.operation);
-        // The batch input schema is collected from the visible routes; an
-        // import route is not one of them, so its input schema is added here.
-        if surface.route.operation == Operation::Import {
-            schemas.entry(input_schema_id.clone()).or_insert_with(|| {
-                crate::artifacts::openapi_entity_input_schema(
-                    surface.entity,
-                    Some(&profile.writable_fields),
-                )
-            });
-        }
-        let (allow_create, allow_patch) = match surface.route.operation {
-            Operation::Import => (true, false),
-            _ => (
-                profile.operations.contains(&Operation::Create),
-                profile.operations.contains(&Operation::Patch),
-            ),
-        };
-        let root = format!("/v1/records/{}/ingestion-runs", surface.entity.route);
-        let operation_id = |name: &str| format!("{}.ingestion.{name}", surface.entity.id);
-        let methods = paths
-            .entry(root.clone())
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .expect("compiled OpenAPI paths are objects");
-        methods.insert(
-            "post".to_owned(),
-            json!({
-                "operationId": operation_id("createRun"),
-                "x-registry-record-type": surface.entity.id,
-                "x-registry-operation": "ingestionCreateRun",
-                "security": [{"bearerAuth": []}],
-                "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": parameters(vec![access_profile_parameter()], false),
-                "requestBody": {
-                    "required": true,
-                    "content": {"application/json": {"schema": create_run_schema()}}
-                },
-                "responses": responses(
-                    "201",
-                    create_run_answer(),
-                    IngestionApiOperation::CreateRun,
+    let entries = surfaces.iter().filter_map(|surface| {
+        (surface.read_path.is_none() && surface.context.principal().is_some()).then_some(
+            crate::ingestion_artifacts::IngestionOpenApiEntry {
+                entity: surface.entity,
+                route: surface.route,
+                access_profiles: crate::artifacts::OpenApiAccessProfiles::Selected(
+                    surface.context.selected_profile(),
                 ),
-            }),
-        );
-        methods.insert(
-            "get".to_owned(),
-            json!({
-                "operationId": operation_id("listRuns"),
-                "x-registry-record-type": surface.entity.id,
-                "x-registry-operation": "ingestionListRuns",
-                "security": [{"bearerAuth": []}],
-                "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": parameters(vec![
-                    access_profile_parameter(),
-                    json!({
-                        "name": "limit",
-                        "in": "query",
-                        "required": false,
-                        "description": "The bounded page size. The default and maximum are the run store's own.",
-                        "schema": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": crate::ingestion_store::MAX_RUN_PAGE_SIZE,
-                            "default": crate::ingestion_store::DEFAULT_RUN_PAGE_SIZE
-                        }
-                    }),
-                    json!({
-                        "name": "cursor",
-                        "in": "query",
-                        "required": false,
-                        "description": "The keyset cursor: only runs ordered before this run id.",
-                        "schema": {"type": "string", "format": "uuid"}
-                    }),
-                    json!({
-                        "name": "status",
-                        "in": "query",
-                        "required": false,
-                        "description": "Only runs in one status.",
-                        "schema": {
-                            "type": "string",
-                            "enum": ["open", "complete", "cancelled", "blocked"]
-                        }
-                    }),
-                    json!({
-                        "name": "inputDigest",
-                        "in": "query",
-                        "required": false,
-                        "description": "Only runs announced with this input digest.",
-                        "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-                    })
-                ], false),
-                "responses": responses(
-                    "200",
-                    list_runs_answer(),
-                    IngestionApiOperation::ListRuns,
-                ),
-            }),
-        );
-        let run_path = paths
-            .entry(format!("{root}/{{run_id}}"))
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .expect("compiled OpenAPI paths are objects");
-        run_path.insert(
-            "get".to_owned(),
-            json!({
-                "operationId": operation_id("readRun"),
-                "x-registry-record-type": surface.entity.id,
-                "x-registry-operation": "ingestionReadRun",
-                "security": [{"bearerAuth": []}],
-                "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": parameters(vec![access_profile_parameter(), run_id_parameter()], false),
-                "responses": responses(
-                    "200",
-                    run_answer(),
-                    IngestionApiOperation::ReadRun,
-                ),
-            }),
-        );
-        let chunks_path = paths
-            .entry(format!("{root}/{{run_id}}/chunks"))
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .expect("compiled OpenAPI paths are objects");
-        chunks_path.insert(
-            "post".to_owned(),
-            json!({
-                "operationId": operation_id("submitChunk"),
-                "x-registry-record-type": surface.entity.id,
-                "x-registry-operation": "ingestionSubmitChunk",
-                "security": [{"bearerAuth": []}],
-                "x-registry-accessProfile": surface.context.selected_profile(),
-                "x-registry-maximumItems": batch.maximum_items,
-                "x-registry-maximumBytes": batch.maximum_bytes,
-                "parameters": parameters(vec![access_profile_parameter(), run_id_parameter()], true),
-                "requestBody": {
-                    "required": true,
-                    "content": {
-                        "application/json": {
-                            "schema": submit_chunk_schema(
-                                &input_schema_id,
-                                batch,
-                                allow_create,
-                                allow_patch.then(|| {
-                                    crate::artifacts::json_patch_array_schema(
-                                        surface.entity,
-                                        [surface.context.selected_profile()],
-                                    )
-                                    .0
-                                }),
-                            )
-                        }
-                    }
-                },
-                "responses": responses(
-                    "200",
-                    json!({
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["run", "receipt"],
-                        "properties": {
-                            "run": {"$ref": "#/components/schemas/IngestionRun"},
-                            "receipt": {
-                                "$ref": "#/components/schemas/IngestionChunkReceipt"
-                            }
-                        }
-                    }),
-                    IngestionApiOperation::SubmitChunk,
-                ),
-            }),
-        );
-        let cancel_path = paths
-            .entry(format!("{root}/{{run_id}}/cancel"))
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .expect("compiled OpenAPI paths are objects");
-        cancel_path.insert(
-            "post".to_owned(),
-            json!({
-                "operationId": operation_id("cancelRun"),
-                "x-registry-record-type": surface.entity.id,
-                "x-registry-operation": "ingestionCancelRun",
-                "security": [{"bearerAuth": []}],
-                "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": parameters(vec![access_profile_parameter(), run_id_parameter()], false),
-                "responses": responses(
-                    "200",
-                    run_answer(),
-                    IngestionApiOperation::CancelRun,
-                ),
-            }),
-        );
-        let receipt_path = paths
-            .entry(format!("{root}/{{run_id}}/chunks/{{chunk_index}}/receipt"))
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .expect("compiled OpenAPI paths are objects");
-        receipt_path.insert(
-            "get".to_owned(),
-            json!({
-                "operationId": operation_id("chunkReceipt"),
-                "x-registry-record-type": surface.entity.id,
-                "x-registry-operation": "ingestionChunkReceipt",
-                "security": [{"bearerAuth": []}],
-                "x-registry-accessProfile": surface.context.selected_profile(),
-                "parameters": parameters(vec![
-                    access_profile_parameter(),
-                    run_id_parameter(),
-                    json!({
-                        "name": "chunk_index",
-                        "in": "path",
-                        "required": true,
-                        "schema": {"type": "integer", "minimum": 0}
-                    })
-                ], false),
-                "responses": responses(
-                    "200",
-                    json!({"$ref": "#/components/schemas/IngestionChunkReceipt"}),
-                    IngestionApiOperation::ChunkReceipt,
-                ),
-            }),
-        );
-        advertised = true;
-    }
-    if advertised {
-        schemas.insert("IngestionRun".to_owned(), ingestion_run_schema());
-        schemas.insert(
-            "IngestionChunkReceipt".to_owned(),
-            ingestion_chunk_receipt_schema(),
-        );
-    }
-}
-
-fn access_reason_parameter(required: bool) -> Value {
-    json!({
-        "name": "Registry-Access-Reason",
-        "in": "header",
-        "required": required,
-        "description": "The access reason as unpadded base64url UTF-8. A Batch chunk also needs it to name a reference whose target grant requires a reason.",
-        "schema": {"type": "string", "minLength": 1, "maxLength": 684, "pattern": "^[A-Za-z0-9_-]+$"}
-    })
-}
-
-fn access_profile_parameter() -> Value {
-    json!({
-        "name": "accessProfile",
-        "in": "query",
-        "required": false,
-        "description": "The access profile every ingestion operation re-authorizes under.",
-        "schema": {"type": "string"}
-    })
-}
-
-fn run_id_parameter() -> Value {
-    json!({
-        "name": "run_id",
-        "in": "path",
-        "required": true,
-        "description": "The ingestion run the operation drives.",
-        "schema": {"type": "string", "format": "uuid"}
-    })
-}
-
-/// The create-run answer: the stored run under its id.
-fn create_run_answer() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["run"],
-        "properties": {"run": {"$ref": "#/components/schemas/IngestionRun"}}
-    })
-}
-
-/// The read-run answer: the stored run under its id.
-fn run_answer() -> Value {
-    create_run_answer()
-}
-
-/// The list answer: one bounded, creator-scoped page with the keyset cursor.
-fn list_runs_answer() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["runs", "hasMore", "nextCursor"],
-        "properties": {
-            "runs": {
-                "type": "array",
-                "items": {"$ref": "#/components/schemas/IngestionRun"}
             },
-            "hasMore": {"type": "boolean"},
-            "nextCursor": {"type": ["string", "null"], "format": "uuid"}
-        }
-    })
-}
-
-/// The success and problem responses of one ingestion operation. Only the
-/// statuses the operation's closed vocabulary names are documented, and every
-/// answer is caller-bound, so no response may be stored.
-fn ingestion_responses(
-    success_status: &str,
-    success_schema: Value,
-    problems: &[ProblemCode],
-    requires_reason: bool,
-) -> Value {
-    let mut responses = Map::from_iter([(
-        success_status.to_owned(),
-        json!({
-            "description": "The ingestion answer.",
-            "headers": {
-                "Cache-Control": {
-                    "description": "Caller-dependent responses must not be stored.",
-                    "schema": {"const": "no-store"}
-                },
-                "Vary": {
-                    "description": "Responses vary by authorization and negotiated representation.",
-                    "schema": {"type": "string"}
-                }
-            },
-            "content": {"application/json": {"schema": success_schema}}
-        }),
-    )]);
-    for status in [400u16, 401, 403, 404, 409, 410, 412, 415, 503] {
-        let codes = problems
-            .iter()
-            .copied()
-            .chain(requires_reason.then_some(ProblemCode::RequestAccessReasonRequired))
-            .filter(|code| code.status() == status)
-            .collect::<Vec<_>>();
-        if codes.is_empty() {
-            continue;
-        }
-        let examples = codes
-            .iter()
-            .map(|code| {
-                (
-                    code.code().to_owned(),
-                    json!({"value": {
-                        "type": crate::problem::type_uri(code.code()),
-                        "title": code.title(),
-                        "status": code.status(),
-                        "detail": code.description(),
-                        "code": code.code(),
-                        "traceId": "11111111111111111111111111111111"
-                    }}),
-                )
-            })
-            .collect::<Map<_, _>>();
-        let mut headers = json!({
-            "traceparent": {
-                "description": "Trace context for this problem response.",
-                "schema": {"type": "string", "minLength": 55, "maxLength": 55}
-            },
-            "Cache-Control": {
-                "description": "Caller-dependent responses must not be stored.",
-                "schema": {"const": "no-store"}
-            }
-        });
-        if status == 401 {
-            headers["WWW-Authenticate"] = crate::artifacts::bearer_challenge_header();
-        }
-        responses.insert(
-            status.to_string(),
-            json!({
-                "description": "Problem response",
-                "headers": headers,
-                "content": {
-                    "application/problem+json": {
-                        "schema": {"$ref": "#/components/schemas/Problem"},
-                        "examples": examples
-                    }
-                }
-            }),
-        );
-    }
-    Value::Object(responses)
-}
-
-/// The create-run document the run is announced with.
-fn create_run_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-            "operation", "profileId", "packageRevision", "schemaFingerprint", "inputDigest",
-            "inputLength", "itemCount", "chunkCount", "chunkAlgorithmVersion"
-        ],
-        "properties": {
-            "operation": {"type": "string", "enum": ["create", "patch"]},
-            "profileId": {"type": "string", "minLength": 1},
-            "packageRevision": {"type": "string", "minLength": 1},
-            "schemaFingerprint": {"type": "string", "minLength": 1},
-            "inputDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-            "inputLength": {"type": "integer", "minimum": 1, "maximum": MAXIMUM_JAVASCRIPT_SAFE_INTEGER},
-            "itemCount": {"type": "integer", "minimum": 1, "maximum": MAXIMUM_JAVASCRIPT_SAFE_INTEGER},
-            "chunkCount": {"type": "integer", "minimum": 1, "maximum": MAXIMUM_JAVASCRIPT_SAFE_INTEGER},
-            "chunkAlgorithmVersion": {"const": crate::data::RUN_CHUNK_ALGORITHM_VERSION}
-        }
-    })
-}
-
-/// The chunk-submission document: the items of the compiled batch operation
-/// and the digests that bind the chunk to the announced input. The item
-/// count bound is the compiled batch maximum, the same ceiling the ordinary
-/// batch route enforces.
-/// The chunk body: the batch item shapes the selected grant admits, each
-/// create item's data drawn from the grant's input schema.
-fn submit_chunk_schema(
-    input_schema_id: &str,
-    batch: &crate::contract::BatchSource,
-    allow_create: bool,
-    patch_schema: Option<Value>,
-) -> Value {
-    let items = crate::artifacts::openapi_batch_items_schema(
-        json!({"$ref": format!("#/components/schemas/{input_schema_id}")}),
-        batch.maximum_items,
-        allow_create,
-        patch_schema,
-    );
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["chunkIndex", "items", "digest", "prefixDigest"],
-        "properties": {
-            "chunkIndex": {"type": "integer", "minimum": 0},
-            "items": items,
-            "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-            "prefixDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-        }
-    })
-}
-
-/// The operational, value-free view of one ingestion run.
-fn ingestion_run_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-            "runId", "status", "blockedReason", "recordType", "operation", "profileId",
-            "packageRevision", "schemaFingerprint", "inputDigest", "inputLength", "itemCount",
-            "chunkCount", "chunkAlgorithmVersion", "maximumItems", "maximumBytes",
-            "nextChunkIndex", "committedItems", "committedPrefixDigest", "lastAttempt",
-            "createdAt", "updatedAt", "complete"
-        ],
-        "properties": {
-            "runId": {"type": "string", "format": "uuid"},
-            "status": {"type": "string", "enum": ["open", "complete", "cancelled", "blocked"]},
-            "blockedReason": {
-                "oneOf": [
-                    {"type": "null"},
-                    {"type": "string", "enum": ["activePackageChanged", "importAuthorityClosed"]}
-                ]
-            },
-            "recordType": {"type": "string"},
-            "operation": {"type": "string", "enum": ["create", "patch"]},
-            "profileId": {"type": "string"},
-            "packageRevision": {"type": "string"},
-            "schemaFingerprint": {"type": "string"},
-            "inputDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-            "inputLength": {"type": "integer", "minimum": 1},
-            "itemCount": {"type": "integer", "minimum": 1},
-            "chunkCount": {"type": "integer", "minimum": 1},
-            "chunkAlgorithmVersion": {"const": crate::data::RUN_CHUNK_ALGORITHM_VERSION},
-            "maximumItems": {"type": "integer", "minimum": 1},
-            "maximumBytes": {"type": "integer", "minimum": 1},
-            "nextChunkIndex": {"type": "integer", "minimum": 0},
-            "committedItems": {"type": "integer", "minimum": 0},
-            "committedPrefixDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-            "lastAttempt": {
-                "oneOf": [
-                    {"type": "null"},
-                    {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["outcome", "chunkIndex"],
-                        "properties": {
-                            "outcome": {
-                                "type": "string",
-                                "enum": [
-                                    "committed", "replayed", "invalidItem", "refused",
-                                    "bindingChanged", "importAuthorityClosed",
-                                    "chunkMismatch", "runNotOpen", "unavailable"
-                                ]
-                            },
-                            "chunkIndex": {"type": ["integer", "null"], "minimum": 0}
-                        }
-                    }
-                ]
-            },
-            "createdAt": {"type": "string", "format": "date-time"},
-            "updatedAt": {"type": "string", "format": "date-time"},
-            "complete": {"type": "boolean"}
-        }
-    })
-}
-
-/// The stored answer of one committed chunk, held until the record history it
-/// describes is erased.
-fn ingestion_chunk_receipt_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["chunkIndex", "digest", "replayed", "erased", "batch"],
-        "properties": {
-            "chunkIndex": {"type": "integer", "minimum": 0},
-            "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-            "replayed": {"type": "boolean"},
-            "erased": {"const": false},
-            "batch": crate::artifacts::batch_response_schema(
-                json!({"type": "object"}),
-                crate::compiler::MAX_BATCH_ITEMS,
-                true,
-                true,
-            )
-        }
-    })
+        )
+    });
+    crate::ingestion_artifacts::append_openapi(entries, paths, schemas);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compiler::IngestionApiOperation;
+    use crate::ingestion_artifacts::{ingestion_chunk_receipt_schema, ingestion_responses};
     use crate::subject_access_log::ACCESS_REASON_HEADER;
     use context::AccessBindingRefusal;
 
@@ -1972,5 +1440,231 @@ mod tests {
         );
         let header = &responses["401"]["headers"]["WWW-Authenticate"];
         assert_eq!(header, &crate::artifacts::bearer_challenge_header());
+    }
+
+    fn synthetic_surface<'a>(
+        route: &'a CompiledRoute,
+        entity: &'a CompiledEntity,
+        context: AuthorizedRequestContext,
+        read_path: Option<&'a crate::model::CompiledReadPath>,
+    ) -> AuthorizedSurface<'a> {
+        let profile = context.selected_profile().to_owned();
+        AuthorizedSurface {
+            route,
+            entity,
+            response_entity: entity,
+            context,
+            readable_fields: BTreeSet::new(),
+            read_path,
+            admitted_profiles: vec![profile],
+        }
+    }
+
+    #[test]
+    fn runtime_and_static_emitters_match_on_single_profile_and_narrow_on_multi_profile() {
+        use crate::ingestion_artifacts::test_support::{
+            assert_schemas_present_and_equal, chunk_item_one_of, compile_entry_project,
+            has_reason_problem, ingestion_paths, normalize_runtime_access_profile, profile_spec,
+            static_openapi,
+        };
+
+        for (operations, requires_reason, runtime_schema_ids, static_input_schema) in [
+            (
+                &["create", "get", "batch"][..],
+                false,
+                &["IngestionRun", "IngestionChunkReceipt"][..],
+                "entry-batch-input",
+            ),
+            (
+                &["create", "get", "batch"][..],
+                true,
+                &["IngestionRun", "IngestionChunkReceipt"][..],
+                "entry-batch-input",
+            ),
+            (
+                &["create", "patch", "get", "batch"][..],
+                false,
+                &["IngestionRun", "IngestionChunkReceipt"][..],
+                "entry-batch-input",
+            ),
+            (
+                &["import"][..],
+                false,
+                &[
+                    "IngestionRun",
+                    "IngestionChunkReceipt",
+                    "entry-import-input",
+                ][..],
+                "entry-import-input",
+            ),
+        ] {
+            let readable: &[&str] = if operations == ["import"] {
+                &[]
+            } else {
+                &["label", "note"]
+            };
+            let registry = compile_entry_project(
+                Some((3, 4096)),
+                &[("label", true), ("note", false)],
+                [(
+                    "operator",
+                    profile_spec(
+                        true,
+                        operations,
+                        readable,
+                        &["label", "note"],
+                        requires_reason,
+                    ),
+                )],
+            );
+            let static_doc = static_openapi(&registry);
+            let entity = &registry.entities()["entry"];
+            let route = crate::data::ingestion_route(&registry, "entry", "operator").unwrap();
+            let surface = synthetic_surface(route, entity, operator_context(requires_reason), None);
+            let (mut runtime_paths, mut runtime_schemas) = (Map::new(), Map::new());
+            append_openapi(&[surface], &mut runtime_paths, &mut runtime_schemas);
+
+            assert_eq!(
+                normalize_runtime_access_profile(&runtime_paths),
+                ingestion_paths(&static_doc)
+            );
+            let static_schemas = static_doc["components"]["schemas"].as_object().unwrap();
+            assert_schemas_present_and_equal(static_schemas, &runtime_schemas, runtime_schema_ids);
+            assert!(
+                static_schemas.contains_key(static_input_schema),
+                "static OpenAPI missing {static_input_schema}"
+            );
+        }
+
+        // Multi-profile batch: runtime narrows to the selected profile while static unions both.
+        let registry = compile_entry_project(
+            Some((3, 4096)),
+            &[("label", true), ("note", false)],
+            [
+                (
+                    "creator",
+                    profile_spec(true, &["create", "batch"], &[], &["label"], false),
+                ),
+                (
+                    "patcher",
+                    profile_spec(
+                        false,
+                        &["patch", "get", "batch"],
+                        &["label", "note"],
+                        &["note"],
+                        true,
+                    ),
+                ),
+            ],
+        );
+        let entity = &registry.entities()["entry"];
+        let route = crate::data::ingestion_route(&registry, "entry", "creator").unwrap();
+        let creator_surface = synthetic_surface(
+            route,
+            entity,
+            AuthorizedRequestContext::new(
+                Some("creator-user".to_owned()),
+                None,
+                "creator".to_owned(),
+                vec![],
+            ),
+            None,
+        );
+        let (mut runtime_paths, mut runtime_schemas) = (Map::new(), Map::new());
+        append_openapi(&[creator_surface], &mut runtime_paths, &mut runtime_schemas);
+        let runtime_chunk =
+            &runtime_paths["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+        assert_eq!(runtime_chunk["x-registry-accessProfile"], "creator");
+        assert!(runtime_chunk.get("x-registry-accessProfiles").is_none());
+        let runtime_items = chunk_item_one_of(runtime_chunk);
+        assert_eq!(runtime_items.len(), 1);
+        assert_eq!(
+            runtime_items[0]["properties"]["operation"]["const"],
+            "create"
+        );
+        assert!(!has_reason_problem(runtime_chunk));
+
+        let static_doc = static_openapi(&registry);
+        let static_chunk =
+            &static_doc["paths"]["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+        assert_eq!(
+            static_chunk["x-registry-accessProfiles"],
+            json!(["creator", "patcher"])
+        );
+        assert_eq!(chunk_item_one_of(static_chunk).len(), 2);
+        assert!(has_reason_problem(static_chunk));
+    }
+
+    #[test]
+    fn runtime_ingestion_openapi_preserves_negative_filter_coverage() {
+        use crate::ingestion_artifacts::test_support::{compile_entry_project, profile_spec};
+
+        let registry = compile_entry_project(
+            Some((3, 4096)),
+            &[("label", false)],
+            [(
+                "operator",
+                profile_spec(
+                    true,
+                    &["create", "get", "patch", "batch"],
+                    &["label"],
+                    &["label"],
+                    false,
+                ),
+            )],
+        );
+        let plain_registry = compile_entry_project(
+            None,
+            &[("label", false)],
+            [(
+                "operator",
+                profile_spec(true, &["create", "get"], &["label"], &["label"], false),
+            )],
+        );
+        let entity = &registry.entities()["entry"];
+        let plain_entity = &plain_registry.entities()["entry"];
+        let batch_route = crate::data::ingestion_route(&registry, "entry", "operator").unwrap();
+        let synthetic_read_path = crate::model::CompiledReadPath {
+            id: "related".to_owned(),
+            through: "entry".to_owned(),
+            to: "plain".to_owned(),
+            route: "related".to_owned(),
+            source_ref: "entry".to_owned(),
+            target_ref: "plain".to_owned(),
+        };
+
+        let mut surfaces = vec![
+            // 1. Missing principal must never advertise ingestion routes or schemas.
+            synthetic_surface(
+                batch_route,
+                entity,
+                AuthorizedRequestContext::new(None, None, "operator".to_owned(), vec![]),
+                None,
+            ),
+            // 2. A read_path surface must never advertise ingestion routes.
+            synthetic_surface(
+                batch_route,
+                entity,
+                operator_context(false),
+                Some(&synthetic_read_path),
+            ),
+            // 3. An entity without batch bounds must never advertise ingestion routes.
+            synthetic_surface(batch_route, plain_entity, operator_context(false), None),
+        ];
+        // 4. Non-batch/non-import operations must never advertise ingestion routes.
+        surfaces.extend(
+            registry
+                .routes()
+                .routes
+                .iter()
+                .filter(|route| !matches!(route.operation, Operation::Batch | Operation::Import))
+                .map(|route| synthetic_surface(route, entity, operator_context(false), None)),
+        );
+
+        let mut paths = Map::new();
+        let mut schemas = Map::new();
+        append_openapi(&surfaces, &mut paths, &mut schemas);
+        assert!(paths.is_empty());
+        assert!(schemas.is_empty());
     }
 }

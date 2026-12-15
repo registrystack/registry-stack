@@ -712,13 +712,23 @@ Values are strings, booleans or plain decimal numbers, and an `in` list holds 1 
 The value types come from the record type, so a `status` outside its declared values is a type error.
 Not-equals and `or` need a typed `call` with `$filter`.
 
-A profile can publish `requiredFilters`, a list of alternatives, each a list of property names.
-That profile lists only when `where` holds an equality filter on every property of one alternative.
-When the call names its profile, the types require one. An `in` list does not count.
+A profile can publish `requiredFilters` as a list of `{ fields, minimumLength? }` alternatives.
+When a profile omits `requiredFilters` or publishes an empty list, it requires no filter.
+Otherwise, that profile lists only when `where` holds an equality filter on every property in one alternative's `fields`.
+An `in` list does not count.
+When an alternative sets `minimumLength` (1 to 1024), each equality value in `fields` must hold at least that many Unicode scalar characters.
+The client counts Unicode scalar characters on the raw value before OData quoting or escaping.
+When the call names its profile, TypeScript requires an equality filter on every property of one alternative.
+TypeScript enforces field presence only, not `minimumLength`.
 
-The client checks the rules of the resolved profile before it sends anything.
-A refusal is a `TypeError` that names the property and profile, for example ``Profile `licence-holder` lists only with an equality filter on `holderId`, or on `licenceNumber` and `status` ``.
+The client checks the resolved profile's rules, including `minimumLength`, at run time before calling `fetch`.
+A refusal is a `TypeError` that names the property and profile, for example ``Profile `licence-holder` lists only with an equality filter on `holderId`, or on `licenceNumber` and `status` (at least 3 characters)``.
 It never repeats a filter value, and it names a property only when the contract declares it.
+
+From 0.60, the generator accepts only `{ fields, minimumLength? }` alternatives and refuses the pre-0.60 array-of-arrays shape.
+When upgrading an application with `requiredFilters` to 0.60, regenerate its client from the 0.60 BReg project using [Generate a service for your BReg projects](#generate-a-service-for-your-breg-projects).
+Then run your application's type-check and tests.
+For repository maintenance of the committed example clients, use [Regenerate and check](#regenerate-and-check).
 
 `list` returns `{ items, nextCursor }`, plus `count` when the answer carries it.
 Pass `nextCursor` as `cursor` for the next page. If the first page used the default, omit `accessProfile` again. If it named a profile, repeat that profile.
@@ -746,8 +756,10 @@ If the route requires a profile and neither is set, the client refuses before se
 A profile mistake produces a fixed local message without repeating the supplied value.
 The client still reports a valid 404 problem as a refusal.
 
-{/* Evidence: clients/typescript/generate.ts queryProfiles; clients/typescript/core.ts listQuery, listPage, Filter, FieldValue;
-    clients/typescript/tests/list.test.ts; clients/typescript/tests/fixtures/breg-list.openapi.json. */}
+{/* Evidence: clients/typescript/generate.ts queryProfiles, maxRequiredFilterMinimumLength;
+    clients/typescript/core.ts listQuery, listPage, Filter, FieldValue, RequiredFilterAlternative, scalarLength;
+    clients/typescript/tests/list.test.ts; clients/typescript/tests/core.test.ts;
+    clients/typescript/tests/fixtures/breg-list.openapi.json. */}
 
 ## Action availability and input metadata
 

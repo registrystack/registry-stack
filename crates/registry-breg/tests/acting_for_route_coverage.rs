@@ -19,17 +19,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
-use axum::http::{header::CONTENT_TYPE, Method, Request, StatusCode};
-use registry_breg::api::{
-    router, HeldReadResponse, HttpService, ReadRuntimeIdentity, ReadServiceError, ReadinessProbe,
-    RecordReadRequest, RecordReadService, RevisionReadRefusal, RevisionReadRequest,
-    RevisionReadService, ServiceFuture, SnapshotReadRequest, SnapshotReadService,
-    VerifiedRequestClaims,
+use axum::http::{
+    header::{AUTHORIZATION, CONTENT_TYPE},
+    Method, Request, StatusCode,
 };
+use registry_breg::api::{
+    authenticated_router, router, HeldReadResponse, HttpService, ReadRuntimeIdentity,
+    ReadServiceError, ReadinessProbe, RecordReadRequest, RecordReadService, RevisionReadRefusal,
+    RevisionReadRequest, RevisionReadService, ServiceFuture, SnapshotReadRequest,
+    SnapshotReadService, VerifiedRequestClaims,
+};
+use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::runtime_config::PublicOrigin;
-use registry_breg::{compile_project, parse_project_yaml, CompileProfile};
+use registry_breg::{compile_project, parse_project_yaml, CompileProfile, CompiledRegistry};
 use registry_platform_canonical_json::parse_json_strict;
+use registry_platform_httputil::FetchUrlPolicy;
+use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
+use registry_platform_testing::{oidc_verifier_config, MockIdp};
 use serde_json::{json, Value};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -406,6 +413,8 @@ async fn send(
 
 struct Coverage {
     app: axum::Router,
+    registry: Arc<CompiledRegistry>,
+    service: Arc<HttpService>,
     records: Arc<RecordingReadService>,
     revisions: Arc<RecordingRevisionService>,
     snapshots: Arc<RecordingSnapshotService>,
@@ -433,21 +442,26 @@ fn coverage_app() -> Coverage {
         )
         .unwrap(),
     );
-    let service = HttpService::new(
-        Arc::new(compiled),
-        ReadRuntimeIdentity {
-            package_revision: "pkg-route-coverage".to_owned(),
-            schema_fingerprint: "fp-route-coverage".to_owned(),
-        },
-        records.clone(),
-        Arc::new(AlwaysReady),
-        cursors,
-    )
-    .with_revisions(revisions.clone())
-    .with_snapshots(snapshots.clone())
-    .with_public_origin(PublicOrigin::parse("https://api.example.test").unwrap());
+    let registry = Arc::new(compiled);
+    let service = Arc::new(
+        HttpService::new(
+            Arc::clone(&registry),
+            ReadRuntimeIdentity {
+                package_revision: "pkg-route-coverage".to_owned(),
+                schema_fingerprint: "fp-route-coverage".to_owned(),
+            },
+            records.clone(),
+            Arc::new(AlwaysReady),
+            cursors,
+        )
+        .with_revisions(revisions.clone())
+        .with_snapshots(snapshots.clone())
+        .with_public_origin(PublicOrigin::parse("https://api.example.test").unwrap()),
+    );
     Coverage {
-        app: router(Arc::new(service)),
+        app: router(Arc::clone(&service)),
+        registry,
+        service,
         records,
         revisions,
         snapshots,
@@ -458,6 +472,8 @@ fn coverage_app() -> Coverage {
 async fn every_mounted_route_enforces_or_refuses_acting_for_header() {
     let Coverage {
         mut app,
+        registry,
+        service,
         records,
         revisions,
         snapshots,
@@ -472,7 +488,6 @@ async fn every_mounted_route_enforces_or_refuses_acting_for_header() {
         (Method::GET, "/openapi.json".to_owned(), None),
         (Method::GET, "/v1/registry".to_owned(), None),
         (Method::GET, "/v1/schemas/facility".to_owned(), None),
-        (Method::GET, "/v1/acting-for/parties".to_owned(), None),
         (Method::GET, "/v1/gis".to_owned(), None),
         (Method::GET, "/v1/gis/api".to_owned(), None),
         (Method::GET, "/v1/gis/conformance".to_owned(), None),
@@ -588,6 +603,105 @@ async fn every_mounted_route_enforces_or_refuses_acting_for_header() {
         assert_eq!(
             na_body["code"], "request.acting-for-not-applicable",
             "{method} {path} not-applicable code: {na_body}"
+        );
+    }
+
+    // 1b. GET /v1/acting-for/parties requires a verified bearer (never bare
+    //     synthetic claims) so it is exercised through `authenticated_router`
+    //     with a real signed token, while bare claims on `router` fail closed.
+    let idp = MockIdp::start().await;
+    let audience = "urn:example:breg-route-coverage";
+    let authenticator = Arc::new(
+        RegistryAuthenticator::new(
+            &registry,
+            oidc_verifier_config(idp.issuer(), vec![audience.to_owned()]),
+            Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                idp.jwks_uri(),
+                JwksFetcherConfig::defaults(),
+                FetchUrlPolicy::https_or_loopback(),
+            )),
+            AuthorityClaimConfig::new("sub", None),
+        )
+        .expect("authenticator builds"),
+    );
+    let auth_app = authenticated_router(Arc::clone(&service), authenticator);
+    let bearer_token = idp.mint_token(json!({
+        "aud": audience,
+        "sub": "person-1",
+        "scope": "steward:all",
+        "registry_actor_kind": "human"
+    }));
+    let send_authenticated = |header: &str| {
+        let app = auth_app.clone();
+        let auth_header = format!("Bearer {bearer_token}");
+        let header = header.to_owned();
+        async move {
+            let request = Request::builder()
+                .method(Method::GET)
+                .uri("/v1/acting-for/parties")
+                .header(AUTHORIZATION, auth_header)
+                .header("Registry-Acting-For", header)
+                .body(Body::empty())
+                .unwrap();
+            let response = send_and_check_echo(&app, request).await;
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let parsed = parse_json_strict(&bytes)
+                .unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes)}));
+            (status, parsed)
+        }
+    };
+    let refusals_before_invalid = records.refusals.load(Ordering::SeqCst);
+    let (bad_status, bad_body) = send_authenticated("not-a-uuid").await;
+    assert_eq!(
+        bad_status,
+        StatusCode::BAD_REQUEST,
+        "GET /v1/acting-for/parties must reject malformed Registry-Acting-For: {bad_body}"
+    );
+    assert_eq!(
+        bad_body["code"], "request.acting-for-invalid",
+        "GET /v1/acting-for/parties malformed code: {bad_body}"
+    );
+    assert_eq!(
+        records.refusals.load(Ordering::SeqCst),
+        refusals_before_invalid,
+        "malformed Registry-Acting-For on parties is refused before handler audit"
+    );
+
+    let (na_status, na_body) = send_authenticated(PARTY_UUID).await;
+    assert_eq!(
+        na_status,
+        StatusCode::BAD_REQUEST,
+        "GET /v1/acting-for/parties must refuse Registry-Acting-For as not applicable: {na_body}"
+    );
+    assert_eq!(
+        na_body["code"], "request.acting-for-not-applicable",
+        "GET /v1/acting-for/parties not-applicable code: {na_body}"
+    );
+    assert_eq!(
+        records.refusals.load(Ordering::SeqCst),
+        refusals_before_invalid + 1,
+        "applicable refusal on parties must record its audit refusal"
+    );
+
+    for header in [None, Some(PARTY_UUID)] {
+        let (unauth_status, unauth_body) = send(
+            &mut app,
+            Method::GET,
+            "/v1/acting-for/parties",
+            steward.clone(),
+            header,
+            None,
+        )
+        .await;
+        assert_eq!(
+            unauth_status,
+            StatusCode::UNAUTHORIZED,
+            "bare injected claims without a verified bearer must fail closed ({header:?}): {unauth_body}"
+        );
+        assert_eq!(
+            unauth_body["code"], "authentication.refused",
+            "bare injected claims refusal code ({header:?}): {unauth_body}"
         );
     }
 

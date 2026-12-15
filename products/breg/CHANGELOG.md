@@ -12,6 +12,66 @@
   pins, including downstream source exports, before activation. An absent
   offer conveys no permission. See the [Manifest migration](../manifest/CHANGELOG.md).
 
+- BREAKING: `bregctl check` rejects two input declarations in fixed Plans for
+  immediate Actions and Proposals. For `breg.action.effect-target-required`,
+  add `required: true` to the reference input named by the patch's
+  `target.fromInput`. Inputs used only to set optional fields can stay optional.
+  For `breg.action.input-structured-nullable`, change the structured input
+  schema to reject top-level JSON `null`. If `set` copies the input to a field,
+  keep their schemas identical. Use `clear` in a patch to empty an optional field.
+
+- `GET /v1/acting-for/parties` and its compiled OpenAPI schema
+  (`BRegActingForPartiesPageV1`, including
+  `products/breg/examples/household-head/openapi.json` and the `membership`
+  fixture revision pin) now include a required top-level `register` string on
+  every page, including empty and paginated pages, alongside `parties` and
+  `pageInfo`. `register` carries the configured audience of the issuer rule
+  that accepted the bearer token, stays display-only (not an access decision),
+  and lets pages behind Registry Session read the list through the Session
+  module and send `PUT /session/acting-for` with the returned `register` and
+  chosen `party` without a manual audience string. Existing permission limits
+  are unchanged, and no committed generated client covers
+  `GET /v1/acting-for/parties`.
+
+- BREAKING: `400 query.filter-required` Problem responses, OpenAPI Problem
+  examples and schemas, and `x-registry-queryProfiles` /
+  `x-registry-queryProfile` now project each `requiredFilters` alternative as a
+  JSON object with API field names and optional `minimumLength`, matching
+  Registry Metadata (`query.requiredFilters`), for example
+  `[{"fields": ["familyName", "nationalId"], "minimumLength": 4}, {"fields": ["homeJurisdiction"]}]`.
+  `x-registry-queryProfiles` keeps `[]` and metadata omits `requiredFilters`
+  when a grant sets no required filters. BReg's client Problem body budget is
+  raised from 4 KiB to 8 KiB, and compilation refuses a grant whose serialized
+  `400 query.filter-required` Problem exceeds 8,192 bytes with
+  `breg.access-profile.required-filters-too-large`. Update callers that read
+  `requiredFilters` from `400 query.filter-required` or OpenAPI query profiles
+  to read `alternative.fields` (and optional `alternative.minimumLength`)
+  instead of bare string arrays. If `bregctl check` refuses a grant with
+  `breg.access-profile.required-filters-too-large`, reduce the serialized size
+  without weakening the required criteria by removing redundant alternatives,
+  shortening field API names, or splitting the grant across narrower access
+  profiles, then run `bregctl check <project>` until it exits 0.
+
+- Regenerate clients and validators from `generated/openapi.json` or
+  `GET /openapi.json` and refresh affected compiled `revision` pins (DDL
+  digests and Action fingerprints are unchanged). Compiled OpenAPI adds
+  `/health` and `/ready` probes, `/openapi.json`, `/v1/registry`,
+  `/v1/schemas/{record_type_id}`, `/v1/gis`, and batch/import `/ingestion-runs`
+  routes with explicit operation `security` (no root fallback): public
+  `GET`/`HEAD` probes use `security: []`, `POST /v1/review-completions` uses
+  `reviewCompletion`, and Proposal, GIS (`GET /v1/gis/api`), and other
+  authenticated routes use `bearerAuth`. Runtime authorization and disclosure
+  did not change. Immediate Action responses narrow per-status Problem schemas
+  and align Problem examples, refusal codes, and acting-for headers.
+- Use `products/breg/generated/event-schemas/hook-envelope.schema.json` for
+  the shared `HookEnvelope` wrapper (`dataschema` names the payload contract),
+  separate from the Proposal lifecycle `data` payload schema at
+  `products/breg/generated/event-schemas/proposal-lifecycle.schema.json`.
+- Regenerated `facility` and `minimal` TypeScript clients add four public
+  probe and three bearer metadata operations, omitting `/v1/gis` (four GIS
+  operations per sample, six possible routes at the generator level). Direct
+  QGIS clients use `/v1/gis`, while SDK spatial queries use `/v1/records`.
+
 ## 0.59.0
 
 - BREAKING: Before upgrading `breg-review`, raise `session.maximumSessions` to

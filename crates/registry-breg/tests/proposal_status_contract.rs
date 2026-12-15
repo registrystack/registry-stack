@@ -3,6 +3,8 @@
 #[path = "support/proposal_hooks_model.rs"]
 #[allow(dead_code)]
 mod model;
+#[path = "support/proposal_openapi.rs"]
+mod proposal_openapi;
 
 #[test]
 fn shipped_required_attachment_example_reproduces_its_openapi() {
@@ -185,22 +187,13 @@ fn proposal_availability_objects_use_a_typed_constructor() {
     }
 }
 
-#[test]
-fn every_proposal_error_response_declares_its_problem_body() {
-    use registry_breg::{
-        compiler::{compile_project, CompileProfile},
-        contract::parse_project_json,
-    };
-    use serde_json::{json, Value};
+fn reviewed_proposal_surface_source() -> serde_json::Value {
+    use serde_json::json;
     let mut source = model::source(json!([]));
     source["reviewAuthorities"] =
         json!({"local-review":{"protocol":"id.registrystack.org/protocols/review/v1"}});
     let policy = &mut source["actions"]["correct-name"]["execution"]["proposal"];
     policy["attachments"][0]["required"] = json!(true);
-    let mut optional = policy["attachments"][0].clone();
-    optional["id"] = json!("supplement");
-    optional["required"] = json!(false);
-    policy["attachments"].as_array_mut().unwrap().push(optional);
     policy["review"] = json!({"type":"required","authority":"local-review","source":"proposal-test",
         "policy":{"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))}});
     policy["additions"] = json!({"id":"other","maximumBytes":32,"maximumCount":2,"contentTypes":["text/plain"],"classification":"restricted"});
@@ -220,16 +213,11 @@ fn every_proposal_error_response_declares_its_problem_body() {
         "add",
         "answer",
         "get-review-status",
-        "get-review-context",
-        "get-task-grant-context"
+        "get-review-context"
     ]);
     grant["readableAttachments"] = json!(["support", "other"]);
     grant["writableAttachments"] = json!(["support", "other"]);
     grant["readableContextFields"] = json!(["value", "document", "other"]);
-    grant["operations"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|operation| operation != "get-task-grant-context");
     let mut service = source["accessProfiles"]["clerk"].clone();
     service["default"] = json!(false);
     service["actorKind"] = json!("service");
@@ -237,6 +225,22 @@ fn every_proposal_error_response_declares_its_problem_body() {
     service["permissions"]["proposals"][0]["operations"] = json!(["get", "get-task-grant-context"]);
     service["permissions"]["proposals"][0]["writableAttachments"] = json!([]);
     source["accessProfiles"]["review-service"] = service;
+    source
+}
+
+#[test]
+fn every_proposal_error_response_declares_its_problem_body() {
+    use registry_breg::{
+        compiler::{compile_project, CompileProfile},
+        contract::parse_project_json,
+    };
+    use serde_json::{json, Value};
+    let mut source = reviewed_proposal_surface_source();
+    let policy = &mut source["actions"]["correct-name"]["execution"]["proposal"];
+    let mut optional = policy["attachments"][0].clone();
+    optional["id"] = json!("supplement");
+    optional["required"] = json!(false);
+    policy["attachments"].as_array_mut().unwrap().push(optional);
     let registry = compile_project(
         &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),
         &[],
@@ -416,9 +420,96 @@ fn every_proposal_error_response_declares_its_problem_body() {
         "Proposal errors lack problem schemas: {omissions:?}"
     );
     assert_eq!(
+        proposal_openapi::assert_proposal_openapi_security(&api).len(),
+        routes.len()
+    );
+    assert_eq!(
         api["paths"]["/v1/proposals/{proposal_id}/submit"]["post"]["responses"]["422"]["content"]
             ["application/problem+json"]["examples"]["attachment.required"]["value"]["code"],
         "attachment.required"
+    );
+}
+
+#[test]
+fn every_emitted_proposal_operation_declares_bearer_security() {
+    use registry_breg::{
+        compiler::{compile_project, CompileProfile},
+        contract::parse_project_json,
+    };
+    use serde_json::{json, Value};
+
+    let mut source = reviewed_proposal_surface_source();
+    let policy = &mut source["actions"]["correct-name"]["execution"]["proposal"];
+    policy["additionalForms"] = json!({
+        "clarification": {
+            "inputs": [{
+                "id": "explanation",
+                "type": "string",
+                "maximumLength": 240,
+                "required": true,
+                "classification": "restricted"
+            }]
+        }
+    });
+    policy["messages"] = json!({"maximumCount": 20});
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("message"));
+    grant["writableForms"] = json!(["clarification"]);
+
+    let registry = compile_project(
+        &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .unwrap();
+    let api: Value =
+        serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
+            .unwrap();
+
+    let emitted = proposal_openapi::assert_proposal_openapi_security(&api);
+    let expected = [
+        ("post", "/v1/actions/correct-name/proposals"),
+        ("get", "/v1/proposals"),
+        ("get", "/v1/proposals/review-context"),
+        ("get", "/v1/proposals/{proposal_id}"),
+        (
+            "get",
+            "/v1/proposals/{proposal_id}/submissions/{submission_version}",
+        ),
+        ("get", "/v1/proposals/{proposal_id}/review-context"),
+        ("get", "/v1/proposals/{proposal_id}/review-status"),
+        ("post", "/v1/proposals/{proposal_id}/task-grant-context"),
+        ("post", "/v1/proposals/{proposal_id}/edit"),
+        ("post", "/v1/proposals/{proposal_id}/submit"),
+        ("post", "/v1/proposals/{proposal_id}/revise"),
+        ("post", "/v1/proposals/{proposal_id}/rebase"),
+        ("post", "/v1/proposals/{proposal_id}/cancel"),
+        ("post", "/v1/proposals/{proposal_id}/apply"),
+        ("post", "/v1/proposals/{proposal_id}/retry"),
+        (
+            "post",
+            "/v1/proposals/{proposal_id}/additional-forms/{form_id}",
+        ),
+        ("post", "/v1/proposals/{proposal_id}/asks/{ask_id}/answer"),
+        ("get", "/v1/proposals/{proposal_id}/messages"),
+        ("post", "/v1/proposals/{proposal_id}/messages"),
+        ("post", "/v1/proposals/{proposal_id}/messages/read"),
+        ("get", "/v1/proposals/{proposal_id}/attachments/support"),
+        ("patch", "/v1/proposals/{proposal_id}/attachments/support"),
+        ("delete", "/v1/proposals/{proposal_id}/attachments/support"),
+        ("post", "/v1/proposals/{proposal_id}/additions/other"),
+        ("get", "/v1/proposals/{proposal_id}/additions/{addition_id}"),
+    ]
+    .into_iter()
+    .map(|(method, path)| (method.to_owned(), path.to_owned()))
+    .collect();
+    assert_eq!(emitted, expected);
+    assert_eq!(
+        api["paths"]["/v1/review-completions"]["post"]["security"],
+        json!([{"reviewCompletion": []}])
     );
 }
 

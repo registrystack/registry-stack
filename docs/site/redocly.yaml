@@ -21,13 +21,16 @@ apis:
     root: openapi/registry-render.openapi.json
   registry-discovery:
     root: openapi/registry-discovery.openapi.json
-  # The facility template's compiled document. The compiler emits no operation
-  # summaries yet, a recorded product gap, so their absence warns rather than
-  # failing the docs lint.
+  # The facility template's compiled document. Compiled record, action, and
+  # proposal operations omit operation summaries (fixed operational, discovery,
+  # GIS metadata, and review-completion routes carry them), so missing
+  # summaries warn rather than failing the docs lint. Every compiled operation
+  # declares explicit security, so security-defined is enforced as an error.
   registry-breg:
     root: openapi/registry-breg.openapi.json
     rules:
       operation-summary: warn
+      security-defined: error
 rules:
   no-empty-servers: off
   no-unused-components: warn

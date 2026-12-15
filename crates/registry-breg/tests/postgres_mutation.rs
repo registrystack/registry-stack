@@ -2756,6 +2756,43 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         before_missing_idempotency.audit + 1
     );
 
+    for (key, content_type, if_match, expected, code) in [
+        (
+            "patch-revision",
+            "application/json-patch+json",
+            created.body["data"]["revisionId"].as_str().unwrap(),
+            StatusCode::PRECONDITION_FAILED,
+            "precondition.failed",
+        ),
+        (
+            "patch-wrong-media",
+            "application/json",
+            created.etag.as_str(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported.media-type",
+        ),
+    ] {
+        let before = durable_counts(&database, &table).await;
+        let response = send(
+            &app,
+            Method::PATCH,
+            &format!("/v1/records/widgets/{record_id}"),
+            Some(claims.clone()),
+            &[
+                ("content-type", content_type),
+                ("idempotency-key", key),
+                ("if-match", if_match),
+            ],
+            br#"[{"op":"replace","path":"/data/label","value":"x"}]"#.to_vec(),
+        )
+        .await;
+        assert_eq!(response.status(), expected, "{key}");
+        assert_eq!(body_json(response).await["code"], code, "{key}");
+        let after = durable_counts(&database, &table).await;
+        assert_eq!(after.audit, before.audit + 1, "{key}");
+        assert_eq!(effect_counts(after), effect_counts(before), "{key}");
+    }
+
     let before_bad_patch_body = durable_counts(&database, &table).await;
     let bad_patch_body = send(
         &app,

@@ -2093,6 +2093,22 @@ jobs:
         with:
           version: "0.11.16"
 
+      - name: Setup Node
+        if: matrix.lane == 'contracts'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: docs/site/package-lock.json
+
+      - name: Install docs dependencies
+        if: matrix.lane == 'contracts'
+        working-directory: docs/site
+        # check-generated.sh invokes the pinned Redocly CLI from docs/site.
+        # Skipping install scripts keeps unrelated postinstall downloads out of
+        # this lane.
+        run: npm ci --ignore-scripts
+
       - name: Base Registry Engine contract consistency
         if: matrix.lane == 'contracts'
         run: uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh

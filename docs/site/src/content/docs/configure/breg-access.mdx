@@ -742,18 +742,36 @@ When `Registry-Acting-For` is present:
 Known limit: a delegate's rights come from the delegate's own access profile and membership row. BReg does not intersect those rights with what the represented party could do on their own. Author each delegate profile with only the operations and fields that role should hold.
 
 To build a party switcher before making requests, call `GET /v1/acting-for/parties` with a verified non-delegated token.
-BReg returns a paged list (`parties` and `pageInfo` with `limit` from 1 to 200, default 50, and `cursor`) of the parties for which the caller holds an active, in-window membership under at least one profile the token can reach without a missing task grant. A continuation cursor works without repeating `limit`, and a caller with no matching sources receives an empty `parties` list.
-Each entry lists the party UUID, its `recordType`, and each matching membership source with its reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
-The route returns no display label.
+Use the optional `limit` (1 to 200, default 50) and `cursor` query parameters to page through results.
+BReg returns a paged response with required top-level `register`, `parties`, and `pageInfo` (`hasMore` and `nextCursor`) for the parties where the caller holds an active, in-window membership under at least one profile the token can reach without a missing task grant.
+`register` carries the configured audience of the issuer rule that accepted the bearer token and appears once at the top level on every page, including empty and paginated pages.
+Pass `pageInfo.nextCursor` in the `cursor` query parameter to read the next page without repeating `limit`.
+A caller with no matching sources receives an empty `parties` list alongside `register` and `pageInfo`.
+Each entry lists the `party` UUID, its `recordType`, and each matching membership source with its reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
+
+To select a party from a page behind Registry Session:
+
+1. Read `GET /v1/acting-for/parties` through the Session module.
+2. Let the signed-in person choose a party from `parties`.
+3. Send `PUT /session/acting-for` with the returned `register` and the chosen item's `party`, with no manual audience string in page code.
+
+`register` is not an access decision, and the list stays display-only with no display label.
 To show a party's name, read that party Record through the normal read route under the caller's own grants, keeping field disclosure in one place.
 
 {/* Evidence: crates/registry-breg/src/acting_for.rs;
-    crates/registry-breg/src/api/acting_for.rs;
+    crates/registry-breg/src/auth.rs, VerifiedBearer and authenticate_checked;
+    crates/registry-breg/src/api/context.rs, AuthenticatedBearer;
+    crates/registry-breg/src/api/acting_for.rs, ActingForPartiesResponse and list_parties;
+    crates/registry-breg/src/artifacts.rs, BRegActingForPartiesPageV1;
     crates/registry-breg/src/api/proposals.rs, authorize_target;
     crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch, authorize_start_inputs;
     crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
     crates/registry-breg/src/history_context.rs, ChangeContext::attach_acting_for;
-    crates/registry-breg/tests/support/postgres_acting_for.rs. */}
+    crates/registry-breg/tests/http_auth.rs,
+    parties_list_names_the_register_the_bearer_was_accepted_for and
+    parties_list_names_register_on_populated_pages_and_refuses_bare_claims;
+    crates/registry-breg/tests/support/postgres_acting_for.rs;
+    products/breg/examples/household-head/openapi.json. */}
 
 ### Act as guardian for a child
 

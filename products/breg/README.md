@@ -133,9 +133,12 @@ from the repository root:
 cargo build --locked -p registry-breg -p registry-bregctl --bins
 ```
 
-Run the deterministic contract checks and the Rust tests:
+As a build prerequisite for running the deterministic contract checks, install
+the locked `docs/site` dependencies once with Node 24.11.0 (or later), then run
+the contract checks and the Rust tests:
 
 ```bash
+npm --prefix docs/site ci --ignore-scripts
 products/breg/scripts/check-contracts.sh
 cargo test --locked -p registry-breg -p registry-bregctl
 ```
@@ -232,7 +235,8 @@ The [committed product events](../coordinator/examples/product-events/README.md)
 journey shows record and Action effects starting independently authorized
 Coordinator work through the shared signed event contract.
 
-Run the current deterministic contract checks with:
+After installing the build prerequisite in [Build, run, and test](#build-run-and-test),
+run the current deterministic contract checks with:
 
 ```bash
 products/breg/scripts/check-contracts.sh

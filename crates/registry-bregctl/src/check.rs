@@ -1806,6 +1806,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.access-profile.required-filters-duplicate" => "Keep each field once per alternative, and each alternative once under requiredFilters.",
         "breg.access-profile.required-filters-field-not-filterable" => "Add the field to this permission's filterableFields, or remove it from requiredFilters.",
         "breg.access-profile.required-filters-field-not-equality-filterable" => "Choose a field whose type supports an eq filter, or remove it from requiredFilters.",
+        "breg.access-profile.required-filters-too-large" => "Reduce the serialized requiredFilters size without weakening the required criteria: remove redundant alternatives, shorten the fields' API names, or split the grant across narrower access profiles so the query.filter-required problem response fits within 8192 bytes.",
         "breg.disclosure.too-many" => "Keep at most eight disclosureConditions on a record type. Merge conditions that share a withhold and exemptProfiles.",
         "breg.disclosure.when-field-invalid" => "Name a stored, unencrypted boolean, string, text, vocabulary-code, int64, date or uuid field of this record type.",
         "breg.disclosure.when-value-invalid" => "Give one to four predicates, and a non-null literal that fits the field type. A field-in predicate lists one to 32 values.",
@@ -2577,6 +2578,55 @@ mod tests {
         assert_eq!(
             found.pointer,
             "/accessProfiles/steward/permissions/proposals/0/targets/1/rowBoundaries"
+        );
+    }
+
+    #[test]
+    fn required_filters_too_large_locates_authored_entry_and_tells_author_how_to_reduce_it() {
+        let project = document(
+            "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: example\n  canonicalBaseIri: https://example.invalid\n  version: 0.1.0\n  defaultLanguage: en\naccessProfiles:\n  registrar:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n    permissions:\n      records:\n        - recordType: person\n          operations: [list]\n          rowBoundaries: unrestricted\n          requiredFilters:\n            - {fields: [label]}\n",
+        );
+        let documents = Documents {
+            project,
+            modules: Vec::new(),
+        };
+        let diagnostic = registry_breg::Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            code: "breg.access-profile.required-filters-too-large".to_owned(),
+            path: "recordTypes[id=person].accessProfiles[id=registrar].requiredFilters".to_owned(),
+            message: "requiredFilters produces a query.filter-required problem response of 8193 bytes, exceeding the 8192-byte limit".to_owned(),
+            related: Vec::new(),
+        };
+        let placed = place(
+            Path::new("project"),
+            &documents,
+            diagnostic,
+            Severity::Error,
+        );
+        assert_eq!(
+            placed.code,
+            "breg.access-profile.required-filters-too-large"
+        );
+        assert_eq!(
+            placed.path,
+            "/accessProfiles/registrar/permissions/records/0/requiredFilters"
+        );
+        let source = placed.source.expect("authored source location is attached");
+        assert_eq!(source.line, Some(18));
+        assert!(
+            !placed.message.contains("(in "),
+            "placed diagnostic should resolve completely: {}",
+            placed.message
+        );
+        assert_ne!(placed.suggested_action, CORRECT_SOURCE);
+        assert!(
+            placed.suggested_action.contains("redundant alternatives")
+                && placed.suggested_action.contains("API names")
+                && placed.suggested_action.contains("narrower access profiles")
+                && placed.suggested_action.contains("8192")
+                && !placed.suggested_action.contains("or fields"),
+            "guidance must preserve chosen criteria without suggesting removing a required field: {}",
+            placed.suggested_action
         );
     }
 }

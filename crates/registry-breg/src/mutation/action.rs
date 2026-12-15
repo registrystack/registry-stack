@@ -3921,6 +3921,11 @@ fn action_effect_document(
 ) -> Result<Map<String, Value>, MutationError> {
     let mut data = Map::new();
     for mutation in &effect.mutations {
+        if crate::plan::omitted_optional_input_index(action, entity, input_values, mutation)
+            .is_some()
+        {
+            continue;
+        }
         match mutation {
             CompiledPlanMutation::Set { field, value } => {
                 let field_source = entity
@@ -3929,23 +3934,10 @@ fn action_effect_document(
                     .ok_or(MutationError::InvalidRequest)?;
                 let value = match value {
                     CompiledPlanValue::Literal { value } => value.clone(),
-                    CompiledPlanValue::FromInput { input } => match input_values.get(input) {
-                        Some(value) => value.clone(),
-                        // A fixed effect leaves out a field whose optional
-                        // input is absent: a create stores the field's
-                        // ordinary absent value and a patch leaves it
-                        // unchanged. A handler's proposal is taken as written.
-                        None if action.handler.is_none()
-                            && !field_source.required
-                            && action
-                                .inputs
-                                .iter()
-                                .any(|source| source.id == *input && !source.required) =>
-                        {
-                            continue;
-                        }
-                        None => return Err(MutationError::InvalidRequest),
-                    },
+                    CompiledPlanValue::FromInput { input } => input_values
+                        .get(input)
+                        .cloned()
+                        .ok_or(MutationError::InvalidRequest)?,
                     CompiledPlanValue::FromEffect {
                         effect,
                         target_entity_id,
