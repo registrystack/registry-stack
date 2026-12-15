@@ -348,7 +348,7 @@ A database-only purge cannot be durable across a backup that excludes those rows
 {/* Evidence: crates/registry-breg/src/external_projection_maintenance.rs "breg-external-projection-audit/v1", CompanionAuditMode, inspect, purge;
     crates/registry-breg/src/postgres/external_projection.rs maintain_external_projection_scope;
     crates/registry-breg/tests/postgres_external_projection.rs external_projection_purge_previews_then_applies_through_configured_bregctl;
-    crates/registry-bregctl/src/lib.rs EXTERNAL_PROJECTION_PURGE_PREVIEW_NOTICE, external-projection.in-progress, external-projection.not-bound;
+    crates/registry-bregctl/src/lib.rs ERASURE_PREVIEW_NOTICE, external-projection.in-progress, external-projection.not-bound;
     crates/registry-bregctl/tests/external_projection.rs external_projection_inspect_refuses_apply_as_usage_error. */}
 
 ## Back up logically
