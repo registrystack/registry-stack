@@ -91,6 +91,81 @@ fn public_help_exposes_only_the_adopter_request_and_verify_inputs() {
 }
 
 #[test]
+fn ask_without_a_local_run_reports_recovery_and_leaves_the_saved_connection_alone() {
+    let project = tempfile::tempdir().unwrap();
+    fs::write(project.path().join("evidence.yaml"), "marker").unwrap();
+    let config = project.path().join("config");
+    let local = || {
+        let mut ctl = command();
+        ctl.current_dir(project.path())
+            .env("XDG_CONFIG_HOME", &config)
+            .env("RSTACK_DEV_STATE_DIR", project.path().join("state"))
+            .env("TEST_REMOTE_TOKEN", TOKEN);
+        ctl
+    };
+    let remote = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    remote.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", remote.local_addr().unwrap());
+    for args in [
+        &[
+            "connection",
+            "add",
+            "remote",
+            "--url",
+            &url,
+            "--token-env",
+            "TEST_REMOTE_TOKEN",
+        ][..],
+        &["connection", "use", "remote"],
+    ] {
+        let output = local().args(args).output().unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+    }
+    let store = config.join("registrystack/connections.yaml");
+    let before = fs::read(&store).unwrap();
+
+    for format in [&[][..], &["--format", "json"]] {
+        let output = local()
+            .args(["ask", "adult-status"])
+            .args(["--subject", "adult", "--as", "caller"])
+            .args(format)
+            .output()
+            .expect("run evidencectl ask");
+        assert_eq!(
+            remote.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(fs::read(&store).unwrap() == before);
+        assert_eq!(output.status.code(), Some(1));
+        let message = if format.is_empty() {
+            assert!(output.stdout.is_empty());
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("rstack dev start"));
+            stderr
+        } else {
+            assert!(output.stderr.is_empty());
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["kind"], "EvidenceCtlReport");
+            assert_eq!(report["command"], "ask");
+            assert_eq!(report["ok"], false);
+            assert!(report["diagnostics"]
+                .to_string()
+                .contains("rstack dev start"));
+            assert!(report.get("answer").is_none());
+            assert!(report.get("value").is_none());
+            report.to_string()
+        };
+        assert!(!message.contains(&url));
+        assert!(!message.contains(TOKEN));
+        let lower = message.to_ascii_lowercase();
+        for forbidden in ["bearer ", "yes", "verified no", "\"no\"", "answer: no"] {
+            assert!(!lower.contains(forbidden));
+        }
+    }
+}
+
+#[test]
 fn owner_only_subjects_file_keeps_selector_values_out_of_command_arguments() {
     let fixture = Fixture::new();
     fixture.write_procedure(&[
