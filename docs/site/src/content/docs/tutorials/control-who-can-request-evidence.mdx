@@ -1,6 +1,7 @@
 ---
 title: Control who can request evidence
-description: Give two applications their own access profiles, see one receive the residence region and the other refused, and read what the refusal tells the caller.
+next: false
+description: Let one application request a residence region and check that Registry Evidence refuses the other.
 status: current
 owner: registry-docs
 source_repos:
@@ -18,43 +19,32 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-In about fifteen minutes you will give two applications access profiles of their own, send the
-same region request as each, and see one answered and the other refused. You continue in the project from
-[Return a governed value](../return-a-governed-value/), with the source and the run still going.
+If you run Registry Evidence, you decide which questions each application can ask.
+Give one application access to the residence region and the other only to the age check.
+You will send the same region request as both.
 
 <QuickstartMeta
   outcome="Two callers with distinct access profiles, one region request answered and one refused."
   time="About 15 minutes"
   level="Local development with synthetic data"
-  prerequisites={['The project, source, and run left going by Return a governed value']}
+  prerequisites={['The running age check']}
 />
 
-For the local commands in this tutorial, declare development in your shell.
-`rstack dev` sets this value for the processes it starts.
+## Give each application one question
 
-```sh
+Use the project from [the age check](../first-evidence-assertion/).
+If you followed [Return a governed value](../return-a-governed-value/), keep the same run.
+Work in the `standalone` directory and keep the test register running.
+
+```sh test-cwd="standalone"
 export REGISTRY_STACK_POSTURE=development
 ```
 
-## See who may ask today
+The token for `caller` carries the requester tag `standalone-service`.
+That profile in `dev-authority.yaml` grants access to every question in the project.
 
-In `first-evidence-assertion/adult-status`, list the people the run knows:
-
-```sh test-cwd="first-evidence-assertion/adult-status"
-jq -c .people run.json
-```
-
-```text test-expect
-["caller"]
-```
-
-A person is one caller's identity: a subject, and a requester tag its token carries. `caller` carries
-`standalone-service`, a tag the project's `dev-authority.yaml` admits. That profile grants every
-question the project defines, so `caller` may ask them all.
-
-A deployment names who may ask in its target authority. Give two applications a profile with one
-grant each. Add these profiles to the end of `dev-authority.yaml`, at the same indentation as
-`standalone-service`:
+Add two profiles to the end of `dev-authority.yaml` at the same indentation as `standalone-service`.
+Give each profile one grant.
 
 ```yaml title="dev-authority.yaml" test-append
   age-checker-service:
@@ -91,29 +81,25 @@ grant each. Add these profiles to the end of `dev-authority.yaml`, at the same i
         valueOrigin: request
 ```
 
-`requesterTags` lists the tags a caller's token must carry to act under the profile. Check that
-each grant stays inside its definition's grant ceiling:
+Check that each grant stays inside its definition's grant ceiling.
 
 ```sh
 rstack evidence check . --target local-target.yaml
 ```
 
 ```text test-excerpt
-warning[evidence.posture.local-assurance] local-target.yaml:1:1 /assuranceProfile
-  Local assurance permits locally held signing keys; production refuses it
-  next: Build a production or evidence-grade package with a Transit signer.
 0 errors, 1 warning in 1 file
 ```
+
+Expect `evidence.posture.local-assurance` because this example keeps signing keys locally.
+Production refuses this setting.
 
 {/* Evidence: products/evidence/reference/request-adapter/deployment-projects/CONFIG.md, requesterTags;
     products/evidence/examples/standalone/local-target.yaml, requesterTagsClaim. */}
 
-The run reads `dev-authority.yaml` through `local-target.yaml` when it starts, so a profile you add
-takes effect after you restart the run.
-
 ## Add a person for each profile
 
-Add the two application roles at the end of `service.yaml`, under `roles`:
+Add the two application roles at the end of `service.yaml` under `roles`.
 
 ```yaml title="service.yaml" test-append
   age-checker-service:
@@ -128,8 +114,8 @@ Add the two application roles at the end of `service.yaml`, under `roles`:
       evidence: [region-router-service]
 ```
 
-Add one synthetic person per application to `dev.yaml`. The issuer derives each person's
-requester tag from the selected profile:
+Add one synthetic person per application to `dev.yaml`.
+The issuer derives each person's requester tag from the selected profile.
 
 ```diff lang="yaml" title="dev.yaml" test-edit
        evidence:
@@ -151,47 +137,55 @@ requester tag from the selected profile:
  journeyFile: dev-journeys.yaml
 ```
 
-In a new terminal, read the run back from `run.json` and redefine the helper that fetches a token
-header file:
+## Restart Evidence
 
-```sh test-cwd="first-evidence-assertion/adult-status"
-run_id="$(jq -r .run_id run.json)"
-evidence_url="$(jq -r .products.evidence run.json)"
-runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
-headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
-}
-```
-
-A run takes its people when it starts, so stop it and start a new one. The source keeps running:
+Stop the current run using the ID from `rstack dev start`.
 
 ```sh
-rstack dev stop "$run_id"
-rstack dev check .
-rstack --format json dev start . --ttl 2h > run.json
-run_id="$(jq -r .run_id run.json)"
-evidence_url="$(jq -r .products.evidence run.json)"
-runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
-jq -c .people run.json
+rstack dev stop "<run-id>"
 ```
 
-```text test-excerpt
-["age-checker","caller","region-router"]
+Start Evidence again to load the two profiles.
+
+```sh
+rstack dev start .
+```
+
+Use the new values from these three lines in the remaining commands.
+
+```text test-excerpt test-capture
+Run <run-id> ready
+  evidence <evidence-url>
+  Runtime config evidence <runtime-file>
 ```
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs, people and grants;
     crates/registry-rstack-dev/src/issuer.rs, evidence_tags;
+    crates/registry-rstack-dev/src/lib.rs, emit and token_from_report;
     products/evidence/examples/standalone/dev-authority.yaml, requesterTags. */}
 
-## Ask for a purpose the definition does not declare
+## Try the wrong purpose
 
-`adult-status` declares only the purpose `age-check`. Ask under another:
+Get a token for `age-checker`.
+
+```sh
+rstack dev token "<run-id>" --as age-checker
+```
+
+```text test-excerpt test-capture
+  evidence headers <age-headers>
+```
+
+Replace `<age-headers>` with the file path after `evidence headers`.
+Keep the `@` before the path.
+
+`adult-status` declares only the purpose `age-check`.
+Try to prepare a request for `residence-check`.
 
 ```sh test-exit="1"
 rstack evidence request prepare adult-status \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
+  --evidence-url "<evidence-url>" --header "@<age-headers>" \
+  --runtime-config "<runtime-file>" \
   --purpose residence-check \
   --subject subject:record-id=adult \
   --name adult-wrong-purpose
@@ -201,51 +195,59 @@ rstack evidence request prepare adult-status \
 evidencectl: purpose does not match the published definition
 ```
 
-Preparation refuses it, so nothing reaches Registry Evidence.
+The command refuses the purpose before you can send the request.
 
-## Send the region request as each person
+## Send the same request as both applications
 
-Preparation checks the request against the definitions the service publishes, not against the
-caller's grants. Prepare the region request once:
+Get a token for `region-router`.
+
+```sh
+rstack dev token "<run-id>" --as region-router
+```
+
+```text test-excerpt test-capture
+  evidence headers <region-headers>
+```
+
+Prepare the region request using the second file path.
+Registry Evidence checks each caller's grants when you send it.
 
 ```sh
 rstack evidence request prepare residence-region \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
+  --evidence-url "<evidence-url>" --header "@<region-headers>" \
+  --runtime-config "<runtime-file>" \
   --purpose residence-check \
   --subject subject:record-id=adult \
   --name region-request
 ```
 
-Send it as `region-router`; Registry Evidence applies the grants the profile for its tag admits,
-and `region-router-service` grants `residence-region`:
+Send it as `region-router`.
+Its profile grants `residence-region`, so the command saves the signed answer in `region-by-router.response`.
 
 ```sh
 rstack evidence api /v1/evidence \
-  --url "$evidence_url" \
-  --header @"$(headers_for region-router)" \
+  --url "<evidence-url>" --header "@<region-headers>" \
   --input .evidence/requests/region-request/request.json \
   --accept application/jose+json \
   --output region-by-router.response
 ```
 
-Send the same request as `age-checker`. `age-checker-service` grants only `adult-status`, so the
-API writes the refusal body and exits 1 for the HTTP 403 response:
+Send the same request as `age-checker`.
+Its profile grants only `adult-status`, so Registry Evidence returns HTTP `403`.
+The command saves the refusal and exits with code `1`.
 
 ```sh test-exit="1"
 rstack evidence api /v1/evidence \
-  --url "$evidence_url" \
-  --header @"$(headers_for age-checker)" \
+  --url "<evidence-url>" --header "@<age-headers>" \
   --input .evidence/requests/region-request/request.json \
   --accept application/jose+json \
   --output region-by-age-checker.response
 ```
 
-Read the refusal `age-checker` received:
+Read the refusal `age-checker` received.
 
 ```sh
-jq . region-by-age-checker.response
+cat region-by-age-checker.response
 ```
 
 ```json test-expect
@@ -264,8 +266,6 @@ The development response identifies the failed access-profile check. Production 
 `failedCheck`. Both responses use `evidence.denied` and keep the grant details private.
 [Evidence problems](../../reference/evidence-problems/) lists every code.
 
-Leave the source and the run going; the next tutorial continues with them.
-
 {/* Evidence: crates/registry-evidencectl/src/request.rs, validate_closed_inputs;
     crates/registry-evidence/src/problem.rs, NotAuthorized;
     products/evidence/contracts/problem-contract.yaml, development_refusal_member;
@@ -273,4 +273,8 @@ Leave the source and the run going; the next tutorial continues with them.
 
 ## Next
 
-[Assert a role-bound relationship](../assert-a-role-bound-relationship/)
+Leave both services running to [check age from Python](../request-evidence-from-an-application/).
+Use the same `age-checker` that could not see the region.
+
+You can also [check a family relationship](../assert-a-role-bound-relationship/) with this project.
+To finish, run `rstack dev stop "<run-id>"` and press `Ctrl+C` in the test register's terminal.

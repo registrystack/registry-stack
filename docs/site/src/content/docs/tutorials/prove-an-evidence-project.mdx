@@ -19,8 +19,8 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-You are in `adult-status`, the project from
-[Your first assertion](../first-evidence-assertion/). Before anyone packages it for a real host,
+Open `standalone`, the example from
+[the age check](../first-evidence-assertion/). Before anyone packages it for a real host,
 prove that every assertion definition gives the answer it should, including at the edges where a
 wrong answer would hurt. Fixtures run offline, so the source and Registry Evidence can keep running
 in the background; nothing here uses them.
@@ -29,7 +29,7 @@ in the background; nothing here uses them.
   outcome="Four assertion definitions proved offline, with the trace of one case read."
   time="About 10 minutes"
   level="Offline proof with synthetic data"
-  prerequisites={['The adult-status project from Your first assertion']}
+  prerequisites={['The standalone project from the age check']}
 />
 
 For the local commands in this tutorial, declare development in your shell.
@@ -44,7 +44,7 @@ export REGISTRY_STACK_POSTURE=development
 Each assertion definition in `evidence.yaml` names its fixture, the file of synthetic cases that
 proves it. The project holds one fixture for each of its four definitions:
 
-```sh test-cwd="first-evidence-assertion/adult-status"
+```sh test-cwd="standalone"
 ls fixtures
 ```
 

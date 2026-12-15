@@ -1,22 +1,11 @@
 ---
-import docsetsManifest from '../data/generated/docsets.json';
-import { docsetHasProduct, selectedDocset } from '../lib/docset-products.mjs';
-import formats from '../data/generated/configuration-formats.json';
+import { configurationFormatChecks } from '../lib/configuration-format-checks.mjs';
 
 interface Props {
   product: string;
 }
 
-const { product: productId } = Astro.props;
-const product = formats.products.find((entry) => entry.id === productId);
-if (!product) {
-  throw new Error(`the configuration format registry has no formats for ${productId}; run npm run generate`);
-}
-
-// A docset publishes a product's formats only when it publishes the product.
-const docset = selectedDocset(docsetsManifest, process.env);
-const published = (gate: string | null) => gate === null || docsetHasProduct(docset, gate);
-const rows = product.formats.filter((format) => published(format.docsetProduct));
+const rows = configurationFormatChecks(Astro.props.product);
 ---
 
 <div class="table-scroll">

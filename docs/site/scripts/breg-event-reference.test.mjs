@@ -117,3 +117,22 @@ test('webhook setup and contract lookup have separate connected pages', () => {
   assert.doesNotMatch(page, /```sh/);
   assert.match(configurationGuide, /\.\.\/\.\.\/operate\/breg-webhooks\//);
 });
+
+test('the facility guide uses the generated registration journey before the separate transfer example', () => {
+  const [starter, transfer] = configurationGuide.split('## Optional transfer example');
+  assert.ok(starter.includes('rstack breg init --template facility-registry facility'));
+  assert.ok(starter.includes('rstack breg check facility'));
+  assert.match(starter, /passes without warnings/);
+  assert.doesNotMatch(starter, /operator-administrator|transfer-facility/);
+  const journeys = parse(read('../../../products/breg/examples/facility/tests/journeys.yaml')).journeys;
+  const { steps } = journeys.find(({ id }) => id === 'register-facility');
+  const registration = steps.find(({ action }) => action === 'register-facility');
+  for (const step of [steps.find(({ id }) => id === 'create-operator'), registration]) {
+    assert.ok(starter.includes('`' + step.accessProfile + '`'));
+  }
+  const excerpt = starter.match(/```yaml [^\n]*test-excerpt="facility\/tests\/journeys.yaml"\n([\s\S]*?)\n```/);
+  assert.ok(excerpt, 'show the generated journey input');
+  assert.deepEqual(parse(excerpt[1]).input, registration.request.input);
+  assert.match(transfer, /facility-registry-actions/);
+  assert.match(transfer, /transfer-facility/);
+});

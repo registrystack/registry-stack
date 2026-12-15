@@ -19,7 +19,7 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-You are the operator who puts the proved `adult-status` project in front of real callers: bind it
+You are the operator who puts the proved `standalone` project in front of real callers: bind it
 to a host, package it into a candidate whose digest you can repeat, activate it, and prove its
 dependencies before it opens a listener.
 
@@ -27,7 +27,7 @@ dependencies before it opens a listener.
   outcome="An activated Registry Evidence candidate with a recorded package digest and passing dependency preflight."
   time="About 30 minutes"
   level="Operator handoff with synthetic data and a local signer"
-  prerequisites={['The proved adult-status project', 'The Evidence component installed for rstack', 'Free loopback port 18090']}
+  prerequisites={['The proved standalone project', 'The Evidence component installed for rstack', 'Free loopback port 18090']}
 />
 
 For the local commands in this tutorial, declare development in your shell.
@@ -39,28 +39,28 @@ export REGISTRY_STACK_POSTURE=development
 
 ## Before you begin
 
-You continue the `adult-status` project from
-[Your first assertion](../first-evidence-assertion/). The deployment reaches the same synthetic
+You continue the `standalone` project from
+[the age check](../first-evidence-assertion/). The deployment reaches the same synthetic
 source on port 8081 and trusts the token issuer your operator names. If you stopped the
 source, start it again in another terminal:
 
-```sh test-cwd="first-evidence-assertion/adult-status" test-background="http://127.0.0.1:8081/healthz"
+```sh test-cwd="standalone" test-background="http://127.0.0.1:8081/healthz"
 python3 serve-source.py --port 8081
 ```
 
-The deployment you build here does not need the run from your first assertion; stop it with
-`rstack dev stop RUN_ID` if it is still going.
+If the age check is still running, stop it with `rstack dev stop "<run-id>"`.
+Leave the test register running.
 
 ## Write the deployment target
 
 The assertion provider owns the Evidence project: `assertionDefinitions`, `sources`, `derivations`,
 `lookups`, `outputs`, and each `grantCeiling`. You own the environment, in a
-[deployment target](../../reference/glossary/#target) kept beside the project. Step out of `adult-status` and create one from the project's local
+[deployment target](../../reference/glossary/#target) kept beside the project. Step out of `standalone` and create one from the project's local
 settings:
 
-```sh test-cwd="first-evidence-assertion/adult-status"
+```sh test-cwd="standalone"
 cd ..
-rstack evidence target new ./deploy-target --settings adult-status/local-target.yaml
+rstack evidence target new ./deploy-target --settings standalone/local-target.yaml
 ```
 
 ```text test-expect
@@ -138,7 +138,7 @@ The bind must be a loopback or private address unless `listener.networkExposure`
 `container-private`. Read back what the target selects, offline:
 
 ```sh
-rstack evidence target explain deploy-target/target.yaml adult-status
+rstack evidence target explain deploy-target/target.yaml standalone
 ```
 
 ```text test-expect
@@ -157,12 +157,12 @@ Access profiles: 1
 Run the production closure check with production declared for this command. The remaining commands run in development.
 
 ```sh test-exit="1"
-REGISTRY_STACK_POSTURE=production rstack evidence check adult-status --target deploy-target/target.yaml --require-deployment-closure
+REGISTRY_STACK_POSTURE=production rstack evidence check standalone --target deploy-target/target.yaml --require-deployment-closure
 ```
 
 ```text test-expect
 Evidence project check: domain-refusal
-Project: adult-status
+Project: standalone
 Target: deploy-target/target.yaml
 Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/issuer. An issuer endpoint uses plain HTTP on loopback.
 Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/jwksSource/uri. An issuer endpoint uses plain HTTP on loopback.
@@ -176,7 +176,7 @@ error[evidence.target.production-assurance-required] deploy-target/target.yaml:/
 The omitted `assuranceProfile` defaults to `local`. This target uses a local signing key. Package it under development into a new directory outside the project.
 
 ```sh
-rstack evidence package adult-status --target deploy-target/target.yaml --output candidate
+rstack evidence package standalone --target deploy-target/target.yaml --output candidate
 ```
 
 ```text test-expect

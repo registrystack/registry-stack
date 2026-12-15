@@ -1,6 +1,6 @@
 ---
 title: Author a registry project
-description: Start a Base Registry Engine project from a template or a reference model, read its layout, and find where each part of the registry is declared.
+description: Create a facility registry, check it offline and trace how Base Registry Engine registers a facility and its operator assignment.
 status: current
 owner: registry-docs
 source_repos:
@@ -16,65 +16,100 @@ tutorial_test:
   toolset: breg
 ---
 
-If you are describing your own registry to the Base Registry Engine (BReg), you write a
-[project](../../reference/glossary/#registry-project): a directory of files that declares what the
-registry stores, who may read and change it, and how it changes. You can start a project three
-ways, then check it offline, with no database.
+If you are designing a registry, you can check your rules without a database.
+Use the Base Registry Engine (BReg) facility template to see who can register a facility and which changes need review.
 
 ## Choose a starting point
 
-- `bregctl init <directory>` writes the default `minimal-directory` starter: one `contact` Record
-  type, the project the tutorials use.
-- `bregctl init --template facility-registry <directory>` writes facilities, operators,
-  assignments, and a directory, with immediate and Proposal Actions and a Rhai plan.
-- `bregctl init --from publicschema <directory>` derives a project from the PublicSchema concepts
-  you select. [Derive a registry from PublicSchema](../../tutorials/derive-a-registry-from-publicschema/)
-  walks through it.
+[Install the BReg tools](../../tutorials/first-breg/#install-registry-stack) before you start.
+Choose the template for the data you need.
 
-Each writes into a new directory and refuses one that exists.
+- For a contact directory, run `rstack breg init <directory>`.
+- For facilities and their operators, use the command below.
+- To reuse an existing model, [derive a registry from PublicSchema](../../tutorials/derive-a-registry-from-publicschema/).
 
 ## Start from the facility template
 
-```sh
-bregctl init --template facility-registry facility
-```
-
-```text test-excerpt
-Initialized a registry project. 12 artifacts written.
-  revision  sha256:<digest>
-
-  README.md
-  dev-journeys.yaml
-  dev.yaml
-  examples/inputs/correction.json
-  examples/inputs/deactivation.json
-  examples/inputs/empty.json
-  examples/inputs/facility.json
-  examples/scenarios.json
-  plans/correct-address.rhai
-  registry.yaml
-  service.yaml
-  tests/journeys.yaml
-```
-
-`registry.yaml` is the registry itself. `dev.yaml` declares the local test callers and the
-access profile each one requests. `tests/journeys.yaml` holds the permitted and refused requests
-the project must keep passing. `examples/` holds ready-made requests for a local run, and
-`plans/correct-address.rhai` is the plan code one Action calls.
+Create a [project](../../reference/glossary/#registry-project) in a new directory.
 
 ```sh
-bregctl check facility
+rstack breg init --template facility-registry facility
 ```
 
-```text test-excerpt
-Authoring check passed; registry revision sha256:<digest>.
+Look for `facility/registry.yaml`. It defines the registry and its access rules.
+If `facility` already exists, choose a different directory name and use it throughout.
+
+Check the project from the same working directory.
+
+```sh
+rstack breg check facility
 ```
 
-The check compiles the registry and validates the journey steps against it. It also prints one
-warning about a related-records read, which [Control access and reads](../breg-access/) explains.
+The starter passes without warnings.
+BReg checks the project and the steps in `facility/tests/journeys.yaml` without running them.
+If a check fails after an edit, correct the named field or journey step and run the check again.
 
 {/* Evidence: crates/registry-bregctl/src/starters.rs;
+    crates/registry-bregctl/tests/cli.rs, facility_starter_checks_clean_with_warnings_denied;
     products/breg/examples/facility/registry.yaml. */}
+
+## Follow a facility registration
+
+Open `facility/tests/journeys.yaml` at `register-facility`.
+The first step uses the `operator-editor` [access profile](../../reference/glossary/#access-profile) to create an active operator.
+The next step uses `facility-registrar` to invoke the `register-facility` [Action](../../reference/glossary/#action).
+
+```yaml title="facility/tests/journeys.yaml" test-excerpt="facility/tests/journeys.yaml"
+input:
+  facilityCode: FAC-001
+  name: Example facility
+  addressLine: 1 Example Road
+  city: Example city
+  postalCode: '10200'
+  operatorId:
+    recordCapture: operator
+  jurisdiction: zone-a
+```
+
+The journey uses `recordCapture` to supply the operator ID from the first step.
+If you call the API yourself, put that ID in `operatorId`.
+
+Find `register-facility` under `actions` in `facility/registry.yaml`.
+BReg checks that the operator is active and belongs to the same jurisdiction as the facility.
+BReg creates the facility and its assignment together or writes neither.
+The journey saves both results as `facility` and `assignment`.
+
+[See how the journey checks access from another district](../breg-journeys/#declare-a-journey).
+You can find the local test callers in `facility/dev.yaml`.
+
+{/* Evidence: products/breg/examples/facility/tests/journeys.yaml;
+    products/breg/examples/facility/registry.yaml;
+    products/breg/examples/facility/dev.yaml. */}
+
+## Optional transfer example
+
+The starter has no transfer Action.
+The separate [ownership transfer example](https://github.com/registrystack/registry-stack/tree/main/products/breg/fixtures/facility-registry-actions)
+uses a different registration request and checks ownership instead of jurisdiction.
+
+The registrar can register a facility only for their own `registry_principal`.
+A broker can transfer it between owners in the broker's `allowed_owners` claim.
+Before invoking `transfer-facility`, request the current edit conditions from `POST /v1/actions/transfer-facility/target-conditions?accessProfile=facility-transfer`.
+Send the returned `preconditions` unchanged with the `facilityId` and destination `owner`.
+If they are stale, ask the caller to review the facility again before retrying.
+
+If you lose the response, repeat the same request with the same `Idempotency-Key`.
+Use a new key if you change the request.
+
+The `facility-owner` profile checks the stored owner on each read.
+After a transfer the new owner can read and list the facility. The former owner loses both permissions for that facility.
+Neither gains access to history.
+The initial operator assignment grants no [membership](../breg-access/#require-a-current-membership).
+Deactivating the operator later does not undo the registration.
+
+{/* Evidence: products/breg/fixtures/facility-registry-actions/registry.yaml;
+    products/breg/fixtures/facility-registry-actions/tests/journeys.yaml;
+    crates/registry-breg/tests/postgres_registry_extensibility.rs facility_registration_transfer_and_events_use_governed_actions. */}
 
 ## Read the top of registry.yaml
 
@@ -90,12 +125,8 @@ project:
   description: Facilities, operators, assignments, and an administrative directory.
 ```
 
-`project` gives the registry its identity. The rest of the file follows in this order:
-`package` (the source revision a production package records), `datasets`, `reviewAuthorities`,
-`recordTypes`, `valueTypes`, `actionPlans`, `actions`, `accessProfiles`, and `vocabularies`. A
-project may also declare `modules`, `statisticalDatasets`, `recipients`, and
-`evidenceProviders`. The [configuration reference](../../reference/breg-configuration/) lists
-every key with its type and bounds.
+`project` gives the registry its identity.
+The [configuration reference](../../reference/breg-configuration/) lists each key, its type and its limits.
 
 ## Declare Record types
 
@@ -355,53 +386,6 @@ Changing or removing an active generation rule is unsupported, so plan the strat
     products/breg/acceptance/generated-identifiers/registry.yaml. */}
 
 {/* TODO[evidence]: the gap rules for rejected or cancelled Proposals, Revise and Submit, and adopted sequences, and the random-code collision retry bound, have no located test. */}
-
-## Register and transfer a facility
-
-The facility-registry fixture combines immediate Actions with a related-Record acceptance condition, current ownership, and committed events.
-Checking the source alone does not activate a registry; use the same package and apply boundary as any other project.
-
-An administrator first creates an operator through `POST /v1/records/operators?accessProfile=operator-administrator`.
-Registration then accepts this body through `POST /v1/actions/register-facility`:
-
-```json
-{
-  "input": {
-    "facilityCode": "FAC-001",
-    "label": "Synthetic facility",
-    "owner": "owner-a",
-    "operatorId": "00000000-0000-4000-8000-000000000001"
-  }
-}
-```
-
-Use an existing authorised operator identifier in place of the synthetic UUID.
-Send the registrar token and a stable `Idempotency-Key` for the submission.
-Registration returns identifiers for `facility` and `initial-assignment`.
-Recover a lost response by repeating the identical Action with the same key.
-A corrected submission gets a new key.
-
-Transfer first obtains an opaque edit condition from `POST /v1/actions/transfer-facility/target-conditions?accessProfile=facility-transfer` with `{"input":{"facilityId":"<returned facility identifier>"}}`.
-Submit the returned `preconditions` unchanged with the facility identifier and destination `owner` to the transfer Action.
-A stale condition requires a fresh user decision; do not silently refresh the edit baseline before submission.
-The fixture journeys cover registration, replay, inactive-operator refusal, a refused destination, successful transfer, and former-owner refusal.
-Its `directClaims` use the scalar `registry_principal` and a string array for the broker's `allowed_owners` boundary.
-Fixture metadata repeats the principal value to bind the expected row boundary; the bearer token carries that claim only once.
-
-The operator guard is an acceptance-time check on a linked input, not a permanent condition on later Records.
-Inactivating an operator later does not undo an earlier registration, and the initial assignment is neither a membership grant nor a promise that the operator stays active.
-The `facility-registrar` profile permits only the registration Action and limits the facility owner to the verified principal; it grants no direct facility or assignment create, patch, or delete.
-After a transfer, the same former-owner token loses current GET and LIST access and the new owner gains it.
-The fixture compares the claim with the stored owner directly, so access is not inferred from the initial assignment or from membership Records.
-History access is granted separately, and the fixture grants none.
-
-The fixture does not implement a general cross-Record invariant, arbitrary SQL or Rhai reads during a mutation, or a process engine.
-Live membership authorisation is a separate capability: declare a membership source and use membership entries in `rowBoundaries`, as [Require a current membership](../breg-access/#require-a-current-membership) describes.
-Use a Proposal when accepting a change requires review.
-
-{/* Evidence: products/breg/fixtures/facility-registry-actions/registry.yaml;
-    products/breg/fixtures/facility-registry-actions/tests/journeys.yaml;
-    crates/registry-breg/tests/postgres_registry_extensibility.rs facility_registration_transfer_and_events_use_governed_actions. */}
 
 ## Publish metadata with manifestProjection
 

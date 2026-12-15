@@ -1,6 +1,7 @@
 ---
 title: Change a registry with an Action
 description: Change a contact's email at once with one Action, create a contact through a Proposal with another, and read what the registry returns for each.
+next: false
 status: current
 owner: registry-docs
 source_repos:
@@ -18,28 +19,27 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-In about ten minutes you will change the registry from
-[Create your first registry](../first-breg/) in the two ways it allows: one change takes effect
-the moment it is asked for, the other is prepared first and then applied by the registry. You will
-check the registry's answer to each, and finish with three contacts in the registry.
+In [the two-district example](../first-breg/), both officers searched the directory.
+Now use Base Registry Engine (BReg) to change an email address and register another contact.
+The email changes immediately.
+The registration starts as a draft that the editor submits for BReg to apply.
 
 <QuickstartMeta
   outcome="One contact changed through an immediate Action and one created through a Proposal, with the registry's answer to each checked."
   time="About 10 minutes"
   level="Local evaluation only"
-  prerequisites={['The project from Create your first registry']}
+  prerequisites={['The running two-district example']}
 />
 
 ## Return to your project
 
-Open a terminal in the directory that holds `tutorial-work` and go to the project. The run from
-the first tutorial holds one contact. This tutorial adds two journeys to the project's journey
-file, so you stop and restart the run to send them. Stopping a run keeps its development data, so
-the next start skips the first journey and runs the two new ones:
+Open a terminal in `contacts`.
+Stop the run using the ID from the first tutorial.
+Stopping keeps your contact.
+When you restart, BReg skips the first journey and runs the two you add here.
 
-```sh test-cwd="tutorial-work/project"
-RUN="$(awk '$1 == "Run" {print $2}' dev-run.txt)"
-rstack dev stop "$RUN"
+```sh test-cwd="contacts"
+rstack dev stop "<run-id>"
 ```
 
 ```text test-expect
@@ -256,26 +256,35 @@ Proposal until its state is `applied`.
 
 ## Run the journeys
 
-Check the plan and start a new run:
+Check the plan.
 
 ```sh
 rstack dev check .
-rstack dev start . --ttl 4h | tee dev-run.txt
 ```
 
 ```text test-expect
 Development plan is valid
 0 errors, 0 warnings in 1 file
+```
+
+Start the registry again.
+
+```sh
+rstack dev start .
+```
+
+Use the new run ID and BReg address in the remaining commands.
+Look for these lines in the output.
+
+```text test-excerpt test-capture
 Run <run-id> ready
-  Development data is kept after stop in <data-directory>; start this project with --clean to clear it.
-  breg http://127.0.0.1:<port>
-  Runtime config breg <runtime-config>
-  Journey directory-contact skipped
-  Journey update-contact-email passed
-  Journey register-contact passed
-  Logs <logs-directory>
-  rstack dev token <run-id> --as editor
-  rstack dev token <run-id> --as foreign-editor
+  breg <breg-url>
+```
+
+```text test-excerpt
+Journey directory-contact skipped
+Journey update-contact-email passed
+Journey register-contact passed
 ```
 
 The first journey was skipped because the kept database already holds its contact, and both new
@@ -284,13 +293,23 @@ and the applied Proposal were checked as the journey ran.
 
 ## Read the new contact
 
-List the contacts as `editor`, with a fresh token for the new run:
+Request a fresh token for the new run.
 
 ```sh
-RUN="$(awk '$1 == "Run" {print $2}' dev-run.txt)"
-BREG_URL="$(awk '$1 == "breg" {print $2}' dev-run.txt)"
-EDITOR_HEADERS="$(rstack dev token "$RUN" --as editor | awk '$2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
-rstack breg api /v1/records/contacts --url "$BREG_URL" --header @"$EDITOR_HEADERS"
+rstack dev token "<run-id>" --as editor
+```
+
+```text test-excerpt test-capture
+breg headers <editor-file>
+```
+
+List the contacts as `editor`. Replace `<editor-file>` with the private file path and keep the `@`.
+Do not share the file or paste its contents.
+
+```sh
+rstack breg api /v1/records/contacts \
+  --url "<breg-url>" \
+  --header "@<editor-file>"
 ```
 
 The list holds three contacts: the one from the first tutorial, the one the Action changed, and the

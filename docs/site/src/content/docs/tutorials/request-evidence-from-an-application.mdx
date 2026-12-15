@@ -1,6 +1,7 @@
 ---
 title: Request Evidence from your application
-description: Give an application its own identity and consume only a verified Evidence result.
+description: Request an age check from Python and verify the signed answer before you use it.
+next: false
 status: current
 owner: registry-docs
 source_repos:
@@ -13,119 +14,72 @@ locale: en
 standards_referenced: []
 tutorial_test:
   toolset: evidence
-  after: tutorials/first-evidence-assertion
+  after: tutorials/control-who-can-request-evidence
 ---
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-If you build an application that asks Registry Evidence for an assertion, you give it its own
-identity, send one request from a small program, verify the response before you read it, decide
-from the verified value, and keep what you need to stand behind that decision later.
+Ask Registry Evidence whether someone is an adult.
+You will verify the signed answer in Python before your application uses it.
 
 <QuickstartMeta
   outcome="An application that decides from a verified assertion and keeps it for replay."
   time="About 15 minutes"
   level="Local development with synthetic data"
   prerequisites={[
-    'The project from Your first assertion',
-    'Python 3.11 or later, and the registry-stack-client package',
+    'The running project from Control who can request evidence',
+    'Python 3.11 or later',
   ]}
 />
 
-For the local commands in this tutorial, declare development in your shell.
-`rstack dev` sets this value for the processes it starts.
+## Use the age checker
 
-```sh
+Start with [the age check](../first-evidence-assertion/) if you have no running project.
+Complete [Control who can request evidence](../control-who-can-request-evidence/) to set up
+`age-checker` if you have not already done so.
+This identity can request only `adult-status` for the purpose `age-check`.
+
+Work in the `standalone` directory.
+If you stopped the test register, run `python3 serve-source.py --port 8081` in another terminal.
+Get a token using the ID from your latest `rstack dev start`.
+
+```sh test-cwd="standalone"
 export REGISTRY_STACK_POSTURE=development
+rstack dev token "<run-id>" --as age-checker
 ```
 
-## Before you begin
-
-You continue the `adult-status` project from
-[Your first assertion](../first-evidence-assertion/), with its synthetic source answering on port
-8081 and the run it started, in the terminal that holds `run_id`, `evidence_url`,
-`runtime_config` and `headers_for`. If you stopped the source, start it again in another terminal:
-
-```sh test-cwd="first-evidence-assertion/adult-status" test-background="http://127.0.0.1:8081/healthz"
-python3 serve-source.py --port 8081
+```text test-excerpt test-capture
+  evidence headers <age-headers>
 ```
 
-## Give the application an identity
+Use the file path after `evidence headers` for `<age-headers>`.
+Keep the file private.
 
-In a new terminal, read the run back from `run.json` and redefine the helper that fetches a token
-header file:
-
-```sh test-cwd="first-evidence-assertion/adult-status"
-run_id="$(jq -r .run_id run.json)"
-evidence_url="$(jq -r .products.evidence run.json)"
-runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
-headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
-}
-```
-
-Under `rstack dev`, an application is a person: a subject, a client name, and the token claims its
-calls carry. Add `age-check-app` to `dev.yaml` with the same role `caller` holds:
-
-```diff lang="yaml" title="dev.yaml" test-edit
-       evidence:
-         evidence_audience: 'urn:example:audience:standalone-app'
-+  age-check-app:
-+    subject: "urn:registrystack:evidence:local:client:age-check-app"
-+    client: age-check-app
-+    roles: [standalone-service]
-+    claims:
-+      evidence:
-+        evidence_audience: "urn:example:audience:standalone-app"
- journeyFile: dev-journeys.yaml
-```
-
-The run reads `dev.yaml` only as it starts, so restart it:
-
-```sh test-cwd="first-evidence-assertion/adult-status"
-rstack dev stop "$run_id"
-rstack dev check .
-rstack --format json dev start . --ttl 2h > run.json
-run_id="$(jq -r .run_id run.json)"
-evidence_url="$(jq -r .products.evidence run.json)"
-runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
-jq -c .people run.json
-```
-
-```text test-excerpt
-["age-check-app","caller"]
-```
-
-{/* Evidence: crates/registry-rstack-dev/src/plan.rs, people and grants. */}
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs, people and grants;
+    crates/registry-rstack-dev/src/lib.rs, token_from_report. */}
 
 ## Prepare the request
 
-Preparation writes the request body and the verification context: the provider keys and
-expectations the application will hold the response to, fixed before anything is sent. It takes the
-run's Evidence address, the application's token and the run's runtime configuration, which names the
-trusted keys:
+Use the Evidence URL and runtime file from the same run to ask about the test record `adult`.
+The command saves the provider keys and checks your application needs to verify the answer.
 
 ```sh
 rstack evidence request prepare adult-status \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for age-check-app)" \
-  --runtime-config "$runtime_config" \
+  --evidence-url "<evidence-url>" --header "@<age-headers>" \
+  --runtime-config "<runtime-file>" \
   --purpose age-check \
   --subject subject:record-id=adult \
-  --name age-check-app
+  --name age-checker
 ```
 
-```text test-expect
-Prepared request: .evidence/requests/age-check-app/request.json
-Prepared verification context: .evidence/requests/age-check-app/verification.json
-Prepared authorization: .evidence/requests/age-check-app/authorization.curl
-```
+Look for `request.json` and `verification.json` in `.evidence/requests/age-checker/`.
+Keep the directory private because `authorization.curl` contains a token.
 
-{/* Evidence: crates/registry-evidencectl/src/request.rs, prepare. */}
+{/* Evidence: crates/registry-evidencectl/src/request.rs, prepare_local and write_authorization. */}
 
 ## Request and decide in Python
 
-Install `registry-stack-client` at the version `rstack evidence --version` prints:
+Install `registry-stack-client` at the version `rstack evidence --version` prints.
 
 ```sh test-skip="the gate installs the matching client wheel before replaying this page"
 python3 -m venv .venv
@@ -133,9 +87,9 @@ python3 -m venv .venv
 python -m pip install "registry-stack-client==<version>"
 ```
 
-Save this program as `request_adult_status.py`. It sends the prepared request with the
-application's token, verifies the signed response against the prepared context before it returns
-a value, and keeps three files:
+Save this program as `request_adult_status.py`.
+It sends the request as `age-checker`.
+The program reads the value only after `verify_retained` checks the signature and request details.
 
 ```python title="request_adult_status.py" test-file
 import sys
@@ -176,65 +130,72 @@ if verified.evidence["supportedValues"][0]["value"] is not True:
 print("VERIFIED adult=true")
 ```
 
-`verify_retained` checks the response against the prepared context and raises `VerificationError`
-when it does not hold, so `verified.evidence` is the only thing to decide from. The program keeps
-three files:
-
-- `adult-status.response.jws`, the signed assertion exactly as received.
-- `adult-status.retained.json`, the retained verification: the keys and expectations fixed before
-  the request was sent, without selector values. Only you can read or change it, because
-  `rstack evidence verify` refuses a context that anyone else could alter.
-- `adult-status.verified-at.txt`, the decision instant in Unix seconds.
-
-Tokens last up to one hour and expire with the run. Request the header file before calling Evidence.
+Pass the file path to Python without the `@`.
+If the token has expired, run `rstack dev token` again and use the new path.
 
 ```sh
-python3 request_adult_status.py "$evidence_url" "$(headers_for age-check-app)" .evidence/requests/age-check-app
+python3 request_adult_status.py "<evidence-url>" "<age-headers>" .evidence/requests/age-checker
 ```
 
 ```text test-expect
 VERIFIED adult=true
 ```
 
+If you get `VerificationError`, check that the request and verification context came from the same run.
+Use only the value in `verified.evidence`.
+
 {/* Evidence: crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi,
     verify_retained, VerifiedEvidence;
+    crates/registry-rstack-dev/src/issuer.rs, token_expiry;
     crates/registry-evidence-client/src/retained.rs, RetainedEvidenceVerification. */}
 
 ## Create the client profile
 
-Against a deployed service, the maintained client requests and verifies in one call from a client
-profile. The profile holds everything your code would otherwise hard-code about the deployment. A
-run issues tokens only through `rstack dev token`, so this page sends the request itself; create the
-profile when the operator has registered your application and given you these values:
+Skip this step for a local run.
+For a deployed service, create a client profile with the values from your operator.
+Use the token issuer's identifier for `--client-assertion-audience` as described in
+[Request an access token](../../configure/request-an-access-token/).
 
 ```sh test-skip="needs a deployed service and the client registration its operator issues"
 rstack evidence client profile create \
   --base-url https://evidence.example.com \
-  --client-id age-check-app \
+  --client-id age-checker \
   --private-key-file app-key/client-assertion-p384-private-jwk \
+  --client-assertion-audience https://issuer.example.com \
   --expected-audience urn:example:audience:standalone-app \
-  --expected-issuer <issuer> \
-  --expected-provider <provider> \
-  --resource <resource> \
+  --expected-issuer "<issuer>" \
+  --expected-provider "<provider>" \
+  --resource "<resource>" \
   --scope evidence:request \
   --output age-check-client.json
 ```
 
-It pins the base URL, issuer, provider, and audience the client insists on, and the token request
-it makes ([Request an access token](../../configure/request-an-access-token/) explains those
-values). It refers to the private key without containing it. Then
-`EvidenceClient.from_profile("age-check-client.json").request("adult-status", **{"record-id": "adult"})`
-returns the verified values and the retained verification this page builds from the prepared
-context.
+The profile stores a path to your private key.
+Use it to request and verify the answer in one call.
+
+```python
+from registry_client.evidence import EvidenceClient
+
+client = EvidenceClient.from_profile("age-check-client.json")
+answer = client.request("adult-status", **{"record-id": "adult"})
+```
 
 {/* Evidence: crates/registry-evidencectl/src/client.rs, create_profile, validate_base_url;
+    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, EvidenceClient, from_profile;
     crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile, ExpectedServiceProfile. */}
 
 ## Keep the files
 
-Leave the source and the run going if you continue to the next tutorial; it replays the three files
-and needs neither. When you are finished, stop the run and press `Ctrl+C` in the source's terminal.
-Keep the project and the three files.
+Keep the project and the three files your program wrote for offline verification.
+
+- `adult-status.response.jws` holds the signed answer.
+- `adult-status.retained.json` holds the verification context.
+  Keep its permissions at `0600` so only you can change the trusted keys.
+- `adult-status.verified-at.txt` records the decision time in Unix seconds.
+
+Press `Ctrl+C` in the test register's terminal.
+If you finish now, run `rstack dev stop "<run-id>"`.
+Otherwise, leave the run for the cleanup step after verification.
 
 ## Next
 

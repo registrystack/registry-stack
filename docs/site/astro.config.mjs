@@ -726,16 +726,16 @@ export default defineConfig({
           collapsed: true,
           items: [
             { label: 'Overview', slug: 'start/evidence-quickstart' },
-            { label: 'Your first assertion', slug: 'tutorials/first-evidence-assertion' },
-            { label: 'How Evidence works', slug: 'explanation/how-evidence-works' },
+            { label: 'Try an age check', slug: 'tutorials/first-evidence-assertion' },
             // The tutorials continue on the first assertion's running project.
             {
-              label: 'Tutorials',
+              label: 'Choose what to share',
               collapsed: true,
               items: [
-                { label: 'Return a governed value', slug: 'tutorials/return-a-governed-value' },
+                { label: 'How Evidence works', slug: 'explanation/how-evidence-works' },
+                { label: 'Return a region from a list', slug: 'tutorials/return-a-governed-value' },
                 { label: 'Control who can request evidence', slug: 'tutorials/control-who-can-request-evidence' },
-                { label: 'Assert a role-bound relationship', slug: 'tutorials/assert-a-role-bound-relationship' },
+                { label: 'Check a family relationship', slug: 'tutorials/assert-a-role-bound-relationship' },
                 { label: 'Request evidence as an SD-JWT VC', slug: 'tutorials/request-evidence-as-sd-jwt-vc' },
               ],
             },
@@ -743,10 +743,10 @@ export default defineConfig({
             // tutorials build on, so their path follows the tutorials and stays
             // separate from wallet delivery.
             {
-              label: 'Use from applications',
+              label: 'Call from an application',
               collapsed: true,
               items: [
-                { label: 'Request an assertion', slug: 'tutorials/request-evidence-from-an-application' },
+                { label: 'Check age from Python', slug: 'tutorials/request-evidence-from-an-application' },
                 { label: 'Request an access token', slug: 'configure/request-an-access-token' },
                 { label: 'Verify an assertion', slug: 'tutorials/verify-an-assertion-as-a-consumer' },
                 { label: 'Verify an answer without the client', slug: 'configure/verify-an-evidence-answer' },
@@ -757,16 +757,16 @@ export default defineConfig({
               label: 'Connect a source',
               collapsed: true,
               items: [
-                { label: 'Connect an institution API', slug: 'tutorials/connect-an-institution-source' },
+                { label: 'Connect an existing API', slug: 'tutorials/connect-an-institution-source' },
                 { label: 'Connect a SQLite extract', slug: 'tutorials/connect-a-sqlite-extract' },
                 { label: 'Package a lookup over a registry', slug: 'tutorials/evidence-from-breg' },
               ],
             },
             {
-              label: 'Prove and deploy',
+              label: 'Test and deploy',
               collapsed: true,
               items: [
-                { label: 'Prove with fixtures', slug: 'tutorials/prove-an-evidence-project' },
+                { label: 'Test the birthday rule', slug: 'tutorials/prove-an-evidence-project' },
                 { label: 'Build and deploy', slug: 'tutorials/build-and-deploy-evidence-project' },
                 { label: 'Sign with Vault Transit', slug: 'tutorials/move-evidence-to-production-signing' },
                 { label: 'Run with Docker Compose', slug: 'tutorials/integrate-evidence-candidate-with-docker-compose' },
@@ -783,17 +783,23 @@ export default defineConfig({
                 { label: 'Verify a wallet presentation', slug: 'configure/evidence-oid4vp' },
               ],
             },
-            { label: 'Configuration reference', slug: 'reference/evidence-configuration' },
-            { label: 'Errors and problem codes', slug: 'reference/evidence-problems' },
-            { label: 'Derivation script API', slug: 'reference/evidence-request-adapter-api' },
-            { label: 'Fixture contract', slug: 'reference/evidence-fixtures' },
-            { label: 'API overview', slug: 'reference/apis/registry-evidence' },
+            {
+              label: 'Reference',
+              collapsed: true,
+              items: [
+                { label: 'Configuration reference', slug: 'reference/evidence-configuration' },
+                { label: 'Errors and problem codes', slug: 'reference/evidence-problems' },
+                { label: 'Derivation script API', slug: 'reference/evidence-request-adapter-api' },
+                { label: 'Fixture contract', slug: 'reference/evidence-fixtures' },
+                { label: 'API overview', slug: 'reference/apis/registry-evidence' },
+                { label: 'Security model', slug: 'security/evidence' },
+              ],
+            },
             // The API plugin supplies its own operation groups. An extra HTTP
             // API wrapper would add a disclosure without helping navigation.
             evidenceOpenApiSidebarGroup,
             ...(hasEvidenceOid4vciOpenApi ? [evidenceOid4vciOpenApiSidebarGroup] : []),
             ...(hasEvidenceOid4vpOpenApi ? [evidenceOid4vpOpenApiSidebarGroup] : []),
-            { label: 'Security model', slug: 'security/evidence' },
           ],
         },
         {
@@ -801,25 +807,25 @@ export default defineConfig({
           collapsed: true,
           items: [
             { label: 'Overview', slug: 'start/breg-quickstart' },
-            { label: 'Your first registry', slug: 'tutorials/first-breg' },
-            { label: 'Preview a browser service', slug: 'tutorials/preview-a-breg-service' },
-            { label: 'How a registry works', slug: 'explanation/configuration-defined-registry' },
+            { label: 'Try a local register', slug: 'tutorials/first-breg' },
             {
-              label: 'Tutorials',
+              label: 'Work with records',
               collapsed: true,
               items: [
-                { label: 'Change it with an Action', slug: 'tutorials/change-a-registry-with-an-action' },
+                { label: 'Try a registration form', slug: 'tutorials/preview-a-breg-service' },
+                { label: 'How a registry works', slug: 'explanation/configuration-defined-registry' },
+                { label: "Change a contact's email", slug: 'tutorials/change-a-registry-with-an-action' },
                 { label: 'Extend with a module', slug: 'tutorials/extend-a-registry-with-a-module' },
                 { label: 'Derive from PublicSchema', slug: 'tutorials/derive-a-registry-from-publicschema' },
                 { label: 'Query and change from Python and Node', slug: 'tutorials/query-breg-client' },
               ],
             },
             {
-              label: 'Author a registry',
+              label: 'Design a register',
               collapsed: true,
               items: [
-                { label: 'Author a project', slug: 'configure/breg' },
-                { label: 'Modeling patterns', slug: 'explanation/registry-modeling-patterns' },
+                { label: 'Start a facility register', slug: 'configure/breg' },
+                { label: 'Modelling patterns', slug: 'explanation/registry-modeling-patterns' },
                 { label: 'Native field patterns', slug: 'configure/breg-native-patterns' },
                 { label: 'Event records', slug: 'configure/breg-event-records' },
                 { label: 'Control access and reads', slug: 'configure/breg-access' },
@@ -848,12 +854,12 @@ export default defineConfig({
                 { label: 'Monitor and recover', slug: 'operate/breg-monitor' },
                 { label: 'Subject access log', slug: 'operate/breg-access-log' },
                 { label: 'Retain, erase, and audit', slug: 'operate/breg-retention' },
-                { label: 'Move data in bulk', slug: 'operate/breg-data' },
+                { label: 'Import and export records', slug: 'operate/breg-data' },
                 { label: 'Bind webhook receivers', slug: 'operate/breg-webhooks' },
               ],
             },
             {
-              label: 'Use from applications',
+              label: 'Call from an application',
               collapsed: true,
               items: [
                 { label: 'Client reference', slug: 'reference/breg-client-capabilities' },
@@ -868,25 +874,24 @@ export default defineConfig({
               ],
             },
             {
-              label: 'Compose',
+              label: 'Connect other services',
               collapsed: true,
               items: [
                 { label: 'Send events to a webhook', slug: 'tutorials/send-registry-events-to-a-webhook' },
                 { label: 'Serve a lookup to Evidence', slug: 'tutorials/evidence-from-breg' },
-                { label: 'Review a Proposal in Casework', slug: 'tutorials/review-breg-changes-in-casework' },
+                { label: 'Connect Casework for address reviews', slug: 'tutorials/review-breg-changes-in-casework' },
+                // Show the chat assistant only in docsets that publish breg-mcp.
+                ...(hasBregServices ? [{ label: 'Citizen chat assistant', slug: 'configure/breg-mcp' }] : []),
               ],
             },
-            // breg-mcp and breg-review are published only by docsets that carry
-            // them (src/lib/docset-products.mjs).
-            ...(hasBregServices ? [{
-              label: 'Citizen chat assistant',
+            {
+              label: 'Reference',
               collapsed: true,
               items: [
-                { label: 'Citizen chat assistant', slug: 'configure/breg-mcp' },
+                { label: 'Configuration reference', slug: 'reference/breg-configuration' },
+                { label: 'Security model', slug: 'security/breg' },
               ],
-            }] : []),
-            { label: 'Configuration reference', slug: 'reference/breg-configuration' },
-            { label: 'Security model', slug: 'security/breg' },
+            },
             ...(hasBregOpenApi ? [bregOpenApiSidebarGroup] : []),
           ],
         },

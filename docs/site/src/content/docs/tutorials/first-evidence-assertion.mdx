@@ -1,6 +1,6 @@
 ---
-title: Your first assertion
-description: Run the standalone Evidence project on your machine, ask whether one test person is an adult, and verify the signed answer.
+title: Is the applicant 18 or older?
+description: Ask Registry Evidence whether a test applicant is at least 18 and verify the signed answer locally.
 status: current
 owner: registry-docs
 source_repos:
@@ -13,259 +13,140 @@ locale: en
 standards_referenced: []
 tutorial_test:
   toolset: evidence
+next: false
 ---
 
-import QuickstartMeta from '../../../components/QuickstartMeta.astro';
+A benefits office needs proof of age.
+You'll ask Registry Evidence for a signed answer and verify it without seeing the applicant's birth date.
 
-If other services need a yes-or-no answer from records your institution holds, start by seeing
-what Registry Evidence gives them. You run it over a synthetic source, ask whether one
-test person is an adult, and read `"value": true` from a verified response with no birth date.
-
-<QuickstartMeta
-  outcome="A verified adult-status assertion, with the source and a Registry Evidence run left running."
-  time="About 15 minutes, plus the first image download"
-  level="Local development with synthetic data"
-  prerequisites={[
-    'Python 3, tar, jq, and curl',
-    'The tools required by the release verification procedure',
-    'Free loopback port 8081',
-  ]}
-/>
-
-For the local commands in this tutorial, declare development in your shell.
-`rstack dev` sets this value for the processes it starts.
-
-```sh
-export REGISTRY_STACK_POSTURE=development
-```
+Allow about 15 minutes.
+You need two terminals, Python 3, `tar` and a free port 8081.
+Use synthetic records only.
 
 ## Install Registry Stack
 
-Download one exact `rstack-vX.Y.Z-install.sh` and the verification material from the same Registry
-Stack release. Follow the
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-before running the installer. From the verified release directory, install the `evidence`
-component:
+Already have `rstack`? Run `rstack install evidence` and [get the example](#get-the-example).
 
-```sh test-skip="uses a downloaded, independently verified release installer"
-tag="vX.Y.Z"
-bash "rstack-${tag}-install.sh" evidence
+For a first install, run this in an empty directory.
+
+```sh wrap test-skip="downloads and installs the latest public release"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
+  bash rstack-install.sh evidence
+export PATH="$HOME/.local/bin:$PATH"
 rstack evidence --version
 ```
 
-The managed installation exposes `rstack` on your `PATH`. The `evidence` component supplies the
-Registry Evidence runtime and its command-line tools from the same release.
+The last command prints the installed version.
+The installer checks file hashes.
+To authenticate the publisher first, follow the [release verification guide](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and run the verified installer with `--asset-dir "$PWD" evidence`.
 
-{/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md. */}
+{/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md;
+    crates/registry-rstack/src/install.rs; release/scripts/release_candidate.py. */}
 
-## Get the example project
+## Get the example
 
-Download the [Evidence example projects](../../examples/evidence-examples.tar.gz) into a fresh
-working directory as `evidence-examples.tar.gz`, then unpack the standalone project into a
-directory of its own, because the next commands write keys and responses into it:
-
-```sh
-mkdir first-evidence-assertion
-tar -xzf evidence-examples.tar.gz -C first-evidence-assertion standalone
-mv first-evidence-assertion/standalone first-evidence-assertion/adult-status
-cd first-evidence-assertion/adult-status
-```
-
-The project holds no keys. `rstack dev` makes disposable signing keys and secrets for each run, in a
-directory of its own outside your project.
-
-## Check and explain the project
+Download the [Evidence examples](../../examples/evidence-examples.tar.gz).
+In the folder where you saved the file, unpack the test register.
 
 ```sh
-rstack evidence check . --target local-target.yaml
+tar -xzf evidence-examples.tar.gz standalone
+cd standalone
 ```
 
-```text test-expect
-Evidence project check: complete
-Project: .
-Target: local-target.yaml
-Deployment inputs missing: signer.publicJwkFile; the compiled-target bundle check was skipped. Supply them and rerun check to prove the target.
-Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/issuer. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/jwksSource/uri. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. This issuer entry admits a token from every client this issuer signs for.
-warning[evidence.posture.local-assurance] local-target.yaml /assuranceProfile
-  Local assurance permits locally held signing keys; production refuses it
-  next: Build a production or evidence-grade package with a Transit signer.
-0 errors, 1 warning in 1 file
-```
+## Start the register
 
-`check` compiled `evidence.yaml` against `local-target.yaml`, which holds the source address and the
-places a deployment keeps its keys. It skips the bundle check because you have made no keys, and a
-run makes its own. Ask what the project answers:
+Open a **second terminal** in `standalone` and start the test register.
 
-```sh
-rstack evidence explain . --target local-target.yaml
-```
-
-```text test-excerpt
-Definition adult-status: urn:example:requirement:adult-status:v1
-  Acquisition: Source person-record
-    Source person-record: pack synthetic-register@1; route person; connection synthetic-register
-      Posture: record-transformed
-      Projection: projections/person-facts.rhai::project_facts; schema schemas/person-facts.json; digest sha256:e203f7570ea7e625e36fa155bf0b4060865b26043b8ba1dce6bcc606fca01696
-      Inputs: recordId <- selector subject@record-by-id.record-id
-      Facts: birth-date (string), residence-region (string)
-  Derivation: derive-adult-status
-  Outputs: adult
-```
-
-`adult-status` is an [assertion definition](../../reference/glossary/#assertion-definition): one fixed question, named by its
-[Requirement URI](../../reference/glossary/#requirement). It reads the [source](../../reference/glossary/#source) `person-record`
-and may return one output, the Boolean `adult`. The report goes on to three other definitions.
-The source section names the reviewed Adapter pack and route that fetch the record, the governed
-projection and schema that reduce it to private facts, and the request selector field bound to its
-input. The report prints fact names and types, without the underlying source values.
-
-Run the fixture cases offline:
-
-```sh
-rstack evidence test . --target local-target.yaml
-```
-
-```text test-excerpt
-PASS: fixtures/adult-status.yaml (10 cases)
-```
-
-{/* Evidence: crates/registry-evidencectl/src/{check,fixtures}.rs, render_human, run_fixtures;
-    products/evidence/examples/standalone/{evidence,local-target}.yaml, assertionDefinitions. */}
-
-## Start the synthetic source
-
-In a second terminal, in the same directory, start the source that stands in for your system:
-
-```sh test-cwd="first-evidence-assertion/adult-status" test-background="http://127.0.0.1:8081/healthz"
+```sh test-background="http://127.0.0.1:8081/healthz"
 python3 serve-source.py --port 8081
 ```
 
-It serves its synthetic records to any caller on this machine. Leave it running.
+Leave it running.
+Any local process can read these test records.
 
-{/* Evidence: products/evidence/examples/standalone/serve-source.py, healthz. */}
+## Start Evidence
 
-## Start Registry Evidence
+Return to your **first terminal**, where you installed `rstack`.
+Run the remaining commands there.
 
-`dev.yaml` is the development plan. It lists Evidence as the one product and names one synthetic
-person, `caller`, who may request evidence:
+```sh test-cwd="standalone"
+rstack dev start .
+```
+
+Look for `Journey ask-adult-status passed`.
+Evidence has already sent a test request to the register.
+If the check fails, confirm the register is running on port 8081, then [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
+
+Keep these three values handy.
+Replace each placeholder, including the angle brackets, and keep the quotes.
+
+```text test-excerpt test-capture
+Run <run-id> ready
+  evidence <evidence-url>
+  Runtime config evidence <runtime-file>
+```
+
+## Ask about one applicant
+
+Copy the command ending in `--as caller` from the startup output.
+It already includes your run ID.
 
 ```sh
-cat dev.yaml
+rstack dev token "<run-id>" --as caller
 ```
 
-```yaml
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
-kind: RStackDev
-issuer: run
-products:
-  evidence:
-    projects:
-      evidence:
-        path: .
-audiences:
-  evidence: "urn:example:resource:standalone-evidence"
-people:
-  caller:
-    subject: "urn:registrystack:evidence:local:client:example-caller"
-    client: example-caller
-    roles: [standalone-service]
-    claims:
-      evidence:
-        evidence_audience: "urn:example:audience:standalone-app"
-journeyFile: dev-journeys.yaml
+```text test-excerpt test-capture
+  evidence headers <headers-file>
 ```
 
-The starter's `service.yaml` assigns the `standalone-service` profile to the role of the same name. The run derives its token scopes from the profile's identity facts. It needs no Docker and no database. `journeyFile` names one
-journey that asks for adult status as `caller` before the run reports ready. Check the plan, then
-start the run. [Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/)
-explains the options and how to recover a failed run:
+Use the file path after `evidence headers`.
+Keep the `@` before the path.
 
-```sh
-rstack dev check .
-rstack --format json dev start . --ttl 2h > run.json
-run_id="$(jq -r .run_id run.json)"
-evidence_url="$(jq -r .products.evidence run.json)"
-runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
-jq -r '.scenarios[] | "\(.id): \(.result)"' run.json
-```
-
-```text test-expect
-Development plan is valid
-0 errors, 0 warnings in 1 file
-ask-adult-status: passed
-```
-
-The run packaged a copy of your project, activated its authority, and started Registry Evidence on
-a free port, named by `evidence_url`. `runtime_config` is the runtime configuration of that service.
-Each call below needs a short-lived token for `caller`. This function asks for one and prints the
-header file to pass to the commands:
-
-```sh
-headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
-}
-```
-
-{/* Evidence: crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack-dev/src/evidence.rs, activate_evidence;
-    products/evidence/examples/standalone/dev.yaml. */}
-
-## Prepare, send, and verify one request
-
-`request prepare` sends nothing to Registry Evidence. It fixes what a valid answer must match before
-any response exists, using the service's runtime configuration to pin the signing key.
+The test applicant's ID is `adult`.
+Prepare the age check and save the information your application needs to verify the answer.
 
 ```sh
 rstack evidence request prepare adult-status \
-  --evidence-url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --runtime-config "$runtime_config" \
   --purpose age-check \
   --subject subject:record-id=adult \
-  --name adult-status
+  --evidence-url "<evidence-url>" \
+  --runtime-config "<runtime-file>" \
+  --header "@<headers-file>" \
+  --name age-check \
+  --posture development
 ```
 
-```text test-expect
-Prepared request: .evidence/requests/adult-status/request.json
-Prepared verification context: .evidence/requests/adult-status/verification.json
-Prepared authorization: .evidence/requests/adult-status/authorization.curl
-```
+Keep the header file and `.evidence/requests/` private.
+They contain login credentials.
 
-Send the prepared JSON as `caller`. The API command uses `POST` because `--input` is present, and
-writes the signed response to the named file. It takes a fresh header file for each call:
+Send the request.
 
 ```sh
 rstack evidence api /v1/evidence \
-  --url "$evidence_url" \
-  --header @"$(headers_for caller)" \
-  --input .evidence/requests/adult-status/request.json \
+  --url "<evidence-url>" \
+  --header "@<headers-file>" \
+  --input .evidence/requests/age-check/request.json \
   --accept application/jose+json \
-  --output adult-status.jws.json
+  --output answer.jws
 ```
 
-Verify the response offline against what `request prepare` fixed:
+## Verify the answer
 
 ```sh
-rstack evidence verify adult-status.jws.json \
-  --context .evidence/requests/adult-status/verification.json \
-  --output adult-status.verified.json
+rstack evidence verify answer.jws \
+  --context .evidence/requests/age-check/verification.json \
+  --output answer.json
 ```
 
 ```text test-expect
 VERIFIED
 ```
 
-On failure `verify` writes nothing and exits non-zero. Read the answer:
+If verification fails, discard the response.
+Otherwise, open `answer.json` and find `supportedValues`.
 
-```sh
-jq '{supportsRequirement, supportedValues}' adult-status.verified.json
-```
-
-```json test-expect
+```json test-excerpt="answer.json"
 {
-  "supportsRequirement": "urn:example:requirement:adult-status:v1",
   "supportedValues": [
     {
       "providesValueFor": "urn:example:concept:adult-status:v1",
@@ -275,20 +156,37 @@ jq '{supportsRequirement, supportedValues}' adult-status.verified.json
 }
 ```
 
-This [assertion](../../reference/glossary/#assertion) answers the Requirement URI with one value
-for the `adult` output's concept. The source holds a birth date for record `adult`; the
-assertion carries only `true`.
+The applicant is at least 18.
+The only value Evidence disclosed was `true`.
 
-{/* Evidence: crates/registry-evidencectl/src/{request,verify}.rs, prepare_local,
-    rename_noreplace; crates/registry-cli-api/src/api.rs, run_api, request_method;
-    products/evidence/examples/standalone/serve-source.py, birth_date. */}
+## What did Evidence read?
 
-## Leave it running
+```sh
+rstack evidence explain . --target local-target.yaml
+```
 
-The next tutorial continues with this project, with the source and the run still going, so leave
-both as they are. The run stops by itself after two hours. When you are finished with it, run
-`rstack dev stop "$run_id"` and press `Ctrl+C` in the source's terminal.
+Find the `Facts` line under `Definition adult-status`.
 
-## Next
+```text test-excerpt
+      Facts: birth-date (string), residence-region (string)
+```
 
-[Return a governed value](../return-a-governed-value/)
+Evidence read two facts from the register.
+Neither appears in the signed answer.
+[See what happens at midnight on the applicant's birthday](../prove-an-evidence-project/).
+
+{/* Evidence: products/evidence/examples/standalone/serve-source.py, healthz and birth_date;
+    products/evidence/examples/standalone/dev.yaml; products/evidence/examples/standalone/dev-journeys.yaml;
+    crates/registry-rstack-dev/src/lib.rs, emit; crates/registry-rstack-dev/src/evidence.rs, activate_evidence;
+    products/evidence/examples/standalone/evidence.yaml, assertionDefinitions;
+    products/evidence/examples/standalone/functions/derive-adult-status.rhai;
+    products/evidence/examples/standalone/local-target.yaml;
+    crates/registry-evidencectl/src/{request,verify}.rs, prepare_local, rename_noreplace;
+    crates/registry-cli-api/src/api.rs, run_api, request_method. */}
+
+## Stop or keep going
+
+To [restrict the questions each application can ask](../control-who-can-request-evidence/), leave both services running.
+
+If you're finished, run `rstack dev stop "<run-id>"` in the first terminal.
+Press `Ctrl+C` in the second to stop the register.

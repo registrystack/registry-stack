@@ -15,7 +15,10 @@
 // A block marked test-excerpt shows part of something larger (see
 // excerpt.mjs): with a path, as test-excerpt="<path>", part of that file as it
 // stands at that point of the journey; bare, part of the output of the
-// nearest sh fence above it.
+// nearest sh fence above it. A text excerpt marked test-capture copies one
+// <placeholder> per line for use as a quoted argument, "@<path>", or
+// NAME="<value>" assignment in later sh fences of this journey. Its lines must
+// each appear exactly once, in order, with unrelated lines allowed between.
 //
 // Output the reader compares against what they see, such as a compiler's
 // report, is shown whole with test-expect, not trimmed to an excerpt: when a
@@ -52,6 +55,7 @@ const ANNOTATIONS = new Set([
   'test-exit',
   'test-edit',
   'test-excerpt',
+  'test-capture',
   'test-file',
   'test-append',
   'test-background',
@@ -120,6 +124,7 @@ function* walk(node) {
 //   { kind: 'file', line, heading, path, text, append? }
 //   { kind: 'excerpt', line, heading, format, text, runIndex }
 //   { kind: 'excerpt', line, heading, format, text, path }
+//   { kind: 'capture', line, heading, captures, runIndex }
 // where runIndex is the index in steps of the fence whose output it checks.
 // Errors are sentences naming a line; a page with any is not run.
 export function readJourney(text) {
@@ -142,12 +147,23 @@ export function readJourney(text) {
     const exit = annotations['test-exit'];
     const edit = annotations['test-edit'];
     const excerpt = annotations['test-excerpt'];
+    const capture = annotations['test-capture'];
     const file = annotations['test-file'];
     const append = annotations['test-append'];
     const background = annotations['test-background'];
     const cwd = annotations['test-cwd'];
     const retry = annotations['test-retry'];
 
+    let captures;
+    if (capture !== undefined) {
+      const pattern = /^(?<before>[^<>]*)(?<placeholder><[a-z][a-z0-9-]*>)(?<after>[^<>]*)$/u;
+      captures = node.value.split('\n').map((text) => pattern.exec(text.trimStart())?.groups);
+      const names = new Set(captures.map((entry) => entry?.placeholder));
+      if (capture !== true || node.lang !== 'text' || excerpt !== true || names.has(undefined) || names.size !== captures.length) {
+        errors.push(`line ${line}: test-capture needs a text test-excerpt with one distinct <placeholder> per line`);
+        continue;
+      }
+    }
     if (node.lang === 'sh') {
       if (expect !== undefined) {
         errors.push(`line ${line}: test-expect belongs on an output block, not on an sh fence`);
@@ -256,6 +272,14 @@ export function readJourney(text) {
       errors.push(
         `line ${line}: ${annotation} checks the output of the sh fence at line ${steps[lastCommand].line}, which is skipped`,
       );
+      continue;
+    }
+    if (capture) {
+      if (steps[lastCommand].background || steps[lastCommand].retry) {
+        errors.push(`line ${line}: test-capture needs a foreground sh fence without test-retry`);
+      } else {
+        steps.push({ kind: 'capture', line, heading, captures, runIndex: lastCommand });
+      }
       continue;
     }
     steps.push({
