@@ -776,11 +776,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                         strict,
                     )
                 });
-            let failed = outcome.as_ref().is_ok_and(|value| {
-                value["scenarios"].as_array().is_some_and(|scenarios| {
-                    scenarios.iter().any(|item| item["result"] == "failed")
-                })
-            });
+            let failed = outcome.as_ref().is_ok_and(has_failed_journey);
             (json, outcome.map(|value| (value, u8::from(failed))))
         }
         Entry::Issuer { project, ttl, json } => {
@@ -2919,10 +2915,11 @@ fn project_run_id(project: &Path, state: &Path) -> Result<String> {
     match runs.as_slice() {
         [run] => Ok(run.run_id.clone()),
         [] => anyhow::bail!(
-            "no live run for this project. Check the directory or start a run with rstack dev start"
+            "There is no live run for this project. The shortcut needs exactly one. Check rstack dev status . or start a run with rstack dev start."
         ),
         _ => anyhow::bail!(
-            "multiple live runs for this project. Use rstack dev status . to list them, then stop one with rstack dev stop RUN_ID"
+            "This project has multiple live runs ({}). The shortcut needs exactly one. Check rstack dev status . and stop each unwanted run with rstack dev stop RUN_ID.",
+            runs.iter().map(|run| run.run_id.as_str()).collect::<Vec<_>>().join(", ")
         ),
     }
 }
@@ -2976,6 +2973,12 @@ fn status_at(root: &Path, run_id: &str) -> Result<Value> {
     observed
 }
 
+fn has_failed_journey(report: &Value) -> bool {
+    report["scenarios"]
+        .as_array()
+        .is_some_and(|scenarios| scenarios.iter().any(|item| item["result"] == "failed"))
+}
+
 /// One local test identity and the running product its bearer is for.
 /// Resolve before entering the caller's async runtime. Keep the token in memory.
 pub struct LocalIdentity {
@@ -3000,9 +3003,18 @@ impl LocalIdentity {
         let run_id = project_run_id(project, state)?;
         let root = state.join(&run_id);
         let report = status_at(&root, &run_id)?;
+        if report["status"] == "stopping" {
+            anyhow::bail!(
+                "Run {run_id} is stopping and is not ready. Wait until it disappears from rstack dev status . before running rstack dev start."
+            );
+        }
         ensure!(
             report["status"] == "ready",
             "The development run is not ready. Check rstack dev status ."
+        );
+        ensure!(
+            !has_failed_journey(&report),
+            "A journey failed in run {run_id}. Check rstack dev status {run_id}, stop it with rstack dev stop {run_id}, then fix the failure before running rstack dev start."
         );
         let expires = report["expires_at"]
             .as_u64()
@@ -3012,22 +3024,34 @@ impl LocalIdentity {
             input.run_id == run_id && report["run_id"] == run_id,
             "The development run does not match its report."
         );
-        ensure!(!input.issuer_only, "An issuer-only run serves no products.");
+        ensure!(
+            !input.issuer_only,
+            "Run {run_id} is issuer-only and serves no products. Run rstack dev stop {run_id}, then rstack dev start."
+        );
         check_person_issuance(&input, alias)?;
 
         let name = product.name();
-        let mut entries = input
+        let explicit = match product {
+            Product::Breg => "rstack breg api '/v1/records/TYPE?accessProfile=PROFILE' --url URL --header @FILE",
+            Product::Evidence => "rstack evidence request prepare DEFINITION --purpose PURPOSE --subject ROLE:FIELD=VALUE --name NAME --evidence-url URL --header @HEADER_FILE --runtime-config RUNTIME_FILE --posture development",
+            _ => unreachable!("local identities are only requested for BReg and Evidence"),
+        };
+        let entries: Vec<_> = input
             .plan
             .products
             .iter()
-            .filter(|entry| entry.product == product);
-        let entry = entries
-            .next()
-            .with_context(|| format!("This run has no {name} project."))?;
-        ensure!(
-            entries.next().is_none(),
-            "This run has multiple {name} projects. Use a project with just one."
-        );
+            .filter(|entry| entry.product == product)
+            .collect();
+        let entry = match entries.as_slice() {
+            [entry] => *entry,
+            [] => anyhow::bail!(
+                "This run has no {name} project. The shortcut needs exactly one. Check the directory and the products in dev.yaml."
+            ),
+            _ => anyhow::bail!(
+                "This run has multiple {name} projects ({}). The shortcut needs exactly one. Use the chosen project's local settings with {explicit}",
+                entries.iter().map(|entry| entry.key()).collect::<Vec<_>>().join(", ")
+            ),
+        };
         let origin = report["products"][entry.key()]
             .as_str()
             .with_context(|| format!("{name} is not running in this project."))?;
@@ -3051,11 +3075,18 @@ impl LocalIdentity {
         )?;
         let grant = person
             .grant_for(entry)
-            .context("The test person has no grant for this project.")?;
-        ensure!(
-            grant.additional_profiles.is_empty(),
-            "The test person has multiple profiles. Choose someone with one profile for this project."
-        );
+            .context("The test person has no grant for this project. The shortcut needs exactly one profile. Check the roles in dev.yaml.")?;
+        if !grant.additional_profiles.is_empty() {
+            let profiles = std::iter::once(&grant.profile)
+                .chain(&grant.additional_profiles)
+                .filter(|profile| plan::identifier(profile))
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            anyhow::bail!(
+                "The test person has multiple profiles ({profiles}). The shortcut needs exactly one. Use the local URL and header file with {explicit}"
+            );
+        }
         ensure!(
             product != Product::Breg || input.breg_authority_for(entry).is_some(),
             "The run is missing its BReg authority."
@@ -4944,7 +4975,15 @@ mod tests {
             let error = LocalIdentity::at(&project, &state, Product::Breg, "editor")
                 .err()
                 .unwrap();
-            assert!(error.to_string().contains(recovery), "{error}");
+            let message = error.to_string();
+            assert!(message.contains(recovery), "{message}");
+            assert!(message.contains("exactly one"), "{message}");
+            assert!(message.contains("rstack dev status ."), "{message}");
+            for id in ["1", "2"] {
+                assert_eq!(message.contains(&id.repeat(32)), count == 2, "{message}");
+            }
+            assert!(!message.contains(&"3".repeat(32)));
+            assert!(!message.contains(&"4".repeat(32)));
         }
     }
 
@@ -5045,6 +5084,29 @@ mod tests {
     }
 
     #[test]
+    fn local_identity_refuses_a_failed_journey_even_when_ready() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 1);
+        let root = state.join("1".repeat(32));
+        Issuer::create(&root).unwrap();
+        let mut report = local_product_report(&root, "breg", "breg-runtime.yaml");
+        report["scenarios"] =
+            json!([{"result": "passed"}, {"result": "failed", "id": "private-detail"}]);
+        write_private(&root.join(REPORT), &capture_report(&report).unwrap()).unwrap();
+        let error = LocalIdentity::at(&project, &state, Product::Breg, "operator")
+            .err()
+            .expect("a failed journey must block issuance")
+            .to_string();
+        assert!(error.contains("journey failed"), "{error}");
+        assert!(
+            error.contains("rstack dev stop") && error.contains("rstack dev start"),
+            "{error}"
+        );
+        assert!(!error.contains("private-detail"));
+        assert_eq!(project_run_id(&project, &state).unwrap(), "1".repeat(32));
+    }
+
+    #[test]
     fn local_identity_requires_a_ready_product_and_its_own_loopback_runtime() {
         let scratch = tempfile::tempdir().unwrap();
         let (project, state, _locks) = project_runs(scratch.path(), 1);
@@ -5080,6 +5142,10 @@ mod tests {
                 .err()
                 .unwrap();
             assert!(error.to_string().contains(reason), "{field}: {error}");
+            if reason == "not ready" {
+                assert!(error.to_string().contains("stopping"), "{error}");
+                assert!(error.to_string().contains("rstack dev start"), "{error}");
+            }
         }
     }
 
@@ -5098,13 +5164,19 @@ mod tests {
                 .err()
                 .unwrap();
             assert!(error.to_string().contains(reason), "{reason}: {error}");
+            error.to_string()
         };
-        refuse(&input, Product::Evidence, "operator", "no evidence");
+        let error = refuse(&input, Product::Evidence, "operator", "no evidence");
+        assert!(error.contains("exactly one"), "{error}");
         refuse(&input, Product::Breg, "operator-client", "not in");
 
         let mut changed = input.clone();
         changed["issuer_only"] = json!(true);
-        refuse(&changed, Product::Breg, "operator", "issuer-only");
+        let error = refuse(&changed, Product::Breg, "operator", "issuer-only");
+        assert!(
+            error.contains("rstack dev stop") && error.contains("rstack dev start"),
+            "{error}"
+        );
         changed = input.clone();
         changed["breg_authority"] = Value::Null;
         refuse(&changed, Product::Breg, "operator", "BReg authority");
@@ -5119,10 +5191,20 @@ mod tests {
 
         changed = input.clone();
         changed["plan"]["people"]["operator"]["grants"]["breg"]["additional_profiles"] =
-            json!(["other"]);
-        refuse(&changed, Product::Breg, "operator", "multiple profiles");
+            json!(["other", "private/detail", "reader"]);
+        let error = refuse(&changed, Product::Breg, "operator", "multiple profiles");
+        assert!(
+            error.contains("exactly one") && error.contains("operator, other, reader"),
+            "{error}"
+        );
+        assert!(!error.contains("private/detail") && !error.contains("operator-client"));
+        assert!(
+            error.contains("rstack breg api") && error.contains("accessProfile="),
+            "{error}"
+        );
         changed["plan"]["people"]["operator"]["grants"] = json!({});
-        refuse(&changed, Product::Breg, "operator", "no grant");
+        let error = refuse(&changed, Product::Breg, "operator", "no grant");
+        assert!(error.contains("exactly one"), "{error}");
 
         report["products"]["second"] = json!("http://127.0.0.1:42001");
         report["runtimeConfigs"]["second"] = report["runtimeConfigs"]["breg"].clone();
@@ -5132,7 +5214,27 @@ mod tests {
             {"id": "breg", "product": "breg", "project": ".", "audience": "registry"},
             {"id": "second", "product": "breg", "project": "second", "audience": "other"}
         ]);
-        refuse(&changed, Product::Breg, "operator", "multiple breg");
+        let error = refuse(&changed, Product::Breg, "operator", "multiple breg");
+        assert!(
+            error.contains("exactly one") && error.contains("breg, second"),
+            "{error}"
+        );
+        assert!(
+            error.contains("rstack breg api") && error.contains("--url"),
+            "{error}"
+        );
+        for entry in changed["plan"]["products"].as_array_mut().unwrap() {
+            entry["product"] = json!("evidence");
+        }
+        let error = refuse(&changed, Product::Evidence, "operator", "multiple evidence");
+        assert!(
+            error.contains("breg, second") && error.contains("exactly one"),
+            "{error}"
+        );
+        assert!(
+            error.contains("rstack evidence request prepare") && error.contains("--evidence-url"),
+            "{error}"
+        );
     }
 
     #[test]
