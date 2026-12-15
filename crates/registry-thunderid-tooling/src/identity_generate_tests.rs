@@ -215,6 +215,104 @@ fn refusal_codes(result: Result<Generated, ToolingError>) -> Vec<String> {
 }
 
 #[test]
+fn three_registers_and_one_session_exchange_client_generate_every_resource() {
+    let registers = [
+        ("farmers", "urn:breg:farmers", &["get"][..]),
+        ("land", "urn:breg:land", &["get", "search"][..]),
+        ("vehicles", "urn:breg:vehicles", &["lookup"][..]),
+    ];
+    let files = registers.map(|(name, ..)| {
+        let label = format!("registers/facts-{name}.yaml");
+        let contents = fixture(&label);
+        (label, contents)
+    });
+    let facts = files.each_ref().map(|(label, contents)| Source {
+        label,
+        bytes: contents.as_bytes(),
+    });
+    let public_jwks = ["farm-office", "portal-exchange"]
+        .map(|client| {
+            let path = format!("keys/{client}.jwks.json");
+            let bytes = fixture(&format!("registers/{path}")).into_bytes();
+            (path, bytes)
+        })
+        .into();
+    let generated = generate_with_session_runtime(
+        &Inputs {
+            deployment: Source {
+                label: "deployment.yaml",
+                bytes: fixture("registers/deployment.yaml").as_bytes(),
+            },
+            service: Source {
+                label: "service.yaml",
+                bytes: fixture("registers/service.yaml").as_bytes(),
+            },
+            facts: &facts,
+            public_jwks: &public_jwks,
+        },
+        Some(Source {
+            label: "session-runtime.yaml",
+            bytes: fixture("registers/session-runtime.yaml").as_bytes(),
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(generated.summary.resource_servers, 3);
+    let documents = resources(&generated);
+    let servers = of_type(&documents, "resource_server");
+    assert_eq!(servers.len(), 3);
+    let office = agent_for(&generated, "farm-office");
+    assert_eq!(
+        grants_for(&documents, &office["id"]),
+        BTreeMap::from([("urn:breg:farmers", json!(["records:get"]))])
+    );
+    let portal = agent_for(&generated, "portal-exchange");
+    assert_eq!(
+        portal["inboundAuthConfig"][0]["config"]["grantTypes"],
+        json!(["urn:ietf:params:oauth:grant-type:token-exchange"])
+    );
+
+    let receipt: Value = serde_json::from_slice(&generated.files[RECEIPT_FILE]).unwrap();
+    let inputs = &receipt["inputs"]["facts"];
+    let exchange = &receipt["sessionExchangeClients"]["portal-exchange"];
+    assert_eq!(inputs.as_object().unwrap().len(), 3);
+    assert_eq!(exchange["products"].as_object().unwrap().len(), 3);
+    assert_eq!(
+        exchange["audiences"],
+        json!(["urn:breg:farmers", "urn:breg:land", "urn:breg:vehicles"])
+    );
+    let mut ids = BTreeSet::new();
+    let mut digests = BTreeSet::new();
+    for ((name, audience, expected_actions), source) in registers.into_iter().zip(facts) {
+        let server = servers
+            .iter()
+            .find(|server| server["identifier"] == audience)
+            .expect("register resource server");
+        assert!(ids.insert(server["id"].as_str().unwrap()));
+        let resources = server["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0]["handle"], "records");
+        let actions: Vec<_> = resources[0]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|action| action["handle"].as_str().unwrap())
+            .collect();
+        assert_eq!(actions, expected_actions, "{audience}");
+
+        let digest = inputs[name]["digest"].as_str().unwrap();
+        assert!(digests.insert(digest));
+        assert_eq!(digest, digest_of(source.bytes));
+        let product = &exchange["products"][name];
+        assert_eq!(product["kind"], "breg");
+        assert_eq!(product["audience"], audience);
+        assert_eq!(product["accessProfiles"], json!([]));
+        assert_eq!(product["scopes"], json!([]));
+        assert_eq!(exchange["scopes"][audience], json!([]));
+    }
+}
+
+#[test]
 fn external_session_identity_projects_exchange_only() {
     let generated = run_session_projection(SESSION_EXCHANGE_RUNTIME).unwrap();
     let resources = resources(&generated);
