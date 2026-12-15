@@ -744,13 +744,23 @@ Existing context, policy IDs and authority names are retained.
 The suggested context contains the Plan's used inputs and changed fields.
 A changes projection needs ordinary Record read authority over those fields and rows, and an inputs-only alternative is printed beside that grant.
 Bypass writes are warnings for an operator to assess, and documents are never added to the proposed context.
-If the Action writes encrypted fields, BReg cannot export their before and after values.
-The command then asks you to author a supported context explicitly, such as an inputs-only context, and rerun; it never silently drops changed fields.
-An automatic context exceeding 64 context fields or 64 selected fields in one changes projection also requires an explicitly authored, minimised context.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_add.rs breg-changes-needed;
     crates/registry-caseworkctl/src/report.rs breg-changes-needed */}
-{/* TODO[evidence]: the 64 context field and 64 selected field limits are not named by a symbol found in provider_add.rs */}
+
+`bregctl check` rejects a Proposal-mode Action that writes an encrypted field, even with an inputs-only review context.
+The error names the Action and field.
+Keep the field encrypted and remove the write from the Proposal.
+Leave any required review in place.
+
+{/* Evidence: crates/registry-breg/src/immediate_actions.rs refuse_proposal_encrypted_field;
+    crates/registry-caseworkctl/tests/provider_add.rs encrypted_proposal_writes_block_provider_add_even_with_inputs_only_context */}
+
+If the default context exceeds 64 context fields or 64 selected fields in one changes projection, `caseworkctl provider add` stops without dropping fields.
+Write a minimised `reviewContext` and rerun the command.
+
+{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs ReviewContextBounds;
+    crates/registry-caseworkctl/tests/provider_add.rs oversized_default_contexts_require_explicit_minimized_contexts */}
 
 If the Action's start profiles use different row boundaries, author the human reviewer's Proposal and Record grants explicitly, then rerun.
 The command preserves a complete reviewer grant bound to `actorKind: human` and explicit `requesterClients`.

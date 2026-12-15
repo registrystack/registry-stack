@@ -278,11 +278,15 @@ Plan's used inputs and changed fields; a changes projection needs ordinary
 Record read authority over those fields and rows. An inputs-only alternative
 is printed beside that grant. Bypass writes are warnings for an operator to
 assess, and documents are never added to the proposed context.
-If the Action writes encrypted fields, BReg cannot export their before/after
-values. The command asks you to author a supported context explicitly, such as
-an inputs-only context, then rerun. It never silently drops changed fields.
-An automatic context exceeding 64 context fields or 64 selected fields in one
-changes projection also requires an explicitly authored, minimized context.
+
+`bregctl check` rejects a Proposal-mode Action that writes an encrypted field,
+even with an inputs-only review context. The error names the Action and field.
+Keep the field encrypted and remove the write from the Proposal.
+Leave any required review in place.
+
+If the default context exceeds 64 context fields or 64 selected fields in one
+changes projection, `caseworkctl provider add` stops without dropping fields.
+Write a minimized `reviewContext` and rerun the command.
 
 If the Action's start profiles use different row boundaries, author the human
 reviewer's Proposal and Record grants explicitly, then rerun. The command
