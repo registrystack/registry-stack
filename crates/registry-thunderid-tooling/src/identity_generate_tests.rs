@@ -487,6 +487,66 @@ fn a_session_exchange_client_lists_exactly_the_registers_it_reaches() {
 }
 
 #[test]
+fn a_scope_free_exchange_audience_counts_toward_the_server_limit_without_a_runtime() {
+    let case = registers();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("service.yaml"), case.service).unwrap();
+    fs::create_dir(root.join("keys")).unwrap();
+    let key = "keys/farm-office.jwks.json";
+    fs::write(root.join(key), fixture(&format!("registers/{key}"))).unwrap();
+
+    // Only land admits the exchange client, and it has no access profiles.
+    let mut land = parse(&case.facts["land"]);
+    land["accessProfiles"] = json!([]);
+    let mut facts = vec![root.join("land.yaml")];
+    fs::write(&facts[0], land.to_string()).unwrap();
+    let mut runtime = parse(&case.runtime);
+    runtime["modules"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|module| module["id"] == "land");
+    runtime["signIns"]["citizen"]["productTokens"]["scopes"] = json!([]);
+    let session = root.join("session-runtime.yaml");
+    fs::write(&session, runtime.to_string()).unwrap();
+
+    let mut deployment = parse(&case.deployment);
+    deployment["sessionExchangeClients"][0]["products"] = json!(["land"]);
+    deployment["audiences"] = json!({"land": land["audience"]});
+    let path = root.join("deployment.yaml");
+    let mut scoped = parse(&case.facts["farmers"]);
+    scoped["allowedClients"] = json!(["farm-office"]);
+    for name in ["farmers", "a", "b", "c", "d", "e", "f", "g"] {
+        scoped["audience"] = json!(format!("urn:breg:{name}"));
+        deployment["audiences"][name] = scoped["audience"].clone();
+        let file = root.join(format!("{name}.yaml"));
+        fs::write(&file, scoped.to_string()).unwrap();
+        facts.push(file);
+        if facts.len() < 8 {
+            continue;
+        }
+        fs::write(&path, deployment.to_string()).unwrap();
+        for runtime in [Some(session.as_path()), None] {
+            let checked =
+                crate::identity_check::check_file_with_session_runtime(&path, &facts, runtime);
+            let report = checked.report;
+            assert_eq!(report.warning_count(), usize::from(runtime.is_none()));
+            if runtime.is_none() {
+                let warning = &report.diagnostics()[0];
+                assert_eq!(warning.code, "identity.session.runtime-not-checked");
+                assert_eq!(warning.path, "/sessionExchangeClients");
+            }
+            assert_eq!(report.error_count(), usize::from(facts.len() == 9));
+            if facts.len() == 9 {
+                let error = report.diagnostics().last().unwrap();
+                assert_eq!(error.code, "platform.check.refused");
+                assert!(error.message.contains("1..=8 resource servers"));
+            }
+        }
+    }
+}
+
+#[test]
 fn external_session_identity_projects_exchange_only() {
     let generated = run_session_projection(SESSION_EXCHANGE_RUNTIME).unwrap();
     let resources = resources(&generated);
