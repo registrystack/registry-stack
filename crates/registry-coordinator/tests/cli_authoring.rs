@@ -227,7 +227,8 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
         String::from_utf8_lossy(&initialized.stderr)
     );
     let result: Value = serde_json::from_slice(&initialized.stdout).unwrap();
-    assert_eq!(result["status"], "initialized");
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["outcome"], "initialized");
     assert_eq!(
         result["created"],
         serde_json::json!([
@@ -274,7 +275,8 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
         String::from_utf8_lossy(&checked.stderr)
     );
     let result: Value = serde_json::from_slice(&checked.stdout).unwrap();
-    assert_eq!(result["status"], "valid");
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["outcome"], "valid");
     assert!(result["workflowRevision"]
         .as_str()
         .unwrap()
@@ -667,12 +669,7 @@ fn package_into_an_existing_directory_names_it_and_how_to_write_a_new_one() {
     assert!(text.contains("--output"), "{text}");
 }
 
-#[test]
-fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().canonicalize().unwrap().join("first-workflow");
-    let directory = path.to_str().unwrap();
-    assert!(cli(&["init", directory]).status.success());
+fn fail_notice_fixture(path: &std::path::Path) -> (std::path::PathBuf, String) {
     let fixture = path.join("fixtures/notice-accepted-after-virtual-wait.yaml");
     let text = fs::read_to_string(&fixture).unwrap();
     fs::write(
@@ -680,6 +677,14 @@ fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
         text.replacen("state: completed", "state: refused", 1),
     )
     .unwrap();
+    (fixture, text)
+}
+
+#[test]
+fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
+    let (root, path, _) = init_starter_project();
+    let directory = path.to_str().unwrap();
+    let (fixture, text) = fail_notice_fixture(&path);
     let output = root.path().canonicalize().unwrap().join("package");
     let refused = cli(&[
         "--format",
@@ -1223,6 +1228,153 @@ fn init_starter_project() -> (tempfile::TempDir, std::path::PathBuf, std::path::
 }
 
 #[test]
+fn every_json_report_opens_with_ok_command_status_api_version_kind_then_version() {
+    use registry_coordinator::cli::{CTL_REPORT_API_VERSION, CTL_REPORT_KIND};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap().join("first-workflow");
+    let project = path.to_str().unwrap();
+    let types = path.with_extension("ts");
+    let package = path.with_extension("package");
+    let json = |args: &[&str]| cli(&with_suffix(&["--format", "json"], args));
+    for (command, output) in [
+        ("init", json(&["init", project])),
+        ("check", json(&["check", project])),
+        ("test", json(&["test", project])),
+        (
+            "types",
+            json(&[
+                "types",
+                project,
+                "--language",
+                "typescript",
+                "--output",
+                types.to_str().unwrap(),
+            ]),
+        ),
+        (
+            "package",
+            json(&["package", project, "--output", package.to_str().unwrap()]),
+        ),
+        ("usage", json(&["init"])),
+    ] {
+        let ok = command != "usage";
+        let status = if ok { "complete" } else { "usage-error" };
+        assert_eq!(
+            output.status.code(),
+            Some(if ok { 0 } else { 2 }),
+            "{command}"
+        );
+        let prefix = format!(
+            r#"{{"ok":{ok},"command":"{command}","status":"{status}","apiVersion":"{CTL_REPORT_API_VERSION}","kind":"{CTL_REPORT_KIND}","version":""#
+        );
+        assert!(output.stdout.starts_with(prefix.as_bytes()), "{command}");
+    }
+}
+
+#[test]
+fn the_report_version_is_the_displayed_binary_version() {
+    let output = cli(&["--version"]);
+    assert!(output.status.success());
+    let displayed = std::str::from_utf8(&output.stdout).unwrap().trim_end();
+    let version = displayed.strip_prefix("coordinatorctl ").unwrap();
+    let (_root, path, _) = init_starter_project();
+    let report = json_success(&["--format", "json", "check", path.to_str().unwrap()]);
+    assert_eq!(report["version"], version);
+}
+
+#[test]
+fn check_and_explain_report_the_authored_version_as_workflow_version() {
+    let (_root, path, _) = init_starter_project();
+    let project = path.to_str().unwrap();
+    for arguments in [
+        &["--format", "json", "check", project][..],
+        &["--format", "json", "check", project, "--explain"],
+        &["--format", "json", "explain", project],
+    ] {
+        let report = json_success(arguments);
+        assert_eq!(report["workflowVersion"], "1");
+        assert_eq!(report["status"], "complete");
+        assert_eq!(report["outcome"], "valid");
+    }
+}
+
+#[test]
+fn command_words_are_outcomes_and_status_is_the_exit_class() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap().join("first-workflow");
+    let project = path.to_str().unwrap();
+    let runtime = path.join("runtime.yaml");
+    let types = path.with_extension("ts");
+    let facts = path.with_extension("yaml");
+    let success = |args: &[&str]| json_success(&with_suffix(&["--format", "json"], args));
+    let initialized = success(&["init", project]);
+    let valid = success(&["check", project]);
+    let exported = success(&[
+        "types",
+        project,
+        "--language",
+        "typescript",
+        "--output",
+        types.to_str().unwrap(),
+    ]);
+    let generated = success(&[
+        "generate",
+        "identity-facts",
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+        "--output",
+        facts.to_str().unwrap(),
+    ]);
+    let passed = success(&["test", project]);
+
+    let text = fs::read_to_string(&runtime)
+        .unwrap()
+        .replace("type: breg", "type: ${COORDINATOR_CHECK_PRODUCT}");
+    fs::write(&runtime, text).unwrap();
+    let warning = success(&["check", "--runtime-config", runtime.to_str().unwrap()]);
+    fail_notice_fixture(&path);
+    let failed = cli(&["--format", "json", "test", project]);
+    assert_eq!(failed.status.code(), Some(1));
+    let failed: Value = serde_json::from_slice(&failed.stdout).unwrap();
+
+    for (report, outcome) in [
+        (initialized, "initialized"),
+        (valid, "valid"),
+        (warning, "valid-with-warnings"),
+        (exported, "exported"),
+        (generated, "generated"),
+        (passed, "passed"),
+    ] {
+        assert_eq!(report["status"], "complete", "{outcome}");
+        assert_eq!(report["outcome"], outcome);
+    }
+    assert_eq!(failed["ok"], false);
+    assert_eq!(failed["status"], "domain-refusal");
+    assert_eq!(failed["outcome"], "failed");
+}
+
+#[test]
+fn a_command_without_a_word_reports_complete_and_no_outcome() {
+    let (_root, path, _) = init_starter_project();
+    let package = path.with_extension("package");
+    for report in [
+        json_success(&[
+            "--format",
+            "json",
+            "package",
+            path.to_str().unwrap(),
+            "--output",
+            package.to_str().unwrap(),
+        ]),
+        json_success(&["--format", "json", "explain", "transforms"]),
+    ] {
+        assert_eq!(report["status"], "complete");
+        assert!(report.get("outcome").is_none());
+    }
+}
+
+#[test]
 fn positional_authoring_grammar_covers_check_combinations_explain_topics_and_types() {
     for (command, positional, retired) in [
         ("init", "<DIRECTORY>", &["--directory", "--project"][..]),
@@ -1270,7 +1422,8 @@ fn positional_authoring_grammar_covers_check_combinations_explain_topics_and_typ
         &["--format", "json", "check", "--runtime-config", runtime][..],
     ] {
         let report = json_success(arguments);
-        assert_eq!(report["status"], "valid", "{arguments:?}");
+        assert_eq!(report["status"], "complete", "{arguments:?}");
+        assert_eq!(report["outcome"], "valid", "{arguments:?}");
         assert!(report.get("workflow").is_none(), "{arguments:?}");
     }
     for arguments in [
@@ -1301,7 +1454,8 @@ fn positional_authoring_grammar_covers_check_combinations_explain_topics_and_typ
         ][..],
     ] {
         let report = json_success(arguments);
-        assert_eq!(report["status"], "valid", "{arguments:?}");
+        assert_eq!(report["status"], "complete", "{arguments:?}");
+        assert_eq!(report["outcome"], "valid", "{arguments:?}");
         assert_eq!(report["workflow"], "first-workflow", "{arguments:?}");
     }
     let report = json_success(&[
@@ -1373,7 +1527,8 @@ fn positional_authoring_grammar_covers_check_combinations_explain_topics_and_typ
         ),
     ] {
         let report = json_success(arguments);
-        assert_eq!(report["status"], "exported", "{arguments:?}");
+        assert_eq!(report["status"], "complete", "{arguments:?}");
+        assert_eq!(report["outcome"], "exported", "{arguments:?}");
         assert_eq!(report["workflow"], "first-workflow", "{arguments:?}");
         assert!(
             report["workflowRevision"]

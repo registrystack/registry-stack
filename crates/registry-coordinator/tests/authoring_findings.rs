@@ -105,7 +105,9 @@ fn refused(root: &Path) -> (Value, Value) {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["status"], "domain-refusal");
+        report
     });
     (reports.next().unwrap(), reports.next().unwrap())
 }
@@ -189,7 +191,7 @@ fn a_function_returning_an_undeclared_label_is_reported_at_its_step_by_check_and
     {
         assert!(message.contains(expected), "{expected}: {message}");
     }
-    assert_eq!(test["status"], "failed");
+    assert_eq!(test["outcome"], "failed");
     assert_eq!(test["passed"], 0);
     assert_eq!(test["failed"], 6);
     assert!(test["fixtures"]
@@ -602,7 +604,8 @@ fn a_passing_test_reports_each_case_and_the_tally() {
     let json = cli(&["--format", "json", "test", root.to_str().unwrap()]);
     assert!(json.status.success());
     let report: Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(report["status"], "passed");
+    assert_eq!(report["status"], "complete");
+    assert_eq!(report["outcome"], "passed");
     assert_eq!(report["passed"], 6);
     assert_eq!(report["failed"], 0);
     // A case reports its name, status and the declared steps, state and
