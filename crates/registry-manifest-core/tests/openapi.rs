@@ -399,10 +399,11 @@ fn projection_respects_selected_path_servers_unless_explicitly_overridden() {
 #[test]
 fn projection_preserves_schema_literals_and_removes_only_annotations() {
     let literal = json!({"example":"x","nested":[{"examples":[true]}]});
+    let dependencies = json!({"example":["enum"],"examples":["default"]});
     let source = json!({
         "openapi":"3.1.0", "info":{"title":"Status","version":"1"},
         "components":{"schemas":{"Status":{
-            "type":"object","properties":{
+            "type":"object","dependentRequired":dependencies,"properties":{
                 "example":{"const":literal,"examples":[1]},
                 "enum":{"enum":[literal],"example":1},
                 "default":{"default":literal,"examples":[2]}
@@ -420,7 +421,9 @@ fn projection_preserves_schema_literals_and_removes_only_annotations() {
     });
     let projected =
         select_public_openapi(&serde_json::to_vec(&source).unwrap(), &["status"], None).unwrap();
-    let properties = &projected["components"]["schemas"]["Status"]["properties"];
+    let status = &projected["components"]["schemas"]["Status"];
+    assert_eq!(status["dependentRequired"], dependencies);
+    let properties = &status["properties"];
     assert_eq!(
         properties,
         &json!({"example":{"const":literal},"enum":{"enum":[literal]},"default":{"default":literal}})
@@ -439,7 +442,7 @@ fn literal_ref_fields_do_not_add_unrelated_components_to_the_public_contract() {
         "components":{"schemas":{"Private":{"type":"string","description":"unrelated"}}},
         "paths":{"/status":{"get":{
             "operationId":"status", "parameters":[{"name":"kind","in":"query","schema":{
-                "enum":[literal,{"$ref":"literal value"}]
+                "enum":[literal,{"$ref":"literal value"}], "dependentRequired":{"$ref":["example"]}
             }}]
         }}}
     });
