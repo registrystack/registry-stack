@@ -5064,6 +5064,43 @@ fn runtime_config_file_and_ancestors_require_trusted_ownership_and_modes() {
 
 #[cfg(unix)]
 #[test]
+fn offline_check_enforces_declared_posture_for_runtime_file_and_ancestor_modes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = RuntimeFixture::new();
+    let path = fixture.path("runtime.yaml");
+    let runtime = valid_runtime(&fixture.secret_root, &fixture.package_root)
+        .replace("        revokedKeyIds: [denied-kid]\n", "");
+    fs::write(&path, runtime).expect("runtime config writes");
+
+    let errors = |posture| {
+        check_runtime_config(&path, false, None, posture)
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.severity == registry_platform_yaml::Severity::Error)
+            .map(|diagnostic| diagnostic.code)
+            .collect::<Vec<_>>()
+    };
+    let set_modes = |file, directory| {
+        fs::set_permissions(&fixture.root, fs::Permissions::from_mode(directory))
+            .expect("runtime directory mode sets");
+        fs::set_permissions(&path, fs::Permissions::from_mode(file)).expect("runtime mode sets");
+    };
+    set_modes(0o600, 0o700);
+    assert!(errors(PRODUCTION_POSTURE).is_empty());
+    for (file, directory) in [(0o660, 0o700), (0o600, 0o770)] {
+        set_modes(file, directory);
+        assert!(errors(DEVELOPMENT_POSTURE).is_empty());
+        assert_eq!(
+            errors(PRODUCTION_POSTURE),
+            ["platform.runtime-config.unsafe-file"],
+            "file {file:o}, directory {directory:o}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn loaded_paths_must_not_be_symlinks() {
     use std::os::unix::fs::symlink;
 
