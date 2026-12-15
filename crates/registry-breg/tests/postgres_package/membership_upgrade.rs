@@ -209,18 +209,29 @@ async fn install_predecessor(
     .await
     .unwrap();
 
-    // The harness installs the current engine stores. Restore pre-retention
-    // hook privileges and record the fingerprint from the untouched seal.
+    // The harness installs the current engine stores. Restore the empty v0.58.0
+    // Proposal store and pre-retention hook privileges. Dropping party_scope
+    // also removes its paired null check with acting_for_party.
     let role = quote_identifier(database.runtime_role.as_str());
     migration
         .batch_execute(&format!(
-            "DROP FUNCTION registry_internal.prune_terminal_hook_deliveries(integer, integer);
+            "ALTER TABLE registry_internal.registry_proposal_state
+                 DROP COLUMN party_scope,
+                 DROP COLUMN party_refusal_binding,
+                 DROP COLUMN acting_for_party,
+                 DROP CONSTRAINT registry_proposal_state_blocked_reason_values,
+                 ADD CONSTRAINT registry_proposal_state_blocked_reason_values
+                 CHECK (blocked_reason IS NULL OR blocked_reason IN
+                     ('package-changed','application-refused','application-rebase'));
+             DROP FUNCTION registry_internal.prune_terminal_hook_deliveries(integer, integer);
              GRANT DELETE ON TABLE registry_internal.registry_outbox,
                  registry_internal.registry_webhook_deliveries,
                  registry_internal.registry_webhook_delivery_state TO {role};"
         ))
         .await
         .unwrap();
+    // Record the fingerprint from the untouched seal. Planning independently
+    // measures the restored catalog against it.
     assert_eq!(
         migration
             .execute(
