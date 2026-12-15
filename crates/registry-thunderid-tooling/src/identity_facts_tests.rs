@@ -129,18 +129,109 @@ fn a_claim_declared_with_two_types_is_refused() {
     );
 }
 
+fn land() -> IdentityFacts {
+    facts(
+        &BREG
+            .replace("urn:breg:example", "urn:breg:land")
+            .replace("records:get, records:search", "records:lookup")
+            .replace("case-write", "land-write"),
+    )
+}
+
+#[track_caller]
+fn assert_refusal(
+    result: Result<MergedFacts, ToolingError>,
+    expected_code: &str,
+    expected_location: &str,
+    expected_message: &str,
+) {
+    let Err(ToolingError::IdentityRefused {
+        code,
+        location,
+        message,
+    }) = result
+    else {
+        panic!("expected an identity refusal");
+    };
+    assert_eq!(code, expected_code);
+    assert_eq!(location, expected_location);
+    assert_eq!(message, expected_message);
+}
+
+const DUPLICATE_INSTANCE: &str = "one product states its facts twice for one audience. Supply each facts file once, and give each instance of the product its own audience.";
+const UNNAMED_INSTANCE: &str = "several identity facts documents state this product, and this one's audience has no name. Name the audience under audiences in the deployment file.";
+
 #[test]
-fn a_product_or_audience_stated_twice_is_refused() {
-    assert_eq!(
-        refusal(merge(vec![facts(BREG), facts(BREG)])),
-        "identity.facts.duplicate-product"
+fn an_unnamed_instance_of_a_repeated_product_is_refused() {
+    assert_refusal(
+        merge(vec![facts(BREG), land()]),
+        "identity.facts.instance-unnamed",
+        "facts[0]/audience",
+        UNNAMED_INSTANCE,
     );
+}
+
+#[test]
+fn one_product_stated_twice_for_one_audience_is_refused() {
+    for second in [facts(BREG), facts(&BREG.replace("case-read", "other-read"))] {
+        assert_refusal(
+            merge(vec![facts(BREG), second]),
+            "identity.facts.duplicate-product",
+            "facts[1]/product",
+            DUPLICATE_INSTANCE,
+        );
+    }
+}
+
+#[test]
+fn instances_that_declare_one_claim_with_two_types_are_refused() {
+    let mut other = land();
+    other
+        .claims
+        .insert("registry_purpose".into(), ClaimType::StringArray);
+    assert_refusal(
+        merge(vec![facts(BREG), other]),
+        "identity.facts.claim-conflict",
+        "facts[1]/claims",
+        "one claim is declared with two types",
+    );
+}
+
+#[test]
+fn instances_that_trust_different_issuers_are_refused() {
+    let mut other = land();
+    other.issuer = "https://other.example".into();
+    assert_refusal(
+        merge(vec![facts(BREG), other]),
+        "identity.facts.issuer-mismatch",
+        "facts[1]/issuer",
+        "the products trust different issuers",
+    );
+}
+
+#[test]
+fn two_instances_cannot_both_take_the_person_audience() {
+    assert_refusal(
+        person_merge(
+            vec![breg_like(), person_member("breg", "records:patch")],
+            Some(PERSON),
+        ),
+        "identity.facts.duplicate-product",
+        "facts[1]/product",
+        DUPLICATE_INSTANCE,
+    );
+}
+
+#[test]
+fn two_products_on_one_non_person_audience_are_refused() {
     let same_audience = EVIDENCE
         .replace("product: evidence", "product: other")
         .replace("urn:evidence:example", "urn:breg:example");
-    assert_eq!(
-        refusal(merge(vec![facts(BREG), facts(&same_audience)])),
-        "identity.facts.duplicate-audience"
+    assert_refusal(
+        merge(vec![facts(BREG), facts(&same_audience)]),
+        "identity.facts.duplicate-audience",
+        "facts[1]/audience",
+        "two products share one audience",
     );
 }
 
