@@ -1222,19 +1222,39 @@ mod tests {
     fn supported_cli_constraints_are_published() {
         let catalog = catalog();
         let evidencectl_init = find_command(&catalog.binaries, "evidencectl init");
-        assert!(evidencectl_init.constraints.iter().any(|constraint| {
-            constraint.kind == ConstraintKind::RequiredExactlyOne
-                && constraint.arguments
-                    == [
-                        "--openapi <OPENAPI>",
-                        "--transport <TRANSPORT>",
-                        "--template-dir <DIR>",
-                    ]
+        let profile = "--profile <PROFILE>";
+        let sources = [
+            "--openapi <OPENAPI>",
+            "--transport <TRANSPORT>",
+            "--starter <STARTER>",
+        ];
+        assert!(!evidencectl_init.constraints.iter().any(|constraint| {
+            matches!(
+                constraint.kind,
+                ConstraintKind::RequiredExactlyOne | ConstraintKind::RequiredOneOrMore
+            )
         }));
-        assert!(evidencectl_init
-            .options
-            .iter()
-            .any(|argument| argument.display == "--profile <PROFILE>" && argument.always_required));
+        assert!(evidencectl_init.options.iter().any(|argument| {
+            argument.display == profile
+                && !argument.always_required
+                && argument.possible_values == ["local"]
+        }));
+        for (index, &source) in sources.iter().enumerate() {
+            assert!(evidencectl_init.constraints.iter().any(|constraint| {
+                constraint.kind == ConstraintKind::RequiresAll
+                    && constraint.when.as_deref() == Some(source)
+                    && constraint.arguments == [profile]
+            }));
+            for other in &sources[index + 1..] {
+                assert!(has_conflict(evidencectl_init, source, other));
+            }
+        }
+        let source_choice = format!("<{}>", sources.join("|"));
+        assert!(evidencectl_init.constraints.iter().any(|constraint| {
+            constraint.kind == ConstraintKind::RequiresAll
+                && constraint.when.as_deref() == Some(profile)
+                && constraint.arguments == [source_choice.as_str()]
+        }));
 
         let source_suggest = find_command(&catalog.binaries, "evidencectl source suggest");
         assert!(source_suggest.constraints.iter().any(|constraint| {
