@@ -38,17 +38,9 @@ In `contacts`, use the `run_id` you set for [the running register](../change-a-r
 If you opened a new terminal or restarted the register, set `run_id="<run-id>"` with the ID from `rstack dev status .`.
 If the register is stopped, use the ID from `rstack dev start`.
 
-{/* The tutorial runner starts each page in a fresh shell. Restore the ID captured on the previous page.
-
-```sh test-cwd="contacts"
-run_id="<run-id>"
-```
-
-*/}
-
 Check the address for that run.
 
-```sh
+```sh test-cwd="contacts"
 rstack dev status "$run_id"
 ```
 

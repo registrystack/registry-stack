@@ -155,8 +155,8 @@ function printPlan(steps, checkout) {
 // counts the re-runs in a file beside the fence's output. A failing run stops
 // the journey on any attempt, as it would the first time.
 //
-// The script names every harness file by its literal path and sets no shell
-// variable, so a page's own variables neither see nor clobber the harness.
+// The script names every harness file by its literal path and uses no shell
+// variables for harness state, so a page's own variables cannot clobber it.
 async function journeyScript(pages, outDir, readerDir) {
   const file = (name) => quote(join(outDir, name));
   const node = quote(process.execPath);
@@ -172,6 +172,12 @@ async function journeyScript(pages, outDir, readerDir) {
     // An assignment can expose the value in any later command in this shell.
     let assigned = false;
     lines.push(`printf 'page %s\n' ${pageIndex} >${file('current')}`, '(');
+    // The client continues in the reader's terminal. Restore the Action
+    // exercise's run_id in the fresh shell the runner starts for this page.
+    if (steps[0]?.page === 'query-breg-client.mdx' && captures.has('<run-id>')) {
+      lines.push(`run_id="$(<${captures.get('<run-id>')})"`);
+      assigned = true;
+    }
     for (const step of steps) {
       const out = file(outName(index));
       // Only the quoted file read enters the script. Bash treats its result
