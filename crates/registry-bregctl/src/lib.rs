@@ -15,7 +15,7 @@ use std::process::{Command as ProcessCommand, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{FieldTypeSource, ModuleAssetSource, ModuleLockSource};
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
@@ -61,6 +61,7 @@ mod identity_facts;
 mod import_authority_lifecycle;
 mod init_from_model;
 mod instance_claim_lifecycle;
+mod junit;
 mod local_files;
 mod migration_draft;
 mod module_lock_patch;
@@ -234,7 +235,7 @@ static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
     about = "Base Registry Engine project checking and deterministic generation"
 )]
 struct Cli {
-    /// Emit the selected command's report in this format.
+    /// Emit the selected command's report in this format. Only test writes JUnit XML.
     #[arg(long, value_enum, global = true, default_value_t)]
     format: OutputFormat,
 
@@ -1994,6 +1995,7 @@ enum OutputFormat {
     #[default]
     Human,
     Json,
+    Junit,
     #[value(skip)]
     #[serde(skip)]
     JsonWithPosture(DeclaredPosture),
@@ -3147,8 +3149,11 @@ where
             OPERATIONAL_FAILURE_EXIT
         });
     }
-    let cli = match Cli::try_parse_from(&arguments) {
-        Ok(cli) => cli,
+    let parsed = Cli::command()
+        .try_get_matches_from(&arguments)
+        .and_then(|matches| Cli::from_arg_matches(&matches).map(|cli| (cli, matches)));
+    let (cli, matches) = match parsed {
+        Ok(parsed) => parsed,
         Err(error) => {
             if matches!(
                 error.kind(),
@@ -3186,6 +3191,12 @@ where
             );
         }
     };
+
+    if cli.format == OutputFormat::Junit
+        && !matches!(&cli.command, Command::Test(args) if !args.fingerprint_only)
+    {
+        return junit::unsupported(&matches, stderr);
+    }
 
     let run_posture_flag = match &cli.command {
         Command::List { .. } => Some(None),
@@ -4352,10 +4363,7 @@ fn supporting_service(
                 .arg(args.runtime_config)
                 .arg("check")
                 .arg("--format")
-                .arg(match format {
-                    OutputFormat::Human => "human",
-                    OutputFormat::Json | OutputFormat::JsonWithPosture(_) => "json",
-                });
+                .arg(if format.is_json() { "json" } else { "human" });
             if args.deny_warnings {
                 command.arg("--deny-warnings");
             }
@@ -4385,22 +4393,19 @@ fn reject_service_format(
         DiagnosticArtifact::CommandArguments,
         SuggestedAction::CorrectCommandUsage,
     );
-    match format {
-        OutputFormat::Json | OutputFormat::JsonWithPosture(_) => {
-            let result = write_ctl_report(format, &mut *stdout, &report)
-                .map_err(io::Error::other)
-                .and_then(|()| writeln!(stdout));
-            if result.is_err() {
-                let _ = writeln!(stderr, "bregctl: output could not be written");
-                return ExitCode::from(OPERATIONAL_FAILURE_EXIT);
-            }
+    if format.is_json() {
+        let result = write_ctl_report(format, &mut *stdout, &report)
+            .map_err(io::Error::other)
+            .and_then(|()| writeln!(stdout));
+        if result.is_err() {
+            let _ = writeln!(stderr, "bregctl: output could not be written");
+            return ExitCode::from(OPERATIONAL_FAILURE_EXIT);
         }
-        OutputFormat::Human => {
-            let _ = writeln!(
-                stderr,
-                "error: --format does not apply to the {command} service"
-            );
-        }
+    } else {
+        let _ = writeln!(
+            stderr,
+            "error: --format does not apply to the {command} service"
+        );
     }
     ExitCode::from(USAGE_EXIT)
 }
@@ -15503,28 +15508,39 @@ fn write_schema_test_success(
         write_ctl_report(format, &mut *stdout, report)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
+    } else if format == OutputFormat::Junit {
+        stdout
+            .write_all(junit::success(report).as_bytes())
+            .and_then(|()| write_schema_test_human(report, stderr))
     } else {
-        render_report_with_findings(
-            &format!(
-                "Fixture run passed. {}.",
-                report::counted(report.successful_journey_ids.len(), "journey")
-            ),
-            &[
-                ("profile", "production".to_owned()),
-                ("registry revision", report.registry_revision.clone()),
-                ("schema fingerprint", report.schema_fingerprint.clone()),
-                (
-                    "successful journeys",
-                    list_or_none(&report.successful_journey_ids),
-                ),
-                ("receipt sha256", report.receipt.sha256.clone()),
-                ("receipt bytes", report.receipt.byte_length.to_string()),
-            ],
-            &report.diagnostics,
-            stdout,
-        )
+        write_schema_test_human(report, stdout)
     };
     write_result(result, stderr)
+}
+
+fn write_schema_test_human(
+    report: &SchemaTestSuccessReport,
+    output: &mut dyn Write,
+) -> io::Result<()> {
+    render_report_with_findings(
+        &format!(
+            "Fixture run passed. {}.",
+            report::counted(report.successful_journey_ids.len(), "journey")
+        ),
+        &[
+            ("profile", "production".to_owned()),
+            ("registry revision", report.registry_revision.clone()),
+            ("schema fingerprint", report.schema_fingerprint.clone()),
+            (
+                "successful journeys",
+                list_or_none(&report.successful_journey_ids),
+            ),
+            ("receipt sha256", report.receipt.sha256.clone()),
+            ("receipt bytes", report.receipt.byte_length.to_string()),
+        ],
+        &report.diagnostics,
+        output,
+    )
 }
 
 fn write_schema_fingerprint(
@@ -17073,6 +17089,11 @@ fn write_refusal(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
+    if format == OutputFormat::Junit {
+        if let Err(error) = stdout.write_all(junit::failure(refusal).as_bytes()) {
+            return write_result(Err(error), stderr);
+        }
+    }
     match refusal {
         Refusal::Tool(report) => write_failure(report, format, stdout, stderr),
         Refusal::Document(refusal) => write_document_failure(refusal, format, stdout, stderr),
@@ -20430,6 +20451,27 @@ mod tests {
     }
 
     #[test]
+    fn junit_reports_a_document_refusal_as_setup() {
+        let refusal = Refusal::Document(DocumentRefusal {
+            command: "test",
+            subject: "the fixture journeys",
+            report: registry_platform_yaml::Report::new(vec![
+                registry_platform_yaml::Diagnostic::error(
+                    "config.missing-key",
+                    "/journeys",
+                    "Missing journeys.",
+                    "Supply journeys.",
+                ),
+            ]),
+        });
+        let xml = junit_test_output(ExitCode::from(1), |format, stdout, stderr| {
+            write_refusal(&refusal, format, stdout, stderr)
+        });
+        assert!(xml.contains(r#"<testcase classname="setup" name="bregctl test">"#));
+        assert!(xml.contains(r#"<failure message="Missing journeys."/>"#));
+    }
+
+    #[test]
     fn a_fixture_run_names_its_journeys_the_way_an_export_names_its_fields() {
         for (journeys, expected) in [
             (Vec::new(), "successful journeys  none\n"),
@@ -20474,7 +20516,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fixture_run_over_a_drifted_baseline_reports_the_drift_in_both_formats() {
+    fn a_fixture_run_over_a_drifted_baseline_reports_the_drift_in_all_formats() {
         let signed = format!("sha256:{}", "1".repeat(64));
         let measured = format!("sha256:{}", "2".repeat(64));
         let report = SchemaTestSuccessReport {
@@ -20533,6 +20575,12 @@ mod tests {
             "{rendered}"
         );
         assert!(stderr.is_empty());
+
+        let xml = junit_test_output(ExitCode::SUCCESS, |format, stdout, stderr| {
+            write_schema_test_success(&report, format, stdout, stderr)
+        });
+        assert!(xml.contains(r#"tests="1" failures="0""#));
+        assert!(!xml.contains("migration.rehearsal.baseline-fingerprint-drift"));
     }
 
     #[test]
