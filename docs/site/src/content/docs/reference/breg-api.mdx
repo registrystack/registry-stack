@@ -1006,6 +1006,7 @@ If you omit the profile and several admit without an admitting default, BReg lis
 For an immediate Action, `required` means the value must be present at Invoke.
 For a Proposal Action, Start, Edit, Revise, and Rebase can retain an incomplete draft, and Submit enforces required inputs before any plan runs.
 Supplied values are always typed and remain subject to the selected profile's input authority.
+In a fixed Plan, a `fromInput` assignment to an optional field writes nothing if you omit its optional input.
 Immediate Invoke commits one atomic plan, and Proposal Start returns a durable Proposal with its own locator and revision.
 Generated TypeScript and Python project types come from the same compiled contract, and generic metadata clients remain available.
 
@@ -1144,7 +1145,14 @@ counted on the metrics listener rather than journaled; see
 | Idempotency | Supply a valid `Idempotency-Key` where required, but omit it for ingestion run creation, chunk submission and cancellation. |
 | Batch header | Remove `If-Match` and put `ifMatch` on each item that requires it. |
 
-If Proposal Submit names a missing required `/input/<apiName>`, edit the draft before submitting again.
+Immediate Invoke and Proposal Submit return `400 request.invalid` if a required input is missing or a fixed Plan effect has nothing to write.
+In both cases, `fieldPath` names an input at `/input/<apiName>`.
+BReg reports missing required inputs first. Otherwise, it takes the first empty effect in Plan order and names its first optional input in declaration order.
+Supply the input when you invoke again. For a Proposal, edit the draft before submitting again.
+
+{/* Evidence: crates/registry-breg/src/plan.rs (omitted_optional_input_index, input_for_empty_effect);
+    crates/registry-breg/src/api/actions.rs (parse_body);
+    crates/registry-breg/src/proposal_prepare.rs (validate_inputs) */}
 
 | Request | `fieldPath` |
 | --- | --- |

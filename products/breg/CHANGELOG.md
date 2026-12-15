@@ -19,6 +19,11 @@
   For `breg.action.input-structured-nullable`, change the structured input
   schema to reject top-level JSON `null`. If `set` copies the input to a field,
   keep their schemas identical. Use `clear` in a patch to empty an optional field.
+  Proposal Submit now matches immediate Invoke when you omit an optional
+  input mapped to an optional field. A create leaves the field unset and a
+  patch keeps its value. If an effect has nothing to write, both return
+  `400 request.invalid` with `fieldPath` set to `/input/<apiName>` for the
+  first optional input the effect reads in declaration order.
 
 - `GET /v1/acting-for/parties` and its compiled OpenAPI schema
   (`BRegActingForPartiesPageV1`, including

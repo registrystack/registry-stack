@@ -106,9 +106,19 @@ The facility Action Plan uses `registry.action-plan/v1` and `ctx.inputs`.
 
 A Proposal draft may omit an input declared `required: true` during Start, Edit, Revise, or Rebase.
 Every value that is present must still match its declared type, nullability, and the caller's `writableInputs` authority.
-Submit requires every required input and only then runs the Plan.
-Immediate Invoke remains complete and strict at invocation.
+Submit and immediate Invoke check all required inputs before running the Plan.
 Starting or editing an incomplete draft does not run the planner or disclose whether a target exists.
+
+In a fixed Plan, Submit and Invoke skip assignments from omitted optional inputs to optional fields.
+The frozen changes include only the fields the effect writes.
+If a required input is missing or a fixed effect has nothing to write, Submit returns `400 request.invalid`.
+The `fieldPath` names the missing required input or the first declared optional input the effect reads (`/input/<apiName>`).
+The Proposal stays in draft. Edit the draft to supply the input and submit again.
+
+{/* Evidence: crates/registry-breg/src/proposal_prepare.rs (validate_inputs, omitted_optional_input_index);
+    crates/registry-breg/src/proposal_prepare/tests.rs (omitted_optional_patch_field_is_absent_from_the_frozen_changes,
+    omitted_optional_create_field_is_absent_from_the_frozen_changes);
+    crates/registry-breg/tests/postgres_proposal.rs (submit_with_nothing_to_write_is_refused_at_the_first_optional_input_and_the_draft_stays_editable) */}
 
 `commitGuards` checks frozen input and current target requirements at commit.
 Submission freezes exact inputs, effects, target revisions, the Action revision, the review selection, and the effect digest.
