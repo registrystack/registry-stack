@@ -813,6 +813,84 @@ fn private_dates_keep_canonical_format_validation() {
 }
 
 #[test]
+fn a_definition_description_never_reaches_the_bundle() {
+    let original = project();
+    let mut edited = serde_json::to_value(&original).unwrap();
+    let definition = &mut edited["assertionDefinitions"]["active-status"];
+    definition["description"] = json!("Definition review note");
+    definition["outputs"]["active"]["description"] = json!("Output review note");
+    let edited = serde_json::from_value(edited).unwrap();
+
+    let before = compile_project(&original, &scripts()).unwrap();
+    let after = compile_project(&edited, &scripts()).unwrap();
+    let requirement = &after.model["requirements"][0];
+    assert!(requirement.get("label").is_none());
+    assert!(requirement.get("display").is_none());
+    assert!(requirement["concepts"][0].get("label").is_none());
+    assert!(before.model == after.model);
+    assert!(before.artifacts == after.artifacts);
+}
+
+fn add_wallet_display(definition: &mut Value, order: &[&str]) {
+    definition["label"] = json!({"en": "Status", "fr": "Statut"});
+    definition["outputs"]["active"]["label"] = json!({"en": "Active", "fr": "Actif"});
+    definition["display"] = json!({
+        "order": order,
+        "logo": {"uri": "https://registry.example.org/logo.png?v=3", "altText": {"fr": "Sceau"}},
+        "backgroundColor": "#12107c",
+        "textColor": "#FFFFFF"
+    });
+}
+
+#[test]
+fn display_never_changes_the_behavior_revision() {
+    let original = project();
+    let before = compile::definition_dependencies(&original, "active-status").unwrap();
+    let mut edited = serde_json::to_value(&original).unwrap();
+    add_wallet_display(
+        &mut edited["assertionDefinitions"]["active-status"],
+        &["active"],
+    );
+    let mut edited: project::EvidenceProject = serde_json::from_value(edited).unwrap();
+    assert!(before == compile::definition_dependencies(&edited, "active-status").unwrap());
+
+    let definition = edited.assertion_definitions.values_mut().next().unwrap();
+    let output = definition.outputs.values_mut().next().unwrap();
+    output.concept = "urn:example:concept:other".to_owned();
+    assert!(before != compile::definition_dependencies(&edited, "active-status").unwrap());
+}
+
+#[test]
+fn compile_carries_labels_and_display_into_the_bundle() {
+    let mut document = serde_json::to_value(project()).unwrap();
+    let definition = &mut document["assertionDefinitions"]["active-status"];
+    definition["outputs"]["verified"] = json!({
+        "concept": "urn:example:concept:verified", "type": "boolean", "label": "Verified"
+    });
+    add_wallet_display(definition, &["verified", "active"]);
+    let project = serde_json::from_value(document.clone()).unwrap();
+    let mut scripts = scripts();
+    scripts.insert(
+        "functions/derive.rhai".to_owned(),
+        r#"fn derive(facts, selectors, context) {
+            [#{output: "active", value: facts.active}, #{output: "verified", value: true}]
+        }"#
+        .to_owned(),
+    );
+    let compiled = compile_project(&project, &scripts).unwrap();
+    let requirement = &compiled.model["requirements"][0];
+    let definition = &document["assertionDefinitions"]["active-status"];
+    assert!(requirement["label"] == definition["label"]);
+    assert!(requirement["display"] == definition["display"]);
+    for (index, name) in ["active", "verified"].into_iter().enumerate() {
+        let concept = &requirement["concepts"][index];
+        assert!(concept["handle"] == name);
+        assert!(concept["label"] == definition["outputs"][name]["label"]);
+        assert!(concept["constraints"].get("label").is_none());
+    }
+}
+
+#[test]
 fn presentation_metadata_does_not_change_compiled_semantics_or_behavior_dependencies() {
     let original = project();
     let mut edited = serde_json::to_value(&original).unwrap();
@@ -826,8 +904,12 @@ fn presentation_metadata_does_not_change_compiled_semantics_or_behavior_dependen
     edited["assertionDefinitions"]["active-status"]["outputs"]["active"]["label"] = json!("Active");
     let edited: project::EvidenceProject = serde_json::from_value(edited).unwrap();
     let a = compile_project(&original, &scripts()).unwrap();
-    let b = compile_project(&edited, &scripts()).unwrap();
-    assert_eq!(a.model, b.model);
+    let mut b = compile_project(&edited, &scripts()).unwrap();
+    let concept = b.model["requirements"][0]["concepts"][0]
+        .as_object_mut()
+        .unwrap();
+    assert!(concept.remove("label") == Some(json!("Active")));
+    assert!(a.model == b.model);
     assert_eq!(a.artifacts, b.artifacts);
     assert_eq!(
         compile::definition_dependencies(&original, "active-status"),
