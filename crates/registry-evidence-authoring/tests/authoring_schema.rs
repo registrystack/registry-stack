@@ -27,7 +27,9 @@ use registry_evidence_authoring::{
     schema::{documents, PROJECT_SCHEMA_FILE, TARGET_AUTHORITY_SCHEMA_FILE, TARGET_SCHEMA_FILE},
     target,
 };
-use registry_platform_yaml::{Reader, Severity, MAXIMUM_DIAGNOSTICS_PER_FILE};
+use registry_platform_yaml::{
+    read_document, Expect, Reader, Severity, MAXIMUM_DIAGNOSTICS_PER_FILE,
+};
 use serde_json::Value;
 
 /// The envelope every question below is read with. The corpus states only the
@@ -1202,6 +1204,64 @@ fn a_label_accepts_text_or_a_language_map() {
         assert_eq!(definition["label"], label);
         assert_eq!(definition["outputs"]["adult"]["label"], label);
     }
+}
+
+#[test]
+fn project_display_is_optional_and_closed_in_schema_and_reader() {
+    let schema = schema(PROJECT_SCHEMA_FILE);
+    let mut document = project_with_boolean_outputs(3);
+    let definition = &mut document["assertionDefinitions"]["adult-status"];
+    definition["label"] = serde_json::json!({"en": "Adult status", "fr": "Majorité"});
+    let check_display = |document: &Value| {
+        assert!(schema.is_valid(document));
+        let bytes = serde_json::to_vec_pretty(document).unwrap();
+        let Ok(decoded) = project::read_project("evidence.json", &bytes) else {
+            panic!("expected a valid project display");
+        };
+        let round_trip = serde_json::to_value(decoded.value).unwrap();
+        let path = "/assertionDefinitions/adult-status/display";
+        assert!(round_trip.pointer(path) == document.pointer(path));
+    };
+    check_display(&document);
+    for display in [
+        serde_json::json!({"order": ["output-3", "output-1"]}),
+        serde_json::json!({"logo": {
+            "uri": "https://registry.example.org/logo.png?v=3",
+            "altText": "Seal"
+        }}),
+        serde_json::json!({
+            "logo": {"uri": "https://registry.example.org/logo.png", "altText": {"fr": "Sceau"}},
+            "backgroundColor": "#12107c",
+            "textColor": "#FFFFFF"
+        }),
+    ] {
+        document["assertionDefinitions"]["adult-status"]["display"] = display;
+        check_display(&document);
+    }
+
+    document["assertionDefinitions"]["adult-status"]["display"]["backgroundImage"] =
+        serde_json::json!("https://registry.example.org/image.png");
+    assert!(!schema.is_valid(&document));
+    let bytes = serde_json::to_vec_pretty(&document).unwrap();
+    let Err(report) = project::read_project("evidence.json", &bytes) else {
+        panic!("expected an unknown display key to be refused");
+    };
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected one unknown display key diagnostic");
+    };
+    assert_eq!(diagnostic.severity, Severity::Error);
+    assert_eq!(diagnostic.code, "config.unknown-key");
+    assert_eq!(
+        diagnostic.path,
+        "/assertionDefinitions/adult-status/display/backgroundImage"
+    );
+    let document = read_document("evidence.json", &bytes, &Expect::one(&project::PROJECT)).unwrap();
+    let at = document.key_span_of(&diagnostic.path).unwrap().start;
+    let source = diagnostic.source.as_ref().unwrap();
+    assert_eq!(
+        (source.line, source.column),
+        (Some(at.line), Some(at.column))
+    );
 }
 
 #[test]
