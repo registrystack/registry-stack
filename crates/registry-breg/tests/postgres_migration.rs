@@ -1612,6 +1612,7 @@ async fn reconcile_completable_target(check_mismatch: bool, legacy: bool) {
     assert_eq!(completed.outcome, ReconcileOutcome::Completable);
     assert!(completed.executed);
     let mut target = target_identity(&package);
+    assert_reconciliation_transition(&completable, &completed, &active, &target, &package);
     target.activation_id = activation_at(&database, 2).await;
     assert_ready_target(&database, &target).await;
     assert_activation_posture(&database, posture.as_str()).await;
@@ -1685,6 +1686,7 @@ async fn reconciliation_reverts_a_target_that_reached_no_durable_step() {
         .await
         .expect("the pinned target is abandoned");
     assert!(reverted.executed);
+    assert_reconciliation_transition(&revertible, &reverted, &active, &active, &abandoned);
     assert_ready_target(&database, &active).await;
     assert_eq!(
         ledger_snapshot(&database)
@@ -8404,6 +8406,34 @@ async fn ledger_snapshot(database: &TestDatabase) -> Vec<(String, String, String
         .into_iter()
         .map(|row| (row.get(0), row.get(1), row.get(2)))
         .collect()
+}
+
+fn assert_reconciliation_transition(
+    assessment: &ReconcileReport,
+    result: &ReconcileReport,
+    before: &ExpectedRegistryIdentity,
+    after: &ExpectedRegistryIdentity,
+    target: &VerifiedPackage,
+) {
+    assert_eq!(assessment.maintenance_status.as_deref(), Some("failed"));
+    assert_eq!(
+        assessment.maintenance_target_package_digest.as_deref(),
+        Some(target.package_digest())
+    );
+    assert_eq!(
+        assessment.active_package_digest.as_ref(),
+        Some(&before.package_digest)
+    );
+    assert_eq!(assessment.target_package_digest, target.package_digest());
+
+    assert_eq!(result.outcome, assessment.outcome);
+    assert_eq!(result.maintenance_status.as_deref(), Some("ready"));
+    assert_eq!(result.maintenance_target_package_digest, None);
+    assert_eq!(
+        result.active_package_digest.as_ref(),
+        Some(&after.package_digest)
+    );
+    assert_eq!(result.target_package_digest, target.package_digest());
 }
 
 async fn assert_non_ready_target(

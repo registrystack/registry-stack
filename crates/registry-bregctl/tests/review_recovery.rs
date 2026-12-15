@@ -81,3 +81,52 @@ fn review_recovery_help_describes_the_exact_operator_contract() {
         assert!(stdout.contains("--submission-version <VERSION>"));
     }
 }
+
+#[test]
+fn retry_application_help_explains_blocked_work_and_attempt_limits() {
+    let plain_help = |args: &[&str]| {
+        let (status, stdout, stderr) = run(args);
+        assert_eq!(status, 0);
+        assert!(stderr.is_empty());
+        let help = stdout
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        assert!(
+            !help.contains("blocked by executor authorization"),
+            "{help}"
+        );
+        assert!(
+            !help.contains("correcting its credentials or grants"),
+            "{help}"
+        );
+        help
+    };
+    plain_help(&["bregctl", "--help"]);
+    plain_help(&["bregctl", "review-recovery", "--help"]);
+    let help = plain_help(&["bregctl", "review-recovery", "retry-application", "--help"]);
+    for term in [
+        "current",
+        "submitted",
+        "blocked",
+        "withdraw",
+        "dependency-outage",
+        "source-unavailable",
+        "executor-unavailable",
+        "lease-expired",
+    ] {
+        assert!(help.contains(term), "missing {term} in {help}");
+    }
+    assert!(
+        help.contains("attempts remain") || help.contains("attempts left"),
+        "{help}"
+    );
+    assert!(
+        help.contains("one more attempt")
+            || help.contains("one extra attempt")
+            || help.contains("one further attempt"),
+        "{help}"
+    );
+    assert!(help.contains("1,000") || help.contains("1000"), "{help}");
+}

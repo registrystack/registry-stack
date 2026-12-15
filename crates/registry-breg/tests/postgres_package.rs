@@ -56,8 +56,8 @@ use registry_breg::event_destination::EventDestinationCompatibilityInventory;
 use registry_breg::history_schema::{serialize_descriptor, HistorySchemaDescriptor};
 use registry_breg::migration::{
     apply_verified_package, plan_verified_package, read_activation_status,
-    read_recorded_registry_state, ActivationDeployment, ApplyPrecondition, ApplyRoles,
-    ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError, PlannedActivation,
+    read_recorded_registry_state, ActivationDeployment, ActivationStatus, ApplyPrecondition,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError, PlannedActivation,
 };
 #[cfg(feature = "tooling")]
 use registry_breg::migration_plan::{
@@ -68,7 +68,7 @@ use registry_breg::migration_plan::{
 use registry_breg::migration_reconcile::v051_predecessor_catalog_for_test;
 use registry_breg::migration_reconcile::{
     reconcile_failed_migration, ReconcileActiveCatalog, ReconcileAudit, ReconcileOutcome,
-    ReconcileRequest, ReconcileTimeouts,
+    ReconcileReport, ReconcileRequest, ReconcileTimeouts,
 };
 use registry_breg::package::{
     change_set_to_applicable_migration_plan, compiled_registry_change_set, load_package,
@@ -1378,6 +1378,26 @@ async fn policy_only_snapshot_grant_add_and_remove_apply_without_ddl() {
     database.cleanup().await;
 }
 
+fn assert_reconcile_report_identity(
+    report: &ReconcileReport,
+    status: &ActivationStatus,
+    target_digest: &str,
+) {
+    assert_eq!(
+        report.maintenance_status.as_ref(),
+        Some(&status.maintenance_status)
+    );
+    assert_eq!(
+        report.maintenance_target_package_digest,
+        status.maintenance_target_package_digest
+    );
+    assert_eq!(
+        report.active_package_digest.as_ref(),
+        Some(&status.identity.package_digest)
+    );
+    assert_eq!(report.target_package_digest, target_digest);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_retains_history_for_an_interrupted_metadata_only_successor() {
     let database = TestDatabase::create(1).await;
@@ -1530,6 +1550,7 @@ async fn reconciliation_retains_history_for_an_interrupted_metadata_only_success
         .expect("assessment can bind the pinned metadata-only successor");
     assert_eq!(assessed.outcome, ReconcileOutcome::Completable);
     assert!(!assessed.executed);
+    assert_reconcile_report_identity(&assessed, &pinned, target.package_digest());
     assert_eq!(read_status().await, pinned);
     assert!(
         retained_history_descriptor(&database, &pending.activation_id)
@@ -1543,6 +1564,7 @@ async fn reconciliation_retains_history_for_an_interrupted_metadata_only_success
     assert_eq!(completed.outcome, ReconcileOutcome::Completable);
     assert!(completed.executed);
     let ready = read_status().await;
+    assert_reconcile_report_identity(&completed, &ready, target.package_digest());
     assert_eq!(ready.maintenance_status, "ready");
     assert!(ready.maintenance_target_package_digest.is_none());
     assert_eq!(ready.identity.activation_id, pending.activation_id);
