@@ -460,6 +460,42 @@ fn the_person_audience_must_be_an_absolute_uri() {
 }
 
 #[test]
+fn audiences_read_and_a_bad_name_value_or_repeated_audience_is_refused() {
+    let text =
+        |entry: &str| format!("audiences:\n  farmers: urn:breg:farmers\n  {entry}\n{DEPLOYMENT}");
+    for (entry, path, column) in [
+        ("bad/name: urn:breg:land", "/audiences/bad~1name", 3),
+        ("land: relative", "/audiences/land", 9),
+        ("land: urn:breg:farmers", "/audiences/land", 9),
+    ] {
+        let Err(error) = read_text(&text(entry)) else {
+            panic!("accepted invalid audiences at {path}");
+        };
+        let diagnostics = error.report().expect("a refused file").diagnostics();
+        assert_eq!(diagnostics.len(), 1);
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.code, "identity.deployment.invalid-audiences");
+        assert_eq!(diagnostic.path, path);
+        assert_eq!(
+            diagnostic.message,
+            "an audiences entry is not a local identifier naming an absolute URI, or two names give one audience"
+        );
+        assert_eq!(
+            diagnostic.suggested_action,
+            "Write each entry as name: audience, with the audience the product's identity facts state, and each audience once."
+        );
+        let source = diagnostic.source.as_ref().expect("positioned diagnostic");
+        assert_eq!((source.line, source.column), (Some(3), Some(column)));
+        if entry == "land: urn:breg:farmers" {
+            assert_eq!(diagnostic.related[0].path, "/audiences/farmers");
+        }
+    }
+    let (deployment, _) = read_text(&text("land: urn:breg:land")).expect("distinct audiences read");
+    assert_eq!(deployment.audiences["farmers"], "urn:breg:farmers");
+    assert_eq!(deployment.audiences["land"], "urn:breg:land");
+}
+
+#[test]
 fn a_client_declares_its_side_of_the_trust_line() {
     let (deployment, _) = read_text(DEPLOYMENT).expect("reads");
     assert_eq!(deployment.clients[0].side, None);
