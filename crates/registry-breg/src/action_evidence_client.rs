@@ -15,7 +15,8 @@ use std::{
 use chrono::{DateTime, Utc};
 use registry_evidence_client::{
     EvidenceClient, EvidenceClientConfig, EvidenceClientError, EvidenceRequestSpec,
-    EvidenceResponseFormat, RetainedEvidenceVerification, SubjectExpectations,
+    EvidenceResponseFormat, RetainedEvidenceVerification, SubjectExpectations, TokenError,
+    TransportKind,
 };
 use serde_json::Value;
 
@@ -29,7 +30,7 @@ pub const ACTION_EVIDENCE_MAXIMUM_LIFETIME_SECONDS: u64 = 300;
 use crate::action_evidence_validation::validate_subjects;
 pub use crate::action_evidence_validation::{
     validate_call_arguments, validate_selected_outputs, EvidenceAcquisitionFailure,
-    EvidenceSubjects,
+    EvidenceRecoveryClass, EvidenceSubjects,
 };
 
 pub struct EvidenceProviderBinding {
@@ -111,7 +112,7 @@ impl EvidenceActionClient {
                 clock_skew_seconds: 0,
                 subject_expectations: SubjectExpectations::AcceptFirstUse,
             })
-            .map_err(|_| EvidenceAcquisitionFailure::Configuration)?;
+            .map_err(map_client_failure)?;
         // Capture the closed context before obtaining the response. Never infer
         // expectations from the bytes being verified.
         let verification = binding.client.retain_verification(&prepared);
@@ -310,11 +311,40 @@ async fn wait_cancelled(deadline: Instant, cancellation: &AtomicBool) {
     }
 }
 
+fn is_outage_transport(kind: TransportKind) -> bool {
+    matches!(
+        kind,
+        TransportKind::Connect | TransportKind::Timeout | TransportKind::Exchange
+    )
+}
+
 fn map_client_failure(error: EvidenceClientError) -> EvidenceAcquisitionFailure {
     match error {
+        EvidenceClientError::Unavailable { .. }
+        | EvidenceClientError::Denied { status: 429, .. }
+        | EvidenceClientError::Token(TokenError::Unavailable) => {
+            EvidenceAcquisitionFailure::Unavailable
+        }
+        EvidenceClientError::Transport { kind }
+        | EvidenceClientError::Token(TokenError::Transport { kind })
+            if is_outage_transport(kind) =>
+        {
+            EvidenceAcquisitionFailure::Unavailable
+        }
+        EvidenceClientError::NotAvailable { .. }
+        | EvidenceClientError::NotAvailableStatus { .. } => {
+            EvidenceAcquisitionFailure::NotAvailable
+        }
         EvidenceClientError::Verification(_) => EvidenceAcquisitionFailure::Verification,
-        EvidenceClientError::Configuration { .. } => EvidenceAcquisitionFailure::Configuration,
-        _ => EvidenceAcquisitionFailure::Unavailable,
+        EvidenceClientError::Configuration { .. }
+        | EvidenceClientError::Token(TokenError::Configuration { .. }) => {
+            EvidenceAcquisitionFailure::Configuration
+        }
+        // Fail closed: protocol mismatches, denied credentials, invalid
+        // requests, oversized bodies, nonce failures, development peers,
+        // remaining token faults, and any unrecognized client error never
+        // enter automatic retry.
+        _ => EvidenceAcquisitionFailure::NotAccepted,
     }
 }
 
@@ -340,7 +370,10 @@ fn validate_observation_age(
 mod tests {
     use super::*;
     use crate::action_evidence_validation::validate_selector_field;
-    use registry_evidence_client::definitions::{SelectorField, SelectorValueOrigin};
+    use registry_evidence_client::{
+        definitions::{SelectorField, SelectorValueOrigin},
+        NonceError, OAuthErrorCode, VerificationError,
+    };
 
     #[test]
     fn retained_jsonb_bound_counts_postgres_separator_spaces_at_one_mebibyte() {
@@ -756,6 +789,414 @@ mod tests {
         assert!(
             validate_selected_outputs(&cap, &BTreeMap::from([("status".into(), Value::Null)]))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn evidence_client_failures_map_to_exactly_one_recovery_class() {
+        let unavailable = |status, code: &str| EvidenceClientError::Unavailable {
+            status,
+            code: code.into(),
+            trace_id: None,
+        };
+        let denied = |status, code: &str, retry_after_seconds| EvidenceClientError::Denied {
+            status,
+            code: code.into(),
+            trace_id: None,
+            retry_after_seconds,
+        };
+        let protocol =
+            |status, code: Option<&str>, retry_after_seconds| EvidenceClientError::Protocol {
+                status,
+                code: code.map(str::to_owned),
+                trace_id: None,
+                retry_after_seconds,
+            };
+        let invalid_request = |status, code: &str| EvidenceClientError::InvalidRequest {
+            status,
+            code: code.into(),
+            trace_id: None,
+        };
+
+        let cases = [
+            // Outage: no answer, or a well-formed answer that says "not now".
+            (
+                "valid 503 service.unavailable problem",
+                unavailable(503, "service.unavailable"),
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "valid 503 source.unavailable problem",
+                unavailable(503, "source.unavailable"),
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "valid 5xx problem with unrecognized code",
+                unavailable(502, "provider.future-fault"),
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "transport connect failure",
+                EvidenceClientError::Transport {
+                    kind: TransportKind::Connect,
+                },
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "transport timeout failure",
+                EvidenceClientError::Transport {
+                    kind: TransportKind::Timeout,
+                },
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "transport exchange failure",
+                EvidenceClientError::Transport {
+                    kind: TransportKind::Exchange,
+                },
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "token unavailable",
+                EvidenceClientError::Token(TokenError::Unavailable),
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "token transport connect",
+                EvidenceClientError::Token(TokenError::Transport {
+                    kind: TransportKind::Connect,
+                }),
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "token transport timeout",
+                EvidenceClientError::Token(TokenError::Transport {
+                    kind: TransportKind::Timeout,
+                }),
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "token transport exchange",
+                EvidenceClientError::Token(TokenError::Transport {
+                    kind: TransportKind::Exchange,
+                }),
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "denied 429 rate-limited",
+                denied(429, "evidence.rate-limited", Some(5)),
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                "denied 429 with unrecognized code and no retry-after",
+                denied(429, "evidence.future-limit", None),
+                EvidenceRecoveryClass::Outage,
+            ),
+            // Not accepted: malformed, unverifiable, denied credential, or setup fault.
+            (
+                "protocol 503 without valid problem",
+                protocol(503, None, None),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "protocol 503 with outage-like code and retry-after",
+                protocol(503, Some("service.unavailable"), Some(5)),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "protocol 200 contract mismatch",
+                protocol(200, None, None),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "protocol 422 malformed problem",
+                protocol(422, None, None),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "nonce entropy failure",
+                EvidenceClientError::Nonce(NonceError::Entropy),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "nonce non-canonical failure",
+                EvidenceClientError::Nonce(NonceError::NotCanonical),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "development peer",
+                EvidenceClientError::DevelopmentPeer,
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "client configuration failure",
+                EvidenceClientError::Configuration {
+                    reason: "unusable client",
+                },
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "transport response too large",
+                EvidenceClientError::Transport {
+                    kind: TransportKind::ResponseTooLarge,
+                },
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "token transport response too large",
+                EvidenceClientError::Token(TokenError::Transport {
+                    kind: TransportKind::ResponseTooLarge,
+                }),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "token refused",
+                EvidenceClientError::Token(TokenError::Refused {
+                    code: OAuthErrorCode::InvalidClient,
+                }),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "denied 401",
+                denied(401, "auth.invalid-credential", None),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "denied 403",
+                denied(403, "evidence.denied", None),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "denied 403 with outage-like code and retry-after",
+                denied(403, "service.unavailable", Some(5)),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "denied non-429 status fails closed",
+                denied(503, "service.unavailable", None),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "invalid request 400",
+                invalid_request(400, "evidence.invalid-request"),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "invalid request 404",
+                invalid_request(404, "resource.not-found"),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                "invalid request 406",
+                invalid_request(406, "format.unsupported"),
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            // Not satisfied: valid 422 answer on the merits.
+            (
+                "valid 422 evidence.unavailable",
+                EvidenceClientError::NotAvailable { trace_id: None },
+                EvidenceRecoveryClass::NotSatisfied,
+            ),
+            (
+                "valid 422 unrecognized problem code",
+                EvidenceClientError::NotAvailableStatus {
+                    code: "evidence.future-unavailable".into(),
+                    trace_id: None,
+                },
+                EvidenceRecoveryClass::NotSatisfied,
+            ),
+            (
+                "valid 422 with outage-like code",
+                EvidenceClientError::NotAvailableStatus {
+                    code: "service.unavailable".into(),
+                    trace_id: None,
+                },
+                EvidenceRecoveryClass::NotSatisfied,
+            ),
+        ];
+
+        for (case, error, expected) in cases {
+            let mapped = map_client_failure(error);
+            assert_eq!(
+                mapped.recovery_class(),
+                expected,
+                "{case}: mapped to {mapped:?}"
+            );
+        }
+
+        // Preserve existing static distinctions within the not-accepted class.
+        for error in [
+            VerificationError::MalformedJws,
+            VerificationError::ProtectedHeader,
+            VerificationError::Key,
+            VerificationError::Signature,
+            VerificationError::Payload,
+            VerificationError::Policy,
+            VerificationError::Time,
+            VerificationError::Disclosure,
+            VerificationError::KeyBinding,
+        ] {
+            let mapped = map_client_failure(EvidenceClientError::Verification(error));
+            assert_eq!(
+                mapped,
+                EvidenceAcquisitionFailure::Verification,
+                "{error:?}"
+            );
+            assert_eq!(
+                mapped.recovery_class(),
+                EvidenceRecoveryClass::NotAccepted,
+                "{error:?}"
+            );
+        }
+        assert_eq!(
+            map_client_failure(EvidenceClientError::Configuration {
+                reason: "unusable client",
+            }),
+            EvidenceAcquisitionFailure::Configuration
+        );
+        // Valid 422 stays distinct from invalid selector arguments.
+        for error in [
+            EvidenceClientError::NotAvailable { trace_id: None },
+            EvidenceClientError::NotAvailableStatus {
+                code: "evidence.future-unavailable".into(),
+                trace_id: None,
+            },
+        ] {
+            let mapped = map_client_failure(error);
+            assert_eq!(mapped, EvidenceAcquisitionFailure::NotAvailable);
+            assert_ne!(mapped, EvidenceAcquisitionFailure::InvalidArguments);
+            assert_eq!(mapped.recovery_class(), EvidenceRecoveryClass::NotSatisfied);
+        }
+        for (failure, expected) in [
+            (
+                EvidenceAcquisitionFailure::Unavailable,
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                EvidenceAcquisitionFailure::Cancelled,
+                EvidenceRecoveryClass::Outage,
+            ),
+            (
+                EvidenceAcquisitionFailure::NotAccepted,
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                EvidenceAcquisitionFailure::Verification,
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                EvidenceAcquisitionFailure::Expired,
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                EvidenceAcquisitionFailure::BudgetExceeded,
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                EvidenceAcquisitionFailure::Configuration,
+                EvidenceRecoveryClass::NotAccepted,
+            ),
+            (
+                EvidenceAcquisitionFailure::InvalidArguments,
+                EvidenceRecoveryClass::NotSatisfied,
+            ),
+            (
+                EvidenceAcquisitionFailure::NotAvailable,
+                EvidenceRecoveryClass::NotSatisfied,
+            ),
+        ] {
+            assert_eq!(failure.recovery_class(), expected, "{failure:?}");
+        }
+    }
+
+    #[test]
+    fn token_failures_other_than_unavailable_and_transport_are_not_accepted() {
+        let cases = [
+            (
+                "token invalid",
+                TokenError::Invalid {
+                    reason: "service unavailable",
+                },
+            ),
+            (
+                "token configuration",
+                TokenError::Configuration {
+                    reason: "unusable token provider",
+                },
+            ),
+            (
+                "token transport response too large",
+                TokenError::Transport {
+                    kind: TransportKind::ResponseTooLarge,
+                },
+            ),
+            (
+                "token refused invalid_request",
+                TokenError::Refused {
+                    code: OAuthErrorCode::InvalidRequest,
+                },
+            ),
+            (
+                "token refused invalid_client",
+                TokenError::Refused {
+                    code: OAuthErrorCode::InvalidClient,
+                },
+            ),
+            (
+                "token refused invalid_grant",
+                TokenError::Refused {
+                    code: OAuthErrorCode::InvalidGrant,
+                },
+            ),
+            (
+                "token refused unauthorized_client",
+                TokenError::Refused {
+                    code: OAuthErrorCode::UnauthorizedClient,
+                },
+            ),
+            (
+                "token refused unsupported_grant_type",
+                TokenError::Refused {
+                    code: OAuthErrorCode::UnsupportedGrantType,
+                },
+            ),
+            (
+                "token refused invalid_scope",
+                TokenError::Refused {
+                    code: OAuthErrorCode::InvalidScope,
+                },
+            ),
+            (
+                "token refused invalid_target",
+                TokenError::Refused {
+                    code: OAuthErrorCode::InvalidTarget,
+                },
+            ),
+            (
+                "token refused other",
+                TokenError::Refused {
+                    code: OAuthErrorCode::Other,
+                },
+            ),
+            ("token scope narrowed", TokenError::ScopeNarrowed),
+            ("token protocol 200", TokenError::Protocol { status: 200 }),
+            ("token protocol 400", TokenError::Protocol { status: 400 }),
+            ("token protocol 503", TokenError::Protocol { status: 503 }),
+        ];
+
+        for (case, error) in cases {
+            let mapped = map_client_failure(EvidenceClientError::Token(error));
+            assert_eq!(
+                mapped.recovery_class(),
+                EvidenceRecoveryClass::NotAccepted,
+                "{case}: mapped to {mapped:?}"
+            );
+        }
+        assert_eq!(
+            map_client_failure(EvidenceClientError::Token(TokenError::Configuration {
+                reason: "unusable token provider",
+            })),
+            EvidenceAcquisitionFailure::Configuration
         );
     }
 }

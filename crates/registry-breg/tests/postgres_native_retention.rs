@@ -4,6 +4,8 @@
 #[path = "support/client_http.rs"]
 #[allow(dead_code)]
 mod client_http;
+#[path = "support/maintenance_cli.rs"]
+mod maintenance_cli;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
@@ -655,6 +657,28 @@ async fn native_erasure_reports_sensitive_copies_and_preserves_only_bounded_revi
         "loopback provider accepted the original request"
     );
     let current = client.read_proposal(&submitted).await.unwrap().value;
+    let pinned_preview = operator.dry_run(scope(&current)).await.unwrap();
+    assert_eq!(pinned_preview.proposal_state, "submitted");
+    assert_eq!(pinned_preview.retention_mode, "operator-erase");
+    assert!(pinned_preview.pinned);
+    assert!(!pinned_preview.eligible_for_erasure);
+    assert!(!pinned_preview.detail_erased);
+    assert_eq!(pinned_preview.erasure.proposal_snapshots, 1);
+    assert_eq!(pinned_preview.erasure.attachment_references, 1);
+    assert!(fixture.database.activation_audit_entries().is_empty());
+    assert_eq!(
+        client
+            .download_proposal_attachment(&current, "support")
+            .await
+            .unwrap()
+            .value
+            .as_bytes(),
+        b"retention-attachment-canary"
+    );
+    assert_eq!(
+        operator.erase(scope(&current)).await,
+        Err(registry_breg::proposal_retention::ProposalRetentionError::ActiveDetailPinned)
+    );
     let apply = client.prepare_proposal(&current,"apply",json!({"submissionVersion":1,"effectDigest":current.effect_digest().unwrap(),"reason":"retention-reason-canary"}),&key("scope-apply")).unwrap();
     let applied = client.execute_proposal(&apply).await.unwrap().value;
     let id = uuid::Uuid::parse_str(applied.id()).unwrap();
@@ -662,12 +686,19 @@ async fn native_erasure_reports_sensitive_copies_and_preserves_only_bounded_revi
     // authorization journey. This test proves their retention scope only.
     fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_state SET action_title='retention-title-canary' WHERE proposal_id=$1",&[&id]).await.unwrap();
     fixture.database.admin.execute("INSERT INTO registry_internal.registry_proposal_task_authority (action_id,proposal_id,submission_version,binding) VALUES ('correct-name',$1,1,$2)",&[&id,&json!({"selectors":{"synthetic":"retention-selector-canary"}})]).await.unwrap();
-    let before: Value = fixture.database.admin.query_one("SELECT jsonb_build_object(
+    let detail_sql = "SELECT jsonb_build_object(
         'input',s.input,'title',s.action_title,'task',(SELECT binding FROM registry_internal.registry_proposal_task_authority WHERE proposal_id=s.proposal_id),'snapshot',p.snapshot,'targets',(SELECT jsonb_agg(jsonb_build_array(base_snapshot,after_snapshot)) FROM registry_internal.registry_proposal_targets WHERE proposal_id=s.proposal_id),
         'reason',(SELECT reason FROM registry_internal.registry_proposal_applications WHERE proposal_id=s.proposal_id),
         'request',r.create_request,'binding',r.accepted_binding,'result',(SELECT result FROM registry_internal.registry_proposal_review_results WHERE proposal_id=s.proposal_id))
         FROM registry_internal.registry_proposal_state s JOIN registry_internal.registry_proposal_submissions p USING(action_id,proposal_id,submission_version)
-        JOIN registry_internal.registry_proposal_review_submissions r USING(action_id,proposal_id,submission_version) WHERE s.proposal_id=$1",&[&id]).await.unwrap().get(0);
+        JOIN registry_internal.registry_proposal_review_submissions r USING(action_id,proposal_id,submission_version) WHERE s.proposal_id=$1";
+    let before: Value = fixture
+        .database
+        .admin
+        .query_one(detail_sql, &[&id])
+        .await
+        .unwrap()
+        .get(0);
     assert!(before["input"]
         .to_string()
         .contains("retention-value-canary"));
@@ -701,8 +732,11 @@ async fn native_erasure_reports_sensitive_copies_and_preserves_only_bounded_revi
         .unwrap()
         .iter()
         .all(|row| !row["snapshot"].is_null()));
+    let audit_before_preview = fixture.database.activation_audit_entries().len();
     let dry = operator.dry_run(scope(&applied)).await.unwrap();
+    assert!(!dry.pinned);
     assert!(dry.eligible_for_erasure);
+    assert!(!dry.detail_erased);
     assert_eq!(dry.erasure.proposal_snapshots, 1);
     assert_eq!(dry.erasure.target_snapshots, 1);
     assert_eq!(dry.erasure.draft_inputs, 1);
@@ -712,10 +746,35 @@ async fn native_erasure_reports_sensitive_copies_and_preserves_only_bounded_revi
     assert_eq!(dry.erasure.review_accepted_bindings, 1);
     assert_eq!(dry.erasure.review_result_payloads, 1);
     assert!(dry.erasure.idempotency_results >= 3);
+    assert_eq!(
+        fixture.database.activation_audit_entries().len(),
+        audit_before_preview
+    );
+    let after_preview: Value = fixture
+        .database
+        .admin
+        .query_one(detail_sql, &[&id])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(after_preview, before);
+    assert_eq!(
+        client
+            .download_proposal_attachment(&applied, "support")
+            .await
+            .unwrap()
+            .value
+            .as_bytes(),
+        b"retention-attachment-canary"
+    );
     let erased = operator.erase(scope(&applied)).await.unwrap();
     assert_eq!(
         erased.erasure, dry.erasure,
         "dry-run and committed report count the same scope"
+    );
+    assert_eq!(
+        fixture.database.activation_audit_entries().len(),
+        audit_before_preview + 2
     );
     let remaining = fixture.database.admin.query_one("SELECT
         s.input IS NULL AND s.action_title IS NULL,
@@ -861,6 +920,13 @@ async fn native_proposal_erasure_refuses_a_failed_request_audit_without_changing
             fixture.database.runtime_role.clone(),
             audit,
         );
+    let preview = operator.dry_run(scope(&proposal)).await.unwrap();
+    assert!(!preview.pinned);
+    assert!(preview.eligible_for_erasure);
+    assert!(!preview.detail_erased);
+    assert_eq!(preview.erasure.proposal_snapshots, 1);
+    assert_eq!(preview.erasure.attachment_references, 1);
+    assert!(capture.entries().is_empty());
     assert!(matches!(
         operator.erase(scope(&proposal)).await,
         Err(registry_breg::proposal_retention::ProposalRetentionError::Unavailable)
@@ -903,7 +969,17 @@ async fn external_tombstones_survive_late_writes_failed_rechecks_and_backend_cha
         .map(|(path, bytes)| (path.clone(), bytes.clone()))
         .unwrap();
     let operator = cleanup(&fixture, s3.storage.clone());
+    let requests_before = s3.state.requests.load(Ordering::SeqCst);
+    let preview = operator.dry_run(scope(&proposal)).await.unwrap();
+    assert!(!preview.pinned);
+    assert!(preview.eligible_for_erasure);
+    assert!(!preview.detail_erased);
+    assert_eq!(s3.state.requests.load(Ordering::SeqCst), requests_before);
+    assert_eq!(s3.state.deletes.load(Ordering::SeqCst), 0);
+    assert_eq!(s3.state.bytes.lock().await.get(&object.0), Some(&object.1));
+    assert!(fixture.database.activation_audit_entries().is_empty());
     let erased = operator.erase(scope(&proposal)).await.unwrap();
+    assert_eq!(erased.erasure, preview.erasure);
     assert_eq!(erased.external_deletion_tombstones, 1);
     assert!(s3.state.bytes.lock().await.is_empty());
     s3.state
@@ -935,6 +1011,29 @@ async fn external_tombstones_survive_late_writes_failed_rechecks_and_backend_cha
         .await
         .is_err());
     s3.state.mode.store(0, Ordering::SeqCst);
+    let requests_before = s3.state.requests.load(Ordering::SeqCst);
+    let deletes_before = s3.state.deletes.load(Ordering::SeqCst);
+    let audit_before = fixture.database.activation_audit_entries().len();
+    let pending_preview = operator.dry_run(scope(&proposal)).await.unwrap();
+    assert!(pending_preview.detail_erased);
+    assert_eq!(pending_preview.erasure, Default::default());
+    assert_eq!(s3.state.requests.load(Ordering::SeqCst), requests_before);
+    assert_eq!(s3.state.deletes.load(Ordering::SeqCst), deletes_before);
+    assert_eq!(s3.state.bytes.lock().await.get(&object.0), Some(&object.1));
+    assert_eq!(
+        fixture.database.activation_audit_entries().len(),
+        audit_before
+    );
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT state FROM registry_internal.registry_attachment_blobs",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "delete_pending");
     let result = operator.cleanup_attachments().await.unwrap();
     assert_eq!(result.pending_external_deletions, 0);
     assert_eq!(result.external_deletion_tombstones, 1);
@@ -954,7 +1053,10 @@ async fn external_tombstones_survive_late_writes_failed_rechecks_and_backend_cha
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exhausted_work() {
-    use registry_breg::review_recovery::{ReviewRecoveryOperatorService, ReviewRecoveryScope};
+    use registry_breg::review_recovery::{
+        ReviewRecoveryError, ReviewRecoveryOperatorService, ReviewRecoveryRefusal,
+        ReviewRecoveryScope,
+    };
     let fixture =
         client_http::ClientFixture::start(registry(true), claims("author", "zone-a")).await;
     let draft = start(&fixture, "Retry", "retry-start").await;
@@ -975,7 +1077,14 @@ async fn native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exha
         &fixture,
         AttachmentStorage::Database,
     ));
-    let original=fixture.database.admin.query_one("SELECT job_id,proposal_digest,system_grant_revision FROM registry_internal.registry_proposal_application_jobs WHERE proposal_id=$1",&[&id]).await.unwrap();
+    let admin = &fixture.database.admin;
+    let read_job = "SELECT job_id,proposal_digest,system_grant_revision,state,attempt_count,
+                           maximum_attempts,last_error_code
+                      FROM registry_internal.registry_proposal_application_jobs WHERE proposal_id=$1";
+    let set_job = "UPDATE registry_internal.registry_proposal_application_jobs
+                      SET state=$2,attempt_count=$3,last_error_code=$4,maximum_attempts=$5
+                    WHERE proposal_id=$1";
+    let original = admin.query_one(read_job, &[&id]).await.unwrap();
     let job: uuid::Uuid = original.get(0);
     let digest: String = original.get(1);
     let grant: String = original.get(2);
@@ -984,34 +1093,740 @@ async fn native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exha
         proposal_id: id,
         submission_version: 1,
     };
-    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_application_jobs SET state='blocked',attempt_count=1,last_error_code='dependency-outage' WHERE proposal_id=$1",&[&id]).await.unwrap();
-    for (state, attempts, code) in [
-        ("applying", 1, "dependency-outage"),
-        ("blocked", 3, "dependency-outage"),
-        ("blocked", 1, "target-stale"),
+    for (state, attempts, maximum, code) in [
+        ("applying", 1, 3, "dependency-outage"),
+        ("blocked", 3, 3, "application-refused"),
+        ("blocked", 3, 3, "lease-expired"),
+        ("blocked", 1, 3, "target-stale"),
+        ("blocked", 1000, 1000, "dependency-outage"),
+        ("blocked", 1000, 1000, "source-unavailable"),
+        ("blocked", 1000, 1000, "executor-unavailable"),
     ] {
-        fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_application_jobs SET state=$2,attempt_count=$3,last_error_code=$4 WHERE proposal_id=$1",&[&id,&state,&attempts,&code]).await.unwrap();
-        assert!(operator.retry_application(scope()).await.is_err());
-        let row=fixture.database.admin.query_one("SELECT state,attempt_count,last_error_code FROM registry_internal.registry_proposal_application_jobs WHERE proposal_id=$1",&[&id]).await.unwrap();
-        assert_eq!(row.get::<_, String>(0), state);
-        assert_eq!(row.get::<_, i32>(1), attempts);
-        assert_eq!(row.get::<_, String>(2), code);
+        admin
+            .execute(set_job, &[&id, &state, &attempts, &code, &maximum])
+            .await
+            .unwrap();
+        assert_eq!(
+            operator.retry_application(scope()).await.unwrap_err(),
+            ReviewRecoveryError::Ineligible {
+                reason: ReviewRecoveryRefusal::ApplicationState,
+                state: state.into(),
+                code: Some(code.into()),
+            }
+        );
+        let row = admin.query_one(read_job, &[&id]).await.unwrap();
+        assert_eq!(row.get::<_, String>("state"), state);
+        assert_eq!(row.get::<_, i32>("attempt_count"), attempts);
+        assert_eq!(row.get::<_, String>("last_error_code"), code);
+        assert_eq!(row.get::<_, i32>("maximum_attempts"), maximum);
+        if attempts == 1000 {
+            use registry_breg_client::{
+                BRegApplicationRecoveryHint, BRegProposalApplicationReason, BRegProposalTurn,
+            };
+            let held = fixture
+                .http
+                .client
+                .read_proposal(&submitted)
+                .await
+                .unwrap()
+                .value;
+            assert_eq!(held.turn(), Some(BRegProposalTurn::Official));
+            let status = held.application_status().unwrap();
+            assert_eq!(
+                status.reason,
+                Some(BRegProposalApplicationReason::DependencyOutage)
+            );
+            assert_eq!(status.recovery, Some(BRegApplicationRecoveryHint::Retry));
+            assert!(!status.automatic_retry.as_ref().unwrap().scheduled);
+            assert!(!fixture
+                .mutations
+                .run_automatic_proposal_once_for_test()
+                .await
+                .unwrap());
+        }
     }
-    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_application_jobs SET state='blocked',attempt_count=1,last_error_code='dependency-outage' WHERE proposal_id=$1",&[&id]).await.unwrap();
+    admin
+        .execute(set_job, &[&id, &"blocked", &1, &"dependency-outage", &3])
+        .await
+        .unwrap();
     let wrong = format!("sha256:{}", "f".repeat(64));
     for column in ["proposal_digest", "system_grant_revision"] {
         fixture.database.admin.execute(&format!("UPDATE registry_internal.registry_proposal_application_jobs SET {column}=$2 WHERE proposal_id=$1"),&[&id,&wrong]).await.unwrap();
-        assert!(operator.retry_application(scope()).await.is_err());
+        assert!(matches!(
+            operator.retry_application(scope()).await,
+            Err(ReviewRecoveryError::Ineligible {
+                reason: ReviewRecoveryRefusal::DetailErased,
+                ..
+            })
+        ));
         fixture.database.admin.execute(&format!("UPDATE registry_internal.registry_proposal_application_jobs SET {column}=$2 WHERE proposal_id=$1"),&[&id,&if column=="proposal_digest"{&digest}else{&grant}]).await.unwrap();
     }
-    let recovery = operator.retry_application(scope()).await.unwrap();
-    assert_eq!(recovery.state, "queued");
-    let row=fixture.database.admin.query_one("SELECT job_id,proposal_digest,system_grant_revision,state,attempt_count FROM registry_internal.registry_proposal_application_jobs WHERE proposal_id=$1",&[&id]).await.unwrap();
-    assert_eq!(row.get::<_, uuid::Uuid>(0), job);
-    assert_eq!(row.get::<_, String>(1), digest);
-    assert_eq!(row.get::<_, String>(2), grant);
-    assert_eq!(row.get::<_, String>(3), "queued");
-    assert_eq!(row.get::<_, i32>(4), 1);
+    for (attempts, maximum, code, expected) in [
+        (1, 3, "dependency-outage", 3),
+        (3, 3, "dependency-outage", 4),
+        (3, 3, "source-unavailable", 4),
+        (3, 3, "executor-unavailable", 4),
+        (999, 999, "dependency-outage", 1000),
+    ] {
+        admin
+            .execute(set_job, &[&id, &"blocked", &attempts, &code, &maximum])
+            .await
+            .unwrap();
+        let recovery = operator.retry_application(scope()).await.unwrap();
+        assert_eq!(recovery.state, "queued");
+        assert_eq!(recovery.previous_code.as_deref(), Some(code));
+        assert_eq!(
+            operator.retry_application(scope()).await.unwrap_err(),
+            ReviewRecoveryError::Ineligible {
+                reason: ReviewRecoveryRefusal::ApplicationState,
+                state: "queued".into(),
+                code: None,
+            }
+        );
+        let row = admin.query_one(read_job, &[&id]).await.unwrap();
+        assert_eq!(row.get::<_, uuid::Uuid>(0), job);
+        assert_eq!(row.get::<_, String>(1), digest);
+        assert_eq!(row.get::<_, String>(2), grant);
+        assert_eq!(row.get::<_, String>(3), "queued");
+        assert_eq!(row.get::<_, i32>(4), attempts);
+        assert_eq!(row.get::<_, i32>(5), expected);
+    }
     assert_operator_audit_identity(&fixture);
+    fixture.finish().await;
+}
+
+async fn retention_detail_snapshot(
+    fixture: &client_http::ClientFixture,
+    proposal: &registry_breg_client::BRegProposal,
+) -> Value {
+    let id = uuid::Uuid::parse_str(proposal.id()).unwrap();
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT jsonb_build_object(
+                'state', s.state,
+                'submissionVersion', s.submission_version,
+                'input', s.input,
+                'detailErasedAt', s.detail_erased_at,
+                'submissions', (SELECT count(*) FROM registry_internal.registry_proposal_submissions
+                                WHERE proposal_id = s.proposal_id),
+                'snapshot', p.snapshot,
+                'erasedAt', p.erased_at,
+                'targets', (SELECT jsonb_agg(jsonb_build_array(base_snapshot, after_snapshot) ORDER BY target_entity_id, target_record_id)
+                            FROM registry_internal.registry_proposal_targets
+                            WHERE proposal_id = s.proposal_id),
+                'attachments', (SELECT count(*) FROM registry_internal.registry_proposal_attachments
+                                WHERE proposal_id = s.proposal_id AND erased_at IS NULL),
+                'blobs', (SELECT count(*) FROM registry_internal.registry_attachment_blobs),
+                'receipts', (SELECT count(*) FROM registry_internal.registry_idempotency i
+                             JOIN registry_internal.registry_proposal_idempotency_links l
+                               USING (key_reference)
+                             WHERE l.proposal_id = s.proposal_id AND i.response_body IS NOT NULL)
+            )
+            FROM registry_internal.registry_proposal_state s
+            LEFT JOIN registry_internal.registry_proposal_submissions p
+              USING (action_id, proposal_id, submission_version)
+            WHERE s.proposal_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn assert_detail_and_attachment_retained(
+    fixture: &client_http::ClientFixture,
+    proposal: &registry_breg_client::BRegProposal,
+    before: &Value,
+    expected_attachment: &[u8],
+) {
+    assert_eq!(&retention_detail_snapshot(fixture, proposal).await, before);
+    assert_eq!(
+        fixture
+            .http
+            .client
+            .download_proposal_attachment(proposal, "support")
+            .await
+            .unwrap()
+            .value
+            .as_bytes(),
+        expected_attachment
+    );
+}
+
+fn assert_refused_erasure_audit(fixture: &client_http::ClientFixture) {
+    let audit = fixture.database.activation_audit_entries();
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0]["record"]["phase"], "attempt");
+    assert_eq!(audit[1]["record"]["phase"], "terminal");
+    assert_eq!(audit[1]["record"]["outcome"], "refused");
+    assert!(audit[1]["record"].get("resultCount").is_none());
+    assert_operator_audit_identity(fixture);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retain_mode_preview_reports_ineligible_applied_proposal_and_apply_refuses_without_erasure()
+{
+    let mut source = registry_source(false);
+    source["actions"]["correct-name"]["execution"]["proposal"]["retention"] =
+        json!({"mode": "retain"});
+    let fixture =
+        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let proposal = applied(&fixture, "retain").await;
+    let operator = cleanup(&fixture, AttachmentStorage::Database);
+
+    let before = retention_detail_snapshot(&fixture, &proposal).await;
+    assert_eq!(before["state"], "applied");
+    assert_eq!(before["submissionVersion"], json!(1));
+    assert!(!before["input"].is_null());
+    assert!(before["detailErasedAt"].is_null());
+    assert_eq!(before["submissions"], json!(1));
+    assert!(!before["snapshot"].is_null());
+    assert!(before["erasedAt"].is_null());
+    assert!(!before["targets"].is_null());
+    assert_eq!(before["attachments"], json!(1));
+    assert_eq!(before["blobs"], json!(1));
+    assert_eq!(before["receipts"], json!(4));
+
+    let preview = operator.dry_run(scope(&proposal)).await.unwrap();
+    assert_eq!(preview.action_id, "correct-name");
+    assert_eq!(preview.proposal_id, proposal.id());
+    assert_eq!(preview.submission_version, 1);
+    assert_eq!(preview.proposal_state, "applied");
+    assert_eq!(preview.retention_mode, "retain");
+    assert!(!preview.pinned);
+    assert!(!preview.eligible_for_erasure);
+    assert!(!preview.detail_erased);
+    assert_eq!(preview.erasure.proposal_snapshots, 1);
+    assert_eq!(preview.erasure.target_snapshots, 1);
+    assert_eq!(preview.erasure.draft_inputs, 1);
+    assert_eq!(preview.erasure.attachment_references, 1);
+    assert_eq!(preview.erasure.idempotency_results, 4);
+    assert!(fixture.database.activation_audit_entries().is_empty());
+    assert_detail_and_attachment_retained(
+        &fixture,
+        &proposal,
+        &before,
+        b"shared-synthetic-content",
+    )
+    .await;
+
+    assert_eq!(
+        operator.erase(scope(&proposal)).await,
+        Err(registry_breg::proposal_retention::ProposalRetentionError::RetainMode)
+    );
+    assert_detail_and_attachment_retained(
+        &fixture,
+        &proposal,
+        &before,
+        b"shared-synthetic-content",
+    )
+    .await;
+    let retained = fixture
+        .http
+        .client
+        .read_proposal(&proposal)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        retained.state(),
+        registry_breg_client::BRegProposalState::Applied
+    );
+    assert!(retained.effect_digest().is_some());
+    assert!(retained.application().is_some());
+    assert_refused_erasure_audit(&fixture);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn operator_erase_preview_reports_pinned_unsubmitted_draft_and_apply_refuses_without_erasure()
+{
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let draft = start(&fixture, "Draft", "draft-start").await;
+    let draft = fixture
+        .http
+        .client
+        .upload_proposal_attachment(
+            &draft,
+            "support",
+            "text/plain",
+            b"draft-synthetic-content",
+            &key("draft-upload"),
+        )
+        .await
+        .unwrap()
+        .value;
+
+    let before = retention_detail_snapshot(&fixture, &draft).await;
+    let version = before["submissionVersion"].as_i64().unwrap();
+    assert_eq!(before["state"], "draft");
+    assert_eq!(version, i64::from(draft.submission_version()));
+    assert!(!before["input"].is_null());
+    assert!(before["detailErasedAt"].is_null());
+    assert_eq!(
+        before["submissions"],
+        json!(0),
+        "unsubmitted draft has no submission row"
+    );
+    assert!(before["snapshot"].is_null());
+    assert!(before["erasedAt"].is_null());
+    assert!(before["targets"].is_null());
+    assert_eq!(before["attachments"], json!(1));
+    assert_eq!(before["blobs"], json!(1));
+    assert_eq!(before["receipts"], json!(2));
+
+    let operator = cleanup(&fixture, AttachmentStorage::Database);
+    let draft_scope = scope(&draft);
+    assert_eq!(draft_scope.submission_version, version);
+    let preview = operator.dry_run(draft_scope.clone()).await.unwrap();
+    assert_eq!(preview.action_id, "correct-name");
+    assert_eq!(preview.proposal_id, draft.id());
+    assert_eq!(preview.submission_version, version);
+    assert_eq!(preview.proposal_state, "draft");
+    assert_eq!(preview.retention_mode, "operator-erase");
+    assert!(preview.pinned);
+    assert!(!preview.eligible_for_erasure);
+    assert!(!preview.detail_erased);
+    assert_eq!(preview.erasure.proposal_snapshots, 0);
+    assert_eq!(preview.erasure.target_snapshots, 0);
+    // Only terminal states count draft_inputs; the physical draft input remains in before["input"].
+    assert_eq!(preview.erasure.draft_inputs, 0);
+    assert_eq!(preview.erasure.attachment_references, 1);
+    assert_eq!(preview.erasure.idempotency_results, 2);
+    assert!(fixture.database.activation_audit_entries().is_empty());
+    assert_detail_and_attachment_retained(&fixture, &draft, &before, b"draft-synthetic-content")
+        .await;
+
+    assert_eq!(
+        operator.erase(draft_scope).await,
+        Err(registry_breg::proposal_retention::ProposalRetentionError::ActiveDetailPinned)
+    );
+    assert_detail_and_attachment_retained(&fixture, &draft, &before, b"draft-synthetic-content")
+        .await;
+    let retained = fixture
+        .http
+        .client
+        .read_proposal(&draft)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        retained.state(),
+        registry_breg_client::BRegProposalState::Draft
+    );
+    assert_eq!(retained.submission_version(), draft.submission_version());
+    assert_refused_erasure_audit(&fixture);
+    fixture.finish().await;
+}
+
+const PROPOSAL_RETENTION_CLI_SOURCE_REVISION: &str = "proposal-retention-cli-fixture";
+
+fn production_retention_registry() -> (Vec<u8>, registry_breg::CompiledRegistry) {
+    let mut source = registry_source(false);
+    source["package"] = json!({"sourceRevision": PROPOSAL_RETENTION_CLI_SOURCE_REVISION});
+    let bytes = serde_json::to_vec(&source).expect("production fixture serializes");
+    let project = parse_project_json(&bytes).expect("production fixture parses");
+    let compiled = compile_project(&project, &[], CompileProfile::Production)
+        .expect("production fixture compiles");
+    (bytes, compiled)
+}
+
+async fn assert_proposals_retained_value_free(
+    fixture: &client_http::ClientFixture,
+    proposals: &[(&registry_breg_client::BRegProposal, &Value)],
+    label: &str,
+) {
+    for &(proposal, before) in proposals {
+        assert!(
+            retention_detail_snapshot(fixture, proposal).await == *before,
+            "{label}: retained proposal detail changed"
+        );
+        let downloaded = fixture
+            .http
+            .client
+            .download_proposal_attachment(proposal, "support")
+            .await
+            .unwrap_or_else(|_| panic!("{label}: retained attachment must remain downloadable"));
+        assert!(
+            downloaded.value.as_bytes() == b"shared-synthetic-content",
+            "{label}: retained attachment bytes changed"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires the source-built BREG_TEST_BREGCTL_BINARY supplied by the PostgreSQL runner"]
+async fn proposal_retention_erase_previews_then_applies_through_configured_bregctl() {
+    use std::ffi::OsStr;
+
+    use maintenance_cli::{
+        assert_applied_matches_preview, assert_json_fields, ConfiguredBregctl,
+        MaintenanceCliFixture, MaintenanceCommand, IRREVERSIBLE_ERASURE_PREVIEW_NOTICE,
+    };
+
+    let configured = ConfiguredBregctl::from_env();
+    let database = postgres_harness::TestDatabase::create(4).await;
+    let (source_bytes, compiled) = production_retention_registry();
+    let cli = MaintenanceCliFixture::new("proposal-retention-cli", configured, &database);
+    let (migration, migration_task) = database.connect_migration().await;
+    let expected = cli
+        .activate_package(
+            &migration,
+            &compiled,
+            PROPOSAL_RETENTION_CLI_SOURCE_REVISION,
+            &source_bytes,
+        )
+        .await;
+    drop(migration);
+    migration_task.abort();
+    let fixture = client_http::ClientFixture::from_activated(
+        database,
+        compiled,
+        expected.clone(),
+        claims("author", "zone-a"),
+    )
+    .await;
+
+    let target = applied(&fixture, "cli-target").await;
+    let kept = applied(&fixture, "cli-kept").await;
+    let target_before = retention_detail_snapshot(&fixture, &target).await;
+    let kept_before = retention_detail_snapshot(&fixture, &kept).await;
+    for (label, snapshot) in [("target", &target_before), ("sibling", &kept_before)] {
+        assert!(
+            snapshot["state"] == "applied"
+                && snapshot["submissionVersion"] == json!(1)
+                && !snapshot["input"].is_null()
+                && snapshot["detailErasedAt"].is_null()
+                && snapshot["submissions"] == json!(1)
+                && !snapshot["snapshot"].is_null()
+                && snapshot["erasedAt"].is_null()
+                && !snapshot["targets"].is_null()
+                && snapshot["attachments"] == json!(1)
+                && snapshot["blobs"] == json!(1)
+                && snapshot["receipts"] == json!(4),
+            "{label} proposal fixture must start with complete retained detail"
+        );
+    }
+
+    let expected_erasure = json!({
+        "proposalSnapshots": 1,
+        "targetSnapshots": 1,
+        "reviewSubmissionRequests": 0,
+        "reviewAcceptedBindings": 0,
+        "reviewResultPayloads": 0,
+        "applicationReasons": 0,
+        "idempotencyResults": 4,
+        "draftInputs": 1,
+        "attachmentReferences": 1,
+        "reviewAsks": 0,
+        "reviewAnswers": 0,
+        "reviewAnswerFiles": 0,
+        "messages": 0,
+        "formEntries": 0,
+        "reviewAnswerFormEntries": 0,
+    });
+    let audit_forbidden = [
+        target.id(),
+        kept.id(),
+        "shared-synthetic-content",
+        "zone-a",
+        "Before",
+        "After",
+        "cli-target",
+        "cli-kept",
+    ];
+    let cli_forbidden = &audit_forbidden[1..];
+    let extra_args = [
+        OsStr::new("--action-id"),
+        OsStr::new("correct-name"),
+        OsStr::new("--proposal-id"),
+        OsStr::new(target.id()),
+        OsStr::new("--submission-version"),
+        OsStr::new("1"),
+    ];
+    let retained = [(&target, &target_before), (&kept, &kept_before)];
+
+    // 1. JSON preview against a nonexistent audit directory: exits 0, applied: false,
+    // empty stderr, omits the two external-storage counts, creates no audit directory,
+    // and mutates no database rows.
+    let absent_audit_dir = cli.absent_path("absent-audit");
+    assert!(!absent_audit_dir.exists());
+    let absent_runtime_config = cli.write_runtime_config(
+        "absent-runtime.yaml",
+        &expected.package_digest,
+        &absent_audit_dir,
+    );
+    let absent_cmd = MaintenanceCommand {
+        subcommand: &["proposal-retention", "erase"],
+        runtime_config: &absent_runtime_config,
+        extra_args: &extra_args,
+        forbidden: cli_forbidden,
+    };
+    let preview_report = cli
+        .run_json_ok(&absent_cmd, false, "proposal-retention erase JSON preview")
+        .await;
+    assert_json_fields(
+        "proposal-retention erase JSON preview",
+        &preview_report,
+        &[
+            ("actionId", json!("correct-name")),
+            ("proposalId", json!(target.id())),
+            ("submissionVersion", json!(1)),
+            ("proposalState", json!("applied")),
+            ("retentionMode", json!("operator-erase")),
+            ("pinned", json!(false)),
+            ("eligibleForErasure", json!(true)),
+            ("detailErased", json!(false)),
+            ("erasure", expected_erasure),
+        ],
+    );
+    for omitted in ["pendingExternalDeletions", "externalDeletionTombstones"] {
+        assert!(
+            preview_report.get(omitted).is_none(),
+            "proposal-retention erase preview must omit `{omitted}`"
+        );
+    }
+    assert!(
+        !absent_audit_dir.exists(),
+        "JSON proposal-retention erase preview must not create a missing audit directory"
+    );
+    assert_proposals_retained_value_free(
+        &fixture,
+        &retained,
+        "proposal-retention erase JSON preview",
+    )
+    .await;
+
+    // 2. Occupied and locked companion: text preview succeeds with the exact
+    // irreversible notice and no companion or database changes.
+    let (occupied_runtime_config, mut companion) = cli
+        .prepare_occupied_companion(
+            "occupied-audit",
+            "occupied-runtime.yaml",
+            &expected.package_digest,
+            "breg-test-prior-audit/v1",
+            "prior-companion-entry",
+        )
+        .await;
+    let occupied_cmd = MaintenanceCommand {
+        runtime_config: &occupied_runtime_config,
+        ..absent_cmd
+    };
+    let text_stdout = cli
+        .run_text_preview(
+            &occupied_cmd,
+            IRREVERSIBLE_ERASURE_PREVIEW_NOTICE,
+            "proposal-retention erase text preview",
+        )
+        .await;
+    assert!(
+        text_stdout.contains(
+            "Previewed the erasure. The request is eligible for erasure. Nothing was erased."
+        ) && !text_stdout.contains("Erased the retained Proposal.")
+            && !text_stdout.contains("pendingExternalDeletions")
+            && !text_stdout.contains("externalDeletionTombstones")
+            && !text_stdout.contains("pending external deletions")
+            && !text_stdout.contains("external deletion tombstones"),
+        "text proposal-retention erase preview stdout must report an eligible preview without external counts"
+    );
+    companion.assert_unchanged("proposal-retention erase text preview");
+    assert_proposals_retained_value_free(
+        &fixture,
+        &retained,
+        "proposal-retention erase text preview",
+    )
+    .await;
+
+    // 3. --apply is refused while the companion audit lock is held (existing code
+    // maps audit open failure to `proposal-retention.operation.refused`, exit 1),
+    // with no DB or companion changes.
+    let refusal = cli
+        .run_json_domain_refusal(
+            &occupied_cmd,
+            true,
+            "proposal-retention.operation.refused",
+            "proposalRetention",
+            "locked proposal-retention erase apply",
+        )
+        .await;
+    assert_json_fields(
+        "locked proposal-retention erase apply diagnostic",
+        &refusal,
+        &[
+            ("artifact", json!("proposal-retention-operation")),
+            (
+                "suggestedAction",
+                json!("verify-proposal-retention-operation"),
+            ),
+        ],
+    );
+    companion.assert_unchanged("locked proposal-retention erase apply");
+    assert_proposals_retained_value_free(
+        &fixture,
+        &retained,
+        "locked proposal-retention erase apply",
+    )
+    .await;
+
+    // 4. After releasing the companion lock, --apply succeeds, agrees with preview
+    // across every shared field except the ruled preview/apply differences, erases
+    // only the targeted proposal's retained detail, and writes a paired minimized
+    // `breg-audit/v3` attempt/terminal entry.
+    companion.unlock();
+    let apply_report = cli
+        .run_json_ok(&occupied_cmd, true, "proposal-retention erase apply")
+        .await;
+    assert_json_fields(
+        "proposal-retention erase apply external counts",
+        &apply_report,
+        &[
+            ("pendingExternalDeletions", json!(0)),
+            ("externalDeletionTombstones", json!(0)),
+        ],
+    );
+    for omitted in ["pinned", "eligibleForErasure", "detailErased"] {
+        assert!(
+            apply_report.get(omitted).is_none(),
+            "proposal-retention erase apply must omit `{omitted}`"
+        );
+    }
+    let mut projected_preview = preview_report;
+    let projected = projected_preview
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("preview report must be a JSON object"));
+    for field in ["pinned", "eligibleForErasure", "detailErased"] {
+        assert!(
+            projected.remove(field).is_some(),
+            "preview report must carry `{field}`"
+        );
+    }
+    projected.insert("pendingExternalDeletions".to_owned(), json!(0));
+    projected.insert("externalDeletionTombstones".to_owned(), json!(0));
+    assert_applied_matches_preview(
+        "proposal-retention erase apply",
+        &projected_preview,
+        &apply_report,
+    );
+
+    let target_after = retention_detail_snapshot(&fixture, &target).await;
+    assert!(
+        target_after["state"] == "applied"
+            && target_after["submissionVersion"] == json!(1)
+            && target_after["input"].is_null()
+            && !target_after["detailErasedAt"].is_null()
+            && target_after["submissions"] == json!(1)
+            && target_after["snapshot"].is_null()
+            && !target_after["erasedAt"].is_null()
+            && target_after["targets"] == json!([[null, null]])
+            && target_after["attachments"] == json!(0)
+            && target_after["blobs"] == json!(1)
+            && target_after["receipts"] == json!(0),
+        "applied proposal-retention erase must scrub targeted proposal detail"
+    );
+    assert!(
+        fixture
+            .http
+            .client
+            .download_proposal_attachment(&target, "support")
+            .await
+            .is_err(),
+        "erased proposal attachment must no longer download"
+    );
+    let erased_read = fixture
+        .http
+        .client
+        .read_proposal(&target)
+        .await
+        .unwrap_or_else(|_| panic!("erased proposal must remain readable"))
+        .value;
+    assert!(
+        erased_read.state() == registry_breg_client::BRegProposalState::Applied
+            && erased_read.effect_digest().is_none()
+            && erased_read.application_status().is_none()
+            && erased_read.application().is_none(),
+        "erased proposal read must retain applied state without erased detail"
+    );
+    assert_proposals_retained_value_free(
+        &fixture,
+        &[(&kept, &kept_before)],
+        "proposal-retention erase apply sibling",
+    )
+    .await;
+    let kept_read = fixture
+        .http
+        .client
+        .read_proposal(&kept)
+        .await
+        .unwrap_or_else(|_| panic!("sibling proposal must remain readable"))
+        .value;
+    assert!(
+        kept_read.state() == registry_breg_client::BRegProposalState::Applied
+            && kept_read.effect_digest().is_some()
+            && kept_read.application().is_some(),
+        "sibling proposal must retain its metadata after targeted erasure"
+    );
+
+    let (request_record, response_record) = companion.read_appended_pair(
+        &cli,
+        "proposal-retention erase companion audit",
+        registry_breg::audit::AUDIT_SCHEMA,
+        &audit_forbidden,
+    );
+    assert_json_fields(
+        "proposal-retention erase audit request record",
+        &request_record,
+        &[
+            ("phase", json!("attempt")),
+            ("method", json!("DELETE")),
+            ("operationId", json!("proposals.retention.erase")),
+            ("actionId", json!("correct-name")),
+            ("activationId", json!(expected.activation_id)),
+            ("selectedAccessProfile", json!("operator")),
+            ("purposePresent", json!(false)),
+            ("principalReference", Value::Null),
+        ],
+    );
+    assert_json_fields(
+        "proposal-retention erase audit response record",
+        &response_record,
+        &[
+            ("phase", json!("terminal")),
+            ("outcome", json!("committed")),
+            ("method", json!("DELETE")),
+            ("operationId", json!("proposals.retention.erase")),
+            ("actionId", json!("correct-name")),
+            ("activationId", json!(expected.activation_id)),
+            ("selectedAccessProfile", json!("operator")),
+            ("purposePresent", json!(false)),
+            ("recordRevision", json!(1)),
+            ("resultCount", json!(8)),
+            ("fieldSetReference", json!("proposal-retention-erasure")),
+        ],
+    );
+    assert!(
+        request_record.get("packageRevision").is_none()
+            && response_record.get("packageRevision").is_none(),
+        "companion audit must carry activationId without legacy packageRevision"
+    );
+    assert!(
+        request_record["recordReference"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("hmac-sha256:"))
+            && response_record["recordReference"] == request_record["recordReference"],
+        "companion audit recordReference must match as a keyed HMAC reference"
+    );
+    for field in ["requestId", "traceId"] {
+        assert!(
+            request_record[field]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
+                && response_record[field] == request_record[field],
+            "companion audit `{field}` must match across request and response"
+        );
+    }
+
     fixture.finish().await;
 }

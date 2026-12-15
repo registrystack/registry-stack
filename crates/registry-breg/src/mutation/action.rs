@@ -1605,6 +1605,18 @@ impl MutationTransaction {
         correlation: &RequestCorrelation,
         kind: PreIoAuditKind,
     ) -> Result<(), MutationError> {
+        self.record_action_refusal(claims, operation_id, correlation, kind, None)
+            .await
+    }
+
+    async fn record_action_refusal(
+        &self,
+        claims: &ActionClaimContext,
+        operation_id: &str,
+        correlation: &RequestCorrelation,
+        kind: PreIoAuditKind,
+        error: Option<&MutationError>,
+    ) -> Result<(), MutationError> {
         record_action_pre_io_audit(
             &self.audit,
             &self.expected,
@@ -1614,7 +1626,7 @@ impl MutationTransaction {
                 method: HttpMethod::Post,
                 operation_id,
                 target_record: None,
-                refusal_reason: None,
+                refusal_reason: error.and_then(MutationError::evidence_refusal_reason),
                 correlation,
             },
         )
@@ -4452,11 +4464,12 @@ impl MutationTransaction {
             )
             .await;
         if failure_is_refusal(&result) && tokio::time::Instant::now() < deadline {
-            self.record_action_boundary_audit(
+            self.record_action_refusal(
                 claims,
                 route_id,
                 correlation,
                 PreIoAuditKind::Refusal,
+                result.as_ref().err(),
             )
             .await?;
         }
@@ -4749,11 +4762,12 @@ impl MutationTransaction {
             && !fault.is_enabled()
             && tokio::time::Instant::now() < deadline
         {
-            self.record_action_boundary_audit(
+            self.record_action_refusal(
                 claims,
                 route_id,
                 correlation,
                 PreIoAuditKind::Refusal,
+                result.as_ref().err(),
             )
             .await?;
         }
@@ -4792,11 +4806,9 @@ fn verify_action_commit_evidence(
 fn validate_frozen_evidence(frozen: &FrozenEvidenceEvaluation) -> Result<(), MutationError> {
     let now = chrono::Utc::now();
     for acquisition in &frozen.acquisitions {
-        acquisition
-            .validate_acceptance(now)
-            .map_err(|_| MutationError::ActionEvidenceFailure {
-                capability: Some(acquisition.capability_id().to_owned()),
-            })?;
+        acquisition.validate_acceptance(now).map_err(|_| {
+            MutationError::stale_evidence(Some(acquisition.capability_id().to_owned()))
+        })?;
     }
     Ok(())
 }
@@ -4819,10 +4831,8 @@ async fn insert_action_evidence(
                 crate::action_evidence_client::retained_jsonb_bytes(&retained)
                     .map_err(MutationError::from)?,
             )
-            .ok_or(MutationError::Unavailable)?;
-        if bytes > crate::action_evidence::MAXIMUM_RETAINED_EVIDENCE_BYTES {
-            return Err(MutationError::Unavailable);
-        }
+            .filter(|total| *total <= crate::action_evidence::MAXIMUM_RETAINED_EVIDENCE_BYTES)
+            .ok_or(crate::action_evidence_client::EvidenceAcquisitionFailure::BudgetExceeded)?;
         transaction
             .execute(
                 "INSERT INTO registry_internal.registry_action_evidence_uses

@@ -76,6 +76,78 @@
   probe and three bearer metadata operations, omitting `/v1/gis` (four GIS
   operations per sample, six possible routes at the generator level). Direct
   QGIS clients use `/v1/gis`, while SDK spatial queries use `/v1/records`.
+- Automatic Apply retries an Evidence outage while attempts remain. An invalid
+  or unverifiable answer normally holds the job for an official or operator to retry.
+  Manual and automatic Apply now call for Rebase when a frozen Evidence selector
+  field changes. Automatic Apply reports `rebase` only while attempts remain.
+- If your audit reader validates `refusalReason`, allow `evidence_outage`,
+  `evidence_not_accepted`, and `evidence_not_satisfied` on refusal records for
+  automatic and manual Proposal Apply and immediate Actions.
+  These values are visible only to operators.
+- An exhausted dependency outage now keeps `dependency-outage` with `retry`.
+  Each authorised Retry then grants one more attempt, up to 1,000.
+  `automaticRetry.maximumAttempts` includes these extensions.
+  `bregctl review-recovery retry-application` also accepts retained
+  `executor-unavailable` errors. Refusals still cannot extend the budget.
+
+- BREAKING: `bregctl history erase`, `bregctl proposal-retention erase`, and
+  `bregctl external-projection purge` now preview by default (exiting `0`
+  without erasing or purging) and act only when passed `--apply`.
+  `bregctl history erase --acknowledge-irreversible` is replaced by
+  `bregctl history erase --apply`, and `bregctl proposal-retention dry-run` is
+  removed (run `bregctl proposal-retention erase` without `--apply` instead).
+  JSON reports for all three commands now carry `applied` (`false` on preview,
+  `true` with `--apply`). Update scripts and scheduled jobs that run these
+  commands to pass `--apply`, or they will preview and erase nothing.
+  `bregctl proposal-retention cleanup-attachments` is unchanged and still acts
+  immediately without `--apply`.
+- BREAKING: `bregctl migration reconcile --execute` is renamed to `--apply`,
+  and its JSON report field `executed` is renamed to `applied` (`true` or
+  `false`). Running `bregctl migration reconcile` without `--apply` remains a
+  read-only assessment by default (`applied: false`). Update scripts and
+  automation that pass `--execute` or read `executed` to use `--apply` and
+  `applied` instead.
+- BREAKING: `bregctl init --from publicschema --starter <NAME>` is renamed to
+  `--selection-preset <NAME>` (for example, `bregctl init my-registry --from
+  publicschema --selection-preset household`). Update scripts and commands that
+  pass `--starter` to `bregctl init --from publicschema` to pass
+  `--selection-preset` instead. `--selection <FILE>`, `--template <ID>`, and
+  the interactive terminal wizard are unchanged.
+- BREAKING: `bregctl check` and compilation refuse a Record permission with
+  `lookup` in `operations` when `lookups` is omitted or empty (`[]`), using
+  `breg.access-profile.lookup-grants-required`. `breg.access-profile.lookup-*`
+  diagnostics now point into `registry.yaml` or `modules/<id>/module.yaml`
+  (including `extendRecordTypes`) with targeted suggested actions: omitted
+  `lookups` points to the Record permission, an empty or unused `lookups` list
+  points to `lookups`, and individual bad grants point to `lookups[index]`
+  `selector` or `claimMapping` (or `lookups[index]` when `claimMapping` is
+  omitted). Before upgrading, list only the intended selector or selectors
+  under `lookups`, or remove unused `lookup` from `operations`. Fixes #2109.
+- Unreadable lookup selector fields can be intentional (for example,
+  Record-ID-only lookups) and pass `bregctl check` with no warning and no
+  suppression or acceptance entry. `bregctl explain access` (Access v2) reports
+  them as optional informational notes under `unreadableLookupSelectorFields`
+  and in plain text, adding authored `source` locations for projects and
+  omitting `source` on `--package` instead of inventing a path. See
+  [bregctl explain output](https://docs.registrystack.org/reference/bregctl-explain/#access)
+  for the note fields and format details.
+- In split-role mode, BReg revokes direct table `DELETE` from the runtime role
+  on `registry_internal.registry_outbox`,
+  `registry_internal.registry_webhook_deliveries`, and
+  `registry_internal.registry_webhook_delivery_state`, and prunes expired
+  terminal webhook metadata through the migration-owned `SECURITY DEFINER`
+  function `registry_internal.prune_terminal_hook_deliveries(integer, integer)`
+  with runtime `EXECUTE` only (non-delete runtime hook writes stay granted, and
+  single-role mode retains owner `DELETE`). Existing databases upgrade through
+  the normal `bregctl plan` and `bregctl apply` workflow with no new
+  configuration or commands. Configured payload retention duration rounds up to
+  whole days, so terminal metadata retention stays the same or longer, never
+  shorter. Rehearsing a successor package against a `0.59` baseline with
+  `bregctl test --baseline-package` emits the advisory
+  `migration.rehearsal.baseline-fingerprint-drift` finding once for this
+  upgrade and still succeeds, while live database validation in `bregctl plan`,
+  `bregctl apply`, `bregctl migration reconcile`, and `breg` startup remains
+  unchanged. Fixes #2204.
 
 ## 0.59.0
 

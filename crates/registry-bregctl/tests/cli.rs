@@ -11842,10 +11842,17 @@ fn idempotency_retention_names_both_digests_when_the_active_package_misses_its_p
 
 #[test]
 fn external_projection_operations_name_both_digests_when_the_active_package_misses_its_pin() {
-    for command in ["inspect", "purge"] {
+    for (command, apply) in [("inspect", false), ("purge", false), ("purge", true)] {
+        let mut arguments = vec!["--projection", "holdings-indexed"];
+        if command == "purge" {
+            arguments.extend(["--posture", "production"]);
+        }
+        if apply {
+            arguments.push("--apply");
+        }
         assert_operator_command_names_both_digests_of_a_package_pin_mismatch(
             &["external-projection", command],
-            &["--projection", "holdings-indexed"],
+            &arguments,
             "external-projection.package.refused",
         );
     }
@@ -11857,8 +11864,8 @@ fn external_projection_operations_name_both_digests_when_the_active_package_miss
 #[test]
 fn external_projection_operations_report_database_prerequisites_with_the_shared_codes() {
     let fixture = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
-    for command in ["inspect", "purge"] {
-        let arguments = [
+    for (command, apply) in [("inspect", false), ("purge", false), ("purge", true)] {
+        let mut arguments = vec![
             "--format",
             "json",
             "external-projection",
@@ -11868,6 +11875,9 @@ fn external_projection_operations_report_database_prerequisites_with_the_shared_
             "--projection",
             "holdings-indexed",
         ];
+        if apply {
+            arguments.push("--apply");
+        }
         // The runtime file names connection secrets nothing provides.
         let refused = bregctl(&arguments);
         // The secrets name an address nothing listens on.
@@ -11881,7 +11891,7 @@ fn external_projection_operations_report_database_prerequisites_with_the_shared_
                 VERIFY_MIGRATION_DATABASE_SECRET_CANARY,
                 "postgresql://registry_migration@127.0.0.1:1/breg",
             )
-            .args(arguments)
+            .args(&arguments)
             .output()
             .expect("bregctl starts");
         for (output, exit, code) in [
@@ -12947,5 +12957,617 @@ fn direct_predecessor_reads_follow_the_declared_posture() {
             "{report}"
         );
         assert!(!output.exists());
+    }
+}
+
+#[test]
+fn check_places_lookup_permission_errors_at_exact_authored_pointers_lines_and_columns() {
+    let project_yaml = |profiles: &str| {
+        format!(
+            r#"apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {{id: lookup-check-fixture, version: "1", defaultLanguage: en, canonicalBaseIri: https://lookup-check-fixture.example.test}}
+package: {{sourceRevision: lookup-check-rev}}
+datasets: {{test-dataset: {{}}}}
+recordTypes:
+  entry:
+    primaryDataset: test-dataset
+    route: entries
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - {{id: code, type: string, maximumLength: 32, classification: internal}}
+      - {{id: district, type: string, maximumLength: 32, classification: internal}}
+    lookups:
+      - {{id: by-code, fields: [code]}}
+      - {{id: by-code-and-district, fields: [code, district]}}
+accessProfiles:
+  writer:
+    principalClaim: registry_principal
+    requiredScopes: [entry:write]
+    requiredPurposes: [administration]
+    permissions:
+      records:
+        - {{recordType: entry, operations: [create], writableFields: [code, district], rowBoundaries: unrestricted}}
+{profiles}"#
+        )
+    };
+    let profile_yaml = |id: &str, operations: &str, extra: &str| {
+        format!(
+            r#"  {id}:
+    principalClaim: registry_principal
+    requiredScopes: [entry:read]
+    requiredPurposes: [administration]
+    permissions:
+      records:
+        - recordType: entry
+          operations: [{operations}]
+          rowBoundaries: unrestricted
+{extra}"#
+        )
+    };
+
+    // Valid controls: request, verified-claim, and intentional unreadable lookup
+    // fields (omitted readableFields) all pass --deny-warnings with 0 diagnostics.
+    for extra in [
+        "          readableFields: [code, district]\n          lookups: [{selector: by-code, valueOrigin: request}]\n",
+        "          readableFields: [code, district]\n          lookups: [{selector: by-code-and-district, valueOrigin: verified-claim, claimMapping: {code: caller_code, district: caller_district}}]\n",
+        "          lookups: [{selector: by-code, valueOrigin: request}]\n",
+    ] {
+        let source = project_yaml(&profile_yaml("reader", "lookup", extra));
+        let project = TestProject::from_registry_source(source.as_bytes());
+        let output = bregctl(&["--format", "json", "check", path(project.path()), "--deny-warnings"]);
+        assert!(output.status.success(), "{output:?}\n{source}");
+        assert_eq!(json_stdout(&output)["diagnostics"], json!([]));
+    }
+
+    let invalid_yaml = project_yaml(
+        &[
+            profile_yaml("empty-grant", "lookup", "          readableFields: [code]\n          lookups: []\n"),
+            profile_yaml("omitted-grant", "lookup", "          readableFields: [code]\n"),
+            profile_yaml(
+                "no-lookup-op",
+                "get",
+                "          readableFields: [code]\n          lookups: [{selector: by-code, valueOrigin: request}]\n",
+            ),
+            profile_yaml(
+                "bad-entries",
+                "lookup",
+                "          readableFields: [code, district]\n          lookups:\n            - {selector: by-code, valueOrigin: request}\n            - {selector: by-code, valueOrigin: request}\n            - {selector: missing-selector, valueOrigin: request}\n            - {selector: by-code, valueOrigin: request, claimMapping: {code: caller_code}}\n            - {selector: by-code-and-district, valueOrigin: verified-claim, claimMapping: {code: caller_code}}\n            - {selector: by-code, valueOrigin: verified-claim}\n",
+            ),
+        ]
+        .concat(),
+    );
+    let doc = registry_breg::contract::read_project_yaml("registry.yaml", invalid_yaml.as_bytes())
+        .expect("project YAML parses")
+        .document;
+    let project = TestProject::from_registry_source(invalid_yaml.as_bytes());
+    let output = bregctl(&["--format", "json", "check", path(project.path())]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = json_stdout(&output);
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    let expected_file = project.path().join("registry.yaml").display().to_string();
+
+    for (code, pointer, complete) in [
+        (
+            "breg.access-profile.lookup-grants-required",
+            "/accessProfiles/empty-grant/permissions/records/0/lookups",
+            true,
+        ),
+        (
+            "breg.access-profile.lookup-grants-required",
+            "/accessProfiles/omitted-grant/permissions/records/0",
+            false,
+        ),
+        (
+            "breg.access-profile.lookup-operation-required",
+            "/accessProfiles/no-lookup-op/permissions/records/0/lookups",
+            true,
+        ),
+        (
+            "breg.access-profile.lookup-duplicate",
+            "/accessProfiles/bad-entries/permissions/records/0/lookups/1/selector",
+            true,
+        ),
+        (
+            "breg.access-profile.lookup-selector-unknown",
+            "/accessProfiles/bad-entries/permissions/records/0/lookups/2/selector",
+            true,
+        ),
+        (
+            "breg.access-profile.lookup-claim-mapping-unavailable",
+            "/accessProfiles/bad-entries/permissions/records/0/lookups/3/claimMapping",
+            true,
+        ),
+        (
+            "breg.access-profile.lookup-claim-mapping-invalid",
+            "/accessProfiles/bad-entries/permissions/records/0/lookups/4/claimMapping",
+            true,
+        ),
+        (
+            "breg.access-profile.lookup-claim-mapping-invalid",
+            "/accessProfiles/bad-entries/permissions/records/0/lookups/5",
+            false,
+        ),
+    ] {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|d| d["code"] == code && d["path"] == pointer)
+            .unwrap_or_else(|| panic!("expected {code} at {pointer} in {report:#?}"));
+        assert_check_diagnostic(diagnostic, Some("BRegProject"));
+        assert_eq!(
+            diagnostic["source"]["file"], expected_file,
+            "{diagnostic:#?}"
+        );
+        let span = doc
+            .span_of(pointer)
+            .expect("pointer exists in project YAML");
+        assert_eq!(
+            diagnostic["source"]["line"], span.start.line,
+            "{diagnostic:#?}"
+        );
+        assert_eq!(
+            diagnostic["source"]["column"], span.start.column,
+            "{diagnostic:#?}"
+        );
+        assert!(!diagnostic["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Correct the source"));
+        assert_eq!(
+            !diagnostic["message"].as_str().unwrap().contains("(in "),
+            complete,
+            "{diagnostic:#?}"
+        );
+    }
+}
+
+#[test]
+fn check_places_module_lookup_errors_in_module_even_when_project_shares_profile_id() {
+    let project_yaml = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: lookup-module-ambiguity, version: "1", defaultLanguage: en, canonicalBaseIri: https://lookup-module-ambiguity.example.test}
+datasets: {test-dataset: {}}
+modules: {ext: {version: "1"}}
+recordTypes:
+  other:
+    primaryDataset: test-dataset
+    route: others
+    mutationMode: mutable
+    classification: internal
+    fields: [{id: code, type: string, maximumLength: 32, classification: internal}]
+    lookups: [{id: by-code, fields: [code]}]
+    accessProfiles:
+      inline-lookup: {principalClaim: registry_principal, requiredScopes: [entry:read], requiredPurposes: [administration], operations: [lookup], readableFields: [code], rowBoundaries: unrestricted, lookups: []}
+  second:
+    primaryDataset: test-dataset
+    route: seconds
+    mutationMode: mutable
+    classification: internal
+    fields: [{id: code, type: string, maximumLength: 32, classification: internal}]
+    lookups: [{id: by-code, fields: [code]}]
+accessProfiles:
+  shared:
+    principalClaim: registry_principal
+    requiredScopes: [entry:read]
+    requiredPurposes: [administration]
+    permissions:
+      records:
+        - {recordType: other, operations: [get], readableFields: [code], rowBoundaries: unrestricted}
+"#;
+    let module_yaml = r#"apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: ext
+version: "1"
+recordTypes:
+  entry:
+    primaryDataset: test-dataset
+    route: entries
+    mutationMode: mutable
+    classification: internal
+    fields: [{id: code, type: string, maximumLength: 32, classification: internal}]
+    lookups: [{id: by-code, fields: [code]}]
+    accessProfiles:
+      shared: {principalClaim: registry_principal, requiredScopes: [entry:read], requiredPurposes: [administration], operations: [lookup], readableFields: [code], rowBoundaries: unrestricted}
+extendRecordTypes:
+  entry:
+    accessProfiles:
+      ext-same: {principalClaim: registry_principal, requiredScopes: [entry:read], requiredPurposes: [administration], operations: [lookup], readableFields: [code], rowBoundaries: unrestricted}
+  second:
+    accessProfiles:
+      shared: {principalClaim: registry_principal, requiredScopes: [entry:read], requiredPurposes: [administration], operations: [lookup], readableFields: [code], rowBoundaries: unrestricted}
+  other:
+    accessProfiles:
+      ext-empty: {principalClaim: registry_principal, requiredScopes: [entry:read], requiredPurposes: [administration], operations: [lookup], readableFields: [code], rowBoundaries: unrestricted, lookups: []}
+"#;
+
+    let project_doc =
+        registry_breg::contract::read_project_yaml("registry.yaml", project_yaml.as_bytes())
+            .expect("project YAML parses")
+            .document;
+    let module_doc =
+        registry_breg::contract::read_module_yaml("module.yaml", module_yaml.as_bytes())
+            .expect("module YAML parses")
+            .document;
+    let project = TestProject::from_registry_source(project_yaml.as_bytes());
+    let module_directory = project.path().join("modules/ext");
+    fs::create_dir_all(&module_directory).expect("module directory is created");
+    let module_file = module_directory.join("module.yaml");
+    fs::write(&module_file, module_yaml).expect("module source is written");
+
+    let output = bregctl(&["--format", "json", "check", path(project.path())]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = json_stdout(&output);
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    let project_file = project.path().join("registry.yaml").display().to_string();
+    let module_file_str = module_file.display().to_string();
+
+    for (artifact, file, doc, pointer, complete) in [
+        (
+            "BRegProject",
+            &project_file,
+            &project_doc,
+            "/recordTypes/other/accessProfiles/inline-lookup/lookups",
+            true,
+        ),
+        (
+            "BRegModule",
+            &module_file_str,
+            &module_doc,
+            "/recordTypes/entry/accessProfiles/shared",
+            false,
+        ),
+        (
+            "BRegModule",
+            &module_file_str,
+            &module_doc,
+            "/extendRecordTypes/entry/accessProfiles/ext-same",
+            false,
+        ),
+        (
+            "BRegModule",
+            &module_file_str,
+            &module_doc,
+            "/extendRecordTypes/second/accessProfiles/shared",
+            false,
+        ),
+        (
+            "BRegModule",
+            &module_file_str,
+            &module_doc,
+            "/extendRecordTypes/other/accessProfiles/ext-empty/lookups",
+            true,
+        ),
+    ] {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|d| {
+                d["code"] == "breg.access-profile.lookup-grants-required" && d["path"] == pointer
+            })
+            .unwrap_or_else(|| {
+                panic!("expected lookup-grants-required at {pointer} in {report:#?}")
+            });
+        assert_check_diagnostic(diagnostic, Some(artifact));
+        assert_eq!(diagnostic["source"]["file"], *file, "{diagnostic:#?}");
+        let span = doc.span_of(pointer).expect("pointer exists in YAML");
+        assert_eq!(
+            diagnostic["source"]["line"], span.start.line,
+            "{diagnostic:#?}"
+        );
+        assert_eq!(
+            diagnostic["source"]["column"], span.start.column,
+            "{diagnostic:#?}"
+        );
+        assert_eq!(
+            !diagnostic["message"].as_str().unwrap().contains("(in "),
+            complete,
+            "{diagnostic:#?}"
+        );
+    }
+}
+
+#[test]
+fn explain_access_reports_unreadable_lookup_selector_fields_for_projects_modules_and_packages() {
+    let module_yaml = r#"apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: ext
+version: "1"
+recordTypes:
+  mod-entry:
+    primaryDataset: test-dataset
+    route: mod-entries
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - {id: code, type: string, maximumLength: 32, classification: internal}
+      - {id: district, type: string, maximumLength: 32, classification: internal}
+    lookups:
+      - {id: by-code, fields: [code]}
+      - {id: by-district, fields: [district]}
+    accessProfiles:
+      mod-reader:
+        principalClaim: registry_principal
+        requiredScopes: [entry:read]
+        requiredPurposes: [administration]
+        operations: [lookup]
+        rowBoundaries: unrestricted
+        lookups:
+          - {selector: by-code, valueOrigin: request}
+extendRecordTypes:
+  mod-entry:
+    accessProfiles:
+      ext-same:
+        principalClaim: registry_principal
+        requiredScopes: [entry:read]
+        requiredPurposes: [administration]
+        operations: [lookup]
+        readableFields: [district]
+        rowBoundaries: unrestricted
+        lookups:
+          - {selector: by-district, valueOrigin: request}
+          - {selector: by-code, valueOrigin: verified-claim, claimMapping: {code: caller_code}}
+"#;
+    let module_digest = module_digest(
+        &registry_breg::parse_module_yaml(module_yaml.as_bytes()).expect("module parses"),
+    );
+    let project_yaml = format!(
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {{id: lookup-explain-fixture, version: "1", defaultLanguage: en, canonicalBaseIri: https://lookup-explain-fixture.example.gov}}
+package: {{sourceRevision: lookup-explain-rev}}
+datasets: {{test-dataset: {{}}}}
+modules: {{ext: {{version: "1", digest: "{module_digest}"}}}}
+recordTypes:
+  other:
+    primaryDataset: test-dataset
+    route: others
+    mutationMode: mutable
+    classification: internal
+    fields: [{{id: tag, type: string, maximumLength: 32, classification: internal}}]
+  entry:
+    primaryDataset: test-dataset
+    route: entries
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - {{id: code, type: string, maximumLength: 32, classification: internal}}
+      - {{id: district, type: string, maximumLength: 32, classification: internal}}
+    lookups:
+      - {{id: by-code, fields: [code]}}
+      - {{id: by-district, fields: [district]}}
+      - {{id: by-code-and-district, fields: [code, district]}}
+accessProfiles:
+  writer:
+    principalClaim: registry_principal
+    requiredScopes: [entry:write]
+    requiredPurposes: [administration]
+    permissions:
+      records:
+        - {{recordType: other, operations: [create], writableFields: [tag], rowBoundaries: unrestricted}}
+        - {{recordType: entry, operations: [create], writableFields: [code, district], rowBoundaries: unrestricted}}
+        - {{recordType: mod-entry, operations: [create], writableFields: [code, district], rowBoundaries: unrestricted}}
+  readable-reader:
+    principalClaim: registry_principal
+    requiredScopes: [entry:read]
+    requiredPurposes: [administration]
+    permissions:
+      records:
+        - recordType: entry
+          operations: [lookup]
+          readableFields: [code, district]
+          rowBoundaries: unrestricted
+          lookups:
+            - {{selector: by-code, valueOrigin: request}}
+            - {{selector: by-code-and-district, valueOrigin: verified-claim, claimMapping: {{code: caller_code, district: caller_district}}}}
+  mixed-reader:
+    principalClaim: registry_principal
+    requiredScopes: [entry:read]
+    requiredPurposes: [administration]
+    permissions:
+      records:
+        - {{recordType: other, operations: [get], readableFields: [tag], rowBoundaries: unrestricted}}
+        - recordType: entry
+          operations: [lookup]
+          readableFields: [district]
+          rowBoundaries: unrestricted
+          lookups:
+            - {{selector: by-district, valueOrigin: request}}
+            - {{selector: by-code-and-district, valueOrigin: verified-claim, claimMapping: {{code: caller_code, district: caller_district}}}}
+  omitted-reader:
+    principalClaim: registry_principal
+    requiredScopes: [entry:read]
+    requiredPurposes: [administration]
+    permissions:
+      records:
+        - recordType: entry
+          operations: [lookup]
+          rowBoundaries: unrestricted
+          lookups:
+            - {{selector: by-code, valueOrigin: request}}
+"#
+    );
+
+    let project = TestProject::from_registry_source(project_yaml.as_bytes());
+    let module_dir = project.path().join("modules/ext");
+    fs::create_dir_all(&module_dir).expect("module directory created");
+    fs::write(module_dir.join("module.yaml"), module_yaml).expect("module file written");
+
+    // Existing check and --deny-warnings stay clean (no error or warning).
+    let checked = bregctl(&[
+        "--format",
+        "json",
+        "check",
+        path(project.path()),
+        "--deny-warnings",
+    ]);
+    assert!(checked.status.success(), "{checked:?}");
+    assert_eq!(json_stdout(&checked)["diagnostics"], json!([]));
+
+    let find_profile = |report: &Value, record_type: &str, profile_id: &str| {
+        report["explanation"]["recordTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entity| entity["recordType"] == record_type)
+            .unwrap()["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|profile| profile["id"] == profile_id)
+            .unwrap()
+            .clone()
+    };
+    let cases = [
+        (
+            "entry",
+            "mixed-reader",
+            "by-code-and-district",
+            1usize,
+            "verified-claim",
+            "registry.yaml",
+            "/accessProfiles/mixed-reader/permissions/records/1/lookups/1",
+        ),
+        (
+            "entry",
+            "omitted-reader",
+            "by-code",
+            0,
+            "request",
+            "registry.yaml",
+            "/accessProfiles/omitted-reader/permissions/records/0/lookups/0",
+        ),
+        (
+            "mod-entry",
+            "mod-reader",
+            "by-code",
+            0,
+            "request",
+            "modules/ext/module.yaml",
+            "/recordTypes/mod-entry/accessProfiles/mod-reader/lookups/0",
+        ),
+        (
+            "mod-entry",
+            "ext-same",
+            "by-code",
+            1,
+            "verified-claim",
+            "modules/ext/module.yaml",
+            "/extendRecordTypes/mod-entry/accessProfiles/ext-same/lookups/1",
+        ),
+    ];
+
+    let prepared =
+        prepare_package_with_project_assets(
+            PackageBuildRequest {
+                from_package_digest: None,
+                compiler_source_revision: "lookup-explain-rev".to_owned(),
+                schema_fingerprint:
+                    "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+                        .to_owned(),
+                project: PackageSourceFile {
+                    path: "source/registry.yaml".to_owned(),
+                    bytes: project_yaml.as_bytes().to_vec(),
+                },
+                modules: vec![PackageModuleSource {
+                    id: "ext".to_owned(),
+                    path: "source/modules/ext/module.yaml".to_owned(),
+                    bytes: module_yaml.as_bytes().to_vec(),
+                    assets: Vec::new(),
+                }],
+                fixture_journeys: PackageSourceFile {
+                    path: FIXTURE_JOURNEYS_PATH.to_owned(),
+                    bytes: PACKAGE_FIXTURE_JOURNEYS.to_vec(),
+                },
+                migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+            },
+            Vec::new(),
+        )
+        .expect("lookup package prepares");
+    let package = project.path().join("package");
+    prepared
+        .publish_to_directory(&package)
+        .expect("lookup package publishes");
+
+    for (with_source, json_args, human_args) in [
+        (
+            true,
+            vec![
+                "--format",
+                "json",
+                "explain",
+                "access",
+                path(project.path()),
+            ],
+            vec!["explain", "access", path(project.path())],
+        ),
+        (
+            false,
+            vec![
+                "--format",
+                "json",
+                "explain",
+                "access",
+                "--package",
+                path(&package),
+            ],
+            vec!["explain", "access", "--package", path(&package)],
+        ),
+    ] {
+        let json_output = bregctl(&json_args);
+        assert!(json_output.status.success(), "{json_output:?}");
+        let report = json_stdout(&json_output);
+        assert_eq!(report["diagnostics"], json!([]));
+        assert!(find_profile(&report, "entry", "readable-reader")
+            .get("unreadableLookupSelectorFields")
+            .is_none());
+
+        let human_output = bregctl(&human_args);
+        assert!(human_output.status.success(), "{human_output:?}");
+        let human = String::from_utf8(human_output.stdout).expect("UTF-8 stdout");
+        let aligned = human.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        for (record_type, profile_id, selector, lookup_index, value_origin, file, pointer) in cases
+        {
+            let mut expected_note = json!({
+                "recordType": record_type,
+                "profile": profile_id,
+                "selector": selector,
+                "lookupIndex": lookup_index,
+                "valueOrigin": value_origin,
+                "unreadableFields": ["code"],
+            });
+            let suffix = if with_source {
+                expected_note["source"] = json!({"file": file, "pointer": pointer});
+                format!("; {file} {pointer}")
+            } else {
+                String::new()
+            };
+            assert_eq!(
+                find_profile(&report, record_type, profile_id)["unreadableLookupSelectorFields"],
+                json!([expected_note]),
+                "with_source={with_source} {record_type}.{profile_id}"
+            );
+            let expected_line = format!(
+                "unreadable lookup fields lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile_id}: selector field code is not in readableFields (not returned in domainData{suffix})"
+            );
+            assert!(
+                aligned.contains(&expected_line),
+                "missing {expected_line:?} in {human}"
+            );
+        }
+
+        for line in human
+            .lines()
+            .filter(|line| line.contains("unreadable lookup fields"))
+        {
+            assert!(!line.contains("readable-reader"), "{line}");
+            assert!(!line.to_ascii_lowercase().contains("add "), "{line}");
+            assert!(!line.to_ascii_lowercase().contains("grant "), "{line}");
+            assert!(!line.to_ascii_lowercase().contains("warning"), "{line}");
+            if !with_source {
+                assert!(!line.contains("registry.yaml"), "{line}");
+                assert!(!line.contains("module.yaml"), "{line}");
+            }
+        }
     }
 }

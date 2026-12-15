@@ -258,6 +258,12 @@ print(binaries[0])
       --test postgres_record_timer_operator
     cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
       --test postgres_webhook_delivery -- --ignored --exact production_hook_replays_through_configured_bregctl
+    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+      --test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl
+    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+      --test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl
+    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+      --test postgres_external_projection
 
     # Use Cargo's reported executable so configured target directories work too.
     evidence_binary=$(cargo build --locked -p registry-evidence --bin evidence --message-format=json | python3 -c '

@@ -716,3 +716,8 @@ required-features = ["runtime"]
 name = "postgres_proposal_shape_activation"
 path = "tests/postgres_proposal_shape_activation.rs"
 required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "postgres_external_projection"
+path = "tests/postgres_external_projection.rs"
+required-features = ["postgres-test"]

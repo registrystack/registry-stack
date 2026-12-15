@@ -250,16 +250,24 @@ Prepare an absolute, owner-only JSON file, using permissions `0600` on Unix:
 
 Use the actual Record type id and Record id.
 Keep this file private, including after the operation.
-The command accepts paths so Record identifiers and reasons do not need to appear in process arguments:
+The command accepts paths so Record identifiers and reasons do not need to appear in process arguments.
+Preview the erasure first without `--apply`, then pass `--apply` after checking the preview counts:
+
+```sh
+bregctl history erase \
+  --runtime-config /absolute/path/runtime.yaml \
+  --request-file /absolute/path/erasure.json
+```
 
 ```sh
 bregctl history erase \
   --runtime-config /absolute/path/runtime.yaml \
   --request-file /absolute/path/erasure.json \
-  --acknowledge-irreversible
+  --apply
 ```
 
-The command refuses without `--acknowledge-irreversible`, before it reads any file or opens any connection, because erasure cannot be undone and no command restores the erased revisions.
+Without `--apply`, the command runs the exact erasure in a rolled-back transaction under the migration lock without writing an audit entry, because erasure cannot be undone and no command restores the erased revisions.
+See [Erase retained history](../../operate/breg-retention/#erase-retained-history) for the preview notice, JSON `applied` report, lock behaviour, and companion audit rules.
 
 One transaction erases at most 10,000 retained revisions, scrubs affected shared correction context and retained outbox payloads, and replaces affected cached idempotency responses with refusal tombstones.
 Retrying those mutation keys cannot replay their old bodies or execute them again.
@@ -284,7 +292,9 @@ Neither a hash nor an opaque identifier is automatically anonymous, and a saved 
     crates/registry-breg/tests/postgres_history_erasure.rs erasure_preserves_native_proposal_target_and_submission_payloads;
     crates/registry-breg/tests/postgres_history_erasure.rs assert_erasure_audit_is_minimized;
     crates/registry-breg/tests/postgres_history_erasure.rs erasure_reports_an_unreadable_cached_response_rather_than_an_outage;
-    crates/registry-breg/src/history_erasure.rs acknowledge. */}
+    crates/registry-breg/src/history_erasure.rs preview_record_history_with_connection, erase_record_history_with_connection;
+    crates/registry-bregctl/src/lib.rs HistoryEraseArgs;
+    crates/registry-breg/tests/postgres_history_erasure.rs history_erase_previews_then_applies_through_configured_bregctl. */}
 
 ## Restore snapshot coverage
 

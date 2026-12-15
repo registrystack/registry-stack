@@ -941,3 +941,656 @@ async fn runtime_evidence_shutdown_cancels_a_blocked_batch_without_late_erasure(
     blocker_task.abort();
     database.cleanup().await;
 }
+
+async fn proposal_count(database: &TestDatabase) -> i64 {
+    database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_evidence_uses",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+#[tokio::test]
+async fn preview_counts_match_apply_across_both_tables_and_leave_all_state_untouched() {
+    let database = TestDatabase::create(1).await;
+    let registry = registry();
+    let expected = install(
+        &database,
+        None,
+        &registry,
+        &database.runtime_role,
+        "preview-counts",
+    )
+    .await;
+    sentinel(&database).await;
+    proposal_sentinel(&database).await;
+    // Add an unexpired immediate-action use and separate the two expired rows
+    // across distinct cutoffs so both threshold filtering and DB-clock clamp
+    // are exercised across both tables.
+    database
+        .admin
+        .batch_execute(
+            "UPDATE registry_internal.registry_action_evidence_uses
+                SET created_at = CURRENT_TIMESTAMP - INTERVAL '4 days',
+                    expires_at = CURRENT_TIMESTAMP - INTERVAL '3 days'
+              WHERE application_id = '00000000-0000-4000-8000-000000000001' AND ordinal = 0;
+             INSERT INTO registry_internal.registry_action_evidence_uses
+               (application_id, ordinal, retained, created_at, expires_at)
+             VALUES
+               ('00000000-0000-4000-8000-000000000001', 1, '{\"synthetic\":\"live-action\"}',
+                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + INTERVAL '1 day');",
+        )
+        .await
+        .unwrap();
+    let operator = service(
+        &database,
+        &registry,
+        &expected,
+        database.migration_config.clone(),
+    );
+
+    let future = chrono::Utc::now() + chrono::Duration::hours(1);
+    assert!(matches!(
+        operator.preview_expired(future).await,
+        Err(MutationError::InvalidRequest)
+    ));
+    assert!(
+        database.audit_entries().is_empty(),
+        "refused preview emits no audit entry"
+    );
+
+    let earlier_cutoff = chrono::Utc::now() - chrono::Duration::days(2);
+    assert_eq!(operator.preview_expired(earlier_cutoff).await.unwrap(), 1);
+
+    let now_cutoff = cutoff();
+    let previewed = operator.preview_expired(now_cutoff).await.unwrap();
+    assert_eq!(previewed, 2);
+    assert_eq!(
+        count(&database).await,
+        2,
+        "preview leaves action uses intact"
+    );
+    assert_eq!(
+        proposal_count(&database).await,
+        2,
+        "preview leaves proposal uses intact"
+    );
+    let maintenance_status: String = database
+        .admin
+        .query_one(
+            "SELECT maintenance_status FROM registry_internal.registry_state WHERE singleton",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(maintenance_status, "ready");
+    assert!(
+        database.audit_entries().is_empty(),
+        "preview emits no apply audit records"
+    );
+
+    let erased = operator.erase_expired(now_cutoff).await.unwrap();
+    assert_eq!(erased, previewed, "apply erases the exact previewed count");
+    assert_eq!(count(&database).await, 1);
+    assert_eq!(proposal_count(&database).await, 1);
+    assert_eq!(operator.preview_expired(now_cutoff).await.unwrap(), 0);
+    assert_retention_audited(&database, &[("erased", Some(2))]);
+    drop(operator);
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preview_does_not_wait_on_held_migration_lock_while_apply_still_reports_held() {
+    let database = TestDatabase::create(2).await;
+    let registry = registry();
+    let expected = install(
+        &database,
+        None,
+        &registry,
+        &database.runtime_role,
+        "preview-no-lock",
+    )
+    .await;
+    sentinel(&database).await;
+    proposal_sentinel(&database).await;
+    let operator = service(
+        &database,
+        &registry,
+        &expected,
+        database.migration_config.clone(),
+    );
+    let lock_key = RegistryLockKey::derive(PACKAGE).unwrap();
+    let (holder, holder_task) = database.connect_admin().await;
+    holder
+        .execute("SELECT pg_catalog.pg_advisory_lock($1)", &[&lock_key.get()])
+        .await
+        .expect("a second session takes the migration lock");
+
+    let previewed =
+        tokio::time::timeout(Duration::from_secs(2), operator.preview_expired(cutoff()))
+            .await
+            .expect("preview does not wait on the held migration lock")
+            .expect("preview succeeds while the migration lock is held");
+    assert_eq!(previewed, 2);
+    assert_eq!(count(&database).await, 1);
+    assert_eq!(proposal_count(&database).await, 2);
+    assert!(
+        database.audit_entries().is_empty(),
+        "preview under a held migration lock emits no audit records"
+    );
+
+    assert!(
+        matches!(
+            operator.erase_expired(cutoff()).await,
+            Err(MutationError::MigrationLockHeld)
+        ),
+        "apply still reports the held migration lock"
+    );
+    assert_eq!(count(&database).await, 1);
+    assert_eq!(proposal_count(&database).await, 2);
+
+    holder
+        .execute(
+            "SELECT pg_catalog.pg_advisory_unlock($1)",
+            &[&lock_key.get()],
+        )
+        .await
+        .expect("the second session releases the migration lock");
+    assert_eq!(operator.erase_expired(cutoff()).await.unwrap(), previewed);
+    assert_retention_audited(&database, &[("failed", None), ("erased", Some(2))]);
+    drop(operator);
+    holder_task.abort();
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn preview_enforces_identity_role_catalog_and_readiness_protections() {
+    let original = TestDatabase::create(1).await;
+    let other = TestDatabase::create(1).await;
+    let registry = registry();
+    let expected = install(
+        &original,
+        None,
+        &registry,
+        &original.runtime_role,
+        "preview-intended",
+    )
+    .await;
+    let name: String = other
+        .admin
+        .query_one("SELECT current_database()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    other
+        .admin
+        .batch_execute(&format!(
+            "GRANT CONNECT ON DATABASE \"{name}\" TO \"{}\", \"{}\";",
+            original.migration_role.as_str(),
+            original.runtime_role.as_str()
+        ))
+        .await
+        .unwrap();
+    for schema in [
+        "registry_internal",
+        "registry_data",
+        "registry_source",
+        "registry_derived",
+        "registry_context",
+    ] {
+        other
+            .admin
+            .batch_execute(&format!(
+                "ALTER SCHEMA {schema} OWNER TO \"{}\";",
+                original.migration_role.as_str()
+            ))
+            .await
+            .unwrap();
+    }
+    let other_connection = original.migration_config_for_database(&name);
+    let other_expected = install(
+        &original,
+        Some(&name),
+        &registry,
+        &original.runtime_role,
+        "preview-other",
+    )
+    .await;
+    sentinel(&other).await;
+
+    // Misbound database sharing identical role names and schema fingerprint.
+    let wrong_db = service(&original, &registry, &expected, other_connection.clone());
+    assert!(matches!(
+        wrong_db.preview_expired(cutoff()).await,
+        Err(MutationError::Unavailable)
+    ));
+
+    // Wrong database role (runtime role instead of migration role).
+    let wrong_role = service(
+        &original,
+        &registry,
+        &expected,
+        original.runtime_config.clone(),
+    );
+    assert!(matches!(
+        wrong_role.preview_expired(cutoff()).await,
+        Err(MutationError::Unavailable)
+    ));
+
+    let correct = service(&original, &registry, &other_expected, other_connection);
+
+    // Catalog ACL drift.
+    other
+        .admin
+        .batch_execute(&format!(
+            "GRANT SELECT ON registry_internal.registry_action_evidence_uses TO \"{}\"",
+            original.runtime_role.as_str()
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        correct.preview_expired(cutoff()).await,
+        Err(MutationError::Unavailable)
+    ));
+    other
+        .admin
+        .batch_execute(&format!(
+            "REVOKE SELECT ON registry_internal.registry_action_evidence_uses FROM \"{}\"",
+            original.runtime_role.as_str()
+        ))
+        .await
+        .unwrap();
+
+    // Non-ready maintenance state and drifted active activation.
+    let successor_activation = registry_breg::postgres::test_activation_id("retention-2");
+    let successor_digest = registry_breg::postgres::test_package_digest("retention-2");
+    let restore = format!(
+        "UPDATE registry_internal.registry_state
+            SET active_activation_id = '{}',
+                maintenance_status = 'ready',
+                maintenance_target_package_digest = NULL
+          WHERE singleton",
+        other_expected.activation_id
+    );
+    for drift in [
+        format!(
+            "UPDATE registry_internal.registry_state
+                SET maintenance_status = 'failed',
+                    maintenance_target_package_digest = '{successor_digest}'
+              WHERE singleton"
+        ),
+        format!(
+            "UPDATE registry_internal.registry_state
+                SET active_activation_id = '{successor_activation}'
+              WHERE singleton"
+        ),
+    ] {
+        other.admin.batch_execute(&drift).await.unwrap();
+        assert!(matches!(
+            correct.preview_expired(cutoff()).await,
+            Err(MutationError::Unavailable)
+        ));
+        other.admin.batch_execute(&restore).await.unwrap();
+    }
+
+    assert_eq!(correct.preview_expired(cutoff()).await.unwrap(), 1);
+    assert_eq!(count(&other).await, 1, "preview never deletes rows");
+    assert!(
+        original.audit_entries().is_empty(),
+        "preview never writes audit entries"
+    );
+    assert!(other.audit_entries().is_empty());
+    drop((wrong_db, wrong_role, correct));
+    other.cleanup().await;
+    original.cleanup().await;
+}
+
+fn role_database_url(role: &str, password: &str, database: &str) -> String {
+    let base = std::env::var("BREG_TEST_DATABASE_URL").expect("BREG_TEST_DATABASE_URL is set");
+    let mut url = url::Url::parse(&base).expect("BREG_TEST_DATABASE_URL parses");
+    url.set_username(role).expect("role username sets");
+    url.set_password(Some(password))
+        .expect("role password sets");
+    url.set_path(database);
+    url.into()
+}
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("fixture file writes");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .expect("fixture file permissions set");
+    }
+}
+
+fn trusted_tempdir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir creates");
+    let probe = dir
+        .path()
+        .canonicalize()
+        .expect("tempdir canonicalizes")
+        .join("probe.yaml");
+    write_private_file(&probe, b"probe");
+    let trusted = registry_platform_config::require_trusted_runtime_path(
+        &probe,
+        registry_platform_config::Posture::Production,
+    )
+    .is_ok();
+    let _ = std::fs::remove_file(&probe);
+    if trusted {
+        return dir;
+    }
+    drop(dir);
+    let fallback = std::path::Path::new("/tmp")
+        .canonicalize()
+        .expect("/tmp canonicalizes");
+    tempfile::tempdir_in(&fallback).expect("fallback tempdir creates")
+}
+
+#[tokio::test]
+async fn preview_from_runtime_config_enforces_package_pin_and_never_creates_companion_journal() {
+    use registry_breg::action_evidence_maintenance;
+    use registry_breg::package::{
+        prepare_package_with_project_assets, PackageBuildRequest, PackageMigrationPlanInput,
+        PackageSourceFile,
+    };
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+
+    let database = TestDatabase::create(2).await;
+    let registry = registry();
+    let expected = install(
+        &database,
+        None,
+        &registry,
+        &database.runtime_role,
+        "preview-runtime-config",
+    )
+    .await;
+    sentinel(&database).await;
+    proposal_sentinel(&database).await;
+
+    let fixture_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/breg/acceptance/farmer-landholding-evidence");
+    let project_assets = [
+        "scripts/register-landholding.rhai",
+        "scripts/check-procedure.rhai",
+        "evidence/farmer-contracts.json",
+    ]
+    .into_iter()
+    .map(|path| PackageSourceFile {
+        path: path.to_owned(),
+        bytes: std::fs::read(fixture_root.join(path)).unwrap(),
+    })
+    .collect();
+    let prepared = prepare_package_with_project_assets(
+        PackageBuildRequest {
+            from_package_digest: None,
+            compiler_source_revision: "farmer-landholding-evidence-acceptance-0.1.0".to_owned(),
+            schema_fingerprint: expected.schema_fingerprint.clone(),
+            project: PackageSourceFile {
+                path: "source/registry.yaml".to_owned(),
+                bytes: std::fs::read(fixture_root.join("registry.yaml")).unwrap(),
+            },
+            modules: Vec::new(),
+            fixture_journeys: PackageSourceFile {
+                path: "tests/journeys.yaml".to_owned(),
+                bytes: std::fs::read(fixture_root.join("tests/journeys.yaml")).unwrap(),
+            },
+            migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+        },
+        project_assets,
+    )
+    .expect("acceptance package prepares");
+
+    let scratch = trusted_tempdir();
+    let scratch_root = scratch
+        .path()
+        .canonicalize()
+        .expect("tempdir canonicalizes");
+    let package_root = scratch_root.join("package");
+    prepared
+        .publish_to_directory(&package_root)
+        .expect("package publishes");
+    let package_digest = prepared.package_digest().expect("package digest computes");
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_state
+                SET active_package_digest = $1
+              WHERE singleton",
+            &[&package_digest],
+        )
+        .await
+        .unwrap();
+
+    let suffix = database
+        .migration_role
+        .as_str()
+        .strip_prefix("breg_migration_")
+        .expect("test migration role carries harness suffix");
+    let password = format!("rs{suffix}password");
+    let database_name: String = database
+        .admin
+        .query_one("SELECT current_database()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let secrets_dir = scratch_root.join("secrets");
+    std::fs::create_dir(&secrets_dir).expect("secrets dir creates");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("secrets dir permissions set");
+    }
+    write_private_file(
+        &secrets_dir.join("database-url"),
+        role_database_url(database.runtime_role.as_str(), &password, &database_name).as_bytes(),
+    );
+    write_private_file(
+        &secrets_dir.join("migration-database-url"),
+        role_database_url(database.migration_role.as_str(), &password, &database_name).as_bytes(),
+    );
+    write_private_file(&secrets_dir.join("audit-key"), &[0x5e; 32]);
+    write_private_file(&secrets_dir.join("cursor-key"), &[0x43; 32]);
+    let private_jwk = registry_platform_crypto::PrivateJwk::parse(
+        registry_platform_testing::fixtures::ED25519_PRIVATE_JWK,
+    )
+    .expect("test signing key parses");
+    write_private_file(
+        &secrets_dir.join("oidc-jwks"),
+        &serde_json::to_vec(&registry_platform_testing::jwks_from_private_jwk(
+            &private_jwk,
+        ))
+        .expect("static JWKS serializes"),
+    );
+
+    let write_runtime_yaml =
+        |name: &str, expected_digest: Option<&str>, audit_path: &std::path::Path| {
+            let pin_line = expected_digest
+                .map(|digest| format!("  expectedDigest: {digest}\n"))
+                .unwrap_or_default();
+            let config_path = scratch_root.join(name);
+            let yaml = format!(
+                r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
+kind: BRegRuntimeConfig
+listener:
+  bind: 127.0.0.1:9
+identity:
+  environment: production
+  instanceId: preview-test
+  databaseId: preview-runtime-config
+secretProviders:
+  file:
+    root: {secret_root}
+database:
+  runtimeUrlRef: secret:file/database-url
+  migrationUrlRef: secret:file/migration-database-url
+  transport: loopback-plaintext
+  pool:
+    maximumConnections: 2
+    waitTimeoutMilliseconds: 2000
+    createTimeoutMilliseconds: 2000
+    recycleTimeoutMilliseconds: 2000
+  roles:
+    migration: {migration_role}
+    runtime: {runtime_role}
+package:
+  root: {package_root}
+{pin_line}authentication:
+  oidc:
+    issuers:
+      primary:
+        issuer: https://auth.example.test
+        audience: urn:breg:test
+        allowedAlgorithm: EdDSA
+        accessTokenType: JWT
+        scopeClaim: scope
+        scopeSeparator: " "
+        actorKind: service
+        allowedClients: unrestricted
+        maximumTokenLifetimeSeconds: 3600
+        leewayMilliseconds: 60000
+        jwksSource:
+          type: static
+          documentRef: secret:file/oidc-jwks
+        jwksCache:
+          cacheTtlSeconds: 60
+          negativeCacheTtlSeconds: 1
+          refreshCooldownSeconds: 1
+          maximumDocumentBytes: 65536
+          attemptTimeoutMilliseconds: 5000
+          outageToleranceSeconds: 0
+  authorityClaims:
+    principal: principal
+audit:
+  hashKeyRef: secret:file/audit-key
+  path: {audit_path}
+cursor:
+  secretRef: secret:file/cursor-key
+  maximumAgeSeconds: 300
+operationalTimeouts:
+  httpRequestMilliseconds: 5000
+  shutdownGraceMilliseconds: 1000
+  recordLockMilliseconds: 2000
+  migrationLockMilliseconds: 2000
+  migrationStatementMilliseconds: 5000
+"#,
+                secret_root = secrets_dir.display(),
+                migration_role = database.migration_role.as_str(),
+                runtime_role = database.runtime_role.as_str(),
+                package_root = package_root.display(),
+                audit_path = audit_path.display(),
+            );
+            write_private_file(&config_path, yaml.as_bytes());
+            config_path
+        };
+
+    let production = DeclaredPosture {
+        posture: Posture::Production,
+        source: PostureSource::Flag,
+    };
+    let development = DeclaredPosture {
+        posture: Posture::Development,
+        source: PostureSource::Flag,
+    };
+    let before = cutoff().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    // Point audit.path into a directory that does not exist: preview must
+    // neither create it nor require opening a companion journal.
+    let absent_audit_dir = scratch_root.join("absent-audit-dir");
+    let absent_audit_file = absent_audit_dir.join("audit.jsonl");
+
+    let wrong_pin = format!("sha256:{}", "0".repeat(64));
+    let wrong_pin_config =
+        write_runtime_yaml("wrong-pin.yaml", Some(&wrong_pin), &absent_audit_file);
+    registry_breg::runtime_config::load_runtime_config(&wrong_pin_config, production)
+        .expect("fixture runtime config loads");
+    let wrong_pin_outcome =
+        action_evidence_maintenance::preview_expired(&wrong_pin_config, &before, production).await;
+    assert!(
+        matches!(wrong_pin_outcome, Err(MutationError::PackagePinMismatch(_))),
+        "expected PackagePinMismatch, got {wrong_pin_outcome:?}"
+    );
+    assert!(!absent_audit_dir.exists());
+
+    let valid_absent_audit_config = write_runtime_yaml(
+        "valid-absent-audit.yaml",
+        Some(&package_digest),
+        &absent_audit_file,
+    );
+    assert!(matches!(
+        action_evidence_maintenance::preview_expired(
+            &valid_absent_audit_config,
+            &before,
+            development
+        )
+        .await,
+        Err(MutationError::PostureMismatch { .. })
+    ));
+    assert_eq!(
+        action_evidence_maintenance::preview_expired(
+            &valid_absent_audit_config,
+            &before,
+            production
+        )
+        .await
+        .unwrap(),
+        2
+    );
+    assert!(
+        !absent_audit_dir.exists(),
+        "preview must not open or create the companion audit journal"
+    );
+    assert_eq!(count(&database).await, 1);
+    assert_eq!(proposal_count(&database).await, 2);
+
+    // With a writable audit directory, preview still creates no companion
+    // journal, while apply erases the exact same count and creates it.
+    let writable_audit_dir = scratch_root.join("writable-audit");
+    std::fs::create_dir(&writable_audit_dir).expect("writable audit dir creates");
+    let writable_audit_file = writable_audit_dir.join("audit.jsonl");
+    let companion_journal = writable_audit_dir.join("audit.bregctl.jsonl");
+    let writable_config = write_runtime_yaml(
+        "valid-writable-audit.yaml",
+        Some(&package_digest),
+        &writable_audit_file,
+    );
+    assert_eq!(
+        action_evidence_maintenance::preview_expired(&writable_config, &before, production)
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(
+        !companion_journal.exists(),
+        "preview must not create audit.bregctl.jsonl even when the directory is writable"
+    );
+    assert_eq!(
+        action_evidence_maintenance::erase_expired(&writable_config, &before, production)
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(
+        companion_journal.exists(),
+        "apply continues to open and record in the companion audit journal"
+    );
+    assert_eq!(
+        action_evidence_maintenance::preview_expired(&writable_config, &before, production)
+            .await
+            .unwrap(),
+        0
+    );
+
+    database.cleanup().await;
+}

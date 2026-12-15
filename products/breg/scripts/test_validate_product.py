@@ -74,7 +74,7 @@ class BRegProductCatalogTests(unittest.TestCase):
         )
         extension_rows = matrix["invariants"][24:]
         self.assertEqual(
-            [f"BREG-NEG-{index:02d}" for index in range(25, 307) if index not in {61, 62}],
+            [f"BREG-NEG-{index:02d}" for index in range(25, 309) if index not in {61, 62}],
             [invariant["negativeId"] for invariant in extension_rows],
         )
         for invariant in extension_rows:
@@ -252,6 +252,77 @@ class BRegProductCatalogTests(unittest.TestCase):
         )
         self.assertIn('export BREG_TEST_BREGCTL_BINARY="$bregctl_binary"', runner)
         self.assertIn("--test postgres_record_timer_operator", runner)
+
+    def test_configured_bregctl_history_erasure_proof_is_owned_by_gate(self) -> None:
+        normal_command = (
+            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "--test postgres_history_erasure"
+        )
+        configured_command = (
+            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "--test postgres_history_erasure -- --ignored --exact "
+            "history_erase_previews_then_applies_through_configured_bregctl"
+        )
+        webhook_command = (
+            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "--test postgres_webhook_delivery -- --ignored --exact "
+            "production_hook_replays_through_configured_bregctl"
+        )
+        self.assertIn(normal_command, VALIDATOR.POSTGRES_TEST_COMMANDS)
+        self.assertIn(configured_command, VALIDATOR.POSTGRES_FILTERED_COMMANDS)
+        self.assertIn(configured_command, VALIDATOR.POSTGRES_TEST_COMMANDS)
+        self.assertIn(webhook_command, VALIDATOR.POSTGRES_FILTERED_COMMANDS)
+
+        runner = VALIDATOR.POSTGRES_ENTRYPOINT.read_text(encoding="utf-8")
+        export_marker = 'export BREG_TEST_BREGCTL_BINARY="$bregctl_binary"'
+        proof_fragment = (
+            "--test postgres_history_erasure -- --ignored --exact "
+            "history_erase_previews_then_applies_through_configured_bregctl"
+        )
+        self.assertIn(export_marker, runner)
+        self.assertIn(proof_fragment, runner)
+        self.assertLess(runner.index(export_marker), runner.index(proof_fragment))
+
+    def test_configured_bregctl_proposal_retention_proof_is_owned_by_gate(self) -> None:
+        normal_command = (
+            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "--test postgres_native_retention"
+        )
+        configured_command = (
+            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "--test postgres_native_retention -- --ignored --exact "
+            "proposal_retention_erase_previews_then_applies_through_configured_bregctl"
+        )
+        self.assertIn(normal_command, VALIDATOR.POSTGRES_TEST_COMMANDS)
+        self.assertIn(configured_command, VALIDATOR.POSTGRES_FILTERED_COMMANDS)
+        self.assertIn(configured_command, VALIDATOR.POSTGRES_TEST_COMMANDS)
+
+        runner = VALIDATOR.POSTGRES_ENTRYPOINT.read_text(encoding="utf-8")
+        export_marker = 'export BREG_TEST_BREGCTL_BINARY="$bregctl_binary"'
+        proof_fragment = (
+            "--test postgres_native_retention -- --ignored --exact "
+            "proposal_retention_erase_previews_then_applies_through_configured_bregctl"
+        )
+        self.assertIn(export_marker, runner)
+        self.assertIn(proof_fragment, runner)
+        self.assertLess(runner.index(export_marker), runner.index(proof_fragment))
+
+    def test_configured_bregctl_external_projection_proof_is_owned_by_gate(self) -> None:
+        external_projection_command = (
+            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+            "--test postgres_external_projection"
+        )
+        self.assertNotIn(
+            external_projection_command, VALIDATOR.POSTGRES_FILTERED_COMMANDS
+        )
+        self.assertIn(external_projection_command, VALIDATOR.POSTGRES_TEST_COMMANDS)
+
+        runner = VALIDATOR.POSTGRES_ENTRYPOINT.read_text(encoding="utf-8")
+        export_marker = 'export BREG_TEST_BREGCTL_BINARY="$bregctl_binary"'
+        proof_fragment = "--test postgres_external_projection"
+        self.assertIn(export_marker, runner)
+        self.assertIn(proof_fragment, runner)
+        self.assertLess(runner.index(export_marker), runner.index(proof_fragment))
 
     def test_native_proposal_targets_replace_retired_request_targets(self) -> None:
         commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)

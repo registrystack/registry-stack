@@ -4243,7 +4243,7 @@ async fn dead_letter_metadata_horizon_starts_at_dead_lettering_and_requires_comp
 async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
     let receiver = HttpsReceiver::start().await;
     let database = TestDatabase::create(12).await;
-    let (migration, migration_task) = database.connect_migration().await;
+    let (mut migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
@@ -4257,7 +4257,6 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
     )
     .await
     .expect("migration initializes active package identity with empty history");
-    migration_task.abort();
 
     let fixture = DestinationFixture::new(&receiver);
     let destinations = Arc::new(fixture.activate(&compiled));
@@ -4391,7 +4390,7 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
             "SELECT dead_lettered_at FROM registry_internal.registry_webhook_delivery_state WHERE event_id=$1",
             &[&dead_letter.event_id],
         ).await.unwrap().get(0);
-        let transaction = mutation_client.transaction().await.unwrap();
+        let transaction = migration.transaction().await.unwrap();
         assert_eq!(
             registry_platform_hooks::delivery::prune_terminal_deliveries(
                 &transaction,
@@ -4455,7 +4454,7 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
             "SELECT dead_lettered_at FROM registry_internal.registry_webhook_delivery_state WHERE event_id=$1",
             &[&dead_letter.event_id],
         ).await.unwrap().get(0);
-        let transaction = mutation_client.transaction().await.unwrap();
+        let transaction = migration.transaction().await.unwrap();
         assert_eq!(
             registry_platform_hooks::delivery::prune_terminal_deliveries(
                 &transaction,
@@ -4470,7 +4469,7 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
         transaction.rollback().await.unwrap();
         let cutoff = terminal + Duration::from_secs(3600);
         assert!(cutoff < last_expiry);
-        let transaction = mutation_client.transaction().await.unwrap();
+        let transaction = migration.transaction().await.unwrap();
         let removed = registry_platform_hooks::delivery::prune_terminal_deliveries(
             &transaction,
             "registry_internal",
@@ -4479,6 +4478,8 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
         .await
         .unwrap();
         transaction.rollback().await.unwrap();
+        drop(migration);
+        migration_task.abort();
         drop(mutation_client);
         drop(service);
         drop(pool);
@@ -4500,7 +4501,7 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
         .unwrap()
         .get(0);
     assert!(scheduled > after_horizon);
-    let transaction = mutation_client.transaction().await.unwrap();
+    let transaction = migration.transaction().await.unwrap();
     let removed = registry_platform_hooks::delivery::prune_terminal_deliveries(
         &transaction,
         "registry_internal",
@@ -4509,6 +4510,8 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
     .await
     .unwrap();
     transaction.commit().await.unwrap();
+    drop(migration);
+    migration_task.abort();
     let remaining_receipts: i64 = database
         .admin
         .query_one(
@@ -4532,3 +4535,6 @@ async fn exercise_terminal_metadata_horizons(check_dead_letter: bool) {
 
 #[path = "support/webhook_retention_logs.rs"]
 mod retention_logs;
+
+#[path = "support/webhook_retention_function.rs"]
+mod retention_function;

@@ -49,6 +49,7 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{error::SqlState, GenericClient, Transaction};
 use uuid::Uuid;
 
+use crate::action_evidence_client::EvidenceRecoveryClass;
 use crate::artifacts::event_data_schema_binding;
 use crate::audit::{
     action_terminal_entry, begin_action_pre_io_audit, begin_pre_io_audit, profile_is_keyed,
@@ -313,15 +314,15 @@ pub async fn install_mutation_schema(
                  registry_internal.registry_immediate_action_applications TO \"{role}\";
              {revoke_evidence_uses}
              GRANT INSERT ON registry_internal.registry_action_evidence_uses TO \"{role}\";
-             GRANT DELETE ON registry_internal.registry_outbox,
-                 registry_internal.registry_webhook_deliveries,
-                 registry_internal.registry_webhook_delivery_state TO \"{role}\";
              GRANT UPDATE (payload) ON registry_internal.registry_outbox TO \"{role}\";
              GRANT SELECT, INSERT, UPDATE
                  ON registry_internal.registry_webhook_delivery_state TO \"{role}\";
              GRANT USAGE, SELECT ON SEQUENCE registry_internal.registry_outbox_outbox_id_seq
                  TO \"{role}\";"
         ))
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    crate::postgres::install_hook_retention(migration, runtime_role)
         .await
         .map_err(|_| MutationError::Unavailable)?;
     crate::proposal_store::install(migration, runtime_role).await?;
@@ -2606,6 +2607,23 @@ impl std::fmt::Debug for ProposalGuardFailure {
     }
 }
 
+/// Only an explicit Retry can extend the frozen automatic budget. The job
+/// can have one unspent extra attempt while queued, or if cancelled before
+/// claim. Claiming it consumes the entire extension.
+pub(crate) fn application_budget_matches(
+    frozen: u16,
+    state: &str,
+    attempts: i32,
+    maximum: i32,
+) -> bool {
+    let frozen = i32::from(frozen);
+    (frozen..=1000).contains(&maximum)
+        && (0..=maximum).contains(&attempts)
+        && (maximum == frozen
+            || maximum == attempts
+            || matches!(state, "queued" | "cancelled") && maximum == attempts + 1)
+}
+
 /// Party recovery for a refusal after admission of an exact frozen application.
 /// Only facts about the frozen data block the Proposal. A write outside the
 /// applying caller's row boundary is a fact about that caller: it refuses the
@@ -2664,6 +2682,26 @@ impl ApplicationRefusal {
             Self::Transfer => "transfer-refused",
             Self::Rebase => "application-rebase",
             Self::Revise => "application-refused",
+        }
+    }
+}
+
+/// Recovery is independent of the public problem. In particular, a provider
+/// with no fact and a failed predicate both require revision, but only the
+/// predicate is a public precondition failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceFailure {
+    Dependency(EvidenceRecoveryClass),
+    Cancelled,
+    UnmetPredicate,
+}
+
+impl EvidenceFailure {
+    pub(crate) fn recovery_class(self) -> EvidenceRecoveryClass {
+        match self {
+            Self::Dependency(class) => class,
+            Self::Cancelled => EvidenceRecoveryClass::Outage,
+            Self::UnmetPredicate => EvidenceRecoveryClass::NotSatisfied,
         }
     }
 }
@@ -2795,7 +2833,10 @@ pub enum MutationError {
     #[error("action handler produced no effects")]
     ActionHandlerFailure(crate::action_handler::ActionHandlerError),
     #[error("the declared Evidence dependency could not be accepted")]
-    ActionEvidenceFailure { capability: Option<String> },
+    ActionEvidenceFailure {
+        capability: Option<String>,
+        failure: EvidenceFailure,
+    },
     #[error("action was refused by its declared handler")]
     ActionRefusal(crate::action_handler::ActionHandlerRefusal),
     /// M1 does not allow one timer Action to arm a successor generation. The
@@ -2840,6 +2881,26 @@ impl From<crate::acting_for::PartyScopeViolation> for MutationError {
 }
 
 impl MutationError {
+    fn evidence_refusal_reason(&self) -> Option<&'static str> {
+        let Self::ActionEvidenceFailure { failure, .. } = self else {
+            return None;
+        };
+        Some(match failure.recovery_class() {
+            EvidenceRecoveryClass::Outage => "evidence_outage",
+            EvidenceRecoveryClass::NotAccepted => "evidence_not_accepted",
+            EvidenceRecoveryClass::NotSatisfied => "evidence_not_satisfied",
+        })
+    }
+
+    /// The immutable acquisition already passed this check at receipt. Only
+    /// the evaluation time changes at commit, so a fresh request can recover.
+    pub(crate) fn stale_evidence(capability: Option<String>) -> Self {
+        Self::ActionEvidenceFailure {
+            capability,
+            failure: EvidenceFailure::Dependency(EvidenceRecoveryClass::Outage),
+        }
+    }
+
     /// The check a refused caller failed, for the operator only. `None` for an
     /// error that does not refuse the caller. The match names every variant,
     /// so a new one must decide.
@@ -5377,6 +5438,33 @@ impl From<HistoryCommitError> for MutationError {
 #[cfg(all(test, feature = "postgres-test"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_refusal_audit_names_only_the_recovery_class() {
+        use EvidenceFailure::{Cancelled, Dependency, UnmetPredicate};
+        use EvidenceRecoveryClass::{NotAccepted, NotSatisfied, Outage};
+
+        for (failure, reason) in [
+            (Dependency(Outage), "evidence_outage"),
+            (Cancelled, "evidence_outage"),
+            (Dependency(NotAccepted), "evidence_not_accepted"),
+            (Dependency(NotSatisfied), "evidence_not_satisfied"),
+            (UnmetPredicate, "evidence_not_satisfied"),
+        ] {
+            let error = MutationError::ActionEvidenceFailure {
+                capability: Some("private-alias".to_owned()),
+                failure,
+            };
+            assert_eq!(error.evidence_refusal_reason(), Some(reason));
+        }
+        for error in [
+            MutationError::ProposalTargetChanged,
+            MutationError::PreconditionFailed,
+            MutationError::Unavailable,
+        ] {
+            assert_eq!(error.evidence_refusal_reason(), None);
+        }
+    }
 
     /// A failed capture must not fail the Record write: the write commits, the
     /// failure is logged under a fixed category with the entity id and no

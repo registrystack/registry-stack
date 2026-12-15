@@ -480,15 +480,17 @@ async fn reconcile_under_lock(
                     .target_package
                     .registry()
                     .with_migration_baseline_schema(predecessor.migration_baseline());
+                let active_catalog = ExpectedManagedCatalog::compiled(&registry);
+                let active_catalog = if predecessor.predates_hook_retention_function() {
+                    active_catalog.v059_predecessor()
+                } else {
+                    active_catalog
+                };
                 let mut history_descriptor = predecessor.history_schema_descriptor();
                 history_descriptor
                     .package_revision
                     .clone_from(&request.current.activation_id);
-                (
-                    ExpectedManagedCatalog::compiled(&registry),
-                    true,
-                    Some(history_descriptor),
-                )
+                (active_catalog, true, Some(history_descriptor))
             }
         };
     report.target_catalog_finding = connection

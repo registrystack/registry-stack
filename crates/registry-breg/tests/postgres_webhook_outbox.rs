@@ -286,7 +286,7 @@ async fn real_postgres_webhook_outbox_capture_is_atomic_package_bound_and_determ
     assert_delivery_is_transport_and_value_free(&database, first_capture.event_id, raw_record_id)
         .await;
     assert_initial_delivery_state(&database, &first_capture).await;
-    assert_capture_acl_allows_retention_without_identity_updates(&database).await;
+    assert_capture_acl_grants_no_hook_deletion(&database).await;
 
     let after_first = durable_counts(&database, table).await;
     let replay = coordinator
@@ -1184,7 +1184,7 @@ async fn assert_delivery_is_transport_and_value_free(
     );
 }
 
-async fn assert_capture_acl_allows_retention_without_identity_updates(database: &TestDatabase) {
+async fn assert_capture_acl_grants_no_hook_deletion(database: &TestDatabase) {
     let outbox_privileges = database
         .admin
         .query(
@@ -1201,7 +1201,7 @@ async fn assert_capture_acl_allows_retention_without_identity_updates(database: 
         .into_iter()
         .map(|row| row.get::<_, String>(0))
         .collect::<Vec<_>>();
-    assert_eq!(outbox_privileges, ["DELETE", "INSERT", "SELECT"]);
+    assert_eq!(outbox_privileges, ["INSERT", "SELECT"]);
     let outbox_update_columns = database
         .admin
         .query(
@@ -1237,7 +1237,7 @@ async fn assert_capture_acl_allows_retention_without_identity_updates(database: 
         .into_iter()
         .map(|row| row.get::<_, String>(0))
         .collect::<Vec<_>>();
-    assert_eq!(privileges, ["DELETE", "INSERT", "SELECT"]);
+    assert_eq!(privileges, ["INSERT", "SELECT"]);
 
     let state_privileges = database
         .admin
@@ -1255,7 +1255,50 @@ async fn assert_capture_acl_allows_retention_without_identity_updates(database: 
         .into_iter()
         .map(|row| row.get::<_, String>(0))
         .collect::<Vec<_>>();
-    assert_eq!(state_privileges, ["DELETE", "INSERT", "SELECT", "UPDATE"]);
+    assert_eq!(state_privileges, ["INSERT", "SELECT", "UPDATE"]);
+
+    let hook_retention_acl = database
+        .admin
+        .query_one(
+            "SELECT pg_catalog.to_regprocedure(
+                        'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                    ) IS NOT NULL,
+                    COALESCE(
+                        pg_catalog.has_function_privilege(
+                            $1,
+                            pg_catalog.to_regprocedure(
+                                'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                            )::oid,
+                            'EXECUTE'
+                        ),
+                        false
+                    ),
+                    COALESCE(
+                        pg_catalog.has_function_privilege(
+                            'public',
+                            pg_catalog.to_regprocedure(
+                                'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                            )::oid,
+                            'EXECUTE'
+                        ),
+                        false
+                    )",
+            &[&database.runtime_role.as_str()],
+        )
+        .await
+        .expect("administrator can inspect hook retention function ACL");
+    assert!(
+        hook_retention_acl.get::<_, bool>(0),
+        "hook retention function registry_internal.prune_terminal_hook_deliveries(integer, integer) must exist"
+    );
+    assert!(
+        hook_retention_acl.get::<_, bool>(1),
+        "runtime role must hold EXECUTE on registry_internal.prune_terminal_hook_deliveries(integer, integer)"
+    );
+    assert!(
+        !hook_retention_acl.get::<_, bool>(2),
+        "PUBLIC must not hold EXECUTE on registry_internal.prune_terminal_hook_deliveries(integer, integer)"
+    );
 }
 
 async fn assert_initial_delivery_state(database: &TestDatabase, capture: &CapturedDelivery) {

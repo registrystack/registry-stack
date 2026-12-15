@@ -21,10 +21,10 @@ use crate::runtime_config::load_runtime_config;
 /// erasure.
 pub use crate::action_evidence_retention::EVIDENCE_RETENTION_AUDIT_SCHEMA;
 
-/// Package-bound authority for erasing expired protected Evidence material.
-/// The migration identity, actual target catalog and registry interlock are
-/// checked again in the same transaction that deletes the retained material.
-pub struct ActionEvidenceRetentionOperatorService {
+/// Package-bound authority for inspecting or erasing expired protected Evidence
+/// material. The migration identity and actual target catalog are verified in
+/// the same transaction that counts or deletes the retained material.
+struct RetentionOperatorAuthority {
     expected: ExpectedRegistryIdentity,
     expected_catalog: ExpectedManagedCatalog,
     lock_key: RegistryLockKey,
@@ -33,14 +33,13 @@ pub struct ActionEvidenceRetentionOperatorService {
     runtime_role: SqlIdentifier,
     lock_timeout: Duration,
     statement_timeout: Duration,
-    audit: RegistryAudit,
 }
 
-impl ActionEvidenceRetentionOperatorService {
-    pub async fn from_runtime_config(
+impl RetentionOperatorAuthority {
+    async fn from_runtime_config(
         path: &Path,
         posture: registry_platform_config::DeclaredPosture,
-    ) -> Result<Self, MutationError> {
+    ) -> Result<(Self, crate::runtime_config::RuntimeConfig), MutationError> {
         if !path.is_absolute() {
             return Err(MutationError::InvalidRequest);
         }
@@ -71,7 +70,7 @@ impl ActionEvidenceRetentionOperatorService {
             }
             _ => MutationError::Unavailable,
         })?;
-        Ok(Self {
+        let authority = Self {
             expected: startup.expected_identity().clone(),
             expected_catalog: startup.expected_catalog().clone(),
             lock_key: startup.lock_key(),
@@ -82,6 +81,173 @@ impl ActionEvidenceRetentionOperatorService {
             runtime_role: config.database().roles().runtime().clone(),
             lock_timeout: config.operational_timeouts().migration_lock,
             statement_timeout: config.operational_timeouts().migration_statement,
+        };
+        Ok((authority, config))
+    }
+
+    async fn connect_verified_migration_client(
+        &self,
+    ) -> Result<deadpool_postgres::Object, MutationError> {
+        let pool = self
+            .migration_connection
+            .build_pool()
+            .map_err(|_| MutationError::Unavailable)?;
+        let client = pool.get().await.map_err(|_| MutationError::Unavailable)?;
+        let pg_client: &tokio_postgres::Client = &client;
+        verify_migration_role(pg_client, &self.migration_role)
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        Ok(client)
+    }
+
+    async fn apply_transaction_timeouts(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+    ) -> Result<(), MutationError> {
+        transaction
+            .query_one(
+                "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
+                &[
+                    &format!("{}ms", self.lock_timeout.as_millis()),
+                    &format!("{}ms", self.statement_timeout.as_millis()),
+                ],
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        Ok(())
+    }
+
+    async fn verify_catalog_and_readiness(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+    ) -> Result<(), MutationError> {
+        verify_catalog_identity_for_catalog(
+            transaction,
+            &self.expected,
+            &self.expected_catalog,
+            &self.migration_role,
+            &self.runtime_role,
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+        let ready: bool = transaction
+            .query_one(
+                "SELECT maintenance_status = 'ready' FROM registry_internal.registry_state WHERE singleton",
+                &[],
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?
+            .get(0);
+        if !ready {
+            return Err(MutationError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Count retained Evidence rows expiring at or before `before` across both
+    /// action and Proposal tables in one read-only repeatable-read snapshot.
+    /// Takes no migration write lock and writes no audit entries.
+    async fn preview_expired(
+        &self,
+        before: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, MutationError> {
+        if before > chrono::Utc::now() {
+            return Err(MutationError::InvalidRequest);
+        }
+        let mut client = self.connect_verified_migration_client().await?;
+        let client: &mut tokio_postgres::Client = &mut client;
+        let transaction = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        self.apply_transaction_timeouts(&transaction).await?;
+        self.verify_catalog_and_readiness(&transaction).await?;
+        let count = count_expired_action_evidence(&transaction, before).await?;
+        transaction
+            .rollback()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        Ok(count)
+    }
+
+    /// Whether retained Evidence expiring at or before `cutoff` remains, read
+    /// on a fresh connection after an erasure commit returned an error.
+    /// `None` when it cannot be read.
+    async fn expired_evidence_remains(
+        &self,
+        cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> Option<bool> {
+        let pool = self.migration_connection.build_pool().ok()?;
+        let client = pool.get().await.ok()?;
+        let row = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM registry_internal.registry_action_evidence_uses
+                                 WHERE expires_at <= $1)
+                     OR EXISTS (SELECT 1 FROM registry_internal.registry_proposal_evidence_uses
+                                 WHERE expires_at <= $1)",
+                &[&cutoff],
+            )
+            .await
+            .ok()?;
+        row.try_get(0).ok()
+    }
+
+    /// Erase the expired material in one transaction. A commit that returned
+    /// an error, which does not prove the transaction rolled back, is
+    /// reported with the count it would have erased and the cutoff it erased
+    /// through; every earlier error is returned as one.
+    async fn erase_in_transaction(
+        &self,
+        before: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Erasure, MutationError> {
+        let mut client = self.connect_verified_migration_client().await?;
+        let client: &mut tokio_postgres::Client = &mut client;
+        let transaction = client
+            .transaction()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        self.apply_transaction_timeouts(&transaction).await?;
+        lock_registry(&transaction, self.lock_key)
+            .await
+            .map_err(|error| match error {
+                HistoryMaintenanceError::MigrationLockHeld => MutationError::MigrationLockHeld,
+                _ => MutationError::Unavailable,
+            })?;
+        self.verify_catalog_and_readiness(&transaction).await?;
+        // The cutoff the deletion applies, fixed by the transaction's start.
+        let cutoff: chrono::DateTime<chrono::Utc> = transaction
+            .query_one("SELECT LEAST($1, CURRENT_TIMESTAMP)", &[&before])
+            .await
+            .map_err(|_| MutationError::Unavailable)?
+            .get(0);
+        let erased = erase_expired_action_evidence(&transaction, before).await?;
+        if transaction.commit().await.is_err() {
+            return Ok(Erasure::Unacknowledged { erased, cutoff });
+        }
+        Ok(Erasure::Committed(erased))
+    }
+}
+
+/// Package-bound authority for erasing expired protected Evidence material.
+/// The migration identity, actual target catalog and registry interlock are
+/// checked again in the same transaction that deletes the retained material.
+pub struct ActionEvidenceRetentionOperatorService {
+    authority: RetentionOperatorAuthority,
+    audit: RegistryAudit,
+}
+
+impl ActionEvidenceRetentionOperatorService {
+    pub async fn from_runtime_config(
+        path: &Path,
+        posture: registry_platform_config::DeclaredPosture,
+    ) -> Result<Self, MutationError> {
+        let (authority, config) =
+            RetentionOperatorAuthority::from_runtime_config(path, posture).await?;
+        Ok(Self {
+            authority,
             audit: RegistryAudit::open_companion(&config)
                 .await
                 .map_err(|_| MutationError::Unavailable)?,
@@ -100,16 +266,28 @@ impl ActionEvidenceRetentionOperatorService {
         audit: RegistryAudit,
     ) -> Self {
         Self {
-            expected,
-            expected_catalog,
-            lock_key,
-            migration_connection,
-            migration_role,
-            runtime_role,
-            lock_timeout: Duration::from_secs(5),
-            statement_timeout: Duration::from_secs(10),
+            authority: RetentionOperatorAuthority {
+                expected,
+                expected_catalog,
+                lock_key,
+                migration_connection,
+                migration_role,
+                runtime_role,
+                lock_timeout: Duration::from_secs(5),
+                statement_timeout: Duration::from_secs(10),
+            },
             audit,
         }
+    }
+
+    /// Count the retained Evidence material whose expiry is at or before
+    /// `before`, without taking the migration write lock, modifying database
+    /// state, or writing audit entries.
+    pub async fn preview_expired(
+        &self,
+        before: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, MutationError> {
+        self.authority.preview_expired(before).await
     }
 
     /// Erase the retained Evidence material whose expiry is before `before`.
@@ -131,7 +309,7 @@ impl ActionEvidenceRetentionOperatorService {
                 "kind": "evidenceRetention",
                 "phase": phase,
                 "outcome": outcome,
-                "activationId": self.expected.activation_id,
+                "activationId": self.authority.expected.activation_id,
                 "actor": "breg:evidence-retention-operator",
                 "before": before.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 "correlation": correlation,
@@ -149,13 +327,13 @@ impl ActionEvidenceRetentionOperatorService {
             )
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        let erased = match self.erase_in_transaction(before).await {
+        let erased = match self.authority.erase_in_transaction(before).await {
             Ok(Erasure::Committed(erased)) => Ok(erased),
             // A commit that returned an error may still have committed, so
             // the outcome recorded for this destructive operation is the one
             // the database holds, read on a fresh connection.
             Ok(Erasure::Unacknowledged { erased, cutoff }) => {
-                match self.expired_evidence_remains(cutoff).await {
+                match self.authority.expired_evidence_remains(cutoff).await {
                     Some(false) => Ok(erased),
                     resolved => {
                         let outcome = if resolved == Some(true) {
@@ -196,87 +374,32 @@ impl ActionEvidenceRetentionOperatorService {
             }
         }
     }
+}
 
-    /// Whether retained Evidence expiring at or before `cutoff` remains, read
-    /// on a fresh connection after an erasure commit returned an error.
-    /// `None` when it cannot be read.
-    async fn expired_evidence_remains(
-        &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
-    ) -> Option<bool> {
-        let pool = self.migration_connection.build_pool().ok()?;
-        let client = pool.get().await.ok()?;
-        let row = client
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM registry_internal.registry_action_evidence_uses
-                                 WHERE expires_at <= $1)
-                     OR EXISTS (SELECT 1 FROM registry_internal.registry_proposal_evidence_uses
-                                 WHERE expires_at <= $1)",
-                &[&cutoff],
-            )
-            .await
-            .ok()?;
-        row.try_get(0).ok()
-    }
-
-    /// Erase the expired material in one transaction. A commit that returned
-    /// an error, which does not prove the transaction rolled back, is
-    /// reported with the count it would have erased and the cutoff it erased
-    /// through; every earlier error is returned as one.
-    async fn erase_in_transaction(
-        &self,
-        before: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Erasure, MutationError> {
-        let pool = self
-            .migration_connection
-            .build_pool()
-            .map_err(|_| MutationError::Unavailable)?;
-        let mut client = pool.get().await.map_err(|_| MutationError::Unavailable)?;
-        let client: &mut tokio_postgres::Client = &mut client;
-        verify_migration_role(client, &self.migration_role)
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
-        let transaction = client
-            .transaction()
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
-        transaction.query_one(
-            "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
-            &[&format!("{}ms", self.lock_timeout.as_millis()), &format!("{}ms", self.statement_timeout.as_millis())],
-        ).await.map_err(|_| MutationError::Unavailable)?;
-        lock_registry(&transaction, self.lock_key)
-            .await
-            .map_err(|error| match error {
-                HistoryMaintenanceError::MigrationLockHeld => MutationError::MigrationLockHeld,
-                _ => MutationError::Unavailable,
-            })?;
-        verify_catalog_identity_for_catalog(
-            &transaction,
-            &self.expected,
-            &self.expected_catalog,
-            &self.migration_role,
-            &self.runtime_role,
+/// Count expired retained Evidence rows across both action and Proposal tables
+/// using the same DB-clock-clamped cutoff predicate as erasure.
+async fn count_expired_action_evidence(
+    transaction: &tokio_postgres::Transaction<'_>,
+    before: chrono::DateTime<chrono::Utc>,
+) -> Result<u64, MutationError> {
+    let row = transaction
+        .query_one(
+            "SELECT
+                 (SELECT count(*) FROM registry_internal.registry_action_evidence_uses
+                   WHERE expires_at <= LEAST($1, CURRENT_TIMESTAMP)),
+                 (SELECT count(*) FROM registry_internal.registry_proposal_evidence_uses
+                   WHERE expires_at <= LEAST($1, CURRENT_TIMESTAMP))",
+            &[&before],
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
-        let ready: bool = transaction.query_one(
-            "SELECT maintenance_status = 'ready' FROM registry_internal.registry_state WHERE singleton", &[])
-            .await.map_err(|_| MutationError::Unavailable)?.get(0);
-        if !ready {
-            return Err(MutationError::Unavailable);
-        }
-        // The cutoff the deletion applies, fixed by the transaction's start.
-        let cutoff: chrono::DateTime<chrono::Utc> = transaction
-            .query_one("SELECT LEAST($1, CURRENT_TIMESTAMP)", &[&before])
-            .await
-            .map_err(|_| MutationError::Unavailable)?
-            .get(0);
-        let erased = erase_expired_action_evidence(&transaction, before).await?;
-        if transaction.commit().await.is_err() {
-            return Ok(Erasure::Unacknowledged { erased, cutoff });
-        }
-        Ok(Erasure::Committed(erased))
-    }
+    let action_uses =
+        u64::try_from(row.get::<_, i64>(0)).map_err(|_| MutationError::Unavailable)?;
+    let proposal_uses =
+        u64::try_from(row.get::<_, i64>(1)).map_err(|_| MutationError::Unavailable)?;
+    action_uses
+        .checked_add(proposal_uses)
+        .ok_or(MutationError::Unavailable)
 }
 
 /// How an erasure transaction ended once every statement in it succeeded.
@@ -288,13 +411,10 @@ enum Erasure {
     },
 }
 
-/// Erase only material whose declared expiry has passed. Diagnostics contain
-/// no connection, selector, assertion or provider values.
-pub async fn erase_expired(
+fn parse_retention_request(
     path: &Path,
     before: &str,
-    posture: registry_platform_config::DeclaredPosture,
-) -> Result<u64, MutationError> {
+) -> Result<chrono::DateTime<chrono::Utc>, MutationError> {
     if !path.is_absolute() {
         return Err(MutationError::InvalidRequest);
     }
@@ -304,6 +424,32 @@ pub async fn erase_expired(
     if before > chrono::Utc::now() {
         return Err(MutationError::InvalidRequest);
     }
+    Ok(before)
+}
+
+/// Count only material whose declared expiry has passed, without taking the
+/// migration write lock, opening or creating a companion audit journal, or
+/// modifying database state. Diagnostics contain no connection, selector,
+/// assertion or provider values.
+pub async fn preview_expired(
+    path: &Path,
+    before: &str,
+    posture: registry_platform_config::DeclaredPosture,
+) -> Result<u64, MutationError> {
+    let before = parse_retention_request(path, before)?;
+    let (authority, _config) =
+        RetentionOperatorAuthority::from_runtime_config(path, posture).await?;
+    authority.preview_expired(before).await
+}
+
+/// Erase only material whose declared expiry has passed. Diagnostics contain
+/// no connection, selector, assertion or provider values.
+pub async fn erase_expired(
+    path: &Path,
+    before: &str,
+    posture: registry_platform_config::DeclaredPosture,
+) -> Result<u64, MutationError> {
+    let before = parse_retention_request(path, before)?;
     ActionEvidenceRetentionOperatorService::from_runtime_config(path, posture)
         .await?
         .erase_expired(before)
@@ -316,21 +462,21 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_or_future_boundaries_fail_before_configuration_io() {
+        let posture = registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        };
         for (path, boundary) in [
             ("relative.yaml", "2020-01-01T00:00:00Z"),
             ("/nonexistent/config.yaml", "private-invalid-boundary"),
             ("/nonexistent/config.yaml", "9999-01-01T00:00:00Z"),
         ] {
             assert!(matches!(
-                erase_expired(
-                    Path::new(path),
-                    boundary,
-                    registry_platform_config::DeclaredPosture {
-                        posture: registry_platform_config::Posture::Production,
-                        source: registry_platform_config::PostureSource::Default,
-                    },
-                )
-                .await,
+                erase_expired(Path::new(path), boundary, posture).await,
+                Err(MutationError::InvalidRequest)
+            ));
+            assert!(matches!(
+                preview_expired(Path::new(path), boundary, posture).await,
                 Err(MutationError::InvalidRequest)
             ));
         }

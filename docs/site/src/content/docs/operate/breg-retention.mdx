@@ -34,11 +34,16 @@ The examples use the record types and Actions of the facility template.
 
 | Command | Removes for good | Leaves in place |
 | --- | --- | --- |
-| `history erase` | Retained revisions through the boundary, their correction context and outbox payloads, held record responses, Proposal links to erased revisions, and files explicitly named in `eraseFiles`. | The current record, unnamed files, later revisions, applied Proposals and their apply receipts, the audit journal, spent keys, and bytes another reference needs. |
-| `proposal-retention erase` | The payload detail of one Proposal submission version: frozen snapshots, draft input, application reasons, Review payloads, held responses, and attachment references. | The Proposal's value-free state history, record history, and each spent idempotency key. |
+| `history erase --apply` | Retained revisions through the boundary, their correction context and outbox payloads, held record responses, Proposal links to erased revisions, and files explicitly named in `eraseFiles`. | The current record, unnamed files, later revisions, applied Proposals and their apply receipts, the audit journal, spent keys, and bytes another reference needs. |
+| `proposal-retention erase --apply` | The payload detail of one Proposal submission version: frozen snapshots, draft input, application reasons, Review payloads, held responses, and attachment references. | The Proposal's value-free state history, record history, and each spent idempotency key. |
 | `proposal-retention cleanup-attachments` | Unreferenced attachment bytes in external storage that are waiting for deletion, from Proposals and from records. | Live attachment references, Proposal detail, and deletion tombstones. |
-| `evidence-retention erase-expired` | The signed Evidence responses and verification context an Action kept, once their 24-hour window has closed. | Assertions still inside their window, and the receipts of the Actions that used them. |
-| `idempotency-retention erase-expired` | Held responses past their horizon, with the raw issuer, principal value, and key each was sent under. | Every spent key, as a digest, so a retry is still refused rather than run. |
+| `evidence-retention erase-expired --apply` | The signed Evidence responses and verification context an Action kept, once their 24-hour window has closed. | Assertions still inside their window, and the receipts of the Actions that used them. |
+| `idempotency-retention erase-expired --apply` | Held responses past their horizon, with the raw issuer, principal value, and key each was sent under. | Every spent key, as a digest, so a retry is still refused rather than run. |
+
+`history erase`, `proposal-retention erase`, `evidence-retention erase-expired`, and
+`idempotency-retention erase-expired` preview by default and erase only when you pass `--apply`.
+`proposal-retention cleanup-attachments` acts immediately without `--apply` because it completes
+deletions the registry has already recorded.
 
 A saved export or a snapshot reference is not a way back: an erased revision is gone from the
 registry, and a reference that named it can no longer be served. A package change removes nothing
@@ -75,21 +80,56 @@ last revision to erase:
 }
 ```
 
-:::danger[History erasure is irreversible]
-No command restores erased revisions and there is no dry run, so confirm the record and the revision boundary against the approved request before you run it.
-:::
-
-The command refuses to run without `--acknowledge-irreversible`:
+Preview the erasure first.
+Without `--apply`, `bregctl history erase` validates the runtime configuration, active package,
+request file, target, migration role, and configured audit profile without opening the companion
+audit writer or writing any audit entry.
+It takes the same exclusive migration lock as `--apply`, runs the exact standalone erasure in one
+PostgreSQL transaction, and rolls it back so nothing changes:
 
 ```sh test-skip="needs an active registry and its migration credential"
 chmod 600 /srv/registry/private/erasure.json
 bregctl history erase \
   --runtime-config /etc/breg/runtime.yaml \
-  --request-file /srv/registry/private/erasure.json \
-  --acknowledge-irreversible
+  --request-file /srv/registry/private/erasure.json
 ```
 
-The report and audit entry count erased file references, kept file references and removed Proposal links.
+A preview exits `0` and reports the counts that describe the scope at preview time, with no
+guarantee that state stays unchanged before `--apply`.
+It reports affected commits, erased revisions, erased and kept file references, removed Proposal
+links, erased commit members, scrubbed change contexts, outbox payloads, cached responses,
+ingestion receipts, Proposal targets and submissions, removed descriptors, `coverageReady`, and
+`unavailableAfterPosition`.
+In text format, standard output prints the preview summary and counts, and standard error prints
+`Preview only. Nothing was erased. This erasure cannot be undone. Pass --apply to erase.` as the
+last line.
+In `--format json`, standard error stays empty and the report sets `"applied": false` alongside
+`packageRevision`, `coverageReady`, `unavailableAfterPosition`, and every count.
+
+:::danger[History erasure is irreversible]
+No command restores erased revisions. Confirm the preview counts, file-reference counts, revision boundary, and coverage impact against the approved request before passing `--apply`.
+:::
+
+Pass `--apply` to commit the erasure:
+
+```sh test-skip="needs an active registry and its migration credential"
+bregctl history erase \
+  --runtime-config /etc/breg/runtime.yaml \
+  --request-file /srv/registry/private/erasure.json \
+  --apply
+```
+
+With `--apply`, the command opens the companion audit writer before opening the transaction and
+records paired `breg-history-erasure-audit/v4` entries.
+If the audit destination cannot be opened, `--apply` fails with `history.erase.audit.unavailable`
+and erases nothing.
+When `--apply` succeeds, it exits `0`, prints the erasure report in text format with no preview
+notice, and sets `"applied": true` with empty standard error in `--format json`.
+While another session holds the exclusive migration lock, both preview and `--apply` report
+`history.erase.in-progress` and change nothing.
+
+The report and audit entry count erased file references, kept file references, scrubbed ingestion
+receipts, and removed Proposal links.
 
 One run erases at most 10,000 revisions in one transaction. It replaces each held record or batch
 response that could replay an erased revision with a refusal, so a retry of that key answers
@@ -107,8 +147,8 @@ issued. Its `resultLinks` still name the record and the revision number. They ca
 
 The Proposal also still holds the values it froze and any file it carried. You can remove those and
 the held receipt when your retention decision calls for it and the Action's retention mode allows
-it. Follow [erase Proposal detail](#erase-proposal-detail) for that Proposal. Run
-`bregctl proposal-retention dry-run` first, then `bregctl proposal-retention erase`.
+it. Follow [erase Proposal detail](#erase-proposal-detail) for that Proposal. Preview with
+`bregctl proposal-retention erase` first, then pass `--apply`.
 Erasing a Record slot does not erase a Proposal that still holds the same file.
 That Proposal's detail and held responses can still contain its digest.
 Erase its detail separately when your retention decision requires both scopes.
@@ -121,13 +161,16 @@ package again afterwards.
 
 {/* Evidence: crates/registry-bregctl/src/history_erasure_lifecycle.rs, RawHistoryErasureRequest
     (recordType) and load_erasure_request;
-    crates/registry-bregctl/src/lib.rs, HistoryEraseArgs;
-    crates/registry-breg/src/history_erasure.rs, MAX_ERASURE_REVISIONS and
+    crates/registry-bregctl/src/lib.rs, HistoryEraseArgs, IRREVERSIBLE_ERASURE_PREVIEW_NOTICE,
+    write_history_erase_success, history.erase.audit.unavailable, and history.erase.in-progress;
+    crates/registry-breg/src/history_erasure.rs, MAX_ERASURE_REVISIONS,
+    preview_record_history_with_connection, erase_record_history_with_connection, and
     delete_proposal_result_links;
     crates/registry-breg/src/postgres/interlock.rs, history_coverage_admits_successor;
     crates/registry-breg/src/mutation/proposal.rs, preflight_proposal_apply;
     crates/registry-breg/src/proposal_retention.rs;
-    crates/registry-breg/tests/postgres_history_erasure.rs;
+    crates/registry-breg/tests/postgres_history_erasure.rs,
+    history_erase_previews_then_applies_through_configured_bregctl;
     crates/registry-breg/tests/postgres_record_attachments.rs,
     history_erasure_keeps_a_promoted_file_and_removes_the_link_to_the_erased_revision. */}
 
@@ -231,8 +274,8 @@ revisions of the records you suspect with `GET /v1/records/{route}/{recordId}/re
 Proposal detail has its own retention, separate from record history. An Action whose
 `execution.proposal.retention.mode` is `operator-erase` lets you erase the detail of a finished
 Proposal; `retain`, the mode the facility template uses, refuses it. A Proposal is eligible once it
-is cancelled, applied, or rejected. A current draft or submitted version stays pinned. The outputs
-below come from a copy of the facility template with `deactivate-facility` switched to
+is cancelled, applied, or rejected. A current draft or submitted version stays pinned. The `list`
+output comes from a copy of the facility template with `deactivate-facility` switched to
 `operator-erase`.
 
 List the retained Proposals of an Action:
@@ -249,33 +292,8 @@ Listed the retained Proposals. 1 request.
   {"actionId":"deactivate-facility","proposalId":"a491e8e0-27a6-4945-b78b-30e4dfc20cf3","submissionVersion":1,"proposalState":"cancelled","current":true,"retentionMode":"operator-erase","pinned":false,"eligibleForErasure":true,"detailErased":false,"contractFingerprint":null,"effectDigest":null}
 ```
 
-Preview the erasure of one exact submission version. The dry run counts what would go and erases
-nothing:
-
-```sh test-skip="needs an active registry and its migration credential"
-bregctl proposal-retention dry-run \
-  --runtime-config /etc/breg/runtime.yaml \
-  --action-id deactivate-facility \
-  --proposal-id a491e8e0-27a6-4945-b78b-30e4dfc20cf3 \
-  --submission-version 1
-```
-
-```text
-Previewed the erasure. The request is eligible for erasure. Nothing was erased.
-  action                deactivate-facility
-  proposal id           a491e8e0-27a6-4945-b78b-30e4dfc20cf3
-  submission version    1
-  retention mode        operator-erase
-  pinned                false
-  eligible for erasure  true
-  erasure               {"proposalSnapshots":0,"targetSnapshots":0,"reviewSubmissionRequests":0,"reviewAcceptedBindings":0,"reviewResultPayloads":0,"applicationReasons":0,"idempotencyResults":2,"draftInputs":1,"attachmentReferences":0}
-```
-
-:::danger[Proposal erasure is irreversible]
-The erasure removes the submission's payload detail and attachment access for good, so check the dry run against your retention decision first.
-:::
-
-Run the same selection with `erase`:
+Preview the erasure of one exact submission version by running `bregctl proposal-retention erase`
+without `--apply`:
 
 ```sh test-skip="needs an active registry and its migration credential"
 bregctl proposal-retention erase \
@@ -285,33 +303,91 @@ bregctl proposal-retention erase \
   --submission-version 1
 ```
 
-```text
-Erased the retained Proposal.
-  action              deactivate-facility
-  proposal id         a491e8e0-27a6-4945-b78b-30e4dfc20cf3
-  submission version  1
-  retention mode      operator-erase
-  erased              {"proposalSnapshots":0,"targetSnapshots":0,"reviewSubmissionRequests":0,"reviewAcceptedBindings":0,"reviewResultPayloads":0,"applicationReasons":0,"idempotencyResults":2,"draftInputs":1,"attachmentReferences":0}
+Without `--apply`, the command validates the runtime configuration, active package, attachment
+storage and verification bindings, and configured audit profile without opening the companion audit
+writer or writing any audit entry.
+It takes the same exclusive migration lock as `--apply`, changes nothing, and makes no
+external-storage deletion retries.
+
+A preview exits `0` even when the target is ineligible.
+Its eligibility fields and `erasure` counts describe the scope at preview time, with no guarantee
+that state stays unchanged before `--apply`:
+
+- It reports `actionId`, `proposalId`, `submissionVersion`, `proposalState`, `retentionMode`,
+  `pinned`, `eligibleForErasure`, `detailErased`, and the `erasure` counts (Proposal and target
+  snapshots, Review requests, bindings, payloads, asks, answers, answer files, form entries,
+  messages, application reasons, held idempotency results, draft inputs, and attachment references).
+- When the Action uses `retain` mode, or when the version is a `pinned` current `draft` or
+  `submitted` Proposal (including an unsubmitted draft), preview still exits `0` with
+  `eligibleForErasure: false` (and `pinned: true` when pinned) so you can inspect the scope before
+  changing state.
+- It omits `pendingExternalDeletions` and `externalDeletionTombstones` (never zero or null in JSON,
+  and absent from text output) because preview performs no external deletion retries.
+- In text format, standard output prints the preview summary, eligibility fields, and `erasure`
+  counts, and standard error prints
+  `Preview only. Nothing was erased. This erasure cannot be undone. Pass --apply to erase.` as the
+  last line.
+- In `--format json`, standard error stays empty and the report sets `"applied": false`.
+
+:::danger[Proposal erasure is irreversible]
+Passing `--apply` removes the submission's payload detail and attachment access for good. Confirm that `eligibleForErasure` is `true` and check the `erasure` counts against your retention decision before passing `--apply`.
+:::
+
+Run the same selection with `--apply` to erase it:
+
+```sh test-skip="needs an active registry and its migration credential"
+bregctl proposal-retention erase \
+  --runtime-config /etc/breg/runtime.yaml \
+  --action-id deactivate-facility \
+  --proposal-id a491e8e0-27a6-4945-b78b-30e4dfc20cf3 \
+  --submission-version 1 \
+  --apply
 ```
 
-Listing again shows `"detailErased":true`. A pinned version, or an Action in `retain` mode, is
-refused and left intact: finish the Proposal under its ordinary authority first. Identical
-attachment bytes stay while another retained reference needs them, including a record's file. So a file that the
-applied Proposal promoted to a record stays readable through the record. A Review still waiting on remote recovery keeps
-the exact request and acceptance that recovery needs.
-Erased Proposal file references keep their slot identity and erasure timestamp, but no digest, media type, size or uploader metadata.
+With `--apply`, the command opens the companion audit writer and records paired `breg-audit/v3`
+entries under `proposals.retention.erase` (refusing with `proposal-retention.operation.refused`
+without erasing if the audit destination cannot be opened).
+It takes the exclusive migration lock and refuses ineligible targets without erasing anything: an
+Action in `retain` mode fails with `proposal-retention.mode.retain`, and a pinned version fails with
+`proposal-retention.detail.pinned`.
+Finish a pinned Proposal under its ordinary authority first.
 
-{/* Evidence: crates/registry-breg/src/proposal_retention.rs, detail_is_pinned (draft, submitted),
-    the cancelled/applied/rejected draft-input rule, RetainMode, and ActiveDetailPinned;
-    crates/registry-breg/src/proposal_store.rs, Proposal states;
-    crates/registry-bregctl/src/lib.rs, ProposalRetentionCommand and ProposalRetentionExactArgs;
+After the erasure commits and its terminal audit entry is written, `--apply` retries pending
+external-storage deletions and reports `pendingExternalDeletions` and `externalDeletionTombstones`
+alongside `erasure`.
+These two external-storage figures are reported only after an applied erase, never on a preview.
+In text format, standard output prints the erased counts and both external-storage figures with no
+preview notice.
+In `--format json`, standard error stays empty, `"applied": true` is set, `pendingExternalDeletions`
+and `externalDeletionTombstones` are included, and the preview-only fields (`pinned`,
+`eligibleForErasure`, `detailErased`) are omitted.
+
+Listing again shows `"detailErased":true`. Identical attachment bytes stay while another retained
+reference needs them, including a record's file. So a file that the applied Proposal promoted to a
+record stays readable through the record. A Review still waiting on remote recovery keeps the exact
+request and acceptance that recovery needs.
+Erased Proposal file references keep their slot identity and erasure timestamp, but no digest, media
+type, size, or uploader metadata.
+
+{/* Evidence: crates/registry-breg/src/proposal_retention.rs, detail_is_pinned,
+    dry_run_loaded_config, CompanionAuditMode, RetainMode, and ActiveDetailPinned;
+    crates/registry-breg/src/proposal_store.rs;
+    crates/registry-bregctl/src/lib.rs, ProposalRetentionCommand, ProposalRetentionExactArgs,
+    IRREVERSIBLE_ERASURE_PREVIEW_NOTICE, write_proposal_retention_dry_run_success, and
+    write_proposal_retention_erase_success;
+    crates/registry-breg/tests/postgres_native_retention.rs,
+    retain_mode_preview_reports_ineligible_applied_proposal_and_apply_refuses_without_erasure,
+    operator_erase_preview_reports_pinned_unsubmitted_draft_and_apply_refuses_without_erasure, and
+    proposal_retention_erase_previews_then_applies_through_configured_bregctl;
     crates/registry-breg/tests/postgres_record_attachments.rs,
     an_applied_proposal_promotes_its_file_by_reference_and_erasure_keeps_it. */}
 
 ## Retry external attachment cleanup
 
 When external storage fails to delete an attachment, the registry keeps the deletion as durable
-work. A download can already be revoked while the bytes still wait to be deleted.
+work. A download can already be revoked while the bytes still wait to be deleted. This command acts
+immediately without `--apply` because it selects no new targets and only completes deletions the
+registry has already recorded, so scheduled runs finish pending external cleanup.
 
 :::caution[Cleanup removes attachment bytes for good]
 The command deletes unreferenced objects from external storage with no copy kept, so confirm that your storage retention policy allows it first.
@@ -334,7 +410,7 @@ bucket's own retention policy still applies.
 
 {/* Evidence: crates/registry-breg/src/proposal_retention.rs;
     crates/registry-breg/src/attachment_store.rs;
-    crates/registry-bregctl/src/lib.rs, ProposalRetentionCommand. */}
+    crates/registry-bregctl/src/lib.rs, ProposalRetentionCommand and AttachmentCleanupArgs. */}
 
 ## Erase expired Evidence uses
 
@@ -344,9 +420,8 @@ Each kept assertion expires 24 hours after the registry accepted it. Erasing rec
 not cover it. The runtime removes expired Action and Proposal Evidence uses every minute in
 bounded, audited batches. Use the manual command when you need cleanup before the next sweep.
 
-:::danger[Erased assertions cannot be restored]
-The runtime and manual command delete the signed responses and verification context without taking a copy, so export what your retention policy requires before each window closes.
-:::
+Preview what would be erased first. Without `--apply`, the command counts eligible assertions
+without taking the migration lock and erases nothing:
 
 ```sh test-skip="needs an active registry and its migration credential"
 bregctl evidence-retention erase-expired \
@@ -354,14 +429,34 @@ bregctl evidence-retention erase-expired \
   --before 2026-10-16T00:00:00Z
 ```
 
+A preview exits `0`. In text format, it prints
+`Preview only. Nothing was erased. Pass --apply to erase.` as the last line on standard error. In
+`--format json`, standard error stays empty and the report sets `"applied": false`.
+
+:::danger[Erased assertions cannot be restored]
+The runtime and `--apply` delete the signed responses and verification context without taking a copy. Check the preview count with the same `--before` cutoff first, and export what your retention policy requires before each window closes.
+:::
+
+Pass `--apply` to erase the expired assertions:
+
+```sh test-skip="needs an active registry and its migration credential"
+bregctl evidence-retention erase-expired \
+  --runtime-config /etc/breg/runtime.yaml \
+  --before 2026-10-16T00:00:00Z \
+  --apply
+```
+
 ```text
 Erased expired action Evidence.
   erased  0
 ```
 
-The command removes every assertion whose window closed at or before `--before`, and none still
-inside its window. A cutoff in the future is refused. The receipts of the Actions that used the
-assertions stay replayable, so the registry can still account for what it decided. The runtime
+With `--apply`, the command takes the migration lock, removes every assertion whose window closed at
+or before `--before`, and leaves assertions still inside their window intact. It exits `0` and sets
+`"applied": true` alongside `erased` in `--format json` output. Update any scheduled job that runs
+`bregctl evidence-retention erase-expired` to pass `--apply`, or it will exit `0` after a preview
+without erasing anything. A cutoff in the future is refused. The receipts of the Actions that used
+the assertions stay replayable, so the registry can still account for what it decided. The runtime
 credential can execute only the fixed expiry function. It cannot read retained assertions or run
 the manual command, which requires the migration credential.
 
@@ -371,6 +466,8 @@ the manual command, which requires the migration credential.
     crates/registry-breg/src/action_evidence_maintenance.rs, erase_expired and
     malformed_or_future_boundaries_fail_before_configuration_io;
     crates/registry-bregctl/src/lib.rs, EvidenceRetentionEraseArgs. */}
+{/* TODO[evidence]: recapture preview and --apply output and bind the preview-by-default CLI tests
+    once the matching bregctl runtime cutover executes before publication. */}
 
 ## Drop expired idempotency responses
 
@@ -385,7 +482,8 @@ changed setting applies to later writes only. Past it, an exact retry answers
 `409 idempotency.key-reused` on either side of the horizon.
 
 Until the drop runs, a spent key also keeps the raw issuer, principal value, and key it was sent
-under, beside the history it produced. Schedule the drop to match the horizon:
+under, beside the history it produced. Preview what would be dropped first. Without `--apply`, the
+command counts eligible responses without taking the migration lock and drops nothing:
 
 ```sh test-skip="needs an active registry and its migration credential"
 bregctl idempotency-retention erase-expired \
@@ -393,15 +491,36 @@ bregctl idempotency-retention erase-expired \
   --before 2026-10-16T00:00:00Z
 ```
 
+A preview exits `0`. In text format, it prints
+`Preview only. Nothing was erased. Pass --apply to erase.` as the last line on standard error. In
+`--format json`, standard error stays empty and the report sets `"applied": false`.
+
+:::danger[Dropped responses cannot be restored]
+`--apply` removes expired held responses and their raw caller and key values for good. Check the preview count with the same `--before` cutoff first.
+:::
+
+Pass `--apply` to drop the expired responses, and schedule the drop with `--apply` to match the
+horizon:
+
+```sh test-skip="needs an active registry and its migration credential"
+bregctl idempotency-retention erase-expired \
+  --runtime-config /etc/breg/runtime.yaml \
+  --before 2026-10-16T00:00:00Z \
+  --apply
+```
+
 ```text
 Dropped expired held idempotency responses; the keys stay spent.
   erased  0
 ```
 
-The drop removes held responses whose horizon passed at or before `--before`, together with the
-raw caller and key, and keeps a digest with the request binding and times. Every key then answers
-as before: an exact retry `410`, a changed retry or an erased key `409`. A cutoff in the future is
-refused, and a second run with the same cutoff drops nothing.
+With `--apply`, the command takes the migration lock, removes held responses whose horizon passed at
+or before `--before` together with the raw caller and key, and keeps a digest with the request
+binding and times. It exits `0` and sets `"applied": true` alongside `erased` in `--format json`
+output. Update any scheduled job that runs `bregctl idempotency-retention erase-expired` to pass
+`--apply`, or it will exit `0` after a preview and leave raw caller and key values in place. Every
+key then answers as before: an exact retry `410`, a changed retry or an erased key `409`. A cutoff
+in the future is refused, and a second `--apply` run with the same cutoff drops nothing.
 
 {/* Evidence: crates/registry-breg/src/idempotency.rs, DEFAULT_RECEIPT_RETENTION_DAYS,
     MAX_RECEIPT_RETENTION_DAYS, lock_and_load(), and drop_expired_receipts();
@@ -410,6 +529,8 @@ refused, and a second run with the same cutoff drops nothing.
     crates/registry-bregctl/src/lib.rs, IdempotencyRetentionEraseArgs;
     crates/registry-breg/tests/postgres_mutation.rs,
     real_postgres_retry_after_receipt_horizon_is_refused_and_the_sweep_keeps_the_key_spent. */}
+{/* TODO[evidence]: recapture preview and --apply output and bind the preview-by-default CLI tests
+    once the matching bregctl runtime cutover executes before publication. */}
 
 ## Keep the audit journal
 

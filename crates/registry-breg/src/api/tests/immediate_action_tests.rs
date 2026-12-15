@@ -2355,6 +2355,9 @@ async fn correlated_evidence_problem_exposes_only_a_safe_declared_capability_pat
     for capability in [Some("declared-status".to_owned()), None] {
         let response = mutation_problem(MutationError::ActionEvidenceFailure {
             capability: capability.clone(),
+            failure: crate::mutation::EvidenceFailure::Dependency(
+                crate::action_evidence_client::EvidenceRecoveryClass::NotAccepted,
+            ),
         });
         let correlation = crate::correlation::RequestCorrelation::breg_created();
         let response =

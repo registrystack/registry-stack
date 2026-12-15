@@ -125,31 +125,85 @@ fn shipped_submit_examples_use_problem_code_keys() {
 }
 
 #[test]
-fn apply_declares_encryption_failure_for_an_encrypted_write() {
-    let mut source = model::source(serde_json::json!([]));
-    source["recordTypes"]["target"]["fields"][0]["encrypted"] = serde_json::json!(true);
-    let registry = registry_breg::compiler::compile_project(
-        &registry_breg::contract::parse_project_json(&serde_json::to_vec(&source).unwrap())
-            .unwrap(),
+fn encrypted_proposal_write_is_refused_and_plaintext_writes_keep_apply_and_submit_openapi() {
+    let mut encrypted_write = model::source(serde_json::json!([]));
+    encrypted_write["recordTypes"]["target"]["fields"][0]["encrypted"] = serde_json::json!(true);
+    let failure = registry_breg::compiler::compile_project(
+        &registry_breg::contract::parse_project_json(
+            &serde_json::to_vec(&encrypted_write).unwrap(),
+        )
+        .unwrap(),
         &[],
         registry_breg::compiler::CompileProfile::Authoring,
     )
-    .unwrap();
+    .expect_err("Proposal writing encrypted target.name must be refused at check time");
+    let diagnostic = failure
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "breg.proposal.effect-field-encrypted")
+        .expect("encrypted Proposal effect diagnostic is present");
+    assert_eq!(
+        diagnostic.path,
+        "actions[id=correct-name].plan.effects[id=name].set.name"
+    );
+    assert!(
+        diagnostic.message.contains("correct-name")
+            && diagnostic.message.contains("name")
+            && diagnostic.message.contains("immediate Action"),
+        "expected Action, field, and repair in message: {}",
+        diagnostic.message
+    );
+    assert!(
+        diagnostic
+            .related
+            .iter()
+            .any(|related| related.path == "recordTypes[id=target].fields[id=name].encrypted"),
+        "{:?}",
+        diagnostic.related
+    );
+
+    // A Proposal writing plaintext `name` beside an untouched encrypted field
+    // compiles cleanly and publishes Apply and Submit OpenAPI without the
+    // obsolete encrypted-target-write 503 example.
+    let mut plaintext_write = model::source(serde_json::json!([]));
+    plaintext_write["recordTypes"]["target"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "secret",
+            "type": "string",
+            "maximumLength": 64,
+            "classification": "restricted",
+            "encrypted": true
+        }));
+    let registry = registry_breg::compiler::compile_project(
+        &registry_breg::contract::parse_project_json(
+            &serde_json::to_vec(&plaintext_write).unwrap(),
+        )
+        .unwrap(),
+        &[],
+        registry_breg::compiler::CompileProfile::Authoring,
+    )
+    .expect("plaintext Proposal write coexists with an untouched encrypted sibling field");
     let api: serde_json::Value =
         serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
             .unwrap();
-    assert_eq!(
-        api["paths"]["/v1/proposals/{proposal_id}/apply"]["post"]["responses"]["503"]["content"]
-            ["application/problem+json"]["examples"]["runtime.field-encryption.unavailable"]
-            ["value"]["code"],
-        "runtime.field-encryption.unavailable"
-    );
-    assert!(
-        api["paths"]["/v1/proposals/{proposal_id}/submit"]["post"]["responses"]["503"]["content"]
-            ["application/problem+json"]["examples"]
-            .get("runtime.field-encryption.unavailable")
-            .is_none()
-    );
+    for route in [
+        "/v1/proposals/{proposal_id}/apply",
+        "/v1/proposals/{proposal_id}/submit",
+    ] {
+        assert!(
+            api["paths"][route]["post"]["responses"]["200"].is_object(),
+            "{route} publishes its 200 response"
+        );
+        assert!(
+            api["paths"][route]["post"]["responses"]["503"]["content"]["application/problem+json"]
+                ["examples"]
+                .get("runtime.field-encryption.unavailable")
+                .is_none(),
+            "{route} does not declare the obsolete encrypted-write 503 example"
+        );
+    }
 }
 
 #[test]

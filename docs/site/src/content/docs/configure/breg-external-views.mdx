@@ -476,7 +476,8 @@ To stop copying from a source and erase what BReg holds:
 
 1. Remove the projection's `externalSources` entry and every plan that targets its views from the
    runtime file, then restart each BReg instance. Its views answer `503` with `source.unavailable`.
-2. Inspect the stored scope:
+2. Inspect the stored scope, or preview the purge by running `bregctl external-projection purge`
+   without `--apply`:
 
    ```sh test-skip="needs a live database"
    bregctl external-projection inspect \
@@ -484,18 +485,24 @@ To stop copying from a source and erase what BReg holds:
      --projection person-indexed
    ```
 
-3. Purge it:
+3. Purge it with `--apply`:
 
    ```sh test-skip="needs a live database"
    bregctl external-projection purge \
      --runtime-config /etc/breg/runtime.yaml \
-     --projection person-indexed
+     --projection person-indexed \
+     --apply
    ```
 
-Both commands connect with the migration role, take the registry lock, read no source values, and
-record an audit entry. A renewed binding or grant needs no maintenance. When its contract,
-operation, allowed fields, or cache lifetime changed, the next start moves the projection to a
-fresh epoch and the retention worker deletes the old copy.
+Both commands connect with the migration role, take the registry lock, and read no source values.
+Only `purge --apply` opens the companion audit writer and records an audit entry under
+`breg-external-projection-audit/v1`. Running `purge` without `--apply` previews the purge with the
+same counts as `inspect`, changes nothing, and writes no audit entry. `inspect` also changes nothing
+and writes no audit entry. See
+[Stop acquisition, purge, and renew](../breg-external-projections/#stop-acquisition-purge-and-renew)
+for preview notices, JSON `applied` fields, and unbound-scope behaviour. A renewed binding or grant
+needs no maintenance. When its contract, operation, allowed fields, or cache lifetime changed, the
+next start moves the projection to a fresh epoch and the retention worker deletes the old copy.
 
 To retire a view, remove it, its projection, and their grants from `registry.yaml`, then activate
 the new package. When a package declares no indexed projection, activation drops the refresh queue
@@ -513,11 +520,13 @@ pg_dump --dbname='service=breg-backup' --format=custom \
 
 Physical base backups, WAL archives, and streaming replicas carry cached source values. Keep them no
 longer than the source grant permits storage. Before BReg serves a restored physical copy for a
-deployment whose source authority changed, purge each affected projection on that copy. See
+deployment whose source authority changed, update the deployment configuration and run
+`bregctl external-projection purge --apply` for each affected projection on that copy. See
 [Physical backups, WAL, and replicas](../breg-external-projections/#physical-backups-wal-and-replicas)
 and [Back up and restore](../../operate/advanced/back-up-and-restore/).
 
-{/* Evidence: crates/registry-breg/src/external_projection_maintenance.rs, inspect and purge;
+{/* Evidence: crates/registry-breg/src/external_projection_maintenance.rs, inspect and purge, CompanionAuditMode;
+    crates/registry-breg/tests/postgres_external_projection.rs, external_projection_purge_previews_then_applies_through_configured_bregctl;
     crates/registry-breg/src/postgres/external_projection.rs, uninstall_queue;
     crates/registry-breg/src/postgres/external_refresh_queue.rs, BACKUP_EXCLUDED_TABLES. */}
 

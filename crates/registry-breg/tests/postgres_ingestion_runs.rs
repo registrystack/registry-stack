@@ -5105,6 +5105,7 @@ async fn ingestion_list_query_refusals_follow_authority() {
         ("limit=0", "limit"),
         ("cursor=not-a-uuid", "cursor"),
         ("status=unknown", "status"),
+        ("malformed", "query"),
         ("after=00000000-0000-4000-8000-000000000001", "query"),
         ("limit=1&%61fter=%FF", "query"),
     ] {
@@ -5118,6 +5119,13 @@ async fn ingestion_list_query_refusals_follow_authority() {
         let problem = body_json(response).await;
         assert_eq!(problem["code"], "query.invalid", "{query}: {problem}");
         assert_eq!(problem["fieldPath"], field_path, "{query}: {problem}");
+        if query.contains("after=") || query.contains("%61fter=") {
+            let detail = problem["detail"].as_str().unwrap_or("");
+            assert!(
+                detail.contains("`cursor`") && detail.contains("`after`"),
+                "{query}: {problem}"
+            );
+        }
     }
 
     let mut unknown_problems = Vec::new();
@@ -5138,11 +5146,14 @@ async fn ingestion_list_query_refusals_follow_authority() {
     }
     assert_eq!(unknown_problems[0], unknown_problems[1]);
 
+    let mut concealed_problem: Option<Value> = None;
     for query in [
         "accessProfile=missing&limit=0",
+        "accessProfile=missing&after=00000000-0000-4000-8000-000000000001",
         "accessProfile=Operator&limit=0",
         "accessProfile=operator&accessProfile=operator&limit=0",
     ] {
+        let before = harness.database.audit_records().len();
         let response = harness
             .get_json(
                 &format!("/v1/records/widgets/ingestion-runs?{query}"),
@@ -5150,11 +5161,83 @@ async fn ingestion_list_query_refusals_follow_authority() {
             )
             .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{query}");
-        let problem = body_json(response).await;
+        let mut problem = body_json(response).await;
         assert_eq!(
             problem["code"], "profile.not-authorized",
             "{query}: {problem}"
         );
+        assert!(problem.get("fieldPath").is_none(), "{query}: {problem}");
+        assert!(
+            !problem["detail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("`cursor`"),
+            "{query}: {problem}"
+        );
+        problem.as_object_mut().unwrap().remove("traceId");
+        if let Some(expected) = &concealed_problem {
+            assert_eq!(&problem, expected, "{query}");
+        } else {
+            concealed_problem = Some(problem);
+        }
+        let records = harness.database.audit_records();
+        let refusals = records[before..]
+            .iter()
+            .filter(|record| record["phase"] == "refusal")
+            .collect::<Vec<_>>();
+        assert_eq!(refusals.len(), 1, "{query}: {:?}", &records[before..]);
+        assert_eq!(refusals[0]["operationId"], "records.widget.batch");
+        if query.starts_with("accessProfile=missing") {
+            assert!(
+                refusals[0].get("selectedAccessProfile").is_none(),
+                "{query}: {:?}",
+                refusals[0]
+            );
+        }
+    }
+
+    let unauthorized = reader_claims();
+    for query in [
+        "accessProfile=operator&limit=0",
+        "accessProfile=operator&after=00000000-0000-4000-8000-000000000001",
+        "after=00000000-0000-4000-8000-000000000001",
+        "unknownCanary=1",
+    ] {
+        let before = harness.database.audit_records().len();
+        let response = harness
+            .get_json(
+                &format!("/v1/records/widgets/ingestion-runs?{query}"),
+                &unauthorized,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{query}");
+        let mut problem = body_json(response).await;
+        assert_eq!(
+            problem["code"], "profile.not-authorized",
+            "{query}: {problem}"
+        );
+        assert!(problem.get("fieldPath").is_none(), "{query}: {problem}");
+        assert!(!problem.to_string().contains("unknownCanary"), "{problem}");
+        assert!(
+            !problem["detail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("`cursor`"),
+            "{query}: {problem}"
+        );
+        problem.as_object_mut().unwrap().remove("traceId");
+        assert_eq!(
+            Some(&problem),
+            concealed_problem.as_ref(),
+            "unauthorized list refusals match bad-profile concealment: {query}"
+        );
+        let records = harness.database.audit_records();
+        let refusals = records[before..]
+            .iter()
+            .filter(|record| record["phase"] == "refusal")
+            .collect::<Vec<_>>();
+        assert_eq!(refusals.len(), 1, "{query}: {:?}", &records[before..]);
+        assert_eq!(refusals[0]["operationId"], "records.widget.batch");
     }
 }
 

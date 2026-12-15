@@ -110,6 +110,8 @@ mod history_commit;
 #[path = "../src/idempotency.rs"]
 #[allow(dead_code)]
 mod idempotency;
+#[path = "support/maintenance_cli.rs"]
+mod maintenance_cli;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
@@ -146,8 +148,9 @@ use registry_breg::field_encryption_backfill::{
     FieldEncryptionHistoryErasureRequest, FIELD_ENCRYPTION_AUDIT_SCHEMA,
 };
 use registry_breg::history_erasure::{
-    erase_record_history, HistoryErasureError, HistoryErasureRequest, HistoryErasureTimeouts,
-    RecordHistoryErasureTarget, HISTORY_ERASURE_AUDIT_SCHEMA,
+    erase_record_history, preview_record_history, HistoryErasureError, HistoryErasureOutcome,
+    HistoryErasureRequest, HistoryErasureTimeouts, RecordHistoryErasureTarget,
+    HISTORY_ERASURE_AUDIT_SCHEMA,
 };
 use registry_breg::mutation::install_mutation_schema;
 use registry_breg::postgres::{
@@ -190,67 +193,8 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
         .transaction()
         .await
         .expect("migration can begin transaction");
-    insert_revision(&transaction, record_id, 1, OLD_PACKAGE, "create").await;
-    insert_revision(&transaction, record_id, 2, CURRENT_PACKAGE, "patch").await;
-    insert_outbox_payload(&transaction, record_id, 1).await;
-    let first_context = ChangeContext::parse_json(&json!({
-        "kind": "correction",
-        "reasonCode": "effective_date_corrected",
-        "reasonText": REASON_CANARY,
-        "sourceReferences": ["case-document:erasure-proof"]
-    }))
-    .unwrap();
-    let first_commit = allocate_revision_commit(
-        &transaction,
-        CommitAllocation {
-            package_revision: OLD_PACKAGE,
-            origin: CommitOrigin::Mutation {
-                actor_reference: "actor:hash",
-                request_reference: "request:hash",
-            },
-            change_context: Some(&first_context),
-            members: &[RevisionCommitMember {
-                entity_id: ENTITY,
-                record_id,
-                record_revision: 1,
-            }],
-        },
-    )
-    .await
-    .expect("first commit is indexed");
-    let second_commit = allocate_revision_commit(
-        &transaction,
-        CommitAllocation {
-            package_revision: CURRENT_PACKAGE,
-            origin: CommitOrigin::Mutation {
-                actor_reference: "actor:hash",
-                request_reference: "request:hash",
-            },
-            change_context: None,
-            members: &[RevisionCommitMember {
-                entity_id: ENTITY,
-                record_id,
-                record_revision: 2,
-            }],
-        },
-    )
-    .await
-    .expect("second commit is indexed");
-    insert_idempotency_response(
-        &transaction,
-        "record-key",
-        "record-binding",
-        "record",
-        Some(&format!("{ENTITY}:{record_id}")),
-        Some(1),
-        None,
-        json!({
-            "id": record_id.to_string(),
-            "revision": 1,
-            "data": {"household": "cached-record-canary"}
-        }),
-    )
-    .await;
+    let (first_reference, second_reference) =
+        seed_two_revision_history(&transaction, record_id, CURRENT_PACKAGE).await;
     // A held response the receipt sweep already dropped stays dropped: the
     // erasure rewrites its result to the erased shape without restoring a body.
     insert_idempotency_response(
@@ -290,7 +234,7 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
         None,
         Some(1),
         json!({
-            "snapshot": first_commit.reference.to_string(),
+            "snapshot": first_reference.to_string(),
             "results": [{
                 "id": record_id.to_string(),
                 "revision": 1,
@@ -329,7 +273,7 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
         None,
         Some(1),
         json!({
-            "snapshot": first_commit.reference.to_string(),
+            "snapshot": first_reference.to_string(),
             "results": [{
                 "id": record_id.to_string(),
                 "revision": 1,
@@ -339,6 +283,105 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
     )
     .await;
     transaction.commit().await.expect("history commits");
+
+    let migration_pid: i32 = migration
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("migration backend pid resolves")
+        .get(0);
+    let baseline = migration
+        .query_one(
+            "SELECT
+                 (SELECT count(*)::bigint FROM registry_internal.registry_revisions
+                   WHERE entity_id = $1 AND record_id = $2 AND snapshot IS NOT NULL),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_revision_commit_members
+                   WHERE entity_id = $1 AND record_id = $2),
+                 (SELECT coverage_ready AND unavailable_after_position IS NULL
+                    FROM registry_internal.registry_commit_head WHERE singleton),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_history_erasure_coverage),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_outbox
+                   WHERE entity_id = $1 AND record_revision = 1 AND payload IS NOT NULL),
+                 (SELECT change_context IS NOT NULL
+                    FROM registry_internal.registry_revision_commits WHERE commit_position = 1),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_idempotency
+                   WHERE result_kind <> 'erased' AND erased_at IS NULL),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_history_schemas)",
+            &[&ENTITY, &record_id],
+        )
+        .await
+        .expect("migration can inspect pre-preview fixture baseline");
+    assert_eq!(
+        (
+            baseline.get::<_, i64>(0),
+            baseline.get::<_, i64>(1),
+            baseline.get::<_, bool>(2),
+            baseline.get::<_, i64>(3),
+            baseline.get::<_, i64>(4),
+            baseline.get::<_, bool>(5),
+            baseline.get::<_, i64>(6),
+            baseline.get::<_, i64>(7),
+        ),
+        (2, 2, true, 0, 1, true, 5, 2),
+        "fixture baseline contains all pre-erasure rows before preview"
+    );
+    let before_preview = history_erasure_table_digests(&migration).await;
+    assert!(
+        database.audit_entries().is_empty(),
+        "no audit entries exist before preview"
+    );
+
+    let preview: HistoryErasureOutcome = preview_record_history(
+        &mut migration,
+        HistoryErasureRequest {
+            expected: &expected,
+            migration_role: &database.migration_role,
+            lock_key,
+            timeouts: HistoryErasureTimeouts::new(Duration::from_secs(5), Duration::from_secs(5))
+                .unwrap(),
+            audit: &audit_profile,
+            operator_reference: OPERATOR_CANARY,
+            reason: REASON_CANARY,
+            target: RecordHistoryErasureTarget::new(ENTITY, record_id, 1),
+        },
+    )
+    .await
+    .expect("targeted erasure preview succeeds");
+
+    let migration_tx = database
+        .admin
+        .query_one(
+            "SELECT state,
+                    xact_start IS NULL,
+                    EXISTS (
+                        SELECT 1
+                          FROM pg_catalog.pg_locks
+                         WHERE pid = $1
+                           AND locktype = 'advisory'
+                    )
+               FROM pg_catalog.pg_stat_activity
+              WHERE pid = $1",
+            &[&migration_pid],
+        )
+        .await
+        .expect("administrator can inspect migration transaction state");
+    assert_eq!(
+        (
+            migration_tx.get::<_, Option<String>>(0).as_deref(),
+            migration_tx.get::<_, bool>(1),
+            migration_tx.get::<_, bool>(2),
+        ),
+        (Some("idle"), true, false),
+        "preview ends its transaction and releases advisory locks on the migration connection"
+    );
+    assert!(
+        database.audit_entries().is_empty(),
+        "preview writes no audit entries"
+    );
+    let after_preview = history_erasure_table_digests(&migration).await;
+    assert_eq!(
+        after_preview, before_preview,
+        "preview leaves all persisted history erasure tables unchanged"
+    );
 
     let outcome = erase_record_history(
         &mut migration,
@@ -357,6 +400,11 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
     .await
     .expect("targeted erasure succeeds");
 
+    assert_eq!(
+        preview, outcome,
+        "preview outcome must match subsequent apply including coverage"
+    );
+
     assert!(outcome.coverage_ready);
     assert_eq!(outcome.unavailable_after_position, Some(0));
     assert_eq!(outcome.affected_commit_count, 1);
@@ -367,52 +415,7 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
     assert_eq!(outcome.scrubbed_cached_response_count, 5);
     assert_eq!(outcome.removed_descriptor_count, 1);
 
-    let erased_response_body = b"{\"kind\":\"erased\"}".as_slice();
-    let empty_response_headers = vec![0_u8, 0_u8];
-    let state = migration
-        .query_one(
-            "SELECT
-                 (SELECT count(*)::bigint FROM registry_internal.registry_revisions
-                   WHERE entity_id = $1 AND record_id = $2 AND record_revision = 1),
-                 (SELECT count(*)::bigint FROM registry_internal.registry_revision_commit_members
-                   WHERE entity_id = $1 AND record_id = $2 AND record_revision = 1),
-                 (SELECT change_context IS NULL AND change_context_digest IS NULL
-                    FROM registry_internal.registry_revision_commits
-                   WHERE commit_position = 1),
-                 (SELECT payload IS NULL FROM registry_internal.registry_outbox
-                   WHERE entity_id = $1 AND record_revision = 1),
-                 (SELECT count(*)::bigint FROM registry_internal.registry_history_schemas
-                   WHERE package_revision = $3),
-                 (SELECT count(*)::bigint FROM registry_internal.registry_history_schemas
-                   WHERE package_revision = $4),
-                 (SELECT count(*)::bigint FROM registry_internal.registry_revisions
-                   WHERE entity_id = $1 AND record_id = $2 AND record_revision = 2),
-                 (SELECT count(*)::bigint FROM registry_internal.registry_idempotency
-                   WHERE result_kind = 'erased'
-                     AND record_reference IS NULL
-                     AND record_revision IS NULL
-                     AND result_count IS NULL
-                     AND response_body = $5
-                     AND response_headers = $6)",
-            &[
-                &ENTITY,
-                &record_id,
-                &OLD_PACKAGE,
-                &CURRENT_PACKAGE,
-                &erased_response_body,
-                &empty_response_headers,
-            ],
-        )
-        .await
-        .expect("migration can inspect erasure result");
-    assert_eq!(state.get::<_, i64>(0), 0);
-    assert_eq!(state.get::<_, i64>(1), 0);
-    assert!(state.get::<_, bool>(2));
-    assert!(state.get::<_, bool>(3));
-    assert_eq!(state.get::<_, i64>(4), 0);
-    assert_eq!(state.get::<_, i64>(5), 1);
-    assert_eq!(state.get::<_, i64>(6), 1);
-    assert_eq!(state.get::<_, i64>(7), 4);
+    assert_revision_one_erased(&migration, record_id, CURRENT_PACKAGE, 4).await;
     let dropped = migration
         .query_one(
             "SELECT result_kind, response_body IS NULL, receipt_dropped_at IS NOT NULL
@@ -437,12 +440,12 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
         .await
         .expect("migration can begin transaction");
     assert_eq!(
-        resolve_snapshot_reference(&transaction, first_commit.reference).await,
+        resolve_snapshot_reference(&transaction, first_reference).await,
         Err(HistoryCommitError::Unavailable),
         "the directly erased bookmark cannot resurrect deleted history"
     );
     assert_eq!(
-        resolve_snapshot_reference(&transaction, second_commit.reference).await,
+        resolve_snapshot_reference(&transaction, second_reference).await,
         Err(HistoryCommitError::Unavailable),
         "the coarse coverage cutoff refuses newer bookmarks until an exact retained boundary exists"
     );
@@ -516,7 +519,7 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
             .snapshot(reference.to_string())
             .unwrap()
     };
-    for erased_or_cut_off in [first_commit.reference, second_commit.reference] {
+    for erased_or_cut_off in [first_reference, second_reference] {
         let refusal = http
             .client
             .list_snapshot_records("memberships", &request(erased_or_cut_off))
@@ -2228,6 +2231,52 @@ impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for CapturedOperation
     }
 }
 
+/// Deterministic per-table SHA-256 digests over the isolated fixture tables
+/// touched by history erasure, keeping raw row values inside PostgreSQL.
+async fn history_erasure_table_digests(client: &tokio_postgres::Client) -> Value {
+    client
+        .query_one(
+            "SELECT jsonb_build_object(
+                 'revisions', (SELECT encode(sha256(convert_to(coalesce(
+                     jsonb_agg(to_jsonb(r) ORDER BY r.entity_id, r.record_id, r.record_revision),
+                     '[]'::jsonb)::text, 'UTF8')), 'hex')
+                     FROM registry_internal.registry_revisions AS r),
+                 'commitMembers', (SELECT encode(sha256(convert_to(coalesce(
+                     jsonb_agg(to_jsonb(r) ORDER BY r.commit_position, r.member_index),
+                     '[]'::jsonb)::text, 'UTF8')), 'hex')
+                     FROM registry_internal.registry_revision_commit_members AS r),
+                 'commitHead', (SELECT encode(sha256(convert_to(coalesce(
+                     jsonb_agg(to_jsonb(r) ORDER BY r.singleton),
+                     '[]'::jsonb)::text, 'UTF8')), 'hex')
+                     FROM registry_internal.registry_commit_head AS r),
+                 'erasureCoverage', (SELECT encode(sha256(convert_to(coalesce(
+                     jsonb_agg(to_jsonb(r) ORDER BY r.unavailable_after_position),
+                     '[]'::jsonb)::text, 'UTF8')), 'hex')
+                     FROM registry_internal.registry_history_erasure_coverage AS r),
+                 'outbox', (SELECT encode(sha256(convert_to(coalesce(
+                     jsonb_agg(to_jsonb(r) ORDER BY r.outbox_id),
+                     '[]'::jsonb)::text, 'UTF8')), 'hex')
+                     FROM registry_internal.registry_outbox AS r),
+                 'commits', (SELECT encode(sha256(convert_to(coalesce(
+                     jsonb_agg(to_jsonb(r) ORDER BY r.commit_position),
+                     '[]'::jsonb)::text, 'UTF8')), 'hex')
+                     FROM registry_internal.registry_revision_commits AS r),
+                 'idempotency', (SELECT encode(sha256(convert_to(coalesce(
+                     jsonb_agg(to_jsonb(r) ORDER BY r.key_reference),
+                     '[]'::jsonb)::text, 'UTF8')), 'hex')
+                     FROM registry_internal.registry_idempotency AS r),
+                 'descriptors', (SELECT encode(sha256(convert_to(coalesce(
+                     jsonb_agg(to_jsonb(r) ORDER BY r.package_revision),
+                     '[]'::jsonb)::text, 'UTF8')), 'hex')
+                     FROM registry_internal.registry_history_schemas AS r)
+             )",
+            &[],
+        )
+        .await
+        .expect("migration can digest history erasure fixture tables")
+        .get(0)
+}
+
 async fn install_ready_history_registry(
     database: &TestDatabase,
     migration: &mut tokio_postgres::Client,
@@ -2681,42 +2730,437 @@ impl registry_breg::api::ReadinessProbe for SnapshotReady {
     }
 }
 
-fn compiled_registry() -> registry_breg::CompiledRegistry {
-    let project = parse_project_json(
-        br#"{"datasets":{"test-dataset": {}},
-          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
-          "kind":"BRegProject",
-          "project":{"id":"history-erasure-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test","timezone":"UTC"},
-          "recordTypes":{"membership": {
-            "primaryDataset":"test-dataset",
-            "route":"memberships",
-            "mutationMode":"mutable",
-            "tombstone":true,
-            "classification":"restricted",
-            "fields":[
-              {"id":"person","type":"uuid","required":true,"classification":"internal"},
-              {"id":"household","type":"string","minimumLength":1,"maximumLength":64,"required":true,"classification":"internal"},
-              {"id":"details","type":"structured","maximumBytes":256,"required":false,"classification":"restricted","encrypted":true,"schema":{"type":"object","additionalProperties":false,"properties":{"__bregEncryptedV1":{"type":"string"}},"required":["__bregEncryptedV1"]}},
-              {"id":"valid-from","type":"date","required":true,"classification":"internal"},
-              {"id":"valid-to","type":"date","required":false,"classification":"internal"}
-            ],
-            "temporal":{"startField":"valid-from","endField":"valid-to"}
-          }},
-          "accessProfiles":{"writer": {
-            "default":true,
-            "principalClaim":"registry_principal",
-            "requiredScopes":["records:write"],
-            "requiredPurposes":["operations"],
-            "permissions":{"records":[{
-              "recordType":"membership",
-              "operations":["create","get","list","patch","snapshot"],
-              "readableFields":["person","household","details","valid-from","valid-to"],
-              "writableFields":["person","household","details","valid-from","valid-to"],
-              "rowBoundaries": "unrestricted"
-            }]}
-          }}
-        }"#,
+async fn seed_two_revision_history(
+    transaction: &tokio_postgres::Transaction<'_>,
+    record_id: Uuid,
+    current_package: &str,
+) -> (SnapshotReference, SnapshotReference) {
+    insert_revision(transaction, record_id, 1, OLD_PACKAGE, "create").await;
+    insert_revision(transaction, record_id, 2, current_package, "patch").await;
+    insert_outbox_payload(transaction, record_id, 1).await;
+    let first_context = ChangeContext::parse_json(&json!({
+        "kind": "correction",
+        "reasonCode": "effective_date_corrected",
+        "reasonText": REASON_CANARY,
+        "sourceReferences": ["case-document:erasure-proof"]
+    }))
+    .expect("fixture change context parses");
+    let first_commit = allocate_revision_commit(
+        transaction,
+        CommitAllocation {
+            package_revision: OLD_PACKAGE,
+            origin: CommitOrigin::Mutation {
+                actor_reference: "actor:hash",
+                request_reference: "request:hash",
+            },
+            change_context: Some(&first_context),
+            members: &[RevisionCommitMember {
+                entity_id: ENTITY,
+                record_id,
+                record_revision: 1,
+            }],
+        },
     )
-    .unwrap();
-    compile_project(&project, &[], CompileProfile::Authoring).expect("fixture compiles")
+    .await
+    .expect("first commit is indexed");
+    let second_commit = allocate_revision_commit(
+        transaction,
+        CommitAllocation {
+            package_revision: current_package,
+            origin: CommitOrigin::Mutation {
+                actor_reference: "actor:hash",
+                request_reference: "request:hash",
+            },
+            change_context: None,
+            members: &[RevisionCommitMember {
+                entity_id: ENTITY,
+                record_id,
+                record_revision: 2,
+            }],
+        },
+    )
+    .await
+    .expect("second commit is indexed");
+    insert_idempotency_response(
+        transaction,
+        "record-key",
+        "record-binding",
+        "record",
+        Some(&format!("{ENTITY}:{record_id}")),
+        Some(1),
+        None,
+        json!({
+            "id": record_id.to_string(),
+            "revision": 1,
+            "data": {"household": "cached-record-canary"}
+        }),
+    )
+    .await;
+    (first_commit.reference, second_commit.reference)
+}
+
+async fn assert_revision_one_erased(
+    migration: &tokio_postgres::Client,
+    record_id: Uuid,
+    current_package: &str,
+    expected_erased_idempotency: i64,
+) {
+    let erased_response_body = b"{\"kind\":\"erased\"}".as_slice();
+    let empty_response_headers = vec![0_u8, 0_u8];
+    let state = migration
+        .query_one(
+            "SELECT
+                 (SELECT count(*)::bigint FROM registry_internal.registry_revisions
+                   WHERE entity_id = $1 AND record_id = $2 AND record_revision = 1),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_revision_commit_members
+                   WHERE entity_id = $1 AND record_id = $2 AND record_revision = 1),
+                 (SELECT change_context IS NULL AND change_context_digest IS NULL
+                    FROM registry_internal.registry_revision_commits
+                   WHERE commit_position = 1),
+                 (SELECT payload IS NULL FROM registry_internal.registry_outbox
+                   WHERE entity_id = $1 AND record_revision = 1),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_history_schemas
+                   WHERE package_revision = $3),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_history_schemas
+                   WHERE package_revision = $4),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_revisions
+                   WHERE entity_id = $1 AND record_id = $2 AND record_revision = 2),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_revision_commit_members
+                   WHERE entity_id = $1 AND record_id = $2 AND record_revision = 2),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_idempotency
+                   WHERE result_kind = 'erased'
+                     AND record_reference IS NULL
+                     AND record_revision IS NULL
+                     AND result_count IS NULL
+                     AND response_body = $5
+                     AND response_headers = $6),
+                 (SELECT coverage_ready AND unavailable_after_position = 0
+                    FROM registry_internal.registry_commit_head WHERE singleton),
+                 (SELECT count(*)::bigint FROM registry_internal.registry_history_erasure_coverage
+                   WHERE unavailable_after_position = 0)",
+            &[
+                &ENTITY,
+                &record_id,
+                &OLD_PACKAGE,
+                &current_package,
+                &erased_response_body,
+                &empty_response_headers,
+            ],
+        )
+        .await
+        .expect("migration can inspect post-erasure state");
+    assert_eq!(
+        (
+            state.get::<_, i64>(0),
+            state.get::<_, i64>(1),
+            state.get::<_, bool>(2),
+            state.get::<_, bool>(3),
+            state.get::<_, i64>(4),
+            state.get::<_, i64>(5),
+            state.get::<_, i64>(6),
+            state.get::<_, i64>(7),
+            state.get::<_, i64>(8),
+            state.get::<_, bool>(9),
+            state.get::<_, i64>(10),
+        ),
+        (
+            0,
+            0,
+            true,
+            true,
+            0,
+            1,
+            1,
+            1,
+            expected_erased_idempotency,
+            true,
+            1,
+        ),
+        "erasure must remove revision 1 artifacts while retaining revision 2 and active state"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the source-built BREG_TEST_BREGCTL_BINARY supplied by the PostgreSQL runner"]
+async fn history_erase_previews_then_applies_through_configured_bregctl() {
+    use std::ffi::OsStr;
+
+    use maintenance_cli::{
+        assert_applied_matches_preview, assert_json_fields, ConfiguredBregctl,
+        MaintenanceCliFixture, MaintenanceCommand, IRREVERSIBLE_ERASURE_PREVIEW_NOTICE,
+    };
+
+    const CLI_OPERATOR_CANARY: &str = "ops-ticket-erasure-canary-1";
+
+    let configured = ConfiguredBregctl::from_env();
+    let database = TestDatabase::create(4).await;
+    let (mut migration, migration_task) = database.connect_migration().await;
+    let compiled = compiled_registry_for(CompileProfile::Production);
+    let fixture = MaintenanceCliFixture::new("history-erasure-cli", configured, &database);
+    let expected = fixture
+        .activate_package(
+            &migration,
+            &compiled,
+            FIXTURE_SOURCE_REVISION,
+            HISTORY_ERASURE_PROJECT,
+        )
+        .await;
+    retain_descriptor(&migration, &compiled, OLD_PACKAGE)
+        .await
+        .expect("predecessor descriptor retains");
+
+    let record_id = Uuid::parse_str(RECORD_CANARY).expect("record canary UUID parses");
+    let transaction = migration
+        .transaction()
+        .await
+        .expect("migration can begin fixture transaction");
+    let _ = seed_two_revision_history(&transaction, record_id, &expected.activation_id).await;
+    transaction.commit().await.expect("fixture history commits");
+
+    assert!(
+        CLI_OPERATOR_CANARY.is_ascii() && CLI_OPERATOR_CANARY.len() <= 64,
+        "synthetic operator reference must fit the bounded ASCII contract"
+    );
+    let request_bytes = serde_json::to_vec(&json!({
+        "recordType": ENTITY,
+        "recordId": RECORD_CANARY,
+        "eraseThroughRevision": 1,
+        "operatorReference": CLI_OPERATOR_CANARY,
+        "reason": REASON_CANARY,
+    }))
+    .expect("history erasure request serializes");
+    let request_file = fixture.write_private_file("erasure-request.json", &request_bytes);
+    let extra_forbidden = [
+        RECORD_CANARY,
+        CLI_OPERATOR_CANARY,
+        REASON_CANARY,
+        "case-document:erasure-proof",
+        "cached-record-canary",
+        "payload-canary",
+        "household-1",
+        "household-2",
+    ];
+    let expected_counts = [
+        ("coverageReady", json!(true)),
+        ("unavailableAfterPosition", json!(0)),
+        ("affectedCommitCount", json!(1)),
+        ("erasedRevisionCount", json!(1)),
+        ("erasedCommitMemberCount", json!(1)),
+        ("scrubbedChangeContextCount", json!(1)),
+        ("scrubbedOutboxPayloadCount", json!(1)),
+        ("scrubbedCachedResponseCount", json!(1)),
+        ("scrubbedIngestionReceiptCount", json!(0)),
+        ("scrubbedProposalTargetCount", json!(0)),
+        ("scrubbedProposalSubmissionCount", json!(0)),
+        ("removedDescriptorCount", json!(1)),
+        ("erasedFileReferenceCount", json!(0)),
+        ("keptFileReferenceCount", json!(0)),
+        ("removedProposalLinkCount", json!(0)),
+    ];
+
+    let before_preview = history_erasure_table_digests(&migration).await;
+
+    // 1. JSON preview against a nonexistent audit directory: exits 0, applied: false,
+    // empty stderr, creates no audit directory, and mutates no database rows.
+    let absent_audit_dir = fixture.absent_path("absent-audit");
+    assert!(!absent_audit_dir.exists());
+    let absent_runtime_config = fixture.write_runtime_config(
+        "absent-runtime.yaml",
+        &expected.package_digest,
+        &absent_audit_dir,
+    );
+    let absent_cmd = MaintenanceCommand {
+        subcommand: &["history", "erase"],
+        runtime_config: &absent_runtime_config,
+        extra_args: &[OsStr::new("--request-file"), request_file.as_os_str()],
+        forbidden: &extra_forbidden,
+    };
+    let preview_report = fixture
+        .run_json_ok(&absent_cmd, false, "history erase JSON preview")
+        .await;
+    assert_json_fields(
+        "history erase JSON preview",
+        &preview_report,
+        &[("packageRevision", json!(expected.package_digest))],
+    );
+    assert_json_fields(
+        "history erase JSON preview counts",
+        &preview_report,
+        &expected_counts,
+    );
+    assert!(
+        !absent_audit_dir.exists(),
+        "JSON history erase preview must not create a missing audit directory"
+    );
+    assert_eq!(
+        history_erasure_table_digests(&migration).await,
+        before_preview,
+        "JSON history erase preview must leave all history erasure tables unchanged"
+    );
+
+    // 2. Occupied and locked companion: text preview succeeds with the exact
+    // irreversible notice and no companion or database changes.
+    let (occupied_runtime_config, mut companion) = fixture
+        .prepare_occupied_companion(
+            "occupied-audit",
+            "occupied-runtime.yaml",
+            &expected.package_digest,
+            "breg-test-prior-audit/v1",
+            "prior-companion-entry",
+        )
+        .await;
+    let occupied_cmd = MaintenanceCommand {
+        runtime_config: &occupied_runtime_config,
+        ..absent_cmd
+    };
+    let text_stdout = fixture
+        .run_text_preview(
+            &occupied_cmd,
+            IRREVERSIBLE_ERASURE_PREVIEW_NOTICE,
+            "history erase text preview",
+        )
+        .await;
+    assert!(
+        text_stdout.contains("Previewed the requested history erasure. Would affect 1 commit.")
+            && !text_stdout.contains("Erased the requested history."),
+        "text history erase preview stdout must report a preview of one affected commit"
+    );
+    companion.assert_unchanged("history erase text preview");
+    assert_eq!(
+        history_erasure_table_digests(&migration).await,
+        before_preview,
+        "text history erase preview must leave all history erasure tables unchanged"
+    );
+
+    // 3. --apply fails operationally while the companion audit lock is held,
+    // with no DB or companion changes.
+    fixture
+        .run_json_operational_failure(
+            &occupied_cmd,
+            true,
+            "history.erase.audit.unavailable",
+            "audit",
+            "locked history erase apply",
+        )
+        .await;
+    companion.assert_unchanged("locked history erase apply");
+    assert_eq!(
+        history_erasure_table_digests(&migration).await,
+        before_preview,
+        "failed --apply must leave all history erasure tables unchanged"
+    );
+
+    // 4. After releasing the companion lock, --apply succeeds with exact counts
+    // matching preview, targeted database mutation, and paired minimized audit entries.
+    companion.unlock();
+    let apply_report = fixture
+        .run_json_ok(&occupied_cmd, true, "history erase apply")
+        .await;
+    assert_applied_matches_preview("history erase apply", &preview_report, &apply_report);
+
+    assert_ne!(
+        history_erasure_table_digests(&migration).await,
+        before_preview,
+        "applied history erase must mutate targeted tables"
+    );
+    assert_revision_one_erased(&migration, record_id, &expected.activation_id, 1).await;
+
+    let (request_record, response_record) = companion.read_appended_pair(
+        &fixture,
+        "history erase companion audit",
+        HISTORY_ERASURE_AUDIT_SCHEMA,
+        &extra_forbidden,
+    );
+    assert_json_fields(
+        "history erase audit request record",
+        &request_record,
+        &[
+            ("phase", json!("attempt")),
+            ("outcome", json!("started")),
+            ("operationId", json!("history-erasure-maintenance")),
+            ("activationId", json!(expected.activation_id)),
+            ("eraseFileCount", json!(0)),
+        ],
+    );
+    for field in ["operatorReference", "targetReference", "reasonReference"] {
+        assert!(
+            request_record[field]
+                .as_str()
+                .is_some_and(|value| value.starts_with("hmac-sha256:"))
+                && response_record[field] == request_record[field],
+            "companion audit {field} must match as a keyed HMAC reference"
+        );
+    }
+    assert_json_fields(
+        "history erase audit response record",
+        &response_record,
+        &[
+            ("phase", json!("terminal")),
+            ("outcome", json!("committed")),
+            ("operationId", json!("history-erasure-maintenance")),
+            ("activationId", json!(expected.activation_id)),
+            (
+                "operatorResponsibility",
+                json!("saved_exports_event_consumers_and_backups"),
+            ),
+            (
+                "stubPolicy",
+                json!("commit_position_and_minimized_origin_retained_context_removed"),
+            ),
+        ],
+    );
+    assert_json_fields(
+        "history erase audit response counts",
+        &response_record,
+        &expected_counts,
+    );
+
+    drop(migration);
+    migration_task.abort();
+    database.cleanup().await;
+}
+
+const FIXTURE_SOURCE_REVISION: &str = "history-erasure-cli-fixture";
+const HISTORY_ERASURE_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
+  "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+  "kind":"BRegProject",
+  "package":{"sourceRevision":"history-erasure-cli-fixture"},
+  "project":{"id":"history-erasure-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test","timezone":"UTC"},
+  "recordTypes":{"membership": {
+    "primaryDataset":"test-dataset",
+    "route":"memberships",
+    "mutationMode":"mutable",
+    "tombstone":true,
+    "classification":"restricted",
+    "fields":[
+      {"id":"person","type":"uuid","required":true,"classification":"internal"},
+      {"id":"household","type":"string","minimumLength":1,"maximumLength":64,"required":true,"classification":"internal"},
+      {"id":"details","type":"structured","maximumBytes":256,"required":false,"classification":"restricted","encrypted":true,"schema":{"type":"object","additionalProperties":false,"properties":{"__bregEncryptedV1":{"type":"string"}},"required":["__bregEncryptedV1"]}},
+      {"id":"valid-from","type":"date","required":true,"classification":"internal"},
+      {"id":"valid-to","type":"date","required":false,"classification":"internal"}
+    ],
+    "temporal":{"startField":"valid-from","endField":"valid-to"}
+  }},
+  "accessProfiles":{"writer": {
+    "default":true,
+    "principalClaim":"registry_principal",
+    "requiredScopes":["records:write"],
+    "requiredPurposes":["operations"],
+    "permissions":{"records":[{
+      "recordType":"membership",
+      "operations":["create","get","list","patch","snapshot"],
+      "readableFields":["person","household","details","valid-from","valid-to"],
+      "writableFields":["person","household","details","valid-from","valid-to"],
+      "rowBoundaries": "unrestricted"
+    }]}
+  }}
+}"#;
+
+fn compiled_registry() -> registry_breg::CompiledRegistry {
+    compiled_registry_for(CompileProfile::Authoring)
+}
+
+fn compiled_registry_for(profile: CompileProfile) -> registry_breg::CompiledRegistry {
+    let project = parse_project_json(HISTORY_ERASURE_PROJECT).expect("fixture parses");
+    compile_project(&project, &[], profile).expect("fixture compiles")
 }

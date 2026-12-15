@@ -1565,3 +1565,81 @@ fn access_contract_requires_membership_to_report_an_empty_claim_list() {
     unrestricted.pointer_mut(path).unwrap()["rowBoundaries"] = json!("unrestricted");
     assert!(!schema.is_valid(&unrestricted));
 }
+
+#[test]
+fn access_contract_pins_optional_unreadable_lookup_selector_notes_and_v2_compatibility() {
+    let fixture = fixture_path("crates/registry-breg/tests/fixtures/public-read-ceiling");
+    let explanation = explain("access", &fixture);
+    let schema = load_schema("AccessExplanation");
+    assert_matches_contract("public read ceiling", "AccessExplanation", &explanation);
+
+    let profiles = explanation["recordTypes"][0]["profiles"]
+        .as_array()
+        .unwrap();
+    let index = profiles
+        .iter()
+        .position(|profile| profile["id"] == "reader")
+        .unwrap();
+    let public = &profiles[index];
+    assert_eq!(
+        public["lookups"],
+        json!([{"claimMapping":{},"selector":"by-code","valueOrigin":"request"}])
+    );
+    assert_eq!(
+        public["unreadableLookupSelectorFields"],
+        json!([{
+            "recordType": "item",
+            "profile": "reader",
+            "selector": "by-code",
+            "lookupIndex": 0,
+            "valueOrigin": "request",
+            "unreadableFields": ["code"],
+            "source": {
+                "file": "registry.yaml",
+                "pointer": "/accessProfiles/reader/permissions/records/0/lookups/0"
+            }
+        }])
+    );
+
+    // Compiled-package shape without authored source stays valid under v2.
+    let mut without_source = explanation.clone();
+    without_source["recordTypes"][0]["profiles"][index]["unreadableLookupSelectorFields"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    assert!(
+        schema.is_valid(&without_source),
+        "v2 schema must accept unreadableLookupSelectorFields without source"
+    );
+
+    // Omitting the optional sibling remains valid under v2.
+    let mut without_notes = explanation.clone();
+    without_notes["recordTypes"][0]["profiles"][index]
+        .as_object_mut()
+        .unwrap()
+        .remove("unreadableLookupSelectorFields");
+    assert!(
+        schema.is_valid(&without_notes),
+        "v2 schema must accept profiles without unreadableLookupSelectorFields"
+    );
+
+    // Malformed shapes are rejected by the v2 schema.
+    let mut empty_notes = explanation.clone();
+    empty_notes["recordTypes"][0]["profiles"][index]["unreadableLookupSelectorFields"] = json!([]);
+    assert!(!schema.is_valid(&empty_notes));
+
+    let mut empty_fields = explanation.clone();
+    empty_fields["recordTypes"][0]["profiles"][index]["unreadableLookupSelectorFields"][0]
+        ["unreadableFields"] = json!([]);
+    assert!(!schema.is_valid(&empty_fields));
+
+    let mut unknown_member = explanation.clone();
+    unknown_member["recordTypes"][0]["profiles"][index]["unreadableLookupSelectorFields"][0]
+        ["recommendation"] = json!("grant readableFields");
+    assert!(!schema.is_valid(&unknown_member));
+
+    let mut bad_source = explanation;
+    bad_source["recordTypes"][0]["profiles"][index]["unreadableLookupSelectorFields"][0]
+        ["source"]["pointer"] = json!("not-a-pointer");
+    assert!(!schema.is_valid(&bad_source));
+}

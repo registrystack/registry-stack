@@ -281,7 +281,7 @@ pub(super) fn run(
 }
 
 /// The project's documents, as the shared reader decoded them.
-struct Documents {
+pub(super) struct Documents {
     project: Document,
     /// Each module's directory name and its decoded `module.yaml`.
     modules: Vec<(String, Document)>,
@@ -384,7 +384,7 @@ impl Documents {
     /// name such as `/label` or `/presentation/purpose` to both pointers and
     /// consult `authoredPaths`. The binding does not imply that every compiled
     /// child has a source peer.
-    fn model_authoring(&self, compiled: &CompiledRegistry) -> Authoring {
+    pub(super) fn model_authoring(&self, compiled: &CompiledRegistry) -> Authoring {
         let model = registry_breg::artifacts::inspect_registry(compiled);
         let mut authoring = self.authoring();
 
@@ -553,17 +553,123 @@ impl Documents {
             });
     }
 
+    /// Attach exact authored source file and pointer locations to project-backed
+    /// `unreadableLookupSelectorFields` entries in an access explanation.
+    pub(super) fn attach_access_lookup_sources(
+        &self,
+        compiled: &CompiledRegistry,
+        explanation: &mut registry_breg::access::AccessExplanation,
+    ) {
+        for entity in &mut explanation.entities {
+            let record_id = entity.entity.as_str();
+            for profile in &mut entity.profiles {
+                if profile.get("unreadableLookupSelectorFields").is_none() {
+                    continue;
+                }
+                let profile_id = profile
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .expect("explained record profile carries a string id")
+                    .to_owned();
+                let notes = profile
+                    .get_mut("unreadableLookupSelectorFields")
+                    .expect("unreadableLookupSelectorFields was just checked")
+                    .as_array_mut()
+                    .expect("unreadableLookupSelectorFields serializes as an array");
+                for note in notes {
+                    let note_record = note
+                        .get("recordType")
+                        .and_then(Value::as_str)
+                        .expect("unreadable lookup note carries a string recordType");
+                    assert_eq!(
+                        note_record, record_id,
+                        "unreadable lookup note recordType matches enclosing EntityAccessExplanation"
+                    );
+                    let note_profile = note
+                        .get("profile")
+                        .and_then(Value::as_str)
+                        .expect("unreadable lookup note carries a string profile");
+                    assert_eq!(
+                        note_profile, profile_id,
+                        "unreadable lookup note profile matches enclosing record profile"
+                    );
+                    let lookup_index = note
+                        .get("lookupIndex")
+                        .and_then(Value::as_u64)
+                        .and_then(|index| usize::try_from(index).ok())
+                        .expect("unreadable lookup note carries a usize lookupIndex");
+                    let (file, pointer) = self.resolve_record_lookup_source(
+                        compiled,
+                        record_id,
+                        &profile_id,
+                        lookup_index,
+                    );
+                    note["source"] = serde_json::json!({
+                        "file": file,
+                        "pointer": pointer,
+                    });
+                }
+            }
+        }
+    }
+
+    fn resolve_record_lookup_source(
+        &self,
+        compiled: &CompiledRegistry,
+        record_id: &str,
+        profile_id: &str,
+        lookup_index: usize,
+    ) -> (String, String) {
+        let entity = compiled
+            .entities()
+            .get(record_id)
+            .expect("explained Record type belongs to the compiled model");
+        let mut member_steps = id_item_steps("accessProfiles", profile_id);
+        member_steps.extend([
+            Step::Member("lookups".to_owned()),
+            Step::Index(lookup_index),
+        ]);
+        match entity
+            .module_origins
+            .access_profiles
+            .get(profile_id)
+            .map(String::as_str)
+        {
+            None => {
+                let mut logical_steps = id_item_steps("recordTypes", record_id);
+                logical_steps.extend(member_steps);
+                let project_steps = alternatives(&logical_steps).into_iter().next().expect(
+                    "project record access-profile lookup maps to an authored profile path",
+                );
+                let resolved = resolve(self.project.root(), &project_steps);
+                assert!(
+                    resolved.complete,
+                    "compiled lookup {record_id}.{profile_id}.lookups[{lookup_index}] resolves to its exact source object"
+                );
+                ("registry.yaml".to_owned(), resolved.pointer)
+            }
+            Some(module_id) => {
+                let (_, resolved) = self.resolve_record_member(
+                    Some(module_id),
+                    record_id,
+                    &member_steps,
+                    &format!("compiled lookup {record_id}.{profile_id}.lookups[{lookup_index}]"),
+                );
+                (format!("modules/{module_id}/module.yaml"), resolved.pointer)
+            }
+        }
+    }
+
     /// Resolve a Record member in its owning document. A module may both
     /// declare and extend the same Record type, so module identity alone does
     /// not distinguish the two source locations.
-    fn push_record_member_binding(
+    fn resolve_record_member(
         &self,
-        authoring: &mut Authoring,
         module: Option<&str>,
         record_id: &str,
-        explanation_pointer: String,
         member_steps: &[Step],
-    ) {
+        subject: &str,
+    ) -> (usize, Resolved) {
         let (document_index, document) = self.document_for_module(module);
         let mut candidates = vec![id_item_steps("recordTypes", record_id)];
         if document
@@ -584,14 +690,32 @@ impl Documents {
             let resolved = resolve(document.root(), &candidate);
             resolved.complete.then_some(resolved)
         });
-        let resolved = matches.next().unwrap_or_else(|| {
-            panic!(
-                "compiled model Record member at {explanation_pointer} resolves to its exact source object"
-            )
-        });
+        let resolved = matches
+            .next()
+            .unwrap_or_else(|| panic!("{subject} resolves to its exact source object"));
         assert!(
             matches.next().is_none(),
-            "compiled model Record member at {explanation_pointer} has one exact source object"
+            "{subject} has one exact source object"
+        );
+        (document_index, resolved)
+    }
+
+    /// Resolve a Record member in its owning document. A module may both
+    /// declare and extend the same Record type, so module identity alone does
+    /// not distinguish the two source locations.
+    fn push_record_member_binding(
+        &self,
+        authoring: &mut Authoring,
+        module: Option<&str>,
+        record_id: &str,
+        explanation_pointer: String,
+        member_steps: &[Step],
+    ) {
+        let (document_index, resolved) = self.resolve_record_member(
+            module,
+            record_id,
+            member_steps,
+            &format!("compiled model Record member at {explanation_pointer}"),
         );
         authoring.documents[document_index]
             .bindings
@@ -872,7 +996,7 @@ fn migration_statement_capacity_diagnostic(
 pub(super) fn compile_for_inspection(
     project: &Path,
     profile: ProfileArg,
-) -> Result<(CompiledRegistry, Vec<Diagnostic>, Authoring), super::Refusal> {
+) -> Result<(CompiledRegistry, Vec<Diagnostic>, Documents), super::Refusal> {
     let selected = canonicalize_project_path(project).map_err(|diagnostic| {
         super::source_failure(
             "explain",
@@ -889,8 +1013,7 @@ pub(super) fn compile_for_inspection(
     // carry, so an error in the report refuses inspection too.
     match compiled {
         Some((compiled, documents)) if !outcome.report.has_errors() => {
-            let authoring = documents.model_authoring(&compiled);
-            Ok((compiled, outcome.report.into_diagnostics(), authoring))
+            Ok((compiled, outcome.report.into_diagnostics(), documents))
         }
         _ => Err(super::Refusal::Document(super::DocumentRefusal {
             command: "explain",
@@ -1807,6 +1930,12 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.access-profile.required-filters-field-not-filterable" => "Add the field to this permission's filterableFields, or remove it from requiredFilters.",
         "breg.access-profile.required-filters-field-not-equality-filterable" => "Choose a field whose type supports an eq filter, or remove it from requiredFilters.",
         "breg.access-profile.required-filters-too-large" => "Reduce the serialized requiredFilters size without weakening the required criteria: remove redundant alternatives, shorten the fields' API names, or split the grant across narrower access profiles so the query.filter-required problem response fits within 8192 bytes.",
+        "breg.access-profile.lookup-grants-required" => "Add at least one lookup entry under lookups, or remove lookup from this permission's operations.",
+        "breg.access-profile.lookup-operation-required" => "Add lookup to this permission's operations, or remove lookups from it.",
+        "breg.access-profile.lookup-duplicate" => "Keep each lookup selector once under lookups and remove the duplicate entry.",
+        "breg.access-profile.lookup-selector-unknown" => "Name a lookup selector declared under this record type's lookups, or remove the lookup entry.",
+        "breg.access-profile.lookup-claim-mapping-unavailable" => "Remove claimMapping from this request-origin lookup, or set valueOrigin to verified-claim.",
+        "breg.access-profile.lookup-claim-mapping-invalid" => "Map every field of the lookup selector to a non-empty direct claim under claimMapping, and remove extra keys.",
         "breg.disclosure.too-many" => "Keep at most eight disclosureConditions on a record type. Merge conditions that share a withhold and exemptProfiles.",
         "breg.disclosure.when-field-invalid" => "Name a stored, unencrypted boolean, string, text, vocabulary-code, int64, date or uuid field of this record type.",
         "breg.disclosure.when-value-invalid" => "Give one to four predicates, and a non-null literal that fits the field type. A field-in predicate lists one to 32 values.",
@@ -2627,6 +2756,276 @@ mod tests {
                 && !placed.suggested_action.contains("or fields"),
             "guidance must preserve chosen criteria without suggesting removing a required field: {}",
             placed.suggested_action
+        );
+    }
+
+    #[test]
+    fn lookup_permission_diagnostics_have_specific_actions_and_module_safe_placement() {
+        for (code, expected_term) in [
+            ("breg.access-profile.lookup-grants-required", "lookups"),
+            ("breg.access-profile.lookup-operation-required", "lookup"),
+            ("breg.access-profile.lookup-duplicate", "lookups"),
+            ("breg.access-profile.lookup-selector-unknown", "selector"),
+            (
+                "breg.access-profile.lookup-claim-mapping-unavailable",
+                "claimMapping",
+            ),
+            (
+                "breg.access-profile.lookup-claim-mapping-invalid",
+                "claimMapping",
+            ),
+        ] {
+            let action = action_for(code, Severity::Error);
+            assert_ne!(action, CORRECT_SOURCE, "{code}");
+            assert!(action.contains(expected_term), "{code}: {action}");
+        }
+
+        let documents = Documents {
+            project: document(
+                r#"apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: example, canonicalBaseIri: https://example.invalid, version: 0.1.0, defaultLanguage: en}
+recordTypes:
+  other:
+    route: others
+    mutationMode: mutable
+    fields: [{id: code, type: string, maximumLength: 20, classification: internal}]
+    accessProfiles:
+      inline-lookup: {principalClaim: p, requiredScopes: unrestricted, operations: [lookup], rowBoundaries: unrestricted, lookups: []}
+accessProfiles:
+  shared:
+    principalClaim: p
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - {recordType: other, operations: [lookup], rowBoundaries: unrestricted, lookups: []}
+        - {recordType: second, operations: [lookup], rowBoundaries: unrestricted}
+"#,
+            ),
+            modules: vec![(
+                "ext".to_owned(),
+                module_document(
+                    r#"apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: ext
+version: 0.1.0
+recordTypes:
+  entry:
+    route: entries
+    mutationMode: mutable
+    fields: [{id: code, type: string, maximumLength: 20, classification: internal}]
+    accessProfiles:
+      shared: {principalClaim: p, requiredScopes: unrestricted, operations: [lookup], rowBoundaries: unrestricted}
+extendRecordTypes:
+  entry:
+    accessProfiles:
+      ext-same: {principalClaim: p, requiredScopes: unrestricted, operations: [lookup], rowBoundaries: unrestricted}
+  other:
+    accessProfiles:
+      shared: {principalClaim: p, requiredScopes: unrestricted, operations: [lookup], rowBoundaries: unrestricted, lookups: []}
+"#,
+                ),
+            )],
+        };
+
+        for (compiler_path, file, pointer, complete) in [
+            (
+                "accessProfiles[id=shared].permissions.records[recordType=other].lookups",
+                "registry.yaml",
+                "/accessProfiles/shared/permissions/records/0/lookups",
+                true,
+            ),
+            (
+                "accessProfiles[id=shared].permissions.records[recordType=second].lookups",
+                "registry.yaml",
+                "/accessProfiles/shared/permissions/records/1",
+                false,
+            ),
+            (
+                "project.recordTypes[id=other].accessProfiles[id=inline-lookup].lookups",
+                "registry.yaml",
+                "/recordTypes/other/accessProfiles/inline-lookup/lookups",
+                true,
+            ),
+            (
+                "modules[id=ext].recordTypes[id=entry].accessProfiles[id=shared].lookups",
+                "module.yaml",
+                "/recordTypes/entry/accessProfiles/shared",
+                false,
+            ),
+            (
+                "modules[id=ext].extendRecordTypes[recordType=entry].accessProfiles[id=ext-same].lookups",
+                "module.yaml",
+                "/extendRecordTypes/entry/accessProfiles/ext-same",
+                false,
+            ),
+            (
+                "modules[id=ext].extendRecordTypes[recordType=other].accessProfiles[id=shared].lookups",
+                "module.yaml",
+                "/extendRecordTypes/other/accessProfiles/shared/lookups",
+                true,
+            ),
+        ] {
+            let placed = place(
+                Path::new("."),
+                &documents,
+                registry_breg::Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    code: "breg.access-profile.lookup-grants-required".to_owned(),
+                    path: compiler_path.to_owned(),
+                    message: "a lookup operation requires at least one lookup entry under lookups"
+                        .to_owned(),
+                    related: Vec::new(),
+                },
+                Severity::Error,
+            );
+            let doc = if file == "registry.yaml" {
+                &documents.project
+            } else {
+                &documents.modules[0].1
+            };
+            let span = doc.span_of(pointer).expect("expected pointer exists");
+            assert_eq!(placed.path, pointer, "{compiler_path}");
+            let source = placed.source.as_ref().unwrap();
+            assert_eq!(source.file, file, "{compiler_path}");
+            assert_eq!(source.line, Some(span.start.line), "{compiler_path}");
+            assert_eq!(source.column, Some(span.start.column), "{compiler_path}");
+            assert_eq!(!placed.message.contains("(in "), complete, "{compiler_path}");
+        }
+    }
+
+    #[test]
+    fn attach_access_lookup_sources_locates_project_module_and_same_module_extension_entries() {
+        let module_yaml = br#"apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: ext
+version: "1"
+recordTypes:
+  entry:
+    primaryDataset: test-dataset
+    route: entries
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - {id: code, type: string, maximumLength: 32, classification: internal}
+      - {id: district, type: string, maximumLength: 32, classification: internal}
+    lookups:
+      - {id: by-code, fields: [code]}
+      - {id: by-district, fields: [district]}
+    accessProfiles:
+      mod-reader:
+        principalClaim: p
+        requiredScopes: unrestricted
+        operations: [lookup]
+        rowBoundaries: unrestricted
+        lookups:
+          - {selector: by-code, valueOrigin: request}
+extendRecordTypes:
+  entry:
+    accessProfiles:
+      ext-same:
+        principalClaim: p
+        requiredScopes: unrestricted
+        operations: [lookup]
+        readableFields: [district]
+        rowBoundaries: unrestricted
+        lookups:
+          - {selector: by-district, valueOrigin: request}
+          - {selector: by-code, valueOrigin: request}
+"#;
+        let project_yaml = br#"apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: lookup-sources, version: "1", defaultLanguage: en, canonicalBaseIri: https://lookup-sources.example.test}
+datasets: {test-dataset: {}}
+modules: {ext: {version: "1"}}
+recordTypes:
+  other:
+    primaryDataset: test-dataset
+    route: others
+    mutationMode: mutable
+    classification: internal
+    fields: [{id: tag, type: string, maximumLength: 32, classification: internal}]
+accessProfiles:
+  proj-reader:
+    principalClaim: p
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - {recordType: other, operations: [get], readableFields: [tag], rowBoundaries: unrestricted}
+        - recordType: entry
+          operations: [lookup]
+          readableFields: [district]
+          rowBoundaries: unrestricted
+          lookups:
+            - {selector: by-district, valueOrigin: request}
+            - {selector: by-code, valueOrigin: request}
+"#;
+        let project_decoded = read_project_yaml("registry.yaml", project_yaml).unwrap();
+        let module_decoded = read_module_yaml("modules/ext/module.yaml", module_yaml).unwrap();
+        let compiled = registry_breg::compiler::compile_project(
+            &project_decoded.value,
+            &[module_decoded.value],
+            registry_breg::compiler::CompileProfile::Authoring,
+        )
+        .unwrap();
+        let documents = Documents {
+            project: project_decoded.document,
+            modules: vec![("ext".to_owned(), module_decoded.document)],
+        };
+        let mut explanation = registry_breg::access::explain_access(&compiled);
+        documents.attach_access_lookup_sources(&compiled, &mut explanation);
+        let entry = explanation
+            .entities
+            .iter()
+            .find(|entity| entity.entity == "entry")
+            .unwrap();
+        for (profile_id, expected_file, expected_pointer) in [
+            (
+                "proj-reader",
+                "registry.yaml",
+                "/accessProfiles/proj-reader/permissions/records/1/lookups/1",
+            ),
+            (
+                "mod-reader",
+                "modules/ext/module.yaml",
+                "/recordTypes/entry/accessProfiles/mod-reader/lookups/0",
+            ),
+            (
+                "ext-same",
+                "modules/ext/module.yaml",
+                "/extendRecordTypes/entry/accessProfiles/ext-same/lookups/1",
+            ),
+        ] {
+            let profile = entry
+                .profiles
+                .iter()
+                .find(|profile| profile["id"] == profile_id)
+                .unwrap();
+            assert_eq!(
+                profile["unreadableLookupSelectorFields"][0]["source"],
+                serde_json::json!({"file": expected_file, "pointer": expected_pointer}),
+                "{profile_id}: {profile:#?}"
+            );
+        }
+
+        let mut malformed = registry_breg::access::explain_access(&compiled);
+        let entry_mut = malformed
+            .entities
+            .iter_mut()
+            .find(|entity| entity.entity == "entry")
+            .unwrap();
+        let profile_mut = entry_mut
+            .profiles
+            .iter_mut()
+            .find(|profile| profile["id"] == "proj-reader")
+            .unwrap();
+        profile_mut["unreadableLookupSelectorFields"][0]["lookupIndex"] = serde_json::json!(99);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                documents.attach_access_lookup_sources(&compiled, &mut malformed);
+            }))
+            .is_err(),
+            "unresolved authored lookup index must fail loudly rather than silently dropping source"
         );
     }
 }

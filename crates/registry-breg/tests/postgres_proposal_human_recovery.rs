@@ -329,7 +329,7 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
     let retry = format!("/v1/proposals/{id}/retry?accessProfile=operator");
     for (label, state, attempts, error) in [
         ("already-queued", "queued", 1, "dependency-outage"),
-        ("exhausted", "blocked", 3, "dependency-outage"),
+        ("exhausted-refusal", "blocked", 3, "application-refused"),
         ("semantic-refusal", "blocked", 1, "precondition-failed"),
     ] {
         set_application_job(&fixture, id, state, attempts, error).await;
@@ -337,6 +337,14 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
         let (status, observed, _) =
             send(&fixture.http, Method::GET, &path, Value::Null, None, None).await;
         assert_eq!(status, StatusCode::OK, "{observed}");
+        if attempts == 3 {
+            assert_eq!(
+                observed["applicationStatus"]["reason"],
+                "attempts-exhausted"
+            );
+            assert_eq!(observed["applicationStatus"]["recovery"], "correct-input");
+            assert_eq!(observed["turn"], "party");
+        }
         assert_eq!(
             observed["links"]["retry"]["availability"]["available"], false,
             "{label} became retryable"
@@ -362,7 +370,31 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
         );
         assert_record(&fixture, &target, "Before", 1).await;
     }
-    set_application_job(&fixture, id, "blocked", 1, "dependency-outage").await;
+    assert_human_retry(fixture, target, frozen, etag, 1, "dependency-outage").await;
+    for code in [
+        "dependency-outage",
+        "source-unavailable",
+        "executor-unavailable",
+    ] {
+        let fixture =
+            client_http::ClientFixture::start(registry(true), claims(Some(ActorKind::Human))).await;
+        let (target, frozen, etag) = submitted(&fixture).await;
+        assert_human_retry(fixture, target, frozen, etag, 3, code).await;
+    }
+}
+
+async fn assert_human_retry(
+    fixture: client_http::ClientFixture,
+    target: String,
+    frozen: Value,
+    etag: String,
+    attempts: i32,
+    code: &str,
+) {
+    let id = frozen["id"].as_str().unwrap();
+    let path = format!("/v1/proposals/{id}?accessProfile=operator");
+    let retry = format!("/v1/proposals/{id}/retry?accessProfile=operator");
+    set_application_job(&fixture, id, "blocked", attempts, code).await;
     let blocked = application_job(&fixture, id).await;
     for (label, kind) in [
         ("service", Some(ActorKind::Service)),
@@ -413,6 +445,15 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
     let (status, observed, _) =
         send(&fixture.http, Method::GET, &path, Value::Null, None, None).await;
     assert_eq!(status, StatusCode::OK, "{observed}");
+    assert_eq!(observed["turn"], "official", "{code}");
+    assert_eq!(
+        observed["applicationStatus"],
+        json!({
+            "state":"blocked","mode":"automatic","reason":"dependency-outage","recovery":"retry",
+            "automaticRetry":{"scheduled":false,"attempts":attempts,"maximumAttempts":3}
+        }),
+        "{code}"
+    );
     assert_eq!(
         observed["links"]["retry"]["availability"]["available"],
         true
@@ -444,13 +485,7 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
         );
     }
     let queued = application_job(&fixture, id).await;
-    for field in [
-        "jobId",
-        "effectDigest",
-        "systemGrantRevision",
-        "attempts",
-        "maximumAttempts",
-    ] {
+    for field in ["jobId", "effectDigest", "systemGrantRevision", "attempts"] {
         assert_eq!(
             queued[field], blocked[field],
             "Retry changed retained {field}"
@@ -459,10 +494,16 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
     assert_eq!(queued["state"], "queued");
     assert_eq!(queued["error"], Value::Null);
     assert_eq!(queued["due"], true);
-    assert_eq!(
-        retried["applicationStatus"]["automaticRetry"],
-        json!({"scheduled":true,"attempts":1,"maximumAttempts":3})
-    );
+    let retry_status = &retried["applicationStatus"]["automaticRetry"];
+    assert_eq!(retry_status["scheduled"], true);
+    assert_eq!(retry_status["attempts"], attempts);
+    if attempts < 3 {
+        assert_eq!(queued["maximumAttempts"], blocked["maximumAttempts"]);
+        assert_eq!(
+            retry_status,
+            &json!({"scheduled":true,"attempts":1,"maximumAttempts":3})
+        );
+    }
     assert_record(&fixture, &target, "Before", 1).await;
     assert!(fixture
         .mutations
@@ -485,7 +526,8 @@ async fn automatic_retry_requires_human_and_preserves_the_exact_job_and_budget()
     let committed = application_job(&fixture, id).await;
     assert_eq!(committed["state"], "applied");
     assert_eq!(
-        committed["attempts"], 2,
+        committed["attempts"],
+        attempts + 1,
         "Retry must not reset the consumed attempt"
     );
     assert!(!fixture

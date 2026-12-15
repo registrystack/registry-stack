@@ -54,8 +54,10 @@ up these alongside every database backup, on the same schedule:
   The exclusion applies to `pg_dump` only. The projection tables are ordinary logged tables, so
   physical base backups, volume snapshots, WAL archives, and streaming replicas carry cached
   source values. Keep those copies no longer than the source grant permits storage. Before a
-  physically restored copy or a promoted replica serves under changed source authority, run
-  `bregctl external-projection purge` for each affected projection. See
+  physically restored copy or a promoted replica serves under changed source authority, update the
+  deployment configuration to stop unwanted acquisition, preview if needed, and run
+  `bregctl external-projection purge --runtime-config /etc/breg/runtime.yaml --projection <id> --apply`
+  for each affected projection. Without `--apply`, `purge` only previews and changes nothing. See
   [Physical backups, WAL, and replicas](../../../configure/breg-external-projections/#physical-backups-wal-and-replicas).
 
 - The package directory, the runtime file, and the secret files it
@@ -70,7 +72,9 @@ up these alongside every database backup, on the same schedule:
 
 {/* Evidence: crates/registry-breg/src/postgres/external_projection.rs, INSTALL_SQL (four store tables);
     crates/registry-breg/src/postgres/external_refresh_queue.rs, registry_external_refresh_plans and
-    registry_external_refresh_work (two queue tables, all logged). */}
+    registry_external_refresh_work (two queue tables, all logged);
+    crates/registry-breg/src/external_projection_maintenance.rs, purge;
+    crates/registry-bregctl/src/lib.rs, ExternalProjectionPurgeArgs. */}
 
 ### Registry Casework state
 
@@ -222,7 +226,12 @@ bregctl --format json instance-claim adopt \
 
 The claim already names the copy, so the adopt claims it again: it raises the claim's epoch and
 supersedes every open import authority in one transaction, and the audit entry records the event
-`reclaimed` with the authorities it superseded. Open again the ones you still need.
+`reclaimed` with the authorities it superseded. Open again the ones you still need. If the
+deployment uses indexed external projections and source authority changed, also update the
+deployment configuration and run
+`bregctl external-projection purge --runtime-config /etc/breg/runtime.yaml --projection <id> --apply`
+for each affected projection before starting BReg. See
+[Physical backups, WAL, and replicas](../../../configure/breg-external-projections/#physical-backups-wal-and-replicas).
 
 {/* Evidence: crates/registry-breg/src/instance_claim.rs, module docs (physical copies are not
     detected), check(), adopt_in(); crates/registry-breg/src/startup.rs, verify_instance_claim()
@@ -239,11 +248,14 @@ A restore rewinds every row to the backup point, including the ones you erased o
 Once the copy serves, work through these:
 
 - **Erasures.** Erasure does not reach backups, so a restore brings back erased history and
-  expired Evidence uses. Repeat each `history erase` request you ran after the backup point.
+  expired Evidence uses. For each `history erase` request you ran after the backup point, preview it
+  without `--apply` first (which rolls back without changing data or writing an erase audit entry)
+  and then run
+  `bregctl history erase --runtime-config /etc/breg/runtime.yaml --request-file <file> --apply`.
   The runtime resumes bounded Evidence expiry after startup admission. To erase expired
-  assertions before the next sweep, run
+  assertions before the next sweep, preview without `--apply` or run
   `bregctl evidence-retention erase-expired --runtime-config /etc/breg/runtime.yaml --before
-  <now>`. The same 24-hour acceptance window applies. See
+  <now> --apply`. The same 24-hour acceptance window applies. See
   [What cannot be undone](../../breg-retention/#what-cannot-be-undone).
 - **Hooks.** Deliveries still pending at the backup point are sent again once the copy serves,
   under the same `webhook-id` they carried the first time, so a receiver that deduplicates on it
@@ -266,8 +278,10 @@ Once the copy serves, work through these:
   [`bregctl review-recovery resubmit` or `close`](../../breg-changes/#resubmit-or-close-a-review-the-authority-lost).
 
 {/* Evidence: docs/site/src/content/docs/operate/breg-retention.mdx, "Erasure does not reach
-    backups"; crates/registry-breg/src/action_evidence_client.rs,
-    ACTION_EVIDENCE_RETENTION_SECONDS; crates/registry-bregctl/src/lib.rs, EvidenceRetentionEraseArgs;
+    backups"; crates/registry-breg/src/history_erasure.rs, preview_record_history and
+    erase_record_history; crates/registry-breg/src/action_evidence_client.rs,
+    ACTION_EVIDENCE_RETENTION_SECONDS; crates/registry-bregctl/src/lib.rs, HistoryEraseArgs and
+    EvidenceRetentionEraseArgs;
     crates/registry-platform-hooks/src/delivery/service.rs, delivery_header_values() (`webhook-id` is the event id);
     crates/registry-breg/src/review_recovery.rs, module docs;
     products/breg/scripts/test-backup-restore.sh, checkpoints "re-sending only the delivery pending

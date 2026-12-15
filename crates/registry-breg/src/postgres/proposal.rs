@@ -3,6 +3,7 @@
 //! Pool orchestration keeps authenticated external review observations outside
 //! PostgreSQL transactions and connections. The coordinator owns effects.
 use super::*;
+use crate::action_evidence_client::EvidenceRecoveryClass;
 use crate::api::proposals::ReviewDocumentSource;
 use crate::api::proposals::{ProposalListQuery, ProposalMutationInput, ProposalTargetRead};
 use crate::api::VerifiedRequestClaims;
@@ -218,7 +219,13 @@ impl PostgresRecordMutationService {
             .map_err(|_| MutationError::Unavailable)?;
             let tx = guarded.transaction();
             tx.execute("UPDATE registry_internal.registry_proposal_application_jobs
-                SET state='blocked',claim_token=NULL,last_error_code='application-attempts-exhausted',
+                SET state='blocked',claim_token=NULL,
+                    last_error_code=CASE
+                        WHEN state='applying' AND last_error_code IN
+                            ('dependency-outage','source-unavailable','executor-unavailable')
+                        THEN 'dependency-outage'
+                        ELSE 'application-attempts-exhausted'
+                    END,
                     updated_at=transaction_timestamp()
                 WHERE executor='builtin' AND attempt_count>=maximum_attempts
                   AND (state='queued' OR (state='applying' AND next_attempt_at<=transaction_timestamp()))",&[])
@@ -244,7 +251,8 @@ impl PostgresRecordMutationService {
                       AND s.state='submitted' AND s.submission_version=q.submission_version
                       AND s.blocked_reason IS NULL AND s.detail_erased_at IS NULL
                     ORDER BY q.next_attempt_at,q.created_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
-                RETURNING j.action_id,j.proposal_id,j.submission_version,j.job_id,j.proposal_digest,j.system_grant_revision",
+                RETURNING j.action_id,j.proposal_id,j.submission_version,j.job_id,j.proposal_digest,j.system_grant_revision,
+                          j.attempt_count,j.maximum_attempts",
                 &[&token,&lease]).await.map_err(|_|MutationError::Unavailable)?;
             let row = if let Some(row) = row {
                 let action_id: String = row.get(0);
@@ -258,6 +266,12 @@ impl PostgresRecordMutationService {
                 if i64::from(frozen.version().get()) != version
                     || frozen.effect_digest().as_str() != row.get::<_, String>(4)
                     || frozen.system_grant_revision() != Some(row.get::<_, String>(5).as_str())
+                    || !crate::mutation::application_budget_matches(
+                        frozen.application_policy().maximum_attempts(),
+                        "applying",
+                        row.get(6),
+                        row.get(7),
+                    )
                 {
                     return Err(MutationError::PreconditionFailed);
                 }
@@ -360,22 +374,43 @@ impl PostgresRecordMutationService {
         }
         .await;
         if let Err(error) = result {
-            let transient = matches!(
-                error,
-                MutationError::Unavailable | MutationError::CommitUnresolved
-            );
+            // A completed Evidence check decides recovery even if the lease
+            // elapsed while waiting for the provider. The claim token still
+            // fences this update against a replacement worker.
+            let evidence = match &error {
+                MutationError::ActionEvidenceFailure { failure, .. } => {
+                    Some(failure.recovery_class())
+                }
+                _ => None,
+            };
+            let (retry, code) = match evidence {
+                Some(EvidenceRecoveryClass::Outage) => (true, "dependency-outage"),
+                Some(EvidenceRecoveryClass::NotAccepted) => (false, "dependency-outage"),
+                Some(EvidenceRecoveryClass::NotSatisfied) => (false, "application-refused"),
+                None if matches!(
+                    error,
+                    MutationError::Unavailable | MutationError::CommitUnresolved
+                ) =>
+                {
+                    (true, "dependency-outage")
+                }
+                None => (
+                    false,
+                    crate::mutation::ApplicationRefusal::for_error(&error)
+                        .map_or("application-refused", |refusal| refusal.storage_code()),
+                ),
+            };
             let client = self
                 .pool
                 .get()
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
             client.execute("UPDATE registry_internal.registry_proposal_application_jobs
-                SET state=CASE WHEN ($6 OR next_attempt_at<=clock_timestamp()) AND attempt_count<maximum_attempts THEN 'queued' ELSE 'blocked' END,
-                    claim_token=NULL,last_error_code=CASE WHEN next_attempt_at<=clock_timestamp() THEN 'lease-expired'
-                        WHEN $6 THEN 'dependency-outage' ELSE $7 END,
+                SET state=CASE WHEN ($6 OR ($8 AND next_attempt_at<=clock_timestamp())) AND attempt_count<maximum_attempts THEN 'queued' ELSE 'blocked' END,
+                    claim_token=NULL,last_error_code=CASE WHEN $8 AND next_attempt_at<=clock_timestamp() THEN 'lease-expired' ELSE $7 END,
                     next_attempt_at=transaction_timestamp()+interval '5 seconds',updated_at=transaction_timestamp()
                 WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND job_id=$4 AND claim_token=$5 AND state='applying'",
-                &[&action_id,&id,&i64::from(frozen.version().get()),&job_id,&claim_token,&transient,&crate::mutation::ApplicationRefusal::for_error(&error).map_or("application-refused", |refusal| refusal.storage_code())])
+                &[&action_id,&id,&i64::from(frozen.version().get()),&job_id,&claim_token,&retry,&code,&evidence.is_none()])
                 .await.map_err(|_|MutationError::Unavailable)?;
         }
         Ok(true)
@@ -975,9 +1010,9 @@ impl PostgresRecordMutationService {
         let correlation = input.correlation;
         let method = crate::mutation::proposal_http_method(&input);
         let result = self.proposal_mutation_after_attempt(input, deadline).await;
-        if result.is_err() {
+        if let Err(error) = &result {
             self.coordinator
-                .record_proposal_refusal(authority, method, correlation)
+                .record_proposal_mutation_refusal(authority, method, correlation, Some(error))
                 .await?;
         }
         result

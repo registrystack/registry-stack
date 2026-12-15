@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-use registry_platform_audit::AuditEntry;
+use registry_platform_audit::{AuditEntry, AuditProfile};
 use serde_json::{json, Value};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -103,12 +103,12 @@ impl<'a> RecordHistoryErasureTarget<'a> {
     }
 }
 
-pub struct HistoryErasureRequest<'a> {
+pub struct HistoryErasureRequest<'a, A = RegistryAudit> {
     pub expected: &'a ExpectedRegistryIdentity,
     pub migration_role: &'a SqlIdentifier,
     pub lock_key: RegistryLockKey,
     pub timeouts: HistoryErasureTimeouts,
-    pub audit: &'a RegistryAudit,
+    pub audit: &'a A,
     pub operator_reference: &'a str,
     pub reason: &'a str,
     pub target: RecordHistoryErasureTarget<'a>,
@@ -208,6 +208,23 @@ pub async fn erase_record_history_with_connection(
     erase_record_history(&mut client, request).await
 }
 
+/// Open the configured migration connection, verify the configured role, and
+/// preview the bounded erasure transaction under the Registry maintenance
+/// lock. The preview runs the exact standalone erasure SQL inside one
+/// transaction that is explicitly rolled back before returning, and writes
+/// no audit entry.
+pub async fn preview_record_history_with_connection(
+    connection: &ConnectionConfig,
+    request: HistoryErasureRequest<'_, AuditProfile>,
+) -> Result<HistoryErasureOutcome, HistoryErasureError> {
+    let pool = connection.build_pool()?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|_| HistoryErasureError::Unavailable)?;
+    preview_record_history(&mut client, request).await
+}
+
 /// Run one targeted historical erasure through an already opened migration
 /// connection. The transaction uses the exclusive Registry advisory lock, then
 /// the commit-head row, preserving the runtime lock order. The erasure's
@@ -218,6 +235,30 @@ pub async fn erase_record_history(
     request: HistoryErasureRequest<'_>,
 ) -> Result<HistoryErasureOutcome, HistoryErasureError> {
     erase_record_history_scoped(client, request, None).await
+}
+
+/// Preview one targeted historical erasure through an already opened migration
+/// connection. The preview validates the same request, keyed audit profile,
+/// migration role, and ready registry identity, takes the same lock order, and
+/// runs the exact standalone erasure SQL in one transaction before explicitly
+/// rolling it back. It opens no audit writer and writes no audit entry.
+pub async fn preview_record_history(
+    client: &mut Client,
+    request: HistoryErasureRequest<'_, AuditProfile>,
+) -> Result<HistoryErasureOutcome, HistoryErasureError> {
+    validate_request(&request, request.audit)?;
+    verify_migration_role(client, request.migration_role).await?;
+
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|_| HistoryErasureError::Unavailable)?;
+    let result = execute_erasure_in_transaction(&transaction, &request, false).await;
+    transaction
+        .rollback()
+        .await
+        .map_err(|_| HistoryErasureError::Unavailable)?;
+    result
 }
 
 /// Run the ordinary bounded erasure while correlating its audit entry and its
@@ -239,7 +280,7 @@ async fn erase_record_history_scoped(
     request: HistoryErasureRequest<'_>,
     lifecycle_reference: Option<&str>,
 ) -> Result<HistoryErasureOutcome, HistoryErasureError> {
-    validate_request(&request)?;
+    validate_request(&request, request.audit.profile())?;
     verify_migration_role(client, request.migration_role).await?;
     // A standalone erasure's request entry is accepted before its
     // transaction opens, so an audit outage erases nothing. A lifecycle
@@ -256,18 +297,36 @@ async fn erase_record_history_scoped(
         .transaction()
         .await
         .map_err(|_| HistoryErasureError::Unavailable)?;
-    set_local_timeouts(&transaction, request.timeouts).await?;
-    lock_registry(&transaction, request.lock_key).await?;
-    verify_ready_identity(&transaction, request.expected, request.lock_key.posture()).await?;
+    let outcome =
+        execute_erasure_in_transaction(&transaction, &request, lifecycle_reference.is_some())
+            .await?;
+    let entry = history_erasure_entry(&request, &outcome, lifecycle_reference)?;
+    if let Some(lifecycle_reference) = lifecycle_reference {
+        record_lifecycle_erasure_progress(&transaction, &request, lifecycle_reference, &outcome)
+            .await?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| HistoryErasureError::Unavailable)?;
+    append_maintenance_entries(request.audit, vec![entry]).await?;
+    Ok(outcome)
+}
 
-    let head = lock_history_head(&transaction).await?;
-    let summary = target_revision_summary(&transaction, &request.target).await?;
-    let affected_positions = affected_commit_positions(&transaction, &request.target).await?;
+async fn execute_erasure_in_transaction<A>(
+    transaction: &tokio_postgres::Transaction<'_>,
+    request: &HistoryErasureRequest<'_, A>,
+    lifecycle_scoped: bool,
+) -> Result<HistoryErasureOutcome, HistoryErasureError> {
+    set_local_timeouts(transaction, request.timeouts).await?;
+    lock_registry(transaction, request.lock_key).await?;
+    verify_ready_identity(transaction, request.expected, request.lock_key.posture()).await?;
+
+    let head = lock_history_head(transaction).await?;
+    let summary = target_revision_summary(transaction, &request.target).await?;
+    let affected_positions = affected_commit_positions(transaction, &request.target).await?;
     let coverage_update = if summary.revision_count == 0 {
-        if lifecycle_reference.is_some()
-            || request.target.erase_files.is_empty()
-            || !head.coverage_ready
-        {
+        if lifecycle_scoped || request.target.erase_files.is_empty() || !head.coverage_ready {
             return Err(HistoryErasureError::TargetUnavailable);
         }
         // A named current file can outlive all of its history. Erasing it
@@ -284,12 +343,12 @@ async fn erase_record_history_scoped(
             head.unavailable_after_position,
             summary.has_unindexed_revisions,
             affected_positions.first().copied(),
-            lifecycle_reference.is_some(),
+            lifecycle_scoped,
         )?
     };
 
     let scrubbed_cached_response_count = tombstone_erased_cached_responses(
-        &transaction,
+        transaction,
         request.target.entity_id,
         request.target.record_id,
         request.target.erase_through_revision,
@@ -297,15 +356,14 @@ async fn erase_record_history_scoped(
     )
     .await?;
     let scrubbed_ingestion_receipt_count = crate::ingestion_store::scrub_receipts_for_records(
-        &transaction,
+        transaction,
         request.target.entity_id,
         request.target.record_id,
         request.target.erase_through_revision,
     )
     .await
     .map_err(|_| HistoryErasureError::Unavailable)?;
-    let scrubbed_outbox_payload_count =
-        scrub_outbox_payloads(&transaction, &request.target).await?;
+    let scrubbed_outbox_payload_count = scrub_outbox_payloads(transaction, &request.target).await?;
     // Proposals and target snapshots are workflow records, not
     // retained record history. Generic record-history erasure deliberately
     // preserves them; field-encryption erase-and-rebaseline has its own
@@ -313,18 +371,16 @@ async fn erase_record_history_scoped(
     let scrubbed_proposal_target_count = 0;
     let scrubbed_proposal_submission_count = 0;
     let scrubbed_change_context_count =
-        scrub_change_contexts(&transaction, &affected_positions).await?;
-    let erased_commit_member_count = delete_commit_members(&transaction, &request.target).await?;
+        scrub_change_contexts(transaction, &affected_positions).await?;
+    let erased_commit_member_count = delete_commit_members(transaction, &request.target).await?;
     // Files are current Record state. Ordinary history erasure clears the
     // attribution carried by erased revisions and erases only named slots.
     // Field-encryption erase-and-rebaseline keeps files and their attribution.
     let files = crate::attachment_store::erase_record_attachments(
-        &transaction,
+        transaction,
         request.target.entity_id,
         request.target.record_id,
-        lifecycle_reference
-            .is_none()
-            .then_some(request.target.erase_through_revision),
+        (!lifecycle_scoped).then_some(request.target.erase_through_revision),
         &request.target.erase_files,
     )
     .await
@@ -335,11 +391,11 @@ async fn erase_record_history_scoped(
     // An applied Proposal keeps its receipt, and its link to a revision this
     // erasure removes goes with that revision.
     let removed_proposal_link_count =
-        delete_proposal_result_links(&transaction, &request.target).await?;
-    let erased_revision_count = delete_revisions(&transaction, &request.target).await?;
+        delete_proposal_result_links(transaction, &request.target).await?;
+    let erased_revision_count = delete_revisions(transaction, &request.target).await?;
     let removed_descriptor_count =
-        delete_unreferenced_history_descriptors(&transaction, request.expected).await?;
-    update_coverage(&transaction, coverage_update).await?;
+        delete_unreferenced_history_descriptors(transaction, request.expected).await?;
+    update_coverage(transaction, coverage_update).await?;
 
     let outcome = HistoryErasureOutcome {
         coverage_ready: coverage_update.coverage_ready,
@@ -359,24 +415,9 @@ async fn erase_record_history_scoped(
         kept_file_reference_count: files.kept,
         removed_proposal_link_count,
     };
-    let entry = history_erasure_entry(&request, &outcome, lifecycle_reference)?;
-    match lifecycle_reference {
-        Some(lifecycle_reference) => {
-            record_lifecycle_erasure_progress(
-                &transaction,
-                &request,
-                lifecycle_reference,
-                &outcome,
-            )
-            .await?;
-        }
-        None => record_standalone_erasure_coverage(&transaction, &outcome).await?,
+    if !lifecycle_scoped {
+        record_standalone_erasure_coverage(transaction, &outcome).await?;
     }
-    transaction
-        .commit()
-        .await
-        .map_err(|_| HistoryErasureError::Unavailable)?;
-    append_maintenance_entries(request.audit, vec![entry]).await?;
     Ok(outcome)
 }
 
@@ -841,7 +882,10 @@ fn history_erasure_entry(
     ))
 }
 
-fn validate_request(request: &HistoryErasureRequest<'_>) -> Result<(), HistoryErasureError> {
+fn validate_request<A>(
+    request: &HistoryErasureRequest<'_, A>,
+    audit_profile: &AuditProfile,
+) -> Result<(), HistoryErasureError> {
     request.expected.validate()?;
     if request.target.entity_id.is_empty()
         || request.target.entity_id.len() > MAX_ENTITY_ID_BYTES
@@ -853,7 +897,7 @@ fn validate_request(request: &HistoryErasureRequest<'_>) -> Result<(), HistoryEr
         || request.reason.is_empty()
         || request.reason.len() > MAX_REASON_BYTES
         || request.reason.chars().any(char::is_control)
-        || !profile_is_keyed(request.audit.profile())
+        || !profile_is_keyed(audit_profile)
     {
         return Err(HistoryErasureError::InvalidInput);
     }
@@ -923,6 +967,53 @@ mod tests {
                 coverage_ready: false,
                 unavailable_after_position: Some(4),
             }
+        );
+    }
+
+    #[test]
+    fn preview_request_validation_requires_keyed_audit_profile() {
+        let expected = ExpectedRegistryIdentity {
+            package_id: "registry-example".to_owned(),
+            database_id: "db-example".to_owned(),
+            package_digest: "sha256:example".to_owned(),
+            activation_id: "3b0c7a52-5d1e-4f6a-8b9c-0d1e2f3a4b03".to_owned(),
+            schema_fingerprint: "fingerprint-example".to_owned(),
+        };
+        let migration_role = SqlIdentifier::parse("breg_migration").expect("valid migration role");
+        let lock_key = RegistryLockKey::derive(&expected.package_id).expect("lock key derives");
+        let timeouts = HistoryErasureTimeouts::new(
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5),
+        )
+        .expect("timeouts are valid");
+        let record_id =
+            Uuid::parse_str("018feaa0-68f9-4a45-b9e3-58436df07af7").expect("valid record id");
+
+        let unkeyed = AuditProfile::unkeyed_dev_only();
+        let unkeyed_request = HistoryErasureRequest {
+            expected: &expected,
+            migration_role: &migration_role,
+            lock_key,
+            timeouts,
+            audit: &unkeyed,
+            operator_reference: "operator-1",
+            reason: "approved retention request",
+            target: RecordHistoryErasureTarget::new("entity", record_id, 1),
+        };
+        assert_eq!(
+            validate_request(&unkeyed_request, unkeyed_request.audit),
+            Err(HistoryErasureError::InvalidInput)
+        );
+
+        let keyed = AuditProfile::production_from_secret_bytes(vec![0x71; 32].into())
+            .expect("keyed audit profile");
+        let keyed_request = HistoryErasureRequest {
+            audit: &keyed,
+            ..unkeyed_request
+        };
+        assert_eq!(
+            validate_request(&keyed_request, keyed_request.audit),
+            Ok(())
         );
     }
 }

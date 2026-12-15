@@ -863,6 +863,17 @@ impl MutationTransaction {
         method: HttpMethod,
         correlation: &RequestCorrelation,
     ) -> Result<(), MutationError> {
+        self.record_proposal_mutation_refusal(authority, method, correlation, None)
+            .await
+    }
+
+    pub(crate) async fn record_proposal_mutation_refusal(
+        &self,
+        authority: &ProposalAuthority,
+        method: HttpMethod,
+        correlation: &RequestCorrelation,
+        error: Option<&MutationError>,
+    ) -> Result<(), MutationError> {
         let operation_id = format!(
             "proposals.{}.{}",
             authority.common.action_id(),
@@ -877,7 +888,7 @@ impl MutationTransaction {
                 method,
                 operation_id: &operation_id,
                 target_record: None,
-                refusal_reason: None,
+                refusal_reason: error.and_then(MutationError::evidence_refusal_reason),
                 correlation,
             },
         )
@@ -3737,7 +3748,7 @@ impl MutationTransaction {
                     .iter()
                     .any(|field| row.data.get(field) != target.values.get(field))
                 {
-                    return Err(MutationError::PreconditionFailed);
+                    return Err(MutationError::ProposalTargetChanged);
                 }
             }
         }
@@ -5297,16 +5308,21 @@ async fn proposal_application_status(
         }
         return Ok(value);
     };
-    if row.get::<_, String>(1) != frozen.effect_digest().as_str()
-        || Some(row.get::<_, String>(2).as_str()) != frozen.system_grant_revision()
-        || row.get::<_, String>(3) != "builtin"
-        || row.get::<_, i32>(5) != i32::from(frozen.application_policy().maximum_attempts())
-    {
-        return Err(MutationError::PreconditionFailed);
-    }
     let state: String = row.get(0);
     let attempts: i32 = row.get(4);
     let maximum: i32 = row.get(5);
+    if row.get::<_, String>(1) != frozen.effect_digest().as_str()
+        || Some(row.get::<_, String>(2).as_str()) != frozen.system_grant_revision()
+        || row.get::<_, String>(3) != "builtin"
+        || !application_budget_matches(
+            frozen.application_policy().maximum_attempts(),
+            &state,
+            attempts,
+            maximum,
+        )
+    {
+        return Err(MutationError::PreconditionFailed);
+    }
     let error: Option<String> = row.get(6);
     let lease_expired: bool = row.get(7);
     let exhausted = attempts >= maximum && (state != "applying" || lease_expired);
@@ -5330,25 +5346,32 @@ async fn proposal_application_status(
         value["automaticRetry"]["scheduled"] = json!(false);
         return Ok(value);
     }
-    let refusal = error.as_deref().and_then(ApplicationRefusal::from_storage);
-    if exhausted && refusal.and_then(ApplicationRefusal::party_error).is_none() {
-        value["reason"] = json!("attempts-exhausted");
-        value["recovery"] = json!("correct-input");
-    } else if value["state"] == "blocked" || error.is_some() {
-        let (reason, recovery) = match error.as_deref() {
-            Some("dependency-outage" | "source-unavailable" | "executor-unavailable") => {
-                ("dependency-outage", "retry")
-            }
-            Some("lease-expired") => ("lease-expired", "retry"),
-            _ => refusal.map_or(
-                ("application-refused", "correct-input"),
-                ApplicationRefusal::status,
-            ),
-        };
+    if value["state"] == "blocked" || error.is_some() {
+        let (reason, recovery) = automatic_application_recovery(error.as_deref(), exhausted);
         value["reason"] = json!(reason);
         value["recovery"] = json!(recovery);
     }
     Ok(value)
+}
+
+fn automatic_application_recovery(
+    error: Option<&str>,
+    exhausted: bool,
+) -> (&'static str, &'static str) {
+    let refusal = error.and_then(ApplicationRefusal::from_storage);
+    match error {
+        Some("dependency-outage" | "source-unavailable" | "executor-unavailable") => {
+            ("dependency-outage", "retry")
+        }
+        _ if exhausted && refusal.and_then(ApplicationRefusal::party_error).is_none() => {
+            ("attempts-exhausted", "correct-input")
+        }
+        Some("lease-expired") => ("lease-expired", "retry"),
+        _ => refusal.map_or(
+            ("application-refused", "correct-input"),
+            ApplicationRefusal::status,
+        ),
+    }
 }
 
 // A refused Apply advances the workflow revision without a success receipt.
@@ -6523,6 +6546,75 @@ mod document_refusal_tests {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
+
+    #[test]
+    fn automatic_budget_allows_only_one_extra_claim_per_retry() {
+        assert!(application_budget_matches(3, "queued", 0, 3));
+        assert!(application_budget_matches(3, "blocked", 1, 3));
+        for attempts in [3, 4, 999] {
+            let maximum = attempts + 1;
+            assert!(application_budget_matches(3, "queued", attempts, maximum));
+            assert!(application_budget_matches(
+                3,
+                "cancelled",
+                attempts,
+                maximum
+            ));
+            for state in ["applying", "blocked"] {
+                assert!(application_budget_matches(3, state, maximum, maximum));
+                assert!(!application_budget_matches(3, state, attempts, maximum));
+            }
+        }
+        for (attempts, maximum) in [(0, 2), (2, 4), (3, 5), (4, 3), (1000, 1001)] {
+            assert!(!application_budget_matches(3, "queued", attempts, maximum));
+        }
+    }
+
+    #[test]
+    fn exhausted_outages_stay_with_officials_for_retry() {
+        for code in [
+            "dependency-outage",
+            "source-unavailable",
+            "executor-unavailable",
+        ] {
+            let (reason, recovery) = automatic_application_recovery(Some(code), true);
+            assert_eq!((reason, recovery), ("dependency-outage", "retry"), "{code}");
+            let status = json!({"mode":"automatic","state":"blocked","recovery":recovery});
+            for review in [
+                ProposalReviewProgress::NotRequired,
+                ProposalReviewProgress::Approved,
+            ] {
+                assert_eq!(
+                    proposal_turn("submitted", false, review, &status),
+                    "official",
+                    "{code}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_outage_exhaustion_preserves_refusals() {
+        for code in [
+            None,
+            Some("lease-expired"),
+            Some("application-refused"),
+            Some("application-rebase"),
+            Some("application-attempts-exhausted"),
+        ] {
+            assert_eq!(
+                automatic_application_recovery(code, true),
+                ("attempts-exhausted", "correct-input"),
+                "{code:?}"
+            );
+        }
+        for code in ["target-outside-party", "transfer-refused"] {
+            assert_eq!(
+                automatic_application_recovery(Some(code), true),
+                (code, "cancel")
+            );
+        }
+    }
 
     #[test]
     fn turn_follows_state_review_and_application() {

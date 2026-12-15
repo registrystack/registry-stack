@@ -99,15 +99,22 @@ mutationPolicy:
 ```
 
 A direct Patch or immediate Action cannot bypass that rule.
-The Action's `plan` is either `type: fixed` with ordered effects or `type: scripted` naming a project-local `actionPlan` and its write ceiling.
+Proposal planning is input-only: the Action's `plan` is either `type: fixed` with ordered effects or `type: scripted` with an input-only Rhai `actionPlan` and write ceiling.
+Proposal Actions cannot declare plan-time `evidence` or a WASM `actionPlan`.
+`bregctl check` refuses a scripted Proposal Action with `evidence` or a non-Rhai runtime (`breg.action.proposal-capability-unsupported`).
+It also refuses `evidence` on a fixed Plan (`breg.action.evidence-ceiling-invalid`).
 Effects use `fromInput`, `fromEffect`, literal `value`, and explicit clear operations.
-The script computes effects within that ceiling. BReg retains mutation and review enforcement.
+The script computes effects within that ceiling, and BReg retains mutation and review enforcement.
 The facility Action Plan uses `registry.action-plan/v1` and `ctx.inputs`.
 
 A Proposal draft may omit an input declared `required: true` during Start, Edit, Revise, or Rebase.
 Every value that is present must still match its declared type, nullability, and the caller's `writableInputs` authority.
+Start, Edit, Revise, and Rebase never run the planner or evaluate `today()`.
 Submit and immediate Invoke check all required inputs before running the Plan.
-Starting or editing an incomplete draft does not run the planner or disclose whether a target exists.
+Submit runs the Plan once and captures the registry-local date once for `today()` if used.
+A fixed Plan does not call `today()`.
+An incomplete or mismatched draft runs no Plan and discloses no target existence.
+Start, Edit, Revise, and Rebase still authorise any supplied reference targets.
 
 In a fixed Plan, Submit and Invoke skip assignments from omitted optional inputs to optional fields.
 The frozen changes include only the fields the effect writes.
@@ -120,14 +127,65 @@ The Proposal stays in draft. Edit the draft to supply the input and submit again
     omitted_optional_create_field_is_absent_from_the_frozen_changes);
     crates/registry-breg/tests/postgres_proposal.rs (submit_with_nothing_to_write_is_refused_at_the_first_optional_input_and_the_draft_stays_editable) */}
 
-`commitGuards` checks frozen input and current target requirements at commit.
-Submission freezes exact inputs, effects, target revisions, the Action revision, the review selection, and the effect digest.
+Submit checks target field `commitGuards` against current Records.
+It freezes exact inputs, effects, target revisions, the Action revision, the review selection, and the effect digest.
+It also freezes any `commitGuards.evidence` guard and its referenced target fields without calling the Evidence provider.
+Proposal Evidence checks belong in `commitGuards.evidence` and run at Apply, for both manual and automatic application.
+Before writing the frozen effects, BReg resolves the declared Evidence under explicit operator trust from the frozen inputs and frozen target selector fields.
+It then verifies the signed assertion, observation age, and predicates, and confirms locked live target rows still match those frozen selector fields.
+Commit-time Evidence only admits or refuses the already frozen effects and never changes them.
 Apply never reruns a changed planner to alter approved work.
-Any required Evidence is resolved under explicit operator trust and the Action's declared capability; commit-time Evidence cannot change effects.
+
+Automatic Apply counts each attempt, including a failed Evidence check.
+
+- BReg retries connection failures, timeouts, and valid `429` or `5xx` Problems while attempts remain.
+  The same rule applies if accepted Evidence goes stale before commit.
+  After five seconds the worker can send a fresh request with the same frozen selectors.
+- If BReg cannot verify the answer or receives a malformed response, the worker normally holds the job without scheduling a retry.
+  This includes a `429` or `5xx` response without a valid Problem, such as a proxy's bare `502`.
+  BReg also holds the job if the observation is too old or dated in the future when the assertion arrives.
+  The application reads `state: blocked`, `reason: dependency-outage`, `recovery: retry`.
+  An official or operator can [retry after fixing the fault](../../operate/breg-changes/#recover-a-blocked-proposal).
+- If the provider reports no Evidence for the frozen input (`422`), BReg refuses the application.
+  A rejected selector argument or an unmet Evidence predicate has the same result.
+  While attempts remain, the application reads `reason: application-refused`, `recovery: revise`.
+  On the last attempt it reads `attempts-exhausted` with `correct-input`.
+  The worker schedules no retry for a recorded refusal.
+
+If another worker reclaims an expired lease or the audit journal cannot record the refusal, [another attempt can still occur within the budget](../../security/breg/#operator-obligations).
+
+Immediate Actions and manual Apply make no automatic retry.
+Provider outages, invalid answers, rejected selector arguments, and a provider's valid `422` Problem all give the caller `503 action.evidence-failed`.
+An acquisition deadline or cancellation gives `503 service.unavailable`.
+An unmet predicate gives `412 precondition.failed`.
+These failures leave a submitted Proposal unblocked. A fresh manual Apply requests Evidence again.
+
+{/* Evidence: crates/registry-breg/src/action_evidence_client.rs map_client_failure(), validate_observation_age();
+    crates/registry-evidence-client/src/problem.rs map_problem();
+    crates/registry-breg/src/action_evidence_validation.rs recovery_class();
+    crates/registry-breg/src/commit_evidence.rs verify();
+    crates/registry-breg/src/mutation.rs stale_evidence();
+    crates/registry-breg/src/postgres/proposal.rs run_automatic_proposal_once();
+    crates/registry-breg/src/api/mod.rs EvidenceFailure;
+    crates/registry-breg/tests/postgres_action_evidence.rs immediate_action_evidence_failures_keep_the_static_503_for_every_class_and_are_not_retried;
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs manual_apply_evidence_failures_keep_the_static_503_and_leave_the_proposal_submitted_and_unblocked,
+    automatic_proposal_evidence_outage_retry_sends_a_fresh_request_for_the_frozen_selector_and_applies_once,
+    automatic_proposal_evidence_503_without_a_valid_problem_holds_with_no_scheduled_retry,
+    automatic_proposal_evidence_not_available_answer_blocks_for_revise_without_retry;
+    crates/registry-breg/src/mutation/proposal.rs automatic_application_recovery(). */}
 
 {/* Evidence: crates/registry-breg/src/package/tests/immediate_actions.rs proposal-required;
+    crates/registry-breg/src/immediate_actions.rs breg.action.proposal-capability-unsupported;
+    crates/registry-breg/src/immediate_actions/commit_evidence.rs compile;
+    crates/registry-breg/src/action_evidence_contracts.rs compile_evidence, compile_commit_evidence, breg.action.evidence-ceiling-invalid;
+    crates/registry-breg/src/action_handler.rs evaluate_plan_detailed, admit_handler, trusted_evaluation_date;
+    crates/registry-breg/src/proposal_prepare.rs FrozenPlanningBinding, FrozenApplicationPreconditions;
     crates/registry-breg/src/proposal_workflow.rs ProposalState;
-    crates/registry-breg/tests/postgres_proposal.rs writable_inputs. */}
+    crates/registry-breg/src/postgres/proposal.rs proposal_mutation_with_deadline;
+    crates/registry-breg/src/mutation/proposal.rs authorize_start_inputs, trusted_evaluation_date, load_submission_bases, preflight_proposal_apply, verify_proposal_evidence, verify_frozen_guards;
+    crates/registry-breg/src/commit_evidence.rs requests, verify;
+    crates/registry-breg/tests/action_evidence_compiler.rs proposal_apply_declares_commit_evidence_failure_but_submit_does_not;
+    crates/registry-breg/tests/postgres_proposal.rs writable_inputs, holder_identity_is_a_draft_value_but_submit_authority_remains_server_owned, required_inputs_are_completed_at_submit_and_supplied_draft_values_stay_typed. */}
 
 ## Separate the grants
 
@@ -458,19 +516,39 @@ The same read carries `handoff`, which says where the submission stands with the
 
 | `handoff.state` | Meaning |
 |---|---|
-| `pending` | Queued, in flight, or retrying after an uncertain exchange. No `requestId` yet. |
-| `accepted` | The provider accepted the request; `requestId` is present. A later stage of the review that fails, such as a poll or cancellation budget, still reads as `accepted`; `result` carries the review outcome. |
-| `failed` | The handoff ended without an acceptance, or the provider contradicted a recorded one. `handoff.reason` names the cause. |
-| `withdrawn` | The submission was withdrawn before the provider accepted it, for example because the Proposal was cancelled. |
+| `pending` | Queued, in flight, or retrying after an uncertain exchange, with no `requestId` or `handoff.reason`. |
+| `accepted` | Accepted by the provider with `requestId` present, including when a later poll or cancellation stage fails. |
+| `failed` | Ended without an acceptance, or contradicted a recorded acceptance, with `handoff.reason` naming the cause. |
+| `withdrawn` | Withdrawn before the provider accepted it, such as after Cancel, Revise, or Rebase. |
 
-`handoff.reason` is one of `remote-refused`, `producer-identity-mismatch`, `review-acceptance-changed`, `review-policy-changed`, `submission-recovery-expired`, `operator-closed`, or `unspecified` for a stored cause outside this list.
-It is a closed vocabulary: stored error text never reaches the caller.
+When `handoff.state` is `accepted`, `result` carries the review outcome.
+A later review failure outside the handoff-failure list, such as an exhausted result-poll budget, leaves `handoff.state` as `accepted`.
+A provider answer that contradicts the recorded acceptance moves `handoff.state` to `failed` with `review-acceptance-changed`.
+
+`handoff.reason` appears only when `handoff.state` is `failed`.
+It uses a closed seven-value vocabulary so stored error text never reaches the caller:
+
+- `remote-refused`: the Review provider refused the submission for good, or a terminal failure happened on BReg's side before acceptance.
+- `producer-identity-mismatch`: the provider acceptance named a different producer ID than BReg's configured authority.
+- `review-acceptance-changed`: the provider contradicted a previously recorded acceptance.
+- `review-policy-changed`: the provider accepted a policy that does not match the expected policy.
+- `submission-recovery-expired`: the submission recovery window ended before the provider accepted the request.
+- `operator-closed`: an operator closed the submission through review recovery.
+- `unspecified`: the handoff failed without an acceptance and the stored cause is absent or outside those six reasons.
+
+`handoff.reason` describes why the handoff failed.
+Proposal reads separately carry `handoffRefusal.code` only for an unwithdrawn remote refusal with a stored provider problem code, so the two fields have no one-to-one mapping.
+[When the review authority refuses the hand-off](#when-the-review-authority-refuses-the-hand-off) gives the four refusal codes, when `handoffRefusal` is absent, and how the two reads relate.
+
+A failed handoff is not a review decision, so it records no `decision` and does not move a submitted Proposal to `rejected`.
 `handoff` is absent from human review-context reads and from submissions whose Action requires no review.
-Refetch status for the intended submission after Revise or Rebase; do not use a previous submission's request ID for new work.
+Refetch status for the intended submission after Revise or Rebase.
+Do not use a previous submission's request ID for new work.
 
-{/* Evidence: crates/registry-breg/src/proposal_artifacts.rs handoffRefusal;
-    crates/registry-breg/src/review_store.rs producer-identity-mismatch;
-    crates/registry-breg/tests/postgres_proposal_review_delivery.rs producer-identity-mismatch. */}
+{/* Evidence: crates/registry-breg/src/review_store.rs HANDOFF_FAILURE_REASONS, load_handoff_status, terminal_submission_error, public_refusal_code;
+    crates/registry-breg/src/mutation/proposal.rs handoff_refusal;
+    crates/registry-breg/src/proposal_artifacts.rs review_document_schema;
+    crates/registry-breg/tests/postgres_proposal_review_delivery.rs review_status_reports_the_handoff_state_before_and_after_acceptance, a_handoff_refusal_is_named_only_while_the_refused_submission_is_current. */}
 
 ### Show review progress to the applicant
 
@@ -567,6 +645,27 @@ Observation cannot establish whether an earlier uncertain Start or Submit execut
 Under required Review it reads `awaiting-review` until an approved result exists, then `pending`, `applying`, `blocked`, `applied`, `cancelled` or `rejected`.
 Its `application-refused` reason means an executor refused the frozen effects; a review outcome never appears there.
 
+When a dependency outage spends the last automatic attempt, `applicationStatus` stays `blocked` with reason `dependency-outage` and recovery `retry`.
+The turn stays with officials. An outage never calls for `correct-input`.
+After the dependency recovers, a verified human with the `retry` grant can use Retry, or an operator can run `retry-application`.
+Each accepted decision grants one further attempt on the same job.
+`automaticRetry.maximumAttempts` shows the job's current limit.
+For example, if an outage uses both configured attempts, Retry raises the limit to three.
+The worker cannot extend its own budget.
+After 1,000 attempts the status stays the same, but HTTP Retry returns `412` and the operator command refuses to requeue the job.
+A verified human with separate `apply` authority can still use manual Apply.
+
+A refusal such as `application-refused` on the last attempt gives `attempts-exhausted` with `correct-input`.
+Retry cannot extend that budget.
+Party refusals such as `transfer-refused` keep their own reason and require Cancel.
+
+{/* Evidence: crates/registry-breg/src/mutation/proposal.rs automatic_application_recovery(), proposal_application_status(), non_outage_exhaustion_preserves_refusals;
+    crates/registry-breg/src/review_store.rs requeue_application();
+    crates/registry-breg/tests/postgres_proposal_human_recovery.rs automatic_retry_requires_human_and_preserves_the_exact_job_and_budget;
+    crates/registry-breg/tests/postgres_native_retention.rs native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exhausted_work;
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs outage_exhausted_job_reads_dependency_outage_retry_and_each_human_retry_grants_one_attempt,
+    a_job_at_the_stored_attempt_ceiling_refuses_retry_and_still_allows_manual_apply. */}
+
 {/* Evidence: crates/registry-breg/src/mutation.rs ApplicationRefusal;
     crates/registry-breg/src/mutation/proposal.rs check_proposal_document(), apply_frozen_proposal();
     crates/registry-breg/tests/postgres_proposal.rs manual_apply_unique_conflict_and_stale_revision_offer_party_recovery, admitted_apply_outside_the_callers_write_boundary_persists_nothing;
@@ -577,6 +676,10 @@ Subsequent reads report `applicationStatus.state: blocked`, `reason: application
 Apply is unavailable. Revise can correct the input, and Rebase can inspect the current target and prepare a fresh submission.
 A stale Record revision returns `412 precondition.failed` and records the same application block with `recovery: rebase`.
 A failed frozen field guard also needs Rebase.
+So does a locked target whose frozen Evidence selector field has changed since Submit.
+Manual Apply returns the generic `412 precondition.failed` for that change.
+Automatic Apply reports `application-refused` with `rebase` while attempts remain.
+Rebase and submit again to freeze the current selector value.
 A frozen Create outside the applying caller's row boundary fails admission with `412 precondition.failed`.
 If Apply admits a Patch target and the resulting row crosses that caller's boundary, it returns `403 write.outside-boundary`.
 These row-boundary refusals leave the Proposal unchanged, so a caller whose boundary covers the result can still Apply.
@@ -716,22 +819,47 @@ Keep paging while `nextCursor` is present.
 
 ### When the review authority refuses the hand-off
 
-When the review authority refuses to accept the current submission for good, Apply reads `review-ended` with recovery `revise`, as in the table.
-Proposal Get, each Proposal in a list, and the per-version submission read then also carry the authority's reason, when it is one BReg recognises:
+When the review authority refuses to accept the current submission for good, Apply reads `review-ended` with recovery `revise`.
+Proposal Get and Proposal List carry `handoffRefusal` while the Proposal is `submitted` and its current submission has an unwithdrawn remote refusal:
 
 ```json
 "handoffRefusal": {"code": "review.initiator-required"}
 ```
 
-The allowlisted codes are `review.initiator-required`, `review.initiator-excluded` and `review.policy-mismatch`.
-Any other refusal reads `review.refused`, and BReg never copies the authority's text.
-The member is absent while the hand-off is pending, accepted or retrying, and for a later submission version.
-`review.initiator-required` and `review.initiator-excluded` usually mean a service submitted work that a person must submit: let the person start or submit the Proposal instead of removing the policy's exclusion.
-The Rust, Node.js and Python clients add the member in the same release, because each refuses unknown Proposal members.
+The per-version submission read (`GET /v1/proposals/{id}/submissions/{version}`) checks that requested version's submission row without filtering on the Proposal's current state.
+It returns `handoffRefusal` whenever that version's review submission remains failed, `remote-refused`, unwithdrawn, and has a stored refusal code.
 
-{/* Evidence: crates/registry-breg/src/review_store.rs review.initiator-required;
-    crates/registry-breg/tests/postgres_proposal_review_delivery.rs review.initiator-required;
-    crates/registry-breg/src/artifacts.rs review.initiator-required. */}
+The four allowlisted codes are:
+
+- `review.initiator-required`: the review policy requires a person as initiator.
+- `review.initiator-excluded`: the review policy excludes this initiator.
+- `review.policy-mismatch`: the submission's policy selection did not match what the authority accepts.
+- `review.refused`: fallback for any other non-429 4xx problem code the review authority returned.
+
+BReg never copies the review authority's error text or unknown problem codes into the Proposal.
+`review.initiator-required` and `review.initiator-excluded` usually mean a service submitted work that a person must submit.
+Have the person start or submit the Proposal instead of removing the policy's exclusion.
+
+`handoffRefusal.code` and `handoff.reason` on [review status](#read-review-status) keep separate vocabularies with no one-to-one mapping.
+Every `handoffRefusal.code` maps to `handoff.state: failed` with `handoff.reason: remote-refused`.
+The reverse does not always carry `handoffRefusal`, which is absent in these cases:
+
+- The submission's hand-off is `pending`, `accepted`, or retrying after an uncertain exchange.
+- The submission was withdrawn (for example by Revise, Rebase, Cancel, or a package change). An earlier submission's refusal never carries onto a later version, which gets its own `handoffRefusal` only if that version is refused itself.
+- A terminal local failure happened on BReg's side, such as invalid configuration or an unusable review profile. `handoff.reason` still reads `remote-refused`, without `handoffRefusal`, because the review authority never judged the Proposal.
+- The hand-off failed with another `handoff.reason`: `producer-identity-mismatch`, `review-acceptance-changed`, `review-policy-changed`, `submission-recovery-expired`, `operator-closed`, or `unspecified`.
+- The Action requires no review, or on Proposal Get and List the Proposal is no longer `submitted`.
+
+A current remote refusal is not a review decision.
+It leaves the `submitted` Proposal in `submitted` with `turn: party` and no `decision`, never `rejected`.
+Only a reviewer's `rejected` decision ends the Proposal in `rejected`, as [The decision](#the-decision) describes.
+The Rust, Node.js, and Python clients accept only the four allowlisted codes on `handoffRefusal` and refuse it on a `draft` Proposal.
+
+{/* Evidence: crates/registry-breg/src/review_store.rs PUBLIC_REFUSAL_CODES, public_refusal_code, allowlisted_refusal_code, terminal_submission_error, a_hand_off_refusal_names_only_an_allowlisted_authority_code;
+    crates/registry-breg/src/mutation/proposal.rs proposal_submission_value, handoff_refusal, review_decision;
+    crates/registry-breg/src/artifacts.rs proposal_handoff_refusal_schema;
+    crates/registry-breg/tests/postgres_proposal_review_delivery.rs native_submission_remote_refusal_names_only_an_allowlisted_reason_on_the_proposal, a_handoff_refusal_is_named_only_while_the_refused_submission_is_current;
+    crates/registry-breg-client/tests/proposal_document_boundary.rs handoff_refusal_reads_only_an_allowlisted_code_on_a_submitted_proposal, submission_read_carries_only_an_allowlisted_handoff_refusal. */}
 
 ### After a Review result
 
@@ -777,13 +905,27 @@ Each response that serves a public reason, a read, a command or a replay, record
 
 Revise and Rebase of a submitted Proposal are available only at `awaiting-party` or `in-review`, subject to their other authority and package checks.
 At `approved` or `processing`, both links are unavailable with `application-pending` and recovery `refresh`, and both commands answer 412.
-Apply the current submission or Cancel it. If an admitted Apply fails because the target revision changed or a frozen field guard failed, BReg records a blocked application with recovery `rebase`.
+Apply the current submission or Cancel it.
+Manual Apply records a block with recovery `rebase` if the target revision changed or a frozen field guard failed.
+The same applies if a frozen Evidence selector field changed.
 A unique constraint conflict records recovery `revise`, so the party can correct its inputs.
 A result outside the applying caller's row boundary records nothing: that caller is refused and the Proposal stays approved for a caller whose boundary covers it.
 These blocks return the Proposal to `awaiting-party`, where Revise and Rebase can open a draft for a new submission.
 An expired approval also returns the turn to the party and allows a new draft.
-Deleted targets and targets outside the caller's current row boundary stay concealed. They do not create a recovery block or make the Proposal visible.
+Manual Apply keeps deleted targets and targets outside your current row boundary concealed.
+It returns a generic `412` without recording a block, even if a selector changed.
+The refusal does not make the Proposal visible to you.
+BReg checks access before requesting Evidence and again when it locks the target.
+The automatic executor uses its own grant for the frozen targets, independent of your row boundary.
+For a deleted target the job reads the same as for an unmet Evidence predicate.
 Rebase of a draft is unchanged. A revised or rebased version needs its own Review when the Action requires one.
+
+{/* Evidence: crates/registry-breg/src/mutation/proposal.rs check_proposal_document(), verify_frozen_guards();
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs manual_proposal_changed_target_selector_returns_the_generic_412_and_blocks_for_rebase,
+    automatic_proposal_changed_target_selector_blocks_for_rebase,
+    rebase_after_selector_drift_refreezes_the_selector_and_the_next_apply_asks_with_the_live_value,
+    manual_apply_on_a_concealed_target_with_a_changed_selector_returns_the_same_412_as_an_unmet_predicate_and_records_no_block,
+    automatic_apply_on_a_concealed_target_reads_the_same_as_an_unmet_predicate. */}
 
 Cancel closes the Proposal's queued, applying or blocked automatic application job in the same transaction.
 An allowed Revise or Rebase also closes the old submission's job. Queued or running work at `approved` or `processing` cannot be revised or rebased.
@@ -858,6 +1000,60 @@ Revise and Rebase are allowed while a review submission is uncertain or cancelli
 
 {/* Evidence: crates/registry-breg/src/problem.rs proposal.submission-expired;
     crates/registry-breg/tests/postgres_proposal.rs proposal.submission-expired. */}
+
+### Apply authority
+
+BReg keeps review decisions, manual application, automatic execution, and frozen party scope distinct.
+
+- A Casework reviewer decides the review in Casework.
+  Approving a review supplies fresh, unexpired approval evidence that Apply checks when review is required.
+  That evidence is one precondition, not a guarantee that Apply will commit, and approval does not grant BReg Apply authority.
+  Not every reviewer can apply a Proposal.
+- A manual applying caller, including a reviewer who applies manually, needs current BReg Apply authority on their selected profile.
+  Manual recovery of an automatic-mode Proposal also requires a verified human token.
+  When the applying caller's grant has membership boundaries, BReg checks and locks that caller's current membership rows during Apply.
+  On a Proposal started with `Registry-Acting-For`, a membership-bounded or `party: owner` Apply grant must name the recorded party.
+  An own-right Apply grant with no `party` and no membership boundary acts without the header and locks no membership rows.
+- The automatic system executor runs queued jobs for automatic-mode Proposals under the compiled system grant for the exact frozen submission.
+  The executor never uses the submitter's or a Casework reviewer's identity and has no caller membership to lock.
+  Automatic execution queues on Submit when review is `none`, or once an approved result is recorded, rather than committing inside Submit.
+  When the worker runs, all other Apply checks still apply, including target revisions, commit guards, commit-time Evidence, package compatibility, and frozen party scope.
+  A queued job can still be blocked if any check fails.
+  - While attempts remain, an Evidence outage reads `pending` with `dependency-outage`, `retry` and `scheduled: true` under `automaticRetry`.
+    A held fault reads `blocked` with the same reason and recovery but `scheduled: false`.
+    An unsatisfied Evidence guard reads `blocked` with `application-refused`, `revise` and `scheduled: false`.
+    {/* Evidence: crates/registry-breg/tests/support/proposal_commit_evidence.rs assert_automatic_requeued_for_dependency_outage(), assert_blocked_dependency_outage();
+        crates/registry-breg/tests/postgres_proposal_guard_failure.rs assert_automatic_evidence_blocks_for_revise(). */}
+- The frozen party scope from Start bounds every manual or automatic Apply on a Proposal started with `Registry-Acting-For`.
+  Apply checks targets before and after the change: out-of-party targets answer `409 acting-for.target-outside-party`, and transfers answer `409 acting-for.transfer-refused`.
+  Committed Record history still records `changeContext.actingFor` as the party named at Start, while receipts and audit identify the applying actor.
+
+In v0.60.0, Apply does not recheck the submitter's mandate or membership.
+In this release, the reviewer is not told when that mandate ends.
+The review request and review context carry no submitter mandate status.
+If the submitter loses their last active, in-window membership for that party after Submit, they lose access through that membership-bounded grant.
+For example, Proposal Get under that grant answers `403 acting-for.not-held` with `Registry-Acting-For`, or `404 resource.not-found` without it on a Proposal started for a party.
+Any separate grant that does not depend on that ended membership is unaffected.
+Ending that mandate does not cancel the submitted Proposal or guarantee that the change is stopped.
+Queued automatic work can still run and commit when its other Apply checks pass, and a separately authorised caller can still apply a manual Proposal.
+To stop a submitted Proposal before Apply commits, a caller with current Cancel authority must cancel it.
+While review is open, a Casework reviewer can also stop the Proposal by rejecting the review.
+See [Act for a named party](../breg-access/#act-for-a-named-party) for header and scope rules.
+
+{/* Evidence: crates/registry-breg/src/api/proposals.rs authorize_target, external_recovery_actor_allowed, verify_any_proposal_acting_for_held;
+    crates/registry-breg/src/mutation/proposal.rs preflight_proposal_apply, lock_apply_memberships, apply_frozen_proposal, proposal_party_mismatch, proposal_change_context, proposal_review_value;
+    crates/registry-breg/src/mutation/proposal/context_projection.rs ProposalContextValueSource;
+    crates/registry-breg/src/proposal_artifacts.rs review_document_schema;
+    crates/registry-breg/src/postgres/proposal.rs proposal_mutation_with_deadline;
+    crates/registry-breg/src/postgres/proposal_context.rs for_system, locks_membership, SystemApplyAuthority;
+    crates/registry-breg/src/review_store.rs enqueue_submission, enqueue_automatic_application, load_accepted_binding, approved_evidence;
+    crates/registry-breg/src/acting_for.rs check_party_scope;
+    crates/registry-review-protocol/src/lib.rs ReviewCreateRequest, schemas_follow_the_wire_shape;
+    crates/registry-casework-breg/src/lib.rs display_observation;
+    crates/registry-breg-client/tests/proposal_document_boundary.rs review_context_and_status_preserve_their_distinct_result_projections;
+    crates/registry-breg/tests/postgres_proposal.rs reviewed_apply_requires_fresh_exact_approval_and_receipt_recovery_is_local;
+    crates/registry-breg/tests/support/membership_write_journeys.rs automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock;
+    crates/registry-breg/tests/support/postgres_acting_for.rs real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships, real_postgres_acting_for_system_apply_after_the_submitters_membership_expired, real_postgres_acting_for_proposal_oracle_messages_attachments_submission_and_apply_expiry. */}
 
 ### Who applied a Proposal
 
@@ -1339,22 +1535,24 @@ Operator erasure of the Proposal keeps bytes that a record refers to.
 
 `retain` keeps detail.
 `operator-erase` makes eligible terminal detail removable through the operator workflow.
-Inspect before erasing:
+List retained Proposals, then preview one exact submission version without `--apply`:
 
 ```sh
 bregctl proposal-retention list --runtime-config /etc/breg/runtime.yaml
-bregctl proposal-retention dry-run --runtime-config /etc/breg/runtime.yaml \
+bregctl proposal-retention erase --runtime-config /etc/breg/runtime.yaml \
   --action-id correct-address --proposal-id "<proposal-uuid>" --submission-version "<version>"
 ```
 
 Erasure removes retained payload detail and cannot be undone.
-Review the exact dry-run result before running `proposal-retention erase` with the same binding.
+Review the preview eligibility and counts before rerunning `bregctl proposal-retention erase` with the same binding and `--apply`.
+See [Erase Proposal detail](../../operate/breg-retention/#erase-proposal-detail) for the preview notice, JSON `applied` report, eligibility and applied-only external-storage figures, lock behaviour, and `cleanup-attachments`.
 History, Proposal detail, Evidence uses, attachments, and idempotency responses have separate retention scopes.
 Expired or erased receipts cannot execute again.
 
 {/* Evidence: crates/registry-breg/src/model.rs OperatorErase;
     crates/registry-breg/tests/postgres_proposal_human_recovery.rs operator-erase;
-    crates/registry-bregctl/src/data_lifecycle.rs proposal-retention. */}
+    crates/registry-bregctl/src/lib.rs ProposalRetentionCommand, ProposalRetentionExactArgs;
+    crates/registry-breg/tests/postgres_native_retention.rs proposal_retention_erase_previews_then_applies_through_configured_bregctl. */}
 
 ### Bounded review-context reads
 

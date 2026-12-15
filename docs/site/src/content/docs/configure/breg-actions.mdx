@@ -347,19 +347,37 @@ Effects apply in authored order. A value `fromEffect` must name an earlier `crea
 `register-facility`'s assignment names its new facility. Two effects that land on the same Record
 are written together as one revision; two effects that write the same field fail `bregctl check`.
 
-An Action with a Rhai Plan may also declare `evidence`: at most two capabilities, each naming an
-Evidence provider the project declares, a requirement, its subjects, and the outputs it may read.
-The script calls `evidence::resolve("<capability id>", subjects)` once per capability and
-receives only those outputs; a failed call refuses the operation. `commitGuards.evidence`
-instead checks a requirement at commit and never changes the effects. The provider's endpoint and
-credentials belong to the runtime configuration; BReg inherits no Evidence authorisation.
+An immediate Action with a Rhai Plan may also declare `evidence`.
+It allows up to two capabilities.
+Each capability names a declared Evidence provider, a requirement, its subjects, and the scalar outputs the script may read.
+The script calls `evidence::resolve("<capability id>", subjects)` once per capability and receives only those outputs.
+A failed call refuses the operation.
 
-{/* evidence: crates/registry-breg/src/action_handler.rs (execute_compiled_handler);
+Proposal Actions do not support plan-time `evidence` or WASM Action Plans.
+Proposal planning is input-only: it uses fixed effects or an input-only Rhai script.
+`bregctl check` refuses a scripted Proposal Action that declares `evidence` or a non-Rhai runtime (`breg.action.proposal-capability-unsupported`).
+It also refuses `evidence` on any fixed Plan (`breg.action.evidence-ceiling-invalid`).
+
+Use `commitGuards.evidence` when an immediate Action or a Proposal Action must check an Evidence requirement without changing its effects.
+On an immediate Action, BReg checks `commitGuards.evidence` at commit.
+On a Proposal Action, Submit freezes the guard and its referenced target fields without calling the Evidence provider.
+Apply, whether manual or automatic, resolves and verifies the Evidence before writing the frozen effects.
+During that Apply transaction, BReg also rechecks that locked live target rows still match those frozen selector fields.
+The provider's endpoint and credentials belong to the runtime configuration.
+BReg inherits no Evidence authorisation.
+
+{/* Evidence: crates/registry-breg/src/action_handler.rs (execute_compiled_handler, evaluate_plan_detailed, admit_handler);
     crates/registry-breg/src/action_outcome.rs (decode_document, validate_proposed_effects);
     crates/registry-breg/src/plan.rs (order_plan_effects, order_effect_groups);
     crates/registry-breg/src/mutation/action.rs (ordered_action_effect_groups);
-    crates/registry-breg/src/immediate_actions.rs (remember_write);
-    crates/registry-breg/src/action_evidence_contracts.rs;
+    crates/registry-breg/src/immediate_actions.rs (remember_write, breg.action.proposal-capability-unsupported);
+    crates/registry-breg/src/immediate_actions/commit_evidence.rs (compile);
+    crates/registry-breg/src/action_evidence_contracts.rs (compile_evidence, compile_commit_evidence, breg.action.evidence-ceiling-invalid);
+    crates/registry-breg/src/proposal_prepare.rs (FrozenApplicationPreconditions);
+    crates/registry-breg/src/postgres/proposal.rs (proposal_mutation_with_deadline);
+    crates/registry-breg/src/mutation/proposal.rs (preflight_proposal_apply, verify_proposal_evidence, verify_frozen_guards);
+    crates/registry-breg/src/commit_evidence.rs (requests, verify);
+    crates/registry-breg/tests/action_evidence_compiler.rs (proposal_apply_declares_commit_evidence_failure_but_submit_does_not);
     crates/registry-breg/src/contract.rs (CommitEvidenceSource). */}
 
 ## Plan syntax and Rhai limits
@@ -400,15 +418,16 @@ For computed effects, declare a named Action Plan and select `plan.type: scripte
 The write ceiling remains governed configuration.
 A scripted Action Plan's `writes` are a ceiling, not CRUD permission: a profile allowed to invoke the Action gains no ordinary create or patch on the Record types those writes name.
 Rhai uses `registry.action-plan/v1` and `ctx.inputs`, and returns exactly one of two map shapes: `#{effects: [...]}` or `#{refusal: #{code: "...", field: "..."}}`, where `field` is optional.
-[WASM handlers](../breg-wasm-action-handlers/) have their own admitted backend contract.
+[WASM handlers](../breg-wasm-action-handlers/) have their own admitted backend contract for immediate Actions.
 
 A Rhai plan has no database, filesystem, network, clock or stored-Record API.
 The host owns the target, operation, IDs, authority, validation and transaction.
-The only exceptions are `today()`, the registry-local date captured once for the evaluation, and `evidence::resolve` where the Action declares Evidence.
+The only exceptions are `today()`, the registry-local date captured once for the evaluation, and `evidence::resolve` where an immediate Action declares `evidence`.
 The [person registration example project](https://github.com/registrystack/registry-stack/blob/main/products/breg/acceptance/person-registration-rhai/README.md) shows normalisation, coordinated creates and omitted effect slots.
 
 {/* Evidence: crates/registry-breg/src/tests/rhai_planner_sandbox_tests.rs (a_plan_cannot_read_the_clock);
     crates/registry-breg/src/action_handler.rs today evidence::resolve;
+    crates/registry-breg/src/immediate_actions.rs breg.action.proposal-capability-unsupported;
     products/breg/acceptance/person-registration-rhai/README.md */}
 
 A scripted Action Plan accepts only declared scalar inputs, including Record reference IDs.
@@ -522,14 +541,16 @@ A month offset keeps the day of the month and clamps to the last day of a shorte
 A shift that leaves the years 1 through 9999 fails the guard closed.
 The bounded offset applies to the same local date for advisory availability and for commit or Proposal Apply re-evaluation.
 
-A Proposal Plan evaluates `today()` once, when the Proposal starts.
-Its commit guards check `currentDate` again when the Proposal is applied.
+A Proposal Plan evaluates `today()` once, when the Proposal is submitted.
+Starting or editing a draft never runs the planner.
+Its commit guards check `currentDate` at Submit and again when the Proposal is applied.
 If approval crosses midnight or takes days, the date the Plan used and the date the guard compares against are different days.
 Write the guard offset with that gap in mind.
 
 {/* Evidence: crates/registry-breg/src/model.rs current_date_offset_days and current_date_offset_months;
     crates/registry-breg/src/immediate_actions.rs current_date_offset_days and current_date_offset_months;
     crates/registry-breg/src/commit_guard.rs shift_date;
+    crates/registry-breg/src/mutation/proposal.rs trusted_evaluation_date, load_submission_bases;
     crates/registry-breg/tests/immediate_action_requirements.rs current_date_offset_days and current_date_offset_months. */}
 
 ### Compare a stored field with an input

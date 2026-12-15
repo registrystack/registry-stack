@@ -210,12 +210,35 @@ pub struct AttachmentCleanup {
     pub external_deletion_tombstones: u64,
 }
 
-/// Package-bound operator boundary used by `bregctl`.
-///
-/// Construction closes the runtime configuration, package, active database
-/// identity, managed catalog, migration role, Registry lock, and audit profile
-/// before any retention operation can run. SQL remains product-owned here.
-pub struct ProposalRetentionOperatorService {
+/// Whether operator construction opens the companion audit writer or only
+/// validates the configured audit profile for a read-only preview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CompanionAuditMode {
+    ValidateProfileOnly,
+    OpenWriter,
+}
+
+async fn prepare_companion_audit(
+    config: &crate::runtime_config::RuntimeConfig,
+    mode: CompanionAuditMode,
+) -> Result<Option<RegistryAudit>> {
+    match mode {
+        CompanionAuditMode::ValidateProfileOnly => {
+            config
+                .audit_profile()
+                .map_err(|_| ProposalRetentionError::Unavailable)?;
+            Ok(None)
+        }
+        CompanionAuditMode::OpenWriter => RegistryAudit::open_companion(config)
+            .await
+            .map(Some)
+            .map_err(|_| ProposalRetentionError::Unavailable),
+    }
+}
+
+/// Verified package, startup, catalog, lock, and attachment-binding context
+/// shared between preview-only runs and audited operator services.
+struct ProposalRetentionContext {
     registry: CompiledRegistry,
     expected: ExpectedRegistryIdentity,
     expected_catalog: ExpectedManagedCatalog,
@@ -225,25 +248,15 @@ pub struct ProposalRetentionOperatorService {
     runtime_role: SqlIdentifier,
     lock_timeout: Duration,
     statement_timeout: Duration,
-    audit: RegistryAudit,
     attachment_storage: crate::attachment_storage::AttachmentStorage,
     verification_policy: String,
 }
 
-impl ProposalRetentionOperatorService {
-    pub async fn from_runtime_config(
-        path: &Path,
-        posture: registry_platform_config::DeclaredPosture,
-    ) -> Result<Self> {
-        if !path.is_absolute() {
-            return Err(ProposalRetentionError::Unavailable);
-        }
-        let config =
-            load_runtime_config(path, posture).map_err(|_| ProposalRetentionError::Unavailable)?;
-        Self::from_loaded_config(config).await
-    }
-
-    pub async fn from_loaded_config(config: crate::runtime_config::RuntimeConfig) -> Result<Self> {
+impl ProposalRetentionContext {
+    async fn from_loaded_config_with_audit(
+        config: crate::runtime_config::RuntimeConfig,
+        audit_mode: CompanionAuditMode,
+    ) -> Result<(Self, Option<RegistryAudit>)> {
         let package = config.load_active_package().map_err(|error| match error {
             PackageError::ExpectedDigestMismatch(mismatch) => {
                 ProposalRetentionError::PackagePinMismatch(mismatch)
@@ -278,9 +291,7 @@ impl ProposalRetentionOperatorService {
         let migration_connection = config
             .migration_database_connection_config()
             .map_err(|_| ProposalRetentionError::Unavailable)?;
-        let audit = RegistryAudit::open_companion(&config)
-            .await
-            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        let audit = prepare_companion_audit(&config, audit_mode).await?;
         let attachment_storage = config
             .activate_attachment_storage(startup.package().registry().registry_id())
             .await
@@ -289,7 +300,7 @@ impl ProposalRetentionOperatorService {
             .activate_attachment_verification()
             .map_err(|_| ProposalRetentionError::AttachmentStorageBindingMismatch)?
             .binding_digest();
-        Ok(Self {
+        let context = Self {
             verification_policy,
             attachment_storage,
             registry: startup.package().registry().clone(),
@@ -301,8 +312,168 @@ impl ProposalRetentionOperatorService {
             runtime_role: config.database().roles().runtime().clone(),
             lock_timeout: config.operational_timeouts().migration_lock,
             statement_timeout: config.operational_timeouts().migration_statement,
-            audit,
+        };
+        Ok((context, audit))
+    }
+
+    async fn dry_run(
+        &self,
+        scope: ProposalDetailErasureScope<'_>,
+    ) -> Result<ProposalRetentionDryRun> {
+        self.proposal_policy(scope.action_id)?;
+        let pool = self
+            .migration_connection
+            .build_pool()
+            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        let mut client = pool
+            .get()
+            .await
+            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        let transaction = self.begin_verified_transaction(&mut client).await?;
+        let plan = load_erasure_plan(&transaction, &self.registry, scope.clone(), false).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        Ok(ProposalRetentionDryRun {
+            action_id: scope.action_id.to_owned(),
+            proposal_id: scope.proposal_id.to_string(),
+            submission_version: scope.submission_version,
+            proposal_state: plan.current_state,
+            retention_mode: retention_mode_name(plan.retention),
+            pinned: plan.pinned,
+            eligible_for_erasure: plan.retention == CompiledProposalRetentionMode::OperatorErase
+                && !plan.pinned,
+            detail_erased: plan.detail_erased,
+            erasure: plan.erasure,
         })
+    }
+
+    async fn migration_client(&self) -> Result<deadpool_postgres::Client> {
+        self.migration_connection
+            .build_pool()
+            .map_err(|_| ProposalRetentionError::Unavailable)?
+            .get()
+            .await
+            .map_err(|_| ProposalRetentionError::Unavailable)
+    }
+
+    fn proposal_policy(&self, action_id: &str) -> Result<()> {
+        self.registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == action_id)
+            .and_then(|action| match &action.execution {
+                CompiledActionExecution::Proposal { proposal } => Some(proposal),
+                _ => None,
+            })
+            .map(|_| ())
+            .ok_or(ProposalRetentionError::Unavailable)
+    }
+
+    async fn begin_verified_transaction<'a>(
+        &self,
+        client: &'a mut deadpool_postgres::Client,
+    ) -> Result<tokio_postgres::Transaction<'a>> {
+        let pg_client: &mut tokio_postgres::Client = client;
+        verify_migration_role(pg_client, &self.migration_role)
+            .await
+            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        let transaction = pg_client
+            .transaction()
+            .await
+            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        set_local_timeout(&transaction, "lock_timeout", self.lock_timeout).await?;
+        set_local_timeout(&transaction, "statement_timeout", self.statement_timeout).await?;
+        lock_registry(&transaction, self.lock_key)
+            .await
+            .map_err(|error| match error {
+                HistoryMaintenanceError::MigrationLockHeld => {
+                    ProposalRetentionError::MigrationLockHeld
+                }
+                _ => ProposalRetentionError::Unavailable,
+            })?;
+        verify_catalog_identity_for_catalog(
+            &transaction,
+            &self.expected,
+            &self.expected_catalog,
+            &self.migration_role,
+            &self.runtime_role,
+        )
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
+        transaction
+            .execute(
+                "SELECT pg_catalog.set_config('registry.active_package_revision', $1, true)",
+                &[&self.expected.activation_id],
+            )
+            .await
+            .map_err(map_retention_error)?;
+        crate::attachment_store::verify_backend_binding(
+            &transaction,
+            &self.attachment_storage.binding_digest(),
+            &self.verification_policy,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::mutation::MutationError::Conflict => {
+                ProposalRetentionError::AttachmentStorageBindingMismatch
+            }
+            _ => ProposalRetentionError::Unavailable,
+        })?;
+        Ok(transaction)
+    }
+}
+
+/// Package-bound operator boundary used by `bregctl`.
+///
+/// Construction closes the runtime configuration, package, active database
+/// identity, managed catalog, migration role, Registry lock, and audit profile
+/// before any retention operation can run. SQL remains product-owned here.
+pub struct ProposalRetentionOperatorService {
+    context: ProposalRetentionContext,
+    audit: RegistryAudit,
+}
+
+impl ProposalRetentionOperatorService {
+    const PREVIEW_AUDIT_MODE: CompanionAuditMode = CompanionAuditMode::ValidateProfileOnly;
+    const APPLY_AUDIT_MODE: CompanionAuditMode = CompanionAuditMode::OpenWriter;
+
+    pub async fn from_runtime_config(
+        path: &Path,
+        posture: registry_platform_config::DeclaredPosture,
+    ) -> Result<Self> {
+        if !path.is_absolute() {
+            return Err(ProposalRetentionError::Unavailable);
+        }
+        let config =
+            load_runtime_config(path, posture).map_err(|_| ProposalRetentionError::Unavailable)?;
+        Self::from_loaded_config(config).await
+    }
+
+    pub async fn from_loaded_config(config: crate::runtime_config::RuntimeConfig) -> Result<Self> {
+        let (context, audit) =
+            ProposalRetentionContext::from_loaded_config_with_audit(config, Self::APPLY_AUDIT_MODE)
+                .await?;
+        let audit = audit.ok_or(ProposalRetentionError::Unavailable)?;
+        Ok(Self { context, audit })
+    }
+
+    /// Preview what erasing one exact submission version would remove without
+    /// opening the companion audit writer, acquiring its lock, or creating its
+    /// directories. The configured audit profile is still validated before the
+    /// preview runs.
+    pub async fn dry_run_loaded_config(
+        config: crate::runtime_config::RuntimeConfig,
+        scope: ProposalDetailErasureScope<'_>,
+    ) -> Result<ProposalRetentionDryRun> {
+        let (context, _) = ProposalRetentionContext::from_loaded_config_with_audit(
+            config,
+            Self::PREVIEW_AUDIT_MODE,
+        )
+        .await?;
+        context.dry_run(scope).await
     }
 
     #[cfg(feature = "postgres-test")]
@@ -319,17 +490,19 @@ impl ProposalRetentionOperatorService {
         audit: RegistryAudit,
     ) -> Self {
         Self {
-            attachment_storage: crate::attachment_storage::AttachmentStorage::Database,
-            verification_policy: "disabled".to_owned(),
-            registry,
-            expected,
-            expected_catalog,
-            lock_key,
-            migration_connection,
-            migration_role,
-            runtime_role,
-            lock_timeout: Duration::from_secs(5),
-            statement_timeout: Duration::from_secs(30),
+            context: ProposalRetentionContext {
+                attachment_storage: crate::attachment_storage::AttachmentStorage::Database,
+                verification_policy: "disabled".to_owned(),
+                registry,
+                expected,
+                expected_catalog,
+                lock_key,
+                migration_connection,
+                migration_role,
+                runtime_role,
+                lock_timeout: Duration::from_secs(5),
+                statement_timeout: Duration::from_secs(30),
+            },
             audit,
         }
     }
@@ -340,14 +513,14 @@ impl ProposalRetentionOperatorService {
         mut self,
         storage: crate::attachment_storage::AttachmentStorage,
     ) -> Self {
-        self.attachment_storage = storage;
+        self.context.attachment_storage = storage;
         self
     }
 
     #[cfg(feature = "postgres-test")]
     #[doc(hidden)]
     pub fn with_verification_policy_for_test(mut self, policy: String) -> Self {
-        self.verification_policy = policy;
+        self.context.verification_policy = policy;
         self
     }
 
@@ -365,6 +538,7 @@ impl ProposalRetentionOperatorService {
         }
         let after = after_cursor.map(parse_retention_cursor).transpose()?;
         let pool = self
+            .context
             .migration_connection
             .build_pool()
             .map_err(|_| ProposalRetentionError::Unavailable)?;
@@ -418,6 +592,7 @@ impl ProposalRetentionOperatorService {
                 break;
             }
             let Some(plan) = self
+                .context
                 .registry
                 .actions()
                 .actions
@@ -468,33 +643,7 @@ impl ProposalRetentionOperatorService {
         &self,
         scope: ProposalDetailErasureScope<'_>,
     ) -> Result<ProposalRetentionDryRun> {
-        self.proposal_policy(scope.action_id)?;
-        let pool = self
-            .migration_connection
-            .build_pool()
-            .map_err(|_| ProposalRetentionError::Unavailable)?;
-        let mut client = pool
-            .get()
-            .await
-            .map_err(|_| ProposalRetentionError::Unavailable)?;
-        let transaction = self.begin_verified_transaction(&mut client).await?;
-        let plan = load_erasure_plan(&transaction, &self.registry, scope.clone(), false).await?;
-        transaction
-            .commit()
-            .await
-            .map_err(|_| ProposalRetentionError::Unavailable)?;
-        Ok(ProposalRetentionDryRun {
-            action_id: scope.action_id.to_owned(),
-            proposal_id: scope.proposal_id.to_string(),
-            submission_version: scope.submission_version,
-            proposal_state: plan.current_state,
-            retention_mode: retention_mode_name(plan.retention),
-            pinned: plan.pinned,
-            eligible_for_erasure: plan.retention == CompiledProposalRetentionMode::OperatorErase
-                && !plan.pinned,
-            detail_erased: plan.detail_erased,
-            erasure: plan.erasure,
-        })
+        self.context.dry_run(scope).await
     }
 
     pub async fn erase(
@@ -503,6 +652,7 @@ impl ProposalRetentionOperatorService {
     ) -> Result<ProposalRetentionErase> {
         self.proposal_policy(scope.action_id)?;
         let pool = self
+            .context
             .migration_connection
             .build_pool()
             .map_err(|_| ProposalRetentionError::Unavailable)?;
@@ -517,7 +667,7 @@ impl ProposalRetentionOperatorService {
         let correlation = RequestCorrelation::breg_created();
         let request_entry = retention_request_entry(
             self.audit.profile(),
-            &self.expected,
+            &self.context.expected,
             scope.clone(),
             &correlation,
         )?;
@@ -606,7 +756,7 @@ impl ProposalRetentionOperatorService {
     ) -> Option<bool> {
         let mut client = pool.get().await.ok()?;
         let transaction = self.begin_verified_transaction(&mut client).await.ok()?;
-        let plan = load_erasure_plan(&transaction, &self.registry, scope, false)
+        let plan = load_erasure_plan(&transaction, &self.context.registry, scope, false)
             .await
             .ok()?;
         transaction.commit().await.ok()?;
@@ -624,17 +774,18 @@ impl ProposalRetentionOperatorService {
         correlation: RequestCorrelation,
     ) -> Result<(ProposalErasurePlan, ProposalDetailErasure, AuditEntry, bool)> {
         let transaction = self.begin_verified_transaction(client).await?;
-        let plan = load_erasure_plan(&transaction, &self.registry, scope.clone(), true).await?;
+        let plan =
+            load_erasure_plan(&transaction, &self.context.registry, scope.clone(), true).await?;
         let erasure = erase_proposal_detail_in_transaction(
             &transaction,
-            &self.registry,
+            &self.context.registry,
             scope.clone(),
             &plan,
         )
         .await?;
         let entry = retention_terminal_entry(
             self.audit.profile(),
-            &self.expected,
+            &self.context.expected,
             scope.clone(),
             erasure,
             correlation,
@@ -647,6 +798,7 @@ impl ProposalRetentionOperatorService {
     /// uses retain mode. Only objects without live references are eligible.
     pub async fn cleanup_attachments(&self) -> Result<AttachmentCleanup> {
         let pool = self
+            .context
             .migration_connection
             .build_pool()
             .map_err(|_| ProposalRetentionError::Unavailable)?;
@@ -663,7 +815,7 @@ impl ProposalRetentionOperatorService {
         let record = |phase: &str, outcome: &str| {
             serde_json::json!({
                 "kind":"attachmentCleanup", "phase":phase, "outcome":outcome,
-                "activationId":self.expected.activation_id,
+                "activationId":self.context.expected.activation_id,
                 "actor":"breg:proposal-retention-operator", "correlation":correlation,
             })
         };
@@ -798,7 +950,7 @@ impl ProposalRetentionOperatorService {
             .is_some();
         if eligible {
             if let crate::attachment_storage::AttachmentStorage::S3(store) =
-                &self.attachment_storage
+                &self.context.attachment_storage
             {
                 // Record retry intent before calling the backend; unsuccessful
                 // attempts commit as pending, successful ones confirm absence.
@@ -829,12 +981,7 @@ impl ProposalRetentionOperatorService {
 
     /// Opens a migration-role connection for one operator invocation.
     pub(crate) async fn migration_client(&self) -> Result<deadpool_postgres::Client> {
-        self.migration_connection
-            .build_pool()
-            .map_err(|_| ProposalRetentionError::Unavailable)?
-            .get()
-            .await
-            .map_err(|_| ProposalRetentionError::Unavailable)
+        self.context.migration_client().await
     }
 
     pub(crate) fn audit(&self) -> &RegistryAudit {
@@ -842,74 +989,18 @@ impl ProposalRetentionOperatorService {
     }
 
     pub(crate) fn package_revision(&self) -> &str {
-        &self.expected.activation_id
+        &self.context.expected.activation_id
     }
 
     pub(crate) fn proposal_policy(&self, action_id: &str) -> Result<()> {
-        self.registry
-            .actions()
-            .actions
-            .iter()
-            .find(|action| action.id == action_id)
-            .and_then(|action| match &action.execution {
-                CompiledActionExecution::Proposal { proposal } => Some(proposal),
-                _ => None,
-            })
-            .map(|_| ())
-            .ok_or(ProposalRetentionError::Unavailable)
+        self.context.proposal_policy(action_id)
     }
 
     pub(crate) async fn begin_verified_transaction<'a>(
         &self,
         client: &'a mut deadpool_postgres::Client,
     ) -> Result<tokio_postgres::Transaction<'a>> {
-        let pg_client: &mut tokio_postgres::Client = client;
-        verify_migration_role(pg_client, &self.migration_role)
-            .await
-            .map_err(|_| ProposalRetentionError::Unavailable)?;
-        let transaction = pg_client
-            .transaction()
-            .await
-            .map_err(|_| ProposalRetentionError::Unavailable)?;
-        set_local_timeout(&transaction, "lock_timeout", self.lock_timeout).await?;
-        set_local_timeout(&transaction, "statement_timeout", self.statement_timeout).await?;
-        lock_registry(&transaction, self.lock_key)
-            .await
-            .map_err(|error| match error {
-                HistoryMaintenanceError::MigrationLockHeld => {
-                    ProposalRetentionError::MigrationLockHeld
-                }
-                _ => ProposalRetentionError::Unavailable,
-            })?;
-        verify_catalog_identity_for_catalog(
-            &transaction,
-            &self.expected,
-            &self.expected_catalog,
-            &self.migration_role,
-            &self.runtime_role,
-        )
-        .await
-        .map_err(|_| ProposalRetentionError::Unavailable)?;
-        transaction
-            .execute(
-                "SELECT pg_catalog.set_config('registry.active_package_revision', $1, true)",
-                &[&self.expected.activation_id],
-            )
-            .await
-            .map_err(map_retention_error)?;
-        crate::attachment_store::verify_backend_binding(
-            &transaction,
-            &self.attachment_storage.binding_digest(),
-            &self.verification_policy,
-        )
-        .await
-        .map_err(|error| match error {
-            crate::mutation::MutationError::Conflict => {
-                ProposalRetentionError::AttachmentStorageBindingMismatch
-            }
-            _ => ProposalRetentionError::Unavailable,
-        })?;
-        Ok(transaction)
+        self.context.begin_verified_transaction(client).await
     }
 }
 
@@ -1847,4 +1938,201 @@ async fn proposal_tables_exist(client: &impl GenericClient) -> Result<bool> {
 
 fn map_retention_error(_error: tokio_postgres::Error) -> ProposalRetentionError {
     ProposalRetentionError::Unavailable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime_config::test_support::{directory_entries, SyntheticConfigFixture};
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+
+    fn publish_minimal_package(package_root: &Path) {
+        crate::package::prepare_package(crate::package::PackageBuildRequest {
+            from_package_digest: None,
+            compiler_source_revision: "local-directory-0.1.0".to_owned(),
+            schema_fingerprint: format!("sha256:{}", "1".repeat(64)),
+            project: crate::package::PackageSourceFile {
+                path: "source/project.yaml".to_owned(),
+                bytes: include_bytes!("../../../products/breg/examples/minimal/registry.yaml")
+                    .to_vec(),
+            },
+            modules: Vec::new(),
+            fixture_journeys: crate::package::PackageSourceFile {
+                path: crate::package::FIXTURE_JOURNEYS_PATH.to_owned(),
+                bytes: include_bytes!(
+                    "../../../products/breg/examples/minimal/tests/journeys.yaml"
+                )
+                .to_vec(),
+            },
+            migration_plan: crate::package::PackageMigrationPlanInput::InitialCompiledDdl,
+        })
+        .expect("minimal package prepares")
+        .publish_to_directory(package_root)
+        .expect("minimal package publishes");
+    }
+
+    fn runtime_config_with_package_pin(
+        fixture: &SyntheticConfigFixture,
+        audit_dir: &Path,
+        package_root: &Path,
+        expected_digest: &str,
+    ) -> crate::runtime_config::RuntimeConfig {
+        let yaml = fixture.runtime_config_yaml(audit_dir).replace(
+            "  root: /var/lib/breg/package",
+            &format!(
+                "  root: {}\n  expectedDigest: {expected_digest}",
+                package_root.display()
+            ),
+        );
+        crate::runtime_config::parse_runtime_config(
+            &yaml,
+            DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Default,
+            },
+        )
+        .expect("synthetic runtime config parses")
+    }
+
+    #[tokio::test]
+    async fn preview_audit_preparation_validates_profile_without_creating_companion_files_or_lock()
+    {
+        let fixture = SyntheticConfigFixture::new();
+        fixture.write_secret("audit-key", &[0x5a; 32]);
+
+        let writable_audit_dir = fixture.dir("writable-audit");
+        let writable_config = fixture.runtime_config(&writable_audit_dir);
+        let companion_journal = writable_audit_dir.join("audit.bregctl.jsonl");
+        let companion_lock = writable_audit_dir.join("audit.bregctl.jsonl.lock");
+
+        let prepared = prepare_companion_audit(
+            &writable_config,
+            ProposalRetentionOperatorService::PREVIEW_AUDIT_MODE,
+        )
+        .await
+        .expect("preview validates audit profile without opening writer");
+        assert!(prepared.is_none());
+        assert!(!companion_journal.exists());
+        assert!(!companion_lock.exists());
+        assert!(
+            directory_entries(&writable_audit_dir).is_empty(),
+            "preview must create no companion files or locks"
+        );
+
+        let absent_audit_dir = fixture.absent_dir("absent-audit");
+        let absent_config = fixture.runtime_config(&absent_audit_dir);
+        let absent_prepared = prepare_companion_audit(
+            &absent_config,
+            ProposalRetentionOperatorService::PREVIEW_AUDIT_MODE,
+        )
+        .await
+        .expect("preview succeeds when audit directory does not exist");
+        assert!(absent_prepared.is_none());
+        assert!(
+            !absent_audit_dir.exists(),
+            "preview must not create a missing audit directory"
+        );
+
+        let created_by_apply = prepare_companion_audit(
+            &absent_config,
+            ProposalRetentionOperatorService::APPLY_AUDIT_MODE,
+        )
+        .await
+        .expect("apply path creates the missing audit directory and companion writer")
+        .expect("apply path returns an open audit writer");
+        assert!(absent_audit_dir.exists());
+        assert!(absent_audit_dir.join("audit.bregctl.jsonl").exists());
+        assert!(absent_audit_dir.join("audit.bregctl.jsonl.lock").exists());
+        drop(created_by_apply);
+
+        let held_writer = prepare_companion_audit(
+            &writable_config,
+            ProposalRetentionOperatorService::APPLY_AUDIT_MODE,
+        )
+        .await
+        .expect("apply path opens the companion writer")
+        .expect("apply path returns an open audit writer");
+        assert!(companion_journal.exists());
+        assert!(companion_lock.exists());
+        assert_eq!(
+            prepare_companion_audit(
+                &writable_config,
+                ProposalRetentionOperatorService::APPLY_AUDIT_MODE,
+            )
+            .await
+            .err(),
+            Some(ProposalRetentionError::Unavailable)
+        );
+        let while_locked = prepare_companion_audit(
+            &writable_config,
+            ProposalRetentionOperatorService::PREVIEW_AUDIT_MODE,
+        )
+        .await
+        .expect("preview does not take the companion writer lock");
+        assert!(while_locked.is_none());
+        drop(held_writer);
+    }
+
+    #[tokio::test]
+    async fn preview_audit_preparation_refuses_invalid_or_missing_audit_profile() {
+        let fixture = SyntheticConfigFixture::new();
+        let audit_dir = fixture.dir("audit");
+        let config = fixture.runtime_config(&audit_dir);
+
+        assert_eq!(
+            prepare_companion_audit(
+                &config,
+                ProposalRetentionOperatorService::PREVIEW_AUDIT_MODE
+            )
+            .await
+            .err(),
+            Some(ProposalRetentionError::Unavailable)
+        );
+        assert!(directory_entries(&audit_dir).is_empty());
+
+        fixture.write_secret("audit-key", b"too-short");
+        assert_eq!(
+            prepare_companion_audit(
+                &config,
+                ProposalRetentionOperatorService::PREVIEW_AUDIT_MODE
+            )
+            .await
+            .err(),
+            Some(ProposalRetentionError::Unavailable)
+        );
+        assert!(directory_entries(&audit_dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn dry_run_loaded_config_preserves_package_pin_mismatch_without_creating_audit_files() {
+        let fixture = SyntheticConfigFixture::new();
+        fixture.write_secret("audit-key", &[0x5a; 32]);
+        let package_root = fixture.absent_dir("package");
+        publish_minimal_package(&package_root);
+        let absent_audit_dir = fixture.absent_dir("absent-audit");
+        let pinned_digest = format!("sha256:{}", "0".repeat(64));
+        let config = runtime_config_with_package_pin(
+            &fixture,
+            &absent_audit_dir,
+            &package_root,
+            &pinned_digest,
+        );
+        let scope = ProposalDetailErasureScope {
+            action_id: "correct-name",
+            proposal_id: Uuid::from_u128(1),
+            submission_version: 1,
+        };
+
+        let error = ProposalRetentionOperatorService::dry_run_loaded_config(config, scope)
+            .await
+            .expect_err("mismatched package pin must be refused on preview");
+        assert!(
+            matches!(error, ProposalRetentionError::PackagePinMismatch(_)),
+            "expected PackagePinMismatch"
+        );
+        assert!(
+            !absent_audit_dir.exists(),
+            "preview refusal must not create companion audit directories"
+        );
+    }
 }

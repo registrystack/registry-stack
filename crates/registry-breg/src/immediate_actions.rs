@@ -679,6 +679,15 @@ fn compile_handler(
                 ));
                 continue;
             }
+            if collected.source.is_proposal() && field.encryption.is_some() {
+                refuse_proposal_encrypted_field(
+                    &collected.source.id,
+                    &target_entity.id,
+                    field_id,
+                    format!("{path}.writes[id={}].fields[field={field_id}]", slot.id),
+                    errors,
+                );
+            }
             if input_classification
                 .is_some_and(|classification| classification > field.classification)
             {
@@ -1860,6 +1869,10 @@ fn compile_effects(
         }
         let mut mutations = Vec::new();
         let mut depends_on = BTreeSet::new();
+        let effect_selector = match &effect.id {
+            Some(effect_id) => format!("id={effect_id}"),
+            None => index.to_string(),
+        };
         for (field, value) in &effect.set {
             let Some(target_field) = target_entity.fields.get(field) else {
                 errors.push(Diagnostic::error(
@@ -1886,6 +1899,18 @@ fn compile_effects(
                     "an Action effect cannot patch a field that scopes a generated identifier",
                 ));
                 continue;
+            }
+            if action.is_proposal() && target_field.encryption.is_some() {
+                refuse_proposal_encrypted_field(
+                    &action.id,
+                    &target_entity.id,
+                    field,
+                    format!(
+                        "actions[id={}].plan.effects[{effect_selector}].set.{field}",
+                        action.id
+                    ),
+                    errors,
+                );
             }
             if let Some(compiled) = compile_value(
                 inputs,
@@ -1942,6 +1967,18 @@ fn compile_effects(
                     "an Action effect cannot patch a field that scopes a generated identifier",
                 ));
                 continue;
+            }
+            if action.is_proposal() && target_field.encryption.is_some() {
+                refuse_proposal_encrypted_field(
+                    &action.id,
+                    &target_entity.id,
+                    field,
+                    format!(
+                        "actions[id={}].plan.effects[{effect_selector}].clear[field={field}]",
+                        action.id
+                    ),
+                    errors,
+                );
             }
             if effect.operation == Operation::Create {
                 errors.push(Diagnostic::error(
@@ -2012,6 +2049,28 @@ fn compile_effects(
         ))
     });
     Some((ordered, target_uses, result_effects))
+}
+
+fn refuse_proposal_encrypted_field(
+    action_id: &str,
+    entity_id: &str,
+    field_id: &str,
+    path: impl Into<String>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    errors.push(
+        Diagnostic::error(
+            "breg.proposal.effect-field-encrypted",
+            path,
+            &format!(
+                "Proposal Action `{action_id}` cannot write encrypted field `{field_id}` of Record type `{entity_id}`; keep `{field_id}` encrypted and remove it from this Proposal effect, or write it through an immediate Action when the operation does not require a Proposal or review"
+            ),
+        )
+        .with_related(
+            format!("recordTypes[id={entity_id}].fields[id={field_id}].encrypted"),
+            "the target field is declared encrypted here",
+        ),
+    );
 }
 
 fn compile_target(
@@ -4204,6 +4263,11 @@ pub fn migration_review_revision(action: &CompiledAction) -> String {
         proposal
             .permissions
             .sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
+        for permission in &mut proposal.permissions {
+            for attestation in &mut permission.attests {
+                attestation.source_label.clear();
+            }
+        }
         for hook in &mut proposal.hooks {
             hook.display = Default::default();
         }

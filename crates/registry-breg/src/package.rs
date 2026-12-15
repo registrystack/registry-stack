@@ -778,6 +778,13 @@ impl VerifiedPredecessorPackage {
             && self.manifest.compiler.release != successor.manifest().compiler.release
     }
 
+    /// Whether this predecessor was sealed before v0.60.0 introduced the
+    /// bounded hook-retention function and revoked runtime table `DELETE` on
+    /// the delivery tables.
+    pub(crate) fn predates_hook_retention_function(&self) -> bool {
+        sealed_by_an_earlier_release(&self.manifest.compiler, "0.60.0")
+    }
+
     /// Historical v0.55.x development compatibility: while the compiler version
     /// remained on v0.55.x, a predecessor could carry legacy display blocks
     /// with the same reported release. On v0.56.0 and later, v0.55.x

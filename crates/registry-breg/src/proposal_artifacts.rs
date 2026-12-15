@@ -114,25 +114,6 @@ pub(crate) fn append_proposal_openapi(
                 if !action.evidence.is_empty() || !action.commit_evidence.is_empty() {
                     apply_problems.insert(ProblemCode::ActionEvidenceFailed);
                 }
-                if action
-                    .target_uses
-                    .iter()
-                    .filter(|target| {
-                        matches!(target.operation, Operation::Create | Operation::Patch)
-                    })
-                    .any(|target| {
-                        entities.get(&target.entity_id).is_some_and(|entity| {
-                            target.fields.iter().any(|field| {
-                                entity
-                                    .fields
-                                    .get(field)
-                                    .is_some_and(|field| field.encryption.is_some())
-                            })
-                        })
-                    })
-                {
-                    apply_problems.insert(ProblemCode::RuntimeFieldEncryptionUnavailable);
-                }
             }
             if permitted(ProposalOperation::Submit) {
                 for (slot, definition) in &proposal.attachments {

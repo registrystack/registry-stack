@@ -8,6 +8,42 @@ use registry_platform_dispatch::postgres::{
 };
 use tokio_postgres::Transaction;
 
+/// Return the shared SQL `WHERE` eligibility expression for terminal delivery
+/// metadata pruning against a cutoff expression.
+///
+/// The predicate refers to table aliases `state`
+/// (`registry_webhook_delivery_state`) and `outbox` (`registry_outbox`), and
+/// wraps the full disjunction in outer parentheses so callers can safely
+/// compose it with a later `AND` clause.
+///
+/// Eligible rows are:
+/// - `delivered` with `state.updated_at <= <cutoff>`,
+/// - `expired` with `state.updated_at <= <cutoff>`,
+///   `state.expired_at <= <cutoff>`, and `outbox.payload IS NULL`, or
+/// - `dead-lettered` with `state.dead_lettered_at <= <cutoff>`,
+///   `state.expired_at IS NOT NULL`, and `outbox.payload IS NULL`.
+///
+/// Pending and leased rows are never matched. Any separate final dispatch
+/// recheck (such as `state.delivered_at <= <cutoff>`) stays outside this
+/// candidate predicate.
+///
+/// # Security
+///
+/// `cutoff` is interpolated directly into SQL text. Pass only a trusted static
+/// SQL expression (for example `"$1"` or a PL/pgSQL variable name such as
+/// `"cutoff"`), never caller-controlled or user-supplied values.
+#[must_use]
+pub fn terminal_delivery_eligibility(cutoff: &str) -> String {
+    format!(
+        "((state.updated_at <= {cutoff}
+                  AND (state.state='delivered'
+                    OR (state.state='expired'
+                        AND state.expired_at <= {cutoff} AND outbox.payload IS NULL)))
+            OR (state.state='dead-lettered' AND state.dead_lettered_at <= {cutoff}
+                AND state.expired_at IS NOT NULL AND outbox.payload IS NULL))"
+    )
+}
+
 /// Prune one bounded batch of terminal delivery metadata and unreferenced
 /// events, within a product-owned transaction and metadata horizon.
 ///
@@ -37,18 +73,14 @@ pub async fn prune_terminal_deliveries(
         "compiled_delivery_id",
     )
     .map_err(|_| RetentionError::Identifier)?;
+    let eligibility = terminal_delivery_eligibility("$1");
     let rows = transaction
         .query(
             &format!(
                 "SELECT state.event_id, state.compiled_delivery_id
          FROM {schema}.registry_webhook_delivery_state AS state
          JOIN {schema}.registry_outbox AS outbox ON outbox.event_id=state.event_id
-         WHERE (state.updated_at <= $1
-                  AND (state.state='delivered'
-                    OR (state.state='expired'
-                        AND state.expired_at <= $1 AND outbox.payload IS NULL)))
-            OR (state.state='dead-lettered' AND state.dead_lettered_at <= $1
-                AND state.expired_at IS NOT NULL AND outbox.payload IS NULL)
+         WHERE {eligibility}
          ORDER BY state.updated_at, state.event_id, state.compiled_delivery_id
          LIMIT {MAX_PRUNE_BATCH} FOR UPDATE OF state, outbox SKIP LOCKED"
             ),
@@ -86,7 +118,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::prune_terminal_deliveries;
-    use crate::delivery::{insert_delivery, DeliveryCapture};
+    use crate::delivery::{insert_delivery, terminal_delivery_eligibility, DeliveryCapture};
     use crate::delivery_schema;
     use crate::HookHandlerKind;
 
@@ -363,6 +395,224 @@ mod tests {
             count(&client, schema, "registry_webhook_delivery_state", event).await,
             1
         );
+        client
+            .batch_execute(&format!("DROP SCHEMA {schema} CASCADE;"))
+            .await
+            .expect("drop the test schema");
+    }
+
+    async fn delivery_ids(
+        client: &tokio_postgres::Client,
+        sql: &str,
+        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> Vec<String> {
+        client
+            .query(sql, params)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect()
+    }
+
+    #[test]
+    fn terminal_delivery_eligibility_wraps_expression_for_and_composition() {
+        for (cutoff, other) in [("$1", "cutoff"), ("cutoff", "$1")] {
+            let predicate = terminal_delivery_eligibility(cutoff);
+            assert!(predicate.starts_with('(') && predicate.ends_with(')'));
+            assert_eq!(predicate.matches(cutoff).count(), 3);
+            assert!(!predicate.contains(other));
+            assert!(!predicate.contains("delivered_at"));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn terminal_delivery_eligibility_composes_with_and_for_parameter_and_plpgsql_cutoff() {
+        let schema = "hooks_retention_eligibility_test";
+        let mut client = connect(schema).await;
+        let cutoff = SystemTime::now() - Duration::from_secs(7 * 24 * 3600);
+        let old = cutoff - Duration::from_secs(1);
+        let recent = cutoff + Duration::from_secs(1);
+
+        let (o, r) = (Some(old), Some(recent));
+        // (id, state, terminal_at, expired_at, updated_at, has_payload)
+        let cases = [
+            ("delivered-eligible", "delivered", o, None, old, true),
+            (
+                "delivered-recent-delivered-at",
+                "delivered",
+                r,
+                None,
+                old,
+                false,
+            ),
+            (
+                "delivered-recent-updated",
+                "delivered",
+                o,
+                None,
+                recent,
+                false,
+            ),
+            ("expired-eligible", "expired", None, o, old, false),
+            ("expired-with-payload", "expired", None, o, old, true),
+            ("expired-recent-expired-at", "expired", None, r, old, false),
+            ("expired-recent-updated", "expired", None, o, recent, false),
+            ("dead-letter-eligible", "dead-lettered", o, r, recent, false),
+            (
+                "dead-letter-unexpired",
+                "dead-lettered",
+                o,
+                None,
+                old,
+                false,
+            ),
+            ("dead-letter-with-payload", "dead-lettered", o, o, old, true),
+            ("dead-letter-recent", "dead-lettered", r, o, old, false),
+            ("pending-old", "pending", None, None, old, false),
+            ("leased-old", "leased", None, None, old, false),
+        ];
+
+        for (id, state, terminal_at, expired_at, updated_at, has_payload) in cases {
+            let event = capture(&mut client, schema, &[id]).await;
+            let attempt = i16::from(matches!(state, "delivered" | "dead-lettered" | "leased"));
+            let (delivered_at, dead_lettered_at) = match state {
+                "delivered" => (terminal_at, None),
+                "dead-lettered" => (None, terminal_at),
+                _ => (None, None),
+            };
+            let (attempt_started_at, lease_expires_at, lease_token) = if state == "leased" {
+                (Some(old), Some(recent), Some(Uuid::new_v4()))
+            } else {
+                (None, None, None)
+            };
+            client
+                .execute(
+                    &format!(
+                        "UPDATE {schema}.registry_webhook_delivery_state
+                         SET state=$2, attempt=$3,
+                             next_attempt_at=CASE WHEN $2='pending' THEN next_attempt_at ELSE NULL END,
+                             attempt_started_at=$4, lease_expires_at=$5, lease_token=$6,
+                             delivered_at=$7, dead_lettered_at=$8, expired_at=$9, updated_at=$10
+                         WHERE event_id=$1"
+                    ),
+                    &[
+                        &event,
+                        &state,
+                        &attempt,
+                        &attempt_started_at,
+                        &lease_expires_at,
+                        &lease_token,
+                        &delivered_at,
+                        &dead_lettered_at,
+                        &expired_at,
+                        &updated_at,
+                    ],
+                )
+                .await
+                .unwrap();
+            if has_payload {
+                client
+                    .execute(
+                        &format!(
+                            "UPDATE {schema}.registry_outbox
+                             SET payload='\\x63616e617279'::bytea
+                             WHERE event_id=$1"
+                        ),
+                        &[&event],
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let select_where = |predicate: &str| {
+            format!(
+                "SELECT state.compiled_delivery_id
+                 FROM {schema}.registry_webhook_delivery_state AS state
+                 JOIN {schema}.registry_outbox AS outbox ON outbox.event_id = state.event_id
+                 WHERE {predicate}
+                 ORDER BY state.compiled_delivery_id"
+            )
+        };
+
+        let param_eligibility = terminal_delivery_eligibility("$1");
+        assert_eq!(
+            delivery_ids(&client, &select_where(&param_eligibility), &[&cutoff]).await,
+            vec![
+                "dead-letter-eligible",
+                "delivered-eligible",
+                "delivered-recent-delivered-at",
+                "expired-eligible",
+            ]
+        );
+
+        let composed_param_rows = delivery_ids(
+            &client,
+            &select_where(&format!(
+                "{param_eligibility} AND (state.state <> 'delivered' OR state.delivered_at <= $1)"
+            )),
+            &[&cutoff],
+        )
+        .await;
+        assert_eq!(
+            composed_param_rows,
+            vec![
+                "dead-letter-eligible",
+                "delivered-eligible",
+                "expired-eligible",
+            ]
+        );
+
+        let plpgsql_query = select_where(&format!(
+            "{} AND (state.state <> 'delivered' OR state.delivered_at <= cutoff)",
+            terminal_delivery_eligibility("cutoff"),
+        ));
+        client
+            .batch_execute(&format!(
+                "CREATE FUNCTION {schema}.eligible_with_cutoff(timestamptz)
+                 RETURNS TABLE(delivery_id text) LANGUAGE plpgsql AS $body$
+                 DECLARE cutoff timestamptz := $1;
+                 BEGIN RETURN QUERY {plpgsql_query}; END; $body$;"
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            delivery_ids(
+                &client,
+                &format!("SELECT delivery_id FROM {schema}.eligible_with_cutoff($1)"),
+                &[&cutoff],
+            )
+            .await,
+            composed_param_rows
+        );
+
+        assert_eq!(prune(&mut client, schema, cutoff).await, 3);
+        assert_eq!(
+            delivery_ids(
+                &client,
+                &format!(
+                    "SELECT compiled_delivery_id FROM {schema}.registry_webhook_delivery_state
+                     ORDER BY compiled_delivery_id"
+                ),
+                &[],
+            )
+            .await,
+            vec![
+                "dead-letter-recent",
+                "dead-letter-unexpired",
+                "dead-letter-with-payload",
+                "delivered-recent-delivered-at",
+                "delivered-recent-updated",
+                "expired-recent-expired-at",
+                "expired-recent-updated",
+                "expired-with-payload",
+                "leased-old",
+                "pending-old",
+            ]
+        );
+
         client
             .batch_execute(&format!("DROP SCHEMA {schema} CASCADE;"))
             .await

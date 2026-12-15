@@ -3,8 +3,8 @@
 //!
 //! The command using this module should be exposed as maintenance tooling. It
 //! opens only the configured migration connection, verifies the active package
-//! binding from the runtime configuration, and delegates all database mutation
-//! to `registry_breg::history_erasure`.
+//! binding from the runtime configuration, and delegates preview and database
+//! mutation to `registry_breg::history_erasure`.
 
 use std::fs::File;
 use std::io::Read as _;
@@ -15,12 +15,13 @@ use std::time::Duration;
 
 use registry_breg::audit::RegistryAudit;
 use registry_breg::history_erasure::{
-    erase_record_history_with_connection, HistoryErasureError, HistoryErasureOutcome,
-    HistoryErasureRequest, HistoryErasureTimeouts, RecordHistoryErasureTarget,
+    erase_record_history_with_connection, preview_record_history_with_connection,
+    HistoryErasureError, HistoryErasureOutcome, HistoryErasureRequest, HistoryErasureTimeouts,
+    RecordHistoryErasureTarget,
 };
 use registry_breg::package::PackageError;
-use registry_breg::postgres::RegistryLockKey;
-use registry_breg::runtime_config::{load_runtime_config, RuntimeConfigError};
+use registry_breg::postgres::{ExpectedRegistryIdentity, RegistryLockKey};
+use registry_breg::runtime_config::{load_runtime_config, RuntimeConfig, RuntimeConfigError};
 use registry_platform_canonical_json::parse_json_strict;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -50,6 +51,7 @@ pub(crate) enum HistoryErasureLifecycleError {
 pub(crate) struct HistoryErasureLifecycleRequest<'a> {
     pub runtime_config: &'a Path,
     pub request_file: &'a Path,
+    pub apply: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -98,7 +100,7 @@ pub(crate) fn run(
     let migration_connection = config
         .migration_database_connection_config()
         .map_err(|_| HistoryErasureLifecycleError::DatabaseConfiguration)?;
-    config
+    let audit_profile = config
         .audit_profile()
         .map_err(HistoryErasureLifecycleError::RuntimeConfig)?;
     let lock_key = RegistryLockKey::derive(&package.manifest().package_id)
@@ -115,25 +117,53 @@ pub(crate) fn run(
         .map_err(|_| HistoryErasureLifecycleError::Runtime)?;
     let expected = recorded_active_identity(&runtime, &config, &migration_connection, &package)
         .map_err(HistoryErasureLifecycleError::ActiveRegistry)?;
-    let audit = runtime
-        .block_on(RegistryAudit::open_companion(&config))
-        .map_err(|_| HistoryErasureLifecycleError::Audit)?;
-    let outcome = runtime
-        .block_on(erase_record_history_with_connection(
+    let outcome = if request.apply {
+        let audit = runtime
+            .block_on(RegistryAudit::open_companion(&config))
+            .map_err(|_| HistoryErasureLifecycleError::Audit)?;
+        runtime.block_on(erase_record_history_with_connection(
             &migration_connection,
-            HistoryErasureRequest {
-                expected: &expected,
-                migration_role: config.database().roles().migration(),
+            erasure_request(
+                &expected, &config, lock_key, timeouts, &erasure, target, &audit,
+            ),
+        ))
+    } else {
+        runtime.block_on(preview_record_history_with_connection(
+            &migration_connection,
+            erasure_request(
+                &expected,
+                &config,
                 lock_key,
                 timeouts,
-                audit: &audit,
-                operator_reference: &erasure.operator_reference,
-                reason: &erasure.reason,
+                &erasure,
                 target,
-            },
+                &audit_profile,
+            ),
         ))
-        .map_err(HistoryErasureLifecycleError::Erasure)?;
+    }
+    .map_err(HistoryErasureLifecycleError::Erasure)?;
     Ok(outcome_report(expected.package_digest, outcome))
+}
+
+fn erasure_request<'a, A>(
+    expected: &'a ExpectedRegistryIdentity,
+    config: &'a RuntimeConfig,
+    lock_key: RegistryLockKey,
+    timeouts: HistoryErasureTimeouts,
+    erasure: &'a RawHistoryErasureRequest,
+    target: RecordHistoryErasureTarget<'a>,
+    audit: &'a A,
+) -> HistoryErasureRequest<'a, A> {
+    HistoryErasureRequest {
+        expected,
+        migration_role: config.database().roles().migration(),
+        lock_key,
+        timeouts,
+        audit,
+        operator_reference: &erasure.operator_reference,
+        reason: &erasure.reason,
+        target,
+    }
 }
 
 fn outcome_report(

@@ -330,6 +330,19 @@ if sys.argv[2] not in codes:
 PY
 }
 
+assert_reconcile_assessment() {
+  python3 -c 'import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        document = json.load(handle)
+except (OSError, UnicodeError, json.JSONDecodeError):
+    raise SystemExit("migration reconcile assessment report could not be read as JSON")
+if not isinstance(document, dict) or document.get("ok") is not True or document.get("command") != "migration reconcile":
+    raise SystemExit("migration reconcile assessment did not complete")
+if document.get("applied") is not False:
+    raise SystemExit("migration reconcile assessment did not report boolean applied false")' "$1"
+}
+
 wait_ready_status() {
   local url=$1
   local expected=$2
@@ -903,14 +916,14 @@ fi
 run_json "$temporary_root/reconcile-v2-in-progress.json" migration reconcile \
   --runtime-config "$temporary_root/runtime-operator-v2-fast-timeout.yaml" \
   --package "$temporary_root/build-v2/package" --operator-reference adopter-in-progress
-assert_json_ok "$temporary_root/reconcile-v2-in-progress.json" "migration reconcile"
+assert_reconcile_assessment "$temporary_root/reconcile-v2-in-progress.json"
 if [[ "$(json_field "$temporary_root/reconcile-v2-in-progress.json" outcome)" != "in_progress" ]]; then
   printf '%s\n' 'assessment under a held migration lock did not report in_progress.' >&2
   exit 1
 fi
 if run_json "$temporary_root/reconcile-v2-in-progress-execute.json" migration reconcile \
   --runtime-config "$temporary_root/runtime-operator-v2-fast-timeout.yaml" \
-  --package "$temporary_root/build-v2/package" --operator-reference adopter-in-progress --execute; then
+  --package "$temporary_root/build-v2/package" --operator-reference adopter-in-progress --apply; then
   printf '%s\n' 'reconcile execution unexpectedly ran under a held migration lock.' >&2
   exit 1
 fi
@@ -958,10 +971,10 @@ chmod 0500 "$temporary_root/audit-read-only"
 run_json "$temporary_root/reconcile-v2-read-only-audit.json" migration reconcile \
   --runtime-config "$temporary_root/runtime-operator-v1-read-only-audit.yaml" \
   --package "$temporary_root/build-v2/package" --operator-reference adopter-read-only-audit
-assert_json_ok "$temporary_root/reconcile-v2-read-only-audit.json" "migration reconcile"
+assert_reconcile_assessment "$temporary_root/reconcile-v2-read-only-audit.json"
 if run_json "$temporary_root/reconcile-v2-read-only-audit-execute.json" migration reconcile \
   --runtime-config "$temporary_root/runtime-operator-v1-read-only-audit.yaml" \
-  --package "$temporary_root/build-v2/package" --operator-reference adopter-read-only-audit --execute; then
+  --package "$temporary_root/build-v2/package" --operator-reference adopter-read-only-audit --apply; then
   printf '%s\n' 'reconcile execution unexpectedly ran without a writable audit destination.' >&2
   exit 1
 fi
