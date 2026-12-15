@@ -21,6 +21,7 @@ pub(crate) fn plan_schema() -> serde_json::Value {
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{BufReader, Read as _},
     net::{IpAddr, SocketAddr},
     path::{Component, Path, PathBuf},
     process::ExitCode,
@@ -34,6 +35,7 @@ use registry_evidence_authoring::{openapi::types::OperationKey, project, target}
 use registry_platform_crypto::parse_json_strict;
 use registry_platform_yaml::{Diagnostic, Report, Severity};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use crate::{authored, report, OutputFormat};
 
@@ -84,6 +86,10 @@ pub struct ServeArgs {
     /// Numeric loopback listener address. Standalone mode defaults to 127.0.0.1:4010.
     #[arg(long)]
     http_addr: Option<SocketAddr>,
+
+    /// Require a bearer token on every request. Read the token once at startup.
+    #[arg(long, value_name = "FILE")]
+    bearer_token_file: Option<PathBuf>,
 
     /// Deterministic unsigned generation seed. Ephemeral mode defaults to zero.
     #[arg(long)]
@@ -179,6 +185,11 @@ pub fn run(command: MockCommand, format: OutputFormat) -> Result<ExitCode> {
 }
 
 fn serve(args: ServeArgs) -> Result<ExitCode> {
+    let authorization = args
+        .bearer_token_file
+        .as_deref()
+        .map(read_authorization)
+        .transpose()?;
     match (&args.openapi, &args.config) {
         (_, Some(_))
             if args.operation.is_some()
@@ -216,7 +227,7 @@ fn serve(args: ServeArgs) -> Result<ExitCode> {
             let address = args
                 .http_addr
                 .unwrap_or(DEFAULT_HTTP_ADDR.parse().expect("valid default address"));
-            serve_ephemeral(prepared, address, None, args.seed, args.as_of, args.explain)
+            serve_ephemeral(prepared, address, None, &args, authorization)
         }
         (None, Some(config_path)) => {
             let root = current_root()?;
@@ -225,7 +236,7 @@ fn serve(args: ServeArgs) -> Result<ExitCode> {
             let address = args
                 .http_addr
                 .unwrap_or(DEFAULT_HTTP_ADDR.parse().expect("valid default address"));
-            serve_materialized(checked, address)
+            serve_materialized(checked, address, authorization)
         }
         (None, None) => {
             let root = project_root(args.project.as_deref())?;
@@ -257,26 +268,53 @@ fn serve(args: ServeArgs) -> Result<ExitCode> {
                 prepared,
                 configured.address,
                 Some(configured.routes),
-                args.seed,
-                args.as_of,
-                args.explain,
+                &args,
+                authorization,
             )
         }
         (Some(_), Some(_)) => unreachable!("clap rejects both explicit modes"),
     }
 }
 
+fn read_authorization(path: &Path) -> Result<Zeroizing<String>> {
+    const REFUSAL: &str =
+        "--bearer-token-file must hold one token of 1 to 4096 visible ASCII characters";
+    const PREFIX: &str = "Bearer ";
+    const MAX_HEADER_BYTES: usize = PREFIX.len() + 4096;
+    let file = fs::File::open(path).map_err(|_| anyhow!(REFUSAL))?;
+    let mut header = Zeroizing::new(String::with_capacity(MAX_HEADER_BYTES));
+    header.push_str(PREFIX);
+    let mut trailing_whitespace = false;
+    for byte in BufReader::new(file).bytes() {
+        let byte = byte.map_err(|_| anyhow!(REFUSAL))?;
+        if byte.is_ascii_whitespace() {
+            trailing_whitespace = true;
+        } else if trailing_whitespace
+            || !byte.is_ascii_graphic()
+            || header.len() == MAX_HEADER_BYTES
+        {
+            bail!(REFUSAL);
+        } else {
+            header.push(char::from(byte));
+        }
+    }
+    if header.len() == PREFIX.len() {
+        bail!(REFUSAL);
+    }
+    Ok(header)
+}
+
 fn serve_ephemeral(
     prepared: openapi::PreparedOpenApi,
     address: SocketAddr,
     route_overrides: Option<BTreeMap<(String, String), String>>,
-    seed: Option<u64>,
-    as_of: Option<NaiveDate>,
-    explain: bool,
+    args: &ServeArgs,
+    authorization: Option<Zeroizing<String>>,
 ) -> Result<ExitCode> {
     server::validate_numeric_loopback_addr(address)?;
-    let seed = seed.unwrap_or(openapi::DEFAULT_SEED);
-    let as_of = as_of.unwrap_or_else(default_as_of);
+    let seed = args.seed.unwrap_or(openapi::DEFAULT_SEED);
+    let as_of = args.as_of.unwrap_or_else(default_as_of);
+    let explain = args.explain;
     let mut explanations = Vec::new();
     for operation in &prepared.operations {
         let parameters = operation.witness_parameters().with_context(|| {
@@ -312,7 +350,7 @@ fn serve_ephemeral(
             routes.push(server::RouteSpec::unsupported_get(skipped.key.path.clone()));
         }
     }
-    let snapshot = server::RouteSnapshot::new(routes)?;
+    let snapshot = server::RouteSnapshot::new(routes, authorization)?;
     let skipped_count = prepared.skipped.len();
     let digest = hex::encode(prepared.normalized_digest);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -350,9 +388,13 @@ fn serve_ephemeral(
     Ok(ExitCode::SUCCESS)
 }
 
-fn serve_materialized(checked: CheckedPlan, address: SocketAddr) -> Result<ExitCode> {
+fn serve_materialized(
+    checked: CheckedPlan,
+    address: SocketAddr,
+    authorization: Option<Zeroizing<String>>,
+) -> Result<ExitCode> {
     server::validate_numeric_loopback_addr(address)?;
-    let snapshot = server::RouteSnapshot::new(checked.routes)?;
+    let snapshot = server::RouteSnapshot::new(checked.routes, authorization)?;
     let route_count = snapshot.route_count();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

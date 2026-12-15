@@ -16,8 +16,10 @@ use axum::{
     routing::any,
     Router,
 };
+use registry_platform_crypto::constant_time_eq;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 const APPLICATION_JSON: HeaderValue = HeaderValue::from_static("application/json");
 const PROBLEM_JSON: HeaderValue = HeaderValue::from_static("application/problem+json");
@@ -25,6 +27,8 @@ const ALLOW_GET: HeaderValue = HeaderValue::from_static("GET");
 const MAX_CONCURRENT_REQUESTS: usize = 64;
 const MAX_REQUEST_TARGET_BYTES: usize = 8 * 1024;
 
+const UNAUTHORIZED_PROBLEM: &[u8] =
+    br#"{"type":"about:blank","title":"unauthorized","status":401,"code":"source-mock.unauthorized"}"#;
 const NOT_FOUND_PROBLEM: &[u8] =
     br#"{"type":"about:blank","title":"not found","status":404,"code":"source-mock.not-found"}
 "#;
@@ -46,6 +50,7 @@ type ResponseGenerator = dyn Fn(&BTreeMap<String, String>) -> Result<Option<Vec<
 #[derive(Clone)]
 pub struct RouteSnapshot {
     routes: Arc<[CompiledRoute]>,
+    authorization: Option<Zeroizing<String>>,
 }
 
 impl fmt::Debug for RouteSnapshot {
@@ -143,7 +148,7 @@ impl RouteSpec {
 }
 
 impl RouteSnapshot {
-    pub fn new(routes: Vec<RouteSpec>) -> Result<Self> {
+    pub fn new(routes: Vec<RouteSpec>, authorization: Option<Zeroizing<String>>) -> Result<Self> {
         if routes.is_empty() {
             bail!("source mock server needs at least one route");
         }
@@ -185,6 +190,7 @@ impl RouteSnapshot {
         compiled.sort_by(compare_routes);
         Ok(Self {
             routes: compiled.into(),
+            authorization,
         })
     }
 
@@ -307,6 +313,15 @@ where
 }
 
 async fn handle(State(state): State<Arc<ServerState>>, request: Request<Body>) -> Response<Body> {
+    if let Some(expected) = &state.snapshot.authorization {
+        let mut values = request.headers().get_all(header::AUTHORIZATION).iter();
+        let (Some(value), None) = (values.next(), values.next()) else {
+            return fixed_problem(StatusCode::UNAUTHORIZED);
+        };
+        if !constant_time_eq(value.as_bytes(), expected.as_bytes()) {
+            return fixed_problem(StatusCode::UNAUTHORIZED);
+        }
+    }
     let Ok(_permit) = Arc::clone(&state.permits).try_acquire_owned() else {
         return fixed_problem(StatusCode::SERVICE_UNAVAILABLE);
     };
@@ -345,6 +360,7 @@ fn json_response(body: Arc<[u8]>) -> Response<Body> {
 
 fn fixed_problem(status: StatusCode) -> Response<Body> {
     let body = match status {
+        StatusCode::UNAUTHORIZED => UNAUTHORIZED_PROBLEM,
         StatusCode::NOT_FOUND => NOT_FOUND_PROBLEM,
         StatusCode::METHOD_NOT_ALLOWED => METHOD_NOT_ALLOWED_PROBLEM,
         StatusCode::NOT_IMPLEMENTED => UNSUPPORTED_PROBLEM,
@@ -356,7 +372,11 @@ fn fixed_problem(status: StatusCode) -> Response<Body> {
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, PROBLEM_JSON);
-    if status == StatusCode::METHOD_NOT_ALLOWED {
+    if status == StatusCode::UNAUTHORIZED {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    } else if status == StatusCode::METHOD_NOT_ALLOWED {
         response.headers_mut().insert(header::ALLOW, ALLOW_GET);
     }
     response
@@ -504,16 +524,19 @@ mod tests {
 
     fn app() -> Router {
         router(
-            RouteSnapshot::new(vec![
-                RouteSpec::json("/", br#"{"kind":"root"}"#.to_vec()),
-                RouteSpec::json("/pets/{pet_id}", br#"{"kind":"template"}"#.to_vec()),
-                RouteSpec::json("/pets/special", br#"{"kind":"literal"}"#.to_vec()),
-                RouteSpec::generated("/numbers/{id}", |parameters| {
-                    Ok((parameters.get("id").map(String::as_str) == Some("1"))
-                        .then(|| br#"{"id":1}"#.to_vec()))
-                }),
-                RouteSpec::unsupported_get("/skipped/{id}"),
-            ])
+            RouteSnapshot::new(
+                vec![
+                    RouteSpec::json("/", br#"{"kind":"root"}"#.to_vec()),
+                    RouteSpec::json("/pets/{pet_id}", br#"{"kind":"template"}"#.to_vec()),
+                    RouteSpec::json("/pets/special", br#"{"kind":"literal"}"#.to_vec()),
+                    RouteSpec::generated("/numbers/{id}", |parameters| {
+                        Ok((parameters.get("id").map(String::as_str) == Some("1"))
+                            .then(|| br#"{"id":1}"#.to_vec()))
+                    }),
+                    RouteSpec::unsupported_get("/skipped/{id}"),
+                ],
+                None,
+            )
             .expect("snapshot"),
         )
     }
@@ -553,6 +576,7 @@ mod tests {
     #[test]
     fn every_fixed_problem_carries_a_kebab_case_code() {
         for (problem, code) in [
+            (UNAUTHORIZED_PROBLEM, "source-mock.unauthorized"),
             (NOT_FOUND_PROBLEM, "source-mock.not-found"),
             (METHOD_NOT_ALLOWED_PROBLEM, "source-mock.method-not-allowed"),
             (UNSUPPORTED_PROBLEM, "source-mock.unsupported-route"),
@@ -693,10 +717,13 @@ mod tests {
 
     #[test]
     fn structurally_indistinguishable_templates_are_rejected() {
-        let error = RouteSnapshot::new(vec![
-            RouteSpec::json("/people/{person_id}", b"{}".to_vec()),
-            RouteSpec::json("/people/{other}", b"{}".to_vec()),
-        ])
+        let error = RouteSnapshot::new(
+            vec![
+                RouteSpec::json("/people/{person_id}", b"{}".to_vec()),
+                RouteSpec::json("/people/{other}", b"{}".to_vec()),
+            ],
+            None,
+        )
         .expect_err("ambiguous");
 
         assert!(format!("{error:#}").contains("structurally distinct"));
@@ -708,9 +735,11 @@ mod tests {
         let addr = holder.local_addr().expect("reserved address");
         drop(holder);
 
-        let snapshot =
-            RouteSnapshot::new(vec![RouteSpec::json("/ready", br#"{"ok":true}"#.to_vec())])
-                .expect("snapshot");
+        let snapshot = RouteSnapshot::new(
+            vec![RouteSpec::json("/ready", br#"{"ok":true}"#.to_vec())],
+            None,
+        )
+        .expect("snapshot");
         let (ready_tx, ready_rx) = oneshot::channel();
         let (stop_tx, stop_rx) = oneshot::channel();
 
@@ -767,9 +796,11 @@ mod tests {
         let holder = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("hold port");
         let addr = holder.local_addr().expect("held address");
         holder.set_nonblocking(true).expect("nonblocking holder");
-        let snapshot =
-            RouteSnapshot::new(vec![RouteSpec::json("/ready", br#"{"ok":true}"#.to_vec())])
-                .expect("snapshot");
+        let snapshot = RouteSnapshot::new(
+            vec![RouteSpec::json("/ready", br#"{"ok":true}"#.to_vec())],
+            None,
+        )
+        .expect("snapshot");
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed = Arc::clone(&ready);
         let error = serve_with_shutdown(
