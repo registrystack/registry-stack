@@ -279,6 +279,25 @@ by a Rhai script. For fixed Plans, `bregctl check` applies these two checks to b
   If `set` copies the input to a field, keep their schemas identical.
   Leave the input optional if callers can omit it. To empty an optional field, list it under `clear` in the patch.
 
+In a fixed Plan, Invoke and Submit skip a `set` that maps an omitted optional input to an optional field through `fromInput`.
+A create leaves the field unset. A patch keeps its current value.
+An explicit JSON `null` is invalid. For scripted Plans, the script decides which fields to set.
+
+For example, a patch sets two optional contact fields from optional inputs, `email` and `phone`.
+If you supply only the phone number, the email address stays unchanged.
+If you omit both, the patch has nothing to write.
+A `clear` on a patch or a generated identifier on a create counts as a write.
+
+Invoke and Submit return `400 request.invalid` for the first effect in Plan order with nothing to write.
+The `fieldPath` names the first optional input that effect reads, using the Action's `inputs` declaration order (`/input/<apiName>`).
+If `email` comes first, the path is `/input/email` even though either input would suffice.
+
+{/* Evidence: crates/registry-breg/src/plan.rs (omitted_optional_input_index, input_for_empty_effect);
+    crates/registry-breg/src/api/tests/immediate_action_tests.rs (invoke_patch_with_all_optional_sources_omitted_names_the_first_declared_input,
+    fixed_optional_from_input_is_typed_and_rejects_null_at_http_admission);
+    crates/registry-breg/tests/postgres_immediate_actions.rs (omitted_optional_reference_keeps_a_populated_link_on_patch,
+    create_with_a_generated_identifier_and_every_optional_source_omitted_still_creates) */}
+
 {/* Evidence: crates/registry-breg/src/immediate_actions.rs (compile_target, validate_field_type_bounds, compatible_field_types);
     crates/registry-breg/tests/immediate_action_compiler.rs (fixed_patch_target_from_an_optional_input_is_refused_at_compile,
     proposal_patch_target_from_an_optional_input_is_refused_at_compile,
