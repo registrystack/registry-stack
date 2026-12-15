@@ -169,7 +169,7 @@ journey_at_cleanup stop_live_runs
 diagnostic_code() {
 	local file code=''
 	for file in "$@"; do
-		code=$(jq -r '(.diagnostics[0].code // .error.code // empty)' "$file" 2>/dev/null || true)
+		code=$(jq -r '(.diagnostics[0].code // .error.code // .askOnStart.diagnostics[0].code // empty)' "$file" 2>/dev/null || true)
 		if [[ -z "$code" ]]; then
 			code=$(perl -ne 'if (/^error\[([a-z0-9.-]+)\]/) { print $1; last }' "$file")
 		fi
@@ -377,37 +377,6 @@ stop_adapter_source() {
 }
 journey_at_cleanup stop_adapter_source
 
-start_evidence_source() {
-	local project=$1 port
-	port=$(
-		python3 - <<'PYPORT'
-import socket
-
-with socket.socket() as listener:
-    listener.bind(("127.0.0.1", 0))
-    print(listener.getsockname()[1])
-PYPORT
-	)
-	perl -pi -e "s@http://127[.]0[.]0[.]1:8081@http://127.0.0.1:$port@" "$project/local-target.yaml"
-	python3 "$JOURNEY_ROOT/products/evidence/tests/fixtures/serve-source.py" --port "$port" &
-	EVIDENCE_SOURCE_PID=$!
-	journey_poll 10 -- evidence_source_ready "$port"
-}
-
-evidence_source_ready() {
-	local port=$1
-	(: >"/dev/tcp/127.0.0.1/$port") 2>/dev/null
-}
-
-stop_evidence_source() {
-	if [[ -n "${EVIDENCE_SOURCE_PID:-}" ]]; then
-		kill "$EVIDENCE_SOURCE_PID" 2>/dev/null || true
-		wait "$EVIDENCE_SOURCE_PID" 2>/dev/null || true
-		EVIDENCE_SOURCE_PID=''
-	fi
-}
-journey_at_cleanup stop_evidence_source
-
 # write_keep PRODUCT WORK PROJECT URL RUN: write data using the starter's
 # contract and set the path and expected value for the read after restart.
 write_keep() {
@@ -484,16 +453,19 @@ write_keep() {
 }
 
 # start_run STEP PROJECT: `rstack dev start` on PROJECT as part of STEP. Sets
-# RUN, BASE_URL and START_FILE (the report) on success. Returns the command's
-# status; the caller records the outcome.
+# START_FILE (the report) and, on success, RUN. Returns the command's status
+# so the caller can record the outcome.
 start_run() {
-	local step=$1 project=$2 status=0 project_arg=./${2##*/}
+	local step=$1 project=$2 status=0 project_arg=./${2##*/} ready_run
 	journey_step "$step" --cwd "${project%/*}" --timeout 240 --concepts run-id-and-ttl,journey-file \
 		--typed "rstack dev start $project_arg" -- rstack_dev start "$project_arg" || status=$?
 	START_FILE=$JOURNEY_STEP_STDOUT
 	if [[ $status -eq 0 ]]; then
 		RUN=$(jq -er '.run_id' "$START_FILE") || journey_harness_failure "the start report of $CELL names no run id; see $START_FILE"
 		LIVE_RUNS+="$RUN"$'\n'
+	elif [[ $status -eq 1 ]] && ready_run=$(jq -er 'select(.status == "ready") | .run_id' "$START_FILE" 2>/dev/null); then
+		# A failed journey or first ask leaves the run live. Keep its ID only for cleanup.
+		LIVE_RUNS+="$ready_run"$'\n'
 	fi
 	return "$status"
 }
@@ -650,7 +622,6 @@ walk_product() {
 		fi
 		;;
 	adapter) start_adapter_source "$project" "$work" ;;
-	evidence) start_evidence_source "$project" ;;
 	esac
 	start_run start "$project" || status=$?
 	if [[ $status -ne 0 ]]; then
@@ -873,7 +844,6 @@ walk_product() {
 		journey_harness_failure "a container of run $last remains after its stop"
 	[[ "$RSTACK_ATTACHMENTS" != compose ]] || verify_compose_services_running
 	journey_pass stop
-	[[ "$product" != evidence ]] || stop_evidence_source
 	journey_cell_end
 }
 

@@ -1393,17 +1393,21 @@ bind_casework_producer "$1" http://127.0.0.1:19000/realms/registry fixture-subje
 
 
 class LocalHookWalk(unittest.TestCase):
-    def walk(self, product, delivered):
+    def functions(self, *names):
         script = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
         functions = []
-        for name in (
-            "walk_product", "recipe", "write_keep", "hook_received", "breg_hook_matches",
-            "managed_hook_url", "check_managed_hook",
-            "documents_ready_hook", "documents_ready_matches",
-        ):
+        for name in names:
             match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
             self.assertIsNotNone(match, name)
             functions.append(match.group(0))
+        return "\n".join(functions)
+
+    def walk(self, product, delivered):
+        functions = self.functions(
+            "walk_product", "recipe", "write_keep", "hook_received", "breg_hook_matches",
+            "managed_hook_url", "check_managed_hook",
+            "documents_ready_hook", "documents_ready_matches",
+        )
         driver = r"""
 source "$1/lib.sh"
 scratch=$2 product=$3 delivered=$4
@@ -1422,8 +1426,8 @@ add_documents_hooks() { :; }
 prepare_compose_attachments() { printf '%s\n' 'prepare Compose attachments' >>"$trace"; }
 verify_sibling_hook() { printf 'check sibling hook %s\n' "$1" >>"$trace"; }
 verify_compose_services_running() { printf '%s\n' 'Compose services outlive rstack' >>"$trace"; }
-start_evidence_source() { :; }
-stop_evidence_source() { :; }
+start_evidence_source() { printf '%s\n' 'start separate source' >>"$trace"; }
+stop_evidence_source() { printf '%s\n' 'stop separate source' >>"$trace"; }
 measure_reader_action() {
     if [[ "$delivered" == first-hour ]]; then
         journey_step "$1" -- true
@@ -1619,7 +1623,7 @@ journey_finish
         with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)
             result = subprocess.run(
-                ["bash", "-euo", "pipefail", "-c", "\n".join(functions) + driver,
+                ["bash", "-euo", "pipefail", "-c", functions + driver,
                  "local-hook-walk", str(TABLES), directory, product, delivered],
                 env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
                 capture_output=True, text=True, timeout=15,
@@ -1660,8 +1664,36 @@ journey_finish
     def test_evidence_first_read_uses_the_checked_start(self):
         result, outcomes, trace = self.walk("evidence", "first-hour")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(trace[-1], "4")
+        self.assertEqual(trace, ["4"])
         self.assertIn(("issuer", "pass"), outcomes)
+
+    def test_failed_ask_preserves_the_error_and_stops_the_ready_run(self):
+        functions = self.functions("start_run", "diagnostic_code", "stop_live_runs")
+        driver = r"""
+LIVE_RUNS='' CELL=evidence JOURNEY_STEP_STDOUT=$1
+journey_step() { return 1; }
+stop_run() { printf 'stop %s\n' "$1"; }
+status=0
+start_run start "$2/project" || status=$?
+printf 'diagnostic %s\n' "$(diagnostic_code "$START_FILE")"
+stop_live_runs
+exit "$status"
+"""
+        run = "a" * 32
+        report = {
+            "status": "ready", "run_id": run,
+            "askOnStart": {"ok": False, "diagnostics": [{"code": "evidencectl.domain-refusal"}]},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "start.json"
+            path.write_text(json.dumps(report), encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", functions + driver, "failed-ask", str(path), directory],
+                capture_output=True, text=True, timeout=10,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.splitlines(), ["diagnostic evidencectl.domain-refusal", f"stop {run}"])
 
     def test_scheduling_reports_unexercised_and_keeps_walking(self):
         result, outcomes, trace = self.walk("scheduling", "no")
