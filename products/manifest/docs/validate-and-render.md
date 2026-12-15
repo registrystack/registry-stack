@@ -285,10 +285,13 @@ JSON file to stdout. The command keeps only the chosen `operationId` entries, th
 local `#/components/...` definitions, and referenced `securitySchemes`. Retained callbacks keep
 their explicit or inherited security requirements too. Response links survive only when an
 `operationId` or an exact local `operationRef` such as `#/paths/~1items/get` points to a
-selected operation. Links never add operations to the selection.
+selected operation. Links never add operations to the selection. For `discriminator.mapping`,
+use a local schema name or `#/components/schemas/Name`. The command includes the mapped
+schemas and their dependencies, and refuses unresolved or external targets.
 
 The command removes example annotations. Check schema `const`, `enum` and `default` values
-before publishing. These retain literal data, including fields named `example` and `examples`.
+and any response link parameters and request bodies before publishing. These retain literal
+data, including fields named `example` and `examples`.
 
 ```sh
 cargo run --bin registry-manifest -- select-openapi \

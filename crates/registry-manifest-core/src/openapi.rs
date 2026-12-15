@@ -47,6 +47,8 @@ pub enum OpenApiError {
     ExternalReference,
     #[error("Define named security schemes in components.securitySchemes and resolve every local $ref inside the document without cycles or path-item indirection.")]
     UnresolvedReference,
+    #[error("Map each discriminator value to a local schema name or a #/components/schemas/Name reference.")]
+    InvalidMapping,
     #[error("Set an unambiguous HTTPS server URL without server variables, credentials, query, fragment, or empty path segments (HTTP is allowed only on localhost, 127.0.0.1, or [::1]).")]
     InvalidServer,
     #[error("The OpenAPI server URL does not match the expected service endpoint URL.")]
@@ -428,6 +430,8 @@ enum Context {
     Components,
     Responses,
     Response,
+    Links,
+    Link,
     Names,
     Schema,
     SchemaNames,
@@ -439,6 +443,7 @@ impl Context {
         match section {
             "schemas" => Self::Schema,
             "responses" => Self::Response,
+            "links" => Self::Link,
             _ => Self::OpenApi,
         }
     }
@@ -447,12 +452,17 @@ impl Context {
         match self {
             Self::Components if key == "schemas" => Self::SchemaNames,
             Self::Components if key == "responses" => Self::Responses,
+            Self::Components if key == "links" => Self::Links,
             Self::Components => Self::Names,
+            Self::Links => Self::Link,
+            Self::Link if matches!(key, "requestBody" | "parameters") => Self::Literal,
+            Self::Link => Self::OpenApi,
+            Self::Response if key == "links" => Self::Links,
             Self::Responses => Self::Response,
             Self::Names => Self::OpenApi,
             Self::SchemaNames => Self::Schema,
             Self::Schema => match key {
-                "const" | "enum" | "default" => Self::Literal,
+                "const" | "enum" | "default" | "discriminator" => Self::Literal,
                 "properties" | "patternProperties" | "$defs" | "definitions"
                 | "dependentSchemas" | "dependencies" => Self::SchemaNames,
                 "allOf"
@@ -477,7 +487,7 @@ impl Context {
                 "responses" => Self::Responses,
                 "components" => Self::Components,
                 "schema" => Self::Schema,
-                "security" | "scopes" | "paths" | "headers" | "content" | "encoding" | "links"
+                "security" | "scopes" | "paths" | "headers" | "content" | "encoding"
                 | "callbacks" | "webhooks" => Self::Names,
                 _ => Self::OpenApi,
             },
@@ -486,8 +496,33 @@ impl Context {
     }
 
     fn keywords(self) -> bool {
-        matches!(self, Self::OpenApi | Self::Schema | Self::Response)
+        matches!(
+            self,
+            Self::OpenApi | Self::Schema | Self::Response | Self::Link
+        )
     }
+}
+
+// Discriminator mapping keys are instance values, even when named "example"
+// or "$ref". Only their destinations add dependencies to the public schema.
+fn visit_mapping(
+    mapping: &Value,
+    visit: &mut impl FnMut(&str) -> Result<(), OpenApiError>,
+) -> Result<(), OpenApiError> {
+    let entries = mapping.as_object().ok_or(OpenApiError::InvalidMapping)?;
+    for target in entries.values() {
+        let value = target.as_str().ok_or(OpenApiError::InvalidMapping)?;
+        let name = value.strip_prefix("#/components/schemas/").unwrap_or(value);
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        {
+            return Err(OpenApiError::InvalidMapping);
+        }
+        visit(&format!("#/components/schemas/{name}"))?;
+    }
+    Ok(())
 }
 
 fn visit_refs(
@@ -498,6 +533,11 @@ fn visit_refs(
     match value {
         _ if context == Context::Literal => {}
         Value::Object(map) => {
+            if context == Context::Schema {
+                if let Some(mapping) = map.get("discriminator").and_then(|d| d.get("mapping")) {
+                    visit_mapping(mapping, visit)?;
+                }
+            }
             for (key, child) in map {
                 if context.keywords() && key == "$ref" {
                     visit(child.as_str().ok_or(OpenApiError::InvalidDocument)?)?;

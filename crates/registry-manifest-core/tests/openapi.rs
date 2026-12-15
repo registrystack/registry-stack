@@ -590,7 +590,7 @@ fn select_public_openapi_supports_server_override_and_bounds() {
 #[test]
 fn response_links_only_target_operations_in_the_public_selection() {
     let links = json!({
-        "lookup": {"operationId":"getItem"},
+        "lookup": {"operationId":"getItem","parameters":{"example":"$response.body#/id"}},
         "read": {"operationRef":"#/paths/~1items~1{id}/get"},
         "again": {"operationId":"createItem"},
         "shared": {"$ref":"#/components/links/get"},
@@ -610,7 +610,9 @@ fn response_links_only_target_operations_in_the_public_selection() {
                 "description":"Accepted","links":{"follow":{"$ref":"#/components/links/get"}},
                 "content":{"application/json":{"schema":{"const":{"links":links}}}}
             }},
-            "links":{"get":{"$ref":"#/components/links/follow"},"follow":{"operationId":"getItem"}}
+            "links":{"get":{"$ref":"#/components/links/follow"},"follow":{
+                "operationId":"getItem","requestBody":{"examples":["one"],"$ref":"literal"}
+            }}
         }
     });
     let bytes = serde_json::to_vec(&source).unwrap();
@@ -634,4 +636,46 @@ fn response_links_only_target_operations_in_the_public_selection() {
     }
     assert!(published.get("elsewhere").is_none());
     assert_eq!(both["components"], source["components"]);
+}
+
+#[test]
+fn discriminator_mappings_keep_named_and_pointer_subtypes_and_check_targets() {
+    let mut api = json!({
+        "openapi":"3.1.0", "info":{"title":"Registry","version":"1"},
+        "paths":{"/status":{"get":{"operationId":"status","responses":{
+            "200":{"description":"ok","content":{"application/json":{"schema":{
+                "$ref":"#/components/schemas/Record"
+            }}}}
+        }}}},
+        "components":{"schemas":{
+            "Record":{"type":"object","discriminator":{"propertyName":"kind","mapping":{
+                "example":"#/components/schemas/Individual", "examples":"Household"
+            }}},
+            "Individual":{"allOf":[{"$ref":"#/components/schemas/Record"},{"type":"object"}]},
+            "Household":{"properties":{"head":{"$ref":"#/components/schemas/Person"}}},
+            "Person":{"type":"string"},
+            "Private":{"type":"number"}
+        }}
+    });
+    let select =
+        |api: &Value| select_public_openapi(&serde_json::to_vec(api).unwrap(), &["status"], None);
+    let subset = select(&api).unwrap();
+    let schemas = &subset["components"]["schemas"];
+    for name in ["Record", "Individual", "Household", "Person"] {
+        assert_eq!(schemas[name], api["components"]["schemas"][name]);
+    }
+    assert!(schemas.get("Private").is_none());
+    for missing in [
+        "Missing",
+        "#/components/schemas/Missing",
+        "https://other.example/schema",
+        "#/info",
+    ] {
+        api["components"]["schemas"]["Record"]["discriminator"]["mapping"]["example"] =
+            json!(missing);
+        assert!(select(&api).is_err());
+        assert!(
+            extract_public_openapi(&serde_json::to_vec(&api).unwrap(), CONTRACT_URL, None).is_err()
+        );
+    }
 }
