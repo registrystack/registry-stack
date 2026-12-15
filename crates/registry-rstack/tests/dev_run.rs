@@ -4477,6 +4477,39 @@ fn init_evidence_starter(root: &std::path::Path) {
     assert!(init.status.success(), "evidence init: {}", init.status);
 }
 
+fn assert_no_live_evidence_runs(state: &std::path::Path) {
+    let remaining = live_runs(state);
+    for id in &remaining {
+        let cleanup = evidence_only_dev(state, None, true)
+            .args(["stop", id])
+            .output()
+            .unwrap();
+        assert!(cleanup.status.success(), "cleanup: {}", cleanup.status);
+    }
+    assert!(remaining.is_empty(), "unexpected live Evidence run");
+}
+
+fn project_tree_digest(directory: &std::path::Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+
+    let mut entries = fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut hash = Sha256::new();
+    for entry in entries {
+        let kind = entry.file_type()?;
+        hash.update(entry.file_name().as_encoded_bytes());
+        hash.update([0, u8::from(kind.is_dir())]);
+        if kind.is_dir() {
+            hash.update(project_tree_digest(&entry.path())?);
+        } else if kind.is_file() {
+            hash.update(Sha256::digest(fs::read(entry.path())?));
+        } else {
+            return Err(std::io::Error::other("unexpected project entry"));
+        }
+    }
+    Ok(hash.finalize().into())
+}
+
 #[test]
 fn evidence_starter_runs_and_stops_without_a_separate_source() {
     fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
@@ -4506,20 +4539,19 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
             .output()
             .unwrap()
     };
+    let before = project_tree_digest(&project).unwrap();
     // A failed journey or ask can leave a live run. Stop before asserting.
     let stop = || {
+        let running = project_tree_digest(&project);
         let stopped = dev("stop", true);
-        let remaining = live_runs(&state);
-        for id in &remaining {
-            let cleanup = evidence_only_dev(&state, None, true)
-                .args(["stop", id])
-                .output()
-                .unwrap();
-            assert!(cleanup.status.success(), "cleanup: {}", cleanup.status);
-        }
+        assert_no_live_evidence_runs(&state);
         assert!(!marker.try_exists().unwrap(), "ran project serve-source.py");
         assert!(stopped.status.success(), "dev stop: {}", stopped.status);
-        assert!(remaining.is_empty(), "dev stop left a live run");
+        assert!(running.unwrap() == before, "dev start changed the project");
+        assert!(
+            project_tree_digest(&project).unwrap() == before,
+            "dev stop changed the project"
+        );
     };
 
     let loopback_origin = |origin: &str| {
@@ -4822,15 +4854,49 @@ fn recovery_releases_a_source_mock_after_supervisor_loss() {
     mock.assert_gone();
 }
 
+fn set_register_origin(project: &std::path::Path, origin: &str) {
+    let target = project.join("local-target.yaml");
+    let text = fs::read_to_string(&target).unwrap();
+    assert!(text.contains("http://127.0.0.1:8081"));
+    fs::write(target, text.replace("http://127.0.0.1:8081", origin)).unwrap();
+}
+
+#[test]
+fn a_target_pointed_elsewhere_starts_no_source() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    copy_tree(&example_project("evidence/examples/standalone"), &project);
+    set_register_origin(&project, "http://register.example.invalid:8081");
+
+    let started = evidence_only_dev(&state, None, true)
+        .current_dir(&project)
+        .arg("start")
+        .output()
+        .unwrap();
+    assert_no_live_evidence_runs(&state);
+    assert!(
+        !state.try_exists().unwrap(),
+        "dev start allocated run state"
+    );
+    assert_eq!(started.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("rstack.dev.source-mock-target"));
+}
+
 /// A separately served register from the test fixtures, stopped when dropped.
 struct SyntheticSource(Child);
 
 impl SyntheticSource {
-    /// Copies the example to `project`, points its source connection at a free
-    /// port and serves the source there.
+    /// Initialize from an explicit starter without sourceMocks and serve its
+    /// register separately, even though the starter still contains mocks/.
     fn start(project: &std::path::Path) -> Self {
-        copy_tree(&example_project("evidence/examples/standalone"), project);
-        let plan_path = project.join("dev.yaml");
+        let starter = project.with_file_name("starter");
+        copy_tree(&example_project("evidence/examples/standalone"), &starter);
+        let plan_path = starter.join("dev.yaml");
         let mut plan = registry_platform_yaml::Reader::new("dev.yaml")
             .scan(&fs::read(&plan_path).unwrap())
             .unwrap()
@@ -4838,15 +4904,16 @@ impl SyntheticSource {
             .to_json_value();
         plan.as_object_mut().unwrap().remove("sourceMocks").unwrap();
         fs::write(plan_path, serde_norway::to_string(&plan).unwrap()).unwrap();
+        let init = Command::new(host("evidencectl"))
+            .args(["init", "--profile", "local", "--starter"])
+            .arg(&starter)
+            .arg(project)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "explicit starter: {}", init.status);
         let port = closed_loopback_port();
-        let target = project.join("local-target.yaml");
-        let text = fs::read_to_string(&target).unwrap();
-        assert!(text.contains("http://127.0.0.1:8081"));
-        fs::write(
-            &target,
-            text.replace("http://127.0.0.1:8081", &format!("http://127.0.0.1:{port}")),
-        )
-        .unwrap();
+        set_register_origin(project, &format!("http://127.0.0.1:{port}"));
         let child = Command::new(system_binary("python3"))
             .arg(example_project("evidence/tests/fixtures/serve-source.py"))
             .args(["--port", &port.to_string()])
