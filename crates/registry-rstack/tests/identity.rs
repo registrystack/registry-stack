@@ -892,6 +892,108 @@ fn check_applies_the_cross_file_rules_given_facts() {
     assert_eq!(refused.status.code(), Some(1));
 }
 
+fn two_registers() -> Workspace {
+    let workspace = Workspace::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../registry-thunderid-tooling/fixtures/identity");
+    fs::copy(fixture.join("deployment.yaml"), workspace.deployment()).unwrap();
+    for file in [
+        "service.yaml",
+        "keys/case-portal.jwks.json",
+        "keys/field-agent.jwks.json",
+        "keys/task-agent.jwks.json",
+    ] {
+        fs::copy(fixture.join(file), workspace.path("deployment").join(file)).unwrap();
+    }
+    for file in ["facts-breg.yaml", "facts-evidence.yaml"] {
+        fs::copy(fixture.join(file), workspace.path(file)).unwrap();
+    }
+    let facts = fs::read_to_string(workspace.path("facts-breg.yaml")).unwrap();
+    fs::write(
+        workspace.path("facts-land.yaml"),
+        facts.replace("urn:breg:example", "urn:breg:land"),
+    )
+    .unwrap();
+    workspace
+}
+
+fn named_registers() -> Workspace {
+    let workspace = two_registers();
+    let deployment = workspace.deployment();
+    let mut contents = fs::read_to_string(&deployment)
+        .unwrap()
+        .replace("product: breg", "product: farmers");
+    contents.push_str("\naudiences:\n  farmers: urn:breg:example\n  land: urn:breg:land\n");
+    fs::write(deployment, contents).unwrap();
+
+    // The service role reads land. The human roles use the browser app's register.
+    let service = workspace.path("deployment/service.yaml");
+    let roles = fs::read_to_string(&service)
+        .unwrap()
+        .replacen("breg:", "land:", 1)
+        .replace("breg:", "farmers:");
+    fs::write(service, roles).unwrap();
+    workspace
+}
+
+fn check_registers(workspace: &Workspace, second: &str) -> Output {
+    workspace.rstack(
+        &[
+            "--format",
+            "json",
+            "identity",
+            "check",
+            workspace.deployment().to_str().unwrap(),
+            "--facts",
+            "facts-breg.yaml",
+            "--facts",
+            second,
+            "--facts",
+            "facts-evidence.yaml",
+        ],
+        None,
+    )
+}
+
+#[test]
+fn check_accepts_two_registers_named_in_the_deployment() {
+    let workspace = named_registers();
+    let run = check_registers(&workspace, "facts-land.yaml");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn check_refuses_two_unnamed_registers_and_a_repeated_file() {
+    let workspace = two_registers();
+    for (second, code, path) in [
+        (
+            "facts-breg.yaml",
+            "identity.facts.duplicate-product",
+            "facts[1]/product",
+        ),
+        (
+            "facts-land.yaml",
+            "identity.facts.instance-unnamed",
+            "facts[0]/audience",
+        ),
+    ] {
+        let run = check_registers(&workspace, second);
+        assert_eq!(run.status.code(), Some(1), "{second}");
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let diagnostic = &report["diagnostics"][0];
+        assert!(diagnostic["code"] == code, "expected {code}");
+        assert!(diagnostic["path"] == path, "expected {path}");
+    }
+}
+
+#[test]
+fn check_without_facts_accepts_roles_that_use_audience_names() {
+    let workspace = named_registers();
+    let deployment = workspace.deployment();
+    let run = workspace.rstack(&["identity", "check", deployment.to_str().unwrap()], None);
+    assert_eq!(run.status.code(), Some(0));
+}
+
 #[test]
 fn check_of_a_deployment_with_an_exchange_client_needs_the_session_runtime_file() {
     let workspace = Workspace::new();
