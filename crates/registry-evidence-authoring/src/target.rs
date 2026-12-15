@@ -3,7 +3,8 @@ use crate::{
     finding::{FieldPath, Finding},
     formats::{decode_authored, findings_report},
     project::{
-        ActorKind, AuthorityKind, BindingMode, EvidenceProject, Representation, ValueOrigin,
+        authored_diagnostic, label_finding, ActorKind, AuthorityKind, BindingMode, EvidenceProject,
+        Representation, ValueOrigin,
     },
 };
 use registry_platform_yaml::{
@@ -208,9 +209,33 @@ pub struct EvidenceTarget {
 
 pub fn read_target(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceTarget>, Report> {
     let decoded = decode_authored::<EvidenceTarget>(file, bytes, &TARGET)?;
-    let report = decoded
-        .document
-        .report_with(target_id_collision_diagnostics(&decoded));
+    let document = &decoded.document;
+    let mut diagnostics = target_id_collision_diagnostics(&decoded);
+    if let Some(display) = &decoded.value.service.issuer_display {
+        let at = FieldPath::root().key("service").key("issuerDisplay");
+        let mut findings = Vec::new();
+        if let Err(error) = display.label.validate() {
+            findings.push(label_finding(
+                Some(document),
+                at.clone().key("label"),
+                error,
+            ));
+        }
+        if let Some(logo) = &display.logo {
+            logo.validate(
+                Some(document),
+                Some(&display.label),
+                at.key("logo"),
+                &mut findings,
+            );
+        }
+        diagnostics.extend(
+            findings
+                .iter()
+                .map(|finding| authored_diagnostic(document, "target", finding)),
+        );
+    }
+    let report = document.report_with(diagnostics);
     if report.has_errors() {
         Err(report)
     } else {

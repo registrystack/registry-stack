@@ -764,21 +764,31 @@ pub fn read_project(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceProject>
         Some(&mut decoded.document),
     ));
     let document = &decoded.document;
-    let diagnostics = findings.iter().map(|finding| match finding.code {
-        "display-label" | "display-locale" => document.diagnostic_at_key(
-            Severity::Error,
-            &finding_code("project", finding.code),
-            &finding.field.to_json_pointer(),
-            &finding.message,
-            finding_action(finding.code),
-        ),
-        _ => finding_diagnostic(document, "project", finding),
-    });
+    let diagnostics = findings
+        .iter()
+        .map(|finding| authored_diagnostic(document, "project", finding));
     let report = document.report_with(diagnostics.chain(integrity));
     if report.has_errors() {
         return Err(report);
     }
     Ok(decoded)
+}
+
+pub(crate) fn authored_diagnostic(
+    document: &Document,
+    area: &str,
+    finding: &Finding,
+) -> Diagnostic {
+    match finding.code {
+        "display-label" | "display-locale" => document.diagnostic_at_key(
+            Severity::Error,
+            &finding_code(area, finding.code),
+            &finding.field.to_json_pointer(),
+            &finding.message,
+            finding_action(finding.code),
+        ),
+        _ => finding_diagnostic(document, area, finding),
+    }
 }
 
 type ProjectIdNamespace<'a> = (&'static str, bool, Vec<(&'a str, FieldPath)>);
