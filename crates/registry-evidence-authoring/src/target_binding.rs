@@ -719,11 +719,17 @@ impl TargetService {
         &self,
     ) -> Result<(serde_json::Value, serde_json::Value), serde_json::Error> {
         let mut service = serde_json::to_value(self)?;
-        service
+        let fields = service
             .as_object_mut()
-            .expect("a typed target service serializes as an object")
-            .remove("issuer");
-        Ok((service, serde_json::json!({"uri": self.issuer})))
+            .expect("a typed target service serializes as an object");
+        let uri = fields
+            .remove("issuer")
+            .expect("a target service has an issuer");
+        let mut issuer = serde_json::json!({"uri": uri});
+        if let Some(display) = fields.remove("issuerDisplay") {
+            issuer["display"] = display;
+        }
+        Ok((service, issuer))
     }
 }
 

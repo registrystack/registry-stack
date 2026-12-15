@@ -393,7 +393,8 @@ pub fn compile_with_pack_routes(
         for (name, output) in &definition.outputs {
             let mut constraints = serde_json::to_value(output).expect("Output serializes");
             let map = constraints.as_object_mut().expect("Output is object");
-            for field in ["concept", "type", "sdJwtVc", "label", "description"] {
+            let label = map.remove("label");
+            for field in ["concept", "type", "sdJwtVc", "description"] {
                 map.remove(field);
             }
             if output.value_type == "controlled-category" && !output.values.is_empty() {
@@ -544,6 +545,9 @@ pub fn compile_with_pack_routes(
                 )?;
             }
             let mut concept = json!({"handle":name,"uri":output.concept,"type":output.value_type,"required":true,"constraints":constraints});
+            if let Some(label) = label {
+                concept["label"] = label;
+            }
             if let Some(projection) = &output.sd_jwt_vc {
                 concept["sdJwtVc"] = json!(projection);
             }
@@ -603,6 +607,12 @@ pub fn compile_with_pack_routes(
                 .key("derivation"),
         )?;
         let mut requirement = json!({"handle":id,"uri":definition.semantics.requirement,"question":definition.question,"kind":definition.semantics.kind,"grantCeiling":definition.grant_ceiling,"representations":definition.representations,"acquisition":definition.acquisition,"purposes":[definition.purpose],"subjectRoles":definition.subjects.iter().map(|subject| json!({"role":subject.role,"cardinality":"one","lookups":subject.selectors})).collect::<Vec<_>>(),"referenceFrameworks":definition.semantics.reference_frameworks,"evidenceType":definition.semantics.evidence_type,"observationTimezone":definition.observation_timezone,"validitySeconds":definition.validity_seconds,"subjectBinding":definition.subject_binding,"derivation":{"script":derive_path,"parameters":definition.derive.parameters},"concepts":concepts,"disclosureGuard":definition.disclosure_guard.clone().unwrap_or_else(|| json!({"families":[definition.semantics.requirement]})),"existenceDisclosure":definition.existence_disclosure});
+        if let Some(label) = &definition.label {
+            requirement["label"] = json!(label);
+        }
+        if let Some(display) = &definition.display {
+            requirement["display"] = json!(display);
+        }
         if !definition.derive.selector_inputs.is_empty() {
             requirement["derivation"]["selectorInputs"] = json!(definition.derive.selector_inputs);
         }
@@ -1512,9 +1522,11 @@ pub fn definition_dependencies(project: &EvidenceProject, id: &str) -> Option<Va
     let source_ids = definition.acquisition.source_ids();
     let function_ids = BTreeSet::from([&definition.derive.function]);
     let mut behavior = serde_json::to_value(definition).ok()?;
-    behavior.as_object_mut()?.remove("question");
+    let fields = behavior.as_object_mut()?;
+    fields.remove("question");
+    fields.remove("display");
     // Keep the existing dependency projection independent of authoring keys.
-    let derive = behavior.get_mut("derive")?.as_object_mut()?;
+    let derive = fields.get_mut("derive")?.as_object_mut()?;
     let reference = derive.remove("derivation")?;
     derive.insert("function".to_owned(), reference);
     // Each consumed Function keeps its `id` member, so a dependency revision
