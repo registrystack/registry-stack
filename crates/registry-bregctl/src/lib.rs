@@ -1212,7 +1212,7 @@ enum ReviewRecoveryCommand {
     ///
     /// Retry lease-expired only while attempts remain. A retry preserves the
     /// attempt count. If an outage exhausted the budget, each retry grants one
-    /// more attempt. After 1,000 attempts BReg refuses retries. A separately
+    /// more attempt. After 1,000 attempts, the registry refuses retries. A separately
     /// authorised person can still apply the Proposal manually.
     RetryApplication(ReviewRecoveryExactArgs),
 }
