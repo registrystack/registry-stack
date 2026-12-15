@@ -1074,7 +1074,9 @@ together:
 Through authenticated discovery, callers see definition and output labels for every
 definition they can use, even without wallet delivery.
 Review existing labels before you repackage the project.
-Move reviewer notes to `description` and keep each label or translation within 1 to 256 UTF-8 bytes.
+Move reviewer notes to `description` and keep each label or translation within 1 to 256 characters.
+In the [tested Inji Mobile build](../../../configure/evidence-oid4vci/#display-on-an-android-emulator),
+a labelled fact disappeared from the details view when its claim name contained a dot.
 
 The Rust client's default 256 KiB read limit applies to the whole discovery document each
 caller receives.
@@ -1099,8 +1101,14 @@ A display-only edit changes the bundle digest.
 Relying parties can keep their `configurationRevision` pins.
 If you run `evidence-oid4vci`, stop it and discard outstanding offers before replacing the bundle.
 Follow the [coordinated cutover](../../../configure/evidence-oid4vci/#serve) even for a translation change.
+Older Evidence runtimes reject bundles that these tools package with display fields,
+so repackage with the matching tools when rolling back.
 
 {/* Evidence: crates/registry-evidence/src/runtime.rs, discover, discovery_definition, discovery_concept;
+    crates/registry-platform-yaml/src/types.rs, localized_text_checks_character_and_language_counts;
+    products/evidence/fixtures/interoperability/inji-oid4vci/display-receipt.json, remainingWalletBehaviour;
+    crates/registry-evidence-authoring/src/compile.rs;
+    crates/registry-evidence/src/config.rs, IssuerConfig, RequirementConfig, ConceptConfig;
     crates/registry-evidence/src/runtime_tests.rs, discovery_publishes_authored_display_and_omits_it_when_absent;
     crates/registry-evidence-client/src/config.rs, DEFAULT_MAX_METADATA_BYTES;
     crates/registry-evidence-client/src/client.rs, discover(), get_json,

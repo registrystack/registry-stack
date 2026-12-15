@@ -468,7 +468,11 @@ evidence creation. It performs no source credential resolution, source call,
 signing, or evidence-data audit write. The operation accepts no query
 parameters or request body; callers cannot filter it into a definition oracle.
 
-Human-readable titles, descriptions, legal references, examples, and support
+Authenticated discovery includes any definition and output labels for the
+definitions the caller can use, even without wallet delivery. Each label or
+translation must contain 1 to 256 characters.
+
+Descriptions, legal references, examples, and support
 contacts remain static onboarding documentation. The runtime response and that
 documentation must not include source origins or identifiers, source paths,
 response projections, scripts, adapter parameters, secret references,
