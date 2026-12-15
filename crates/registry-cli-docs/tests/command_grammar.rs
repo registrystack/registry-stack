@@ -33,6 +33,44 @@ fn long_names(cmd: &Command) -> impl Iterator<Item = &str> {
 }
 
 #[test]
+fn junit_is_a_format_value_only_of_bregctl_caseworkctl_and_evidencectl() {
+    let products = [
+        registry_bregctl::command(),
+        registry_caseworkctl::command(),
+        registry_evidencectl::command(),
+    ];
+    for root in &products {
+        assert!(
+            option(root, "format")
+                .get_possible_values()
+                .iter()
+                .any(|value| value.get_name() == "junit"),
+            "{} lacks --format junit",
+            root.get_name()
+        );
+    }
+
+    // Some binaries declare --format only on subcommands.
+    fn offers_junit(cmd: &registry_cli_docs::CommandReference) -> bool {
+        cmd.options.iter().any(|option| {
+            option.display.starts_with("--format ")
+                && option.possible_values.iter().any(|value| value == "junit")
+        }) || cmd.subcommands.iter().any(offers_junit)
+    }
+
+    // Include rstack here. It forwards JUnit without offering it as its own format.
+    for binary in registry_cli_docs::catalog().binaries {
+        if !products.iter().any(|root| root.get_name() == binary.name) {
+            assert!(
+                !offers_junit(&binary),
+                "{} offers --format junit",
+                binary.name
+            );
+        }
+    }
+}
+
+#[test]
 fn bregctl_rejects_retired_spellings_even_as_hidden_aliases() {
     fn check(cmd: &Command) {
         let path = cmd.get_bin_name().unwrap_or(cmd.get_name());
