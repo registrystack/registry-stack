@@ -1075,8 +1075,7 @@ fn check_without_facts_accepts_roles_that_use_audience_names() {
     assert_eq!(run.status.code(), Some(0));
 }
 
-#[test]
-fn check_of_a_deployment_with_an_exchange_client_needs_the_session_runtime_file() {
+fn exchange_workspace(extra_client: &str) -> Workspace {
     let workspace = Workspace::new();
     let deployment = workspace.deployment();
     let mut contents = fs::read_to_string(&deployment).unwrap();
@@ -1089,6 +1088,7 @@ sessionExchangeClients:
     roles: []
 ",
     );
+    contents.push_str(extra_client);
     fs::write(&deployment, contents).unwrap();
     let facts = workspace.path("facts.yaml");
     let admitted = fs::read_to_string(examples().join("identity-facts.yaml"))
@@ -1098,20 +1098,27 @@ sessionExchangeClients:
             "allowedClients:\n  - portal-exchange\n",
         );
     fs::write(&facts, admitted).unwrap();
+    workspace
+}
 
-    let run = workspace.rstack(
-        &[
-            "--format",
-            "json",
-            "identity",
-            "check",
-            deployment.to_str().unwrap(),
-            "--facts",
-            facts.to_str().unwrap(),
-        ],
-        None,
-    );
+fn check_exchange(workspace: &Workspace, options: &[&str]) -> Output {
+    let deployment = workspace.deployment();
+    let mut args = vec![
+        "--format",
+        "json",
+        "identity",
+        "check",
+        deployment.to_str().unwrap(),
+    ];
+    args.extend_from_slice(options);
+    workspace.rstack(&args, None)
+}
+
+fn assert_runtime_warning(run: &Output, exit: i32) {
+    assert_eq!(run.status.code(), Some(exit));
     let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(report["errors"], 0);
+    assert_eq!(report["warnings"], 1);
     let diagnostics = report["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1);
     let warning = &diagnostics[0];
@@ -1123,7 +1130,71 @@ sessionExchangeClients:
             == "the Session exchange clients were not checked against a Session runtime file"
     );
     assert!(warning["suggestedAction"] == "Pass --session-runtime-config FILE to check them.");
-    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn check_of_a_deployment_with_an_exchange_client_needs_the_session_runtime_file() {
+    let workspace = exchange_workspace("");
+    let run = check_exchange(&workspace, &["--facts", "facts.yaml"]);
+    assert_runtime_warning(&run, 0);
+    let denied = check_exchange(&workspace, &["--facts", "facts.yaml", "--deny-warnings"]);
+    assert_runtime_warning(&denied, 1);
+}
+
+#[test]
+fn check_without_facts_warns_once_for_all_exchange_clients_without_a_runtime() {
+    let workspace = exchange_workspace(
+        "
+  - id: second-exchange
+    identityProvider: https://other.example/issuer
+    products: [breg]
+    roles: []
+",
+    );
+    assert_runtime_warning(&check_exchange(&workspace, &[]), 0);
+    assert_runtime_warning(&check_exchange(&workspace, &["--deny-warnings"]), 1);
+}
+
+#[test]
+fn check_without_a_session_runtime_still_refuses_an_invalid_client_role() {
+    let workspace = exchange_workspace("");
+    let deployment = workspace.deployment();
+    let contents = fs::read_to_string(&deployment)
+        .unwrap()
+        .replace("case-reader-service", "missing-role");
+    fs::write(deployment, contents).unwrap();
+
+    for options in [&[][..], &["--facts", "facts.yaml"]] {
+        let run = check_exchange(&workspace, options);
+        assert_eq!(run.status.code(), Some(1), "{options:?}");
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert!(diagnostics.iter().any(|d| {
+            d["severity"] == "error"
+                && d["code"] == "identity.deployment.invalid-role-assignment"
+                && d["path"] == "/clients/0/roles"
+        }));
+        assert!(!diagnostics
+            .iter()
+            .any(|d| d["code"] == "identity.session.exchange-grant-unused"));
+    }
+}
+
+#[test]
+fn check_refuses_an_explicit_unreadable_session_runtime_with_or_without_facts() {
+    let workspace = exchange_workspace("");
+    for facts in [&[][..], &["--facts", "facts.yaml"]] {
+        let mut options = vec!["--session-runtime-config", "absent.yaml"];
+        options.extend_from_slice(facts);
+        let run = check_exchange(&workspace, &options);
+        assert_eq!(run.status.code(), Some(1), "{options:?}");
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0]["severity"], "error");
+        assert_eq!(diagnostics[0]["code"], "platform.check.unreadable");
+        assert_eq!(diagnostics[0]["source"]["file"], "absent.yaml");
+    }
 }
 
 fn check_with_session_runtime(extra_client: &str) -> Output {
