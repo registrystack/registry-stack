@@ -475,6 +475,9 @@ enum IdentityCommand {
         /// Product facts file to check a deployment against; repeat per product.
         #[arg(long = "facts", value_name = "FILE")]
         facts: Vec<PathBuf>,
+        /// Check Session exchange clients against this runtime file. Requires --facts.
+        #[arg(long, value_name = "FILE")]
+        session_runtime_config: Option<PathBuf>,
         /// Exit 1 when any unaccepted warning is reported.
         /// Development posture listings do not count.
         #[arg(long)]
@@ -1443,11 +1446,13 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
             IdentityCommand::Check {
                 file,
                 facts,
+                session_runtime_config,
                 deny_warnings,
             } => {
                 let outcome = identity::check(
                     file,
                     facts,
+                    session_runtime_config.as_deref(),
                     *deny_warnings,
                     matches!(format, ReportFormat::Json),
                 );

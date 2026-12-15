@@ -44,6 +44,7 @@ mod functions;
 #[cfg(any(feature = "function-call", test))]
 mod key_custody;
 mod session_exchange;
+pub(crate) use session_exchange::Projection;
 pub mod session_receipt;
 
 pub const RECEIPT_API_VERSION: &str = "id.registrystack.org/formats/platform/identity-receipt/v1";
@@ -1122,15 +1123,7 @@ pub fn generate_with_session_runtime(
     inputs: &Inputs<'_>,
     session_runtime: Option<Source<'_>>,
 ) -> Result<Generated, ToolingError> {
-    let projection = session_exchange::project(session_runtime)?;
-    generate_with_function_keys(
-        inputs,
-        None,
-        &projection,
-        session_runtime,
-        None,
-        session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
-    )
+    session_exchange::project(session_runtime)?.generate(inputs)
 }
 
 #[cfg(test)]
@@ -1140,21 +1133,13 @@ fn generate_with_session_runtime_enforcement(
     enforces_exchange_grants: bool,
 ) -> Result<Generated, ToolingError> {
     let projection = session_exchange::project(session_runtime)?;
-    generate_with_function_keys(
-        inputs,
-        None,
-        &projection,
-        session_runtime,
-        None,
-        enforces_exchange_grants,
-    )
+    generate_with_function_keys(inputs, None, &projection, None, enforces_exchange_grants)
 }
 
 fn generate_with_function_keys(
     inputs: &Inputs<'_>,
     key_output: Option<(&Path, &FunctionKeys)>,
     projection: &session_exchange::Projection,
-    session_runtime: Option<Source<'_>>,
     breg_access: Option<&Value>,
     enforces_exchange_grants: bool,
 ) -> Result<Generated, ToolingError> {
@@ -2363,8 +2348,8 @@ fn generate_with_function_keys(
         "facts": {},
         "publicJwks": {},
     });
-    if let Some(source) = session_runtime {
-        inputs_receipt["sessionRuntime"] = json!({"digest": digest_of(source.bytes)});
+    if let Some(digest) = &projection.runtime_digest {
+        inputs_receipt["sessionRuntime"] = json!({"digest": digest});
     }
     for (client, path) in function_bindings
         .exchange_keys
@@ -2514,13 +2499,17 @@ fn function_bindings(
     functions::bind(source, deployment, document, &service.roles)
 }
 
-pub(crate) fn check_function_keys(
+pub(crate) fn prepare_check(
     source: Source<'_>,
     deployment: &IdentityDeployment,
     document: &Document,
     jwks: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<(), ToolingError> {
-    let bindings = function_bindings(source, deployment, document)?;
+    runtime: Option<&Path>,
+) -> Result<Projection, ToolingError> {
+    let mut projection = session_exchange::read(runtime)?;
+    projection.check_without_runtime = runtime.is_none();
+    let mut bindings = function_bindings(source, deployment, document)?;
+    projection.bind_keys(deployment, &mut bindings)?;
     // The offline check discards its render. Reuse a fixture's public half
     // to exercise the same validations without creating a private key.
     let example = include_bytes!("../fixtures/identity/keys/case-portal.jwks.json");
@@ -2534,7 +2523,23 @@ pub(crate) fn check_function_keys(
             });
         }
     }
-    Ok(())
+    Ok(projection)
+}
+
+impl Projection {
+    pub(crate) fn check(&self, inputs: &Inputs<'_>) -> Result<(), ToolingError> {
+        self.generate(inputs).map(|_| ())
+    }
+
+    fn generate(&self, inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
+        generate_with_function_keys(
+            inputs,
+            None,
+            self,
+            None,
+            session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
+        )
+    }
 }
 
 #[derive(Default)]
@@ -2707,13 +2712,7 @@ fn generate_to_directory_with_keys(
         label: &service_label,
         bytes: &service_bytes,
     };
-    let session_label = session_runtime.map(|path| path.display().to_string());
-    let session_bytes = session_runtime.map(session_exchange::read).transpose()?;
-    let session_runtime = session_label
-        .as_deref()
-        .zip(session_bytes.as_deref())
-        .map(|(label, bytes)| Source { label, bytes });
-    let projection = session_exchange::project(session_runtime)?;
+    let projection = session_exchange::read(session_runtime)?;
     let mut bindings = function_bindings(service, &parsed, &document)?;
     projection.bind_keys(&parsed, &mut bindings)?;
     let labels: Vec<String> = facts
@@ -2769,7 +2768,6 @@ fn generate_to_directory_with_keys(
         },
         absolute_output.as_deref().map(|root| (root, &keys)),
         &projection,
-        session_runtime,
         breg_access.as_ref(),
         session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
     )?;
