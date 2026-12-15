@@ -5281,6 +5281,25 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn display_is_excluded_from_the_configuration_revision() {
+        let (before, after) = revisions_across_edit(|root| {
+            let path = root.join(CONFIG_FILE);
+            let mut config: YamlValue =
+                serde_norway::from_slice(&fs::read(&path).expect("configuration reads")).unwrap();
+            config["issuer"]["display"] = serde_norway::from_str("label: Registry").unwrap();
+            let requirement = &mut config["requirements"][0];
+            requirement["label"] =
+                serde_norway::from_str("{en: Adult status, fr: Majorité}").unwrap();
+            requirement["display"] = serde_norway::from_str("order: [is_adult]").unwrap();
+            requirement["concepts"][0]["label"] = "Adult".into();
+            fs::write(&path, serde_norway::to_string(&config).unwrap())
+                .expect("configuration with display writes");
+        });
+        assert_eq!(before, after);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn provider_publication_changes_leave_requirement_semantic_revisions_alone() {
         let (before, after) = revisions_across_edit(|root| {
             let config_path = root.join(CONFIG_FILE);
