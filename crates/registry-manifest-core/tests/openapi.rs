@@ -586,3 +586,52 @@ fn select_public_openapi_supports_server_override_and_bounds() {
         Err(OpenApiError::TooLarge)
     );
 }
+
+#[test]
+fn response_links_only_target_operations_in_the_public_selection() {
+    let links = json!({
+        "lookup": {"operationId":"getItem"},
+        "read": {"operationRef":"#/paths/~1items~1{id}/get"},
+        "again": {"operationId":"createItem"},
+        "shared": {"$ref":"#/components/links/get"},
+        "elsewhere": {"operationRef":"https://other.example/openapi.json#/paths/~1x/get"}
+    });
+    let source = json!({
+        "openapi":"3.1.0", "info":{"title":"Items","version":"1"},
+        "paths":{
+            "/items":{"post":{"operationId":"createItem","responses":{
+                "201":{"description":"Created","links":links},
+                "202":{"$ref":"#/components/responses/Accepted"}
+            }}},
+            "/items/{id}":{"get":{"operationId":"getItem","responses":{"200":{"description":"ok"}}}}
+        },
+        "components":{
+            "responses":{"Accepted":{
+                "description":"Accepted","links":{"follow":{"$ref":"#/components/links/get"}},
+                "content":{"application/json":{"schema":{"const":{"links":links}}}}
+            }},
+            "links":{"get":{"$ref":"#/components/links/follow"},"follow":{"operationId":"getItem"}}
+        }
+    });
+    let bytes = serde_json::to_vec(&source).unwrap();
+    let subset = select_public_openapi(&bytes, &["createItem"], None).unwrap();
+    let created = &subset["paths"]["/items"]["post"]["responses"]["201"];
+    assert_eq!(
+        created["links"],
+        json!({"again":{"operationId":"createItem"}})
+    );
+    let accepted = &subset["components"]["responses"]["Accepted"];
+    assert!(accepted.get("links").is_none());
+    assert!(subset["components"].get("links").is_none());
+    assert_eq!(
+        accepted["content"]["application/json"]["schema"]["const"]["links"],
+        links
+    );
+    let both = select_public_openapi(&bytes, &["createItem", "getItem"], None).unwrap();
+    let published = &both["paths"]["/items"]["post"]["responses"]["201"]["links"];
+    for name in ["lookup", "read", "again", "shared"] {
+        assert_eq!(published[name], links[name]);
+    }
+    assert!(published.get("elsewhere").is_none());
+    assert_eq!(both["components"], source["components"]);
+}
