@@ -220,8 +220,14 @@ fn prepare_source(state: &Path, flags: &[&str], exit: i32) -> Value {
         .output()
         .unwrap();
     assert!(output.stderr.is_empty());
-    assert_eq!(output.status.code(), Some(exit), "{flags:?}");
-    serde_json::from_slice(&output.stdout).unwrap()
+    assert_eq!(output.status.code(), Some(exit));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let rendered = report.to_string();
+    assert!(!rendered.contains("SYNTHETIC-ROW-"));
+    if let Some(pair) = flags.windows(2).find(|pair| pair[0] == "--row-value-file") {
+        assert!(!rendered.contains(pair[1]));
+    }
+    report
 }
 
 #[test]
@@ -273,13 +279,13 @@ fn prepare_source_reports_applied_only_when_it_edits_the_project() {
 
 // Capture the real edits, then replay an interruption after only the registry
 // was published. Older compatible journals predate the applied flag.
-fn interrupted_source_run(state: &Path) -> [Vec<u8>; 3] {
+fn interrupted_source_run(state: &Path, flags: &[&str]) -> [Vec<u8>; 3] {
     use registry_platform_config::sha256_uri;
     use std::os::unix::fs::OpenOptionsExt as _;
 
     ready_source_run(state);
     let before = source_files(state);
-    let mut report = prepare_source(state, &source_apply_flags(), 0);
+    let mut report = prepare_source(state, flags, 0);
     let after = source_files(state);
     let members = report.as_object_mut().unwrap();
     for key in [
@@ -341,78 +347,145 @@ fn refused_preparation(state: &Path, flags: &[&str]) -> String {
         .to_owned()
 }
 
-fn assert_recovery_command(state: &Path, flags: &[&str]) {
+fn assert_recovery_required(state: &Path, flags: &[&str], row_scope: &[&str]) {
     let message = refused_preparation(state, flags);
-    let unquoted = message.replace(['\'', '"', '`'], "");
-    let (_, command) = unquoted
-        .split_once("bregctl prepare-source")
-        .expect("missing recovery command");
-    assert!(command.contains(state.join("registry").to_str().unwrap()));
-    let args: Vec<_> = command
-        .split_whitespace()
-        .flat_map(|arg| arg.trim_end_matches(['.', ')', ';', ',']).split('='))
-        .collect();
-    assert!(args.contains(&"--apply"));
-    assert!(args.contains(&"--all-records"));
-    let value = |flag: &str| args.windows(2).find(|pair| pair[0] == flag).map(|p| p[1]);
-    for (flag, expected) in [
-        ("--run-id", SOURCE_RUN_ID),
-        ("--record-type", "record"),
-        ("--selector-field", "code"),
-        ("--client", "source-client"),
-        ("--access-profile", "source-reader"),
-        ("--lookup", "source-by-code"),
+    assert!(!message.contains("--run-id"));
+    assert!(!message.contains('<'));
+    assert!(!message.contains("ROW_VALUE_FILE"));
+    let message = message
+        .to_ascii_lowercase()
+        .replace("all records", "all-records");
+    for expected in [
+        "interrupted apply",
+        "--apply",
+        "source-by-code",
+        "source-client",
+        "source-reader",
     ] {
-        assert_eq!(value(flag), Some(expected), "recovery command {flag}");
+        assert!(message.contains(expected), "missing {expected}");
     }
-    // The grant also makes the selector readable for identity verification.
-    assert!(matches!(
-        value("--readable-fields"),
-        Some("label" | "label,code" | "code,label")
-    ));
+    for &expected in row_scope {
+        assert!(message.contains(expected), "missing row scope {expected}");
+    }
+}
+
+fn set_source_flag<'a>(flags: &mut [&'a str], flag: &str, value: &'a str) {
+    let index = flags.iter().position(|arg| *arg == flag).unwrap();
+    flags[index + 1] = value;
 }
 
 #[test]
 fn prepare_source_pending_inspection_requires_explicit_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
-    interrupted_source_run(&state);
-    assert_recovery_command(&state, &[]);
+    interrupted_source_run(&state, &source_apply_flags());
+    assert_recovery_required(&state, &[], &["all-records"]);
 }
 
 #[test]
 fn prepare_source_pending_preview_requires_explicit_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
-    interrupted_source_run(&state);
-    assert_recovery_command(&state, SOURCE_SELECTION);
+    interrupted_source_run(&state, &source_apply_flags());
+    assert_recovery_required(&state, SOURCE_SELECTION, &["all-records"]);
 }
 
 #[test]
 fn prepare_source_recovery_refuses_a_different_recorded_id() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
-    interrupted_source_run(&state);
+    interrupted_source_run(&state, &source_apply_flags());
     for (flag, different) in [
         ("--lookup", "different-id"),
         ("--client", "different-id"),
         ("--access-profile", "different-id"),
-        ("--record-type", "different-record"),
-        ("--selector-field", "registration-number"),
-        ("--readable-fields", "label,status"),
     ] {
         let mut flags = source_apply_flags();
-        let index = flags.iter().position(|arg| *arg == flag).unwrap();
-        flags[index + 1] = different;
-        assert_recovery_command(&state, &flags);
+        set_source_flag(&mut flags, flag, different);
+        assert_recovery_required(&state, &flags, &["all-records"]);
     }
+}
+
+#[test]
+fn prepare_source_recovery_checks_the_record_type_lookup_field_and_readable_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    let mut original = source_apply_flags();
+    // Both unique identifiers are readable, so switching the lookup field
+    // alone leaves the effective grant fields unchanged.
+    set_source_flag(
+        &mut original,
+        "--readable-fields",
+        "label,registration-number,code",
+    );
+    let after = interrupted_source_run(&state, &original);
+    for (flag, different) in [
+        ("--record-type", "archived-record"),
+        ("--selector-field", "registration-number"),
+        ("--readable-fields", "label,registration-number,status"),
+        ("--readable-fields", "label,status"),
+        ("--readable-fields", "label"),
+    ] {
+        let mut flags = original.clone();
+        set_source_flag(&mut flags, flag, different);
+        assert_recovery_required(&state, &flags, &["all-records"]);
+    }
+
+    // The grant also makes the selector readable for identity verification.
+    // Field order and export preflight IDs do not change the recorded edits.
+    let mut retry = original;
+    set_source_flag(&mut retry, "--readable-fields", "registration-number,label");
+    retry.extend([
+        "--source-id",
+        "other-source",
+        "--connection",
+        "other-connection",
+    ]);
+    assert_recovered(&state, &retry, after);
+}
+
+#[test]
+fn prepare_source_recovery_matches_the_row_value_independently_of_its_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    let original = tempfile::NamedTempFile::new_in(&state).unwrap();
+    let copy = tempfile::NamedTempFile::new_in(&state).unwrap();
+    for file in [&original, &copy] {
+        serde_json::to_writer(file.as_file(), "SYNTHETIC-ROW-A").unwrap();
+    }
+    let mut flags = source_apply_flags();
+    flags.retain(|arg| *arg != "--all-records");
+    flags.extend([
+        "--row-field",
+        "registration-number",
+        "--row-claim",
+        "source_registration",
+        "--row-value-file",
+        original.path().to_str().unwrap(),
+    ]);
+    let after = interrupted_source_run(&state, &flags);
+    let scope = &["registration-number", "source_registration"];
+    fs::write(original.path(), br#""SYNTHETIC-ROW-B""#).unwrap();
+    assert_recovery_required(&state, &flags, scope);
+    assert_recovery_required(&state, &source_apply_flags(), scope);
+    set_source_flag(
+        &mut flags,
+        "--row-value-file",
+        copy.path().to_str().unwrap(),
+    );
+    for (flag, different) in [("--row-field", "label"), ("--row-claim", "other_claim")] {
+        let mut changed = flags.clone();
+        set_source_flag(&mut changed, flag, different);
+        assert_recovery_required(&state, &changed, scope);
+    }
+    assert_recovered(&state, &flags, after);
 }
 
 #[test]
 fn prepare_source_recovery_refuses_an_incomplete_selection() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
-    interrupted_source_run(&state);
+    interrupted_source_run(&state, &source_apply_flags());
     for missing in [
         &["--record-type", "record"][..],
         &["--selector-field", "code"],
@@ -421,7 +494,7 @@ fn prepare_source_recovery_refuses_an_incomplete_selection() {
     ] {
         let mut flags = source_apply_flags();
         flags.retain(|arg| !missing.contains(arg));
-        assert_recovery_command(&state, &flags);
+        assert_recovery_required(&state, &flags, &["all-records"]);
     }
 }
 
@@ -429,10 +502,15 @@ fn prepare_source_recovery_refuses_an_incomplete_selection() {
 fn prepare_source_matching_apply_finishes_an_older_journal() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
-    let after = interrupted_source_run(&state);
-    let report = prepare_source(&state, &source_apply_flags(), 0);
+    let flags = source_apply_flags();
+    let after = interrupted_source_run(&state, &flags);
+    assert_recovered(&state, &flags, after);
+}
+
+fn assert_recovered(state: &Path, flags: &[&str], after: [Vec<u8>; 3]) {
+    let report = prepare_source(state, flags, 0);
     assert!(
-        source_files(&state) == after,
+        source_files(state) == after,
         "recovery left incomplete edits"
     );
     assert!(!state
@@ -450,7 +528,7 @@ fn prepare_source_recovery_checks_every_edit_before_writing() {
     for file in ["registry.yaml", "service.yaml", "dev.yaml"] {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().canonicalize().unwrap();
-        interrupted_source_run(&state);
+        interrupted_source_run(&state, &source_apply_flags());
         fs::write(state.join("registry").join(file), b"# concurrent edit\n").unwrap();
         let message = refused_preparation(&state, &source_apply_flags());
         assert!(message.contains("cannot replace changed authoring file"));
