@@ -108,6 +108,14 @@ properties:
           Legal issuer URI placed in every assertion as `issuedBy`, and governance must authorize
           the provider named in `service.providerId` to act for that issuer.
         $ref: '#/$defs/uri'
+      display:
+        description: The issuer name and optional logo shown in wallets.
+        type: object
+        additionalProperties: false
+        required: [label]
+        properties:
+          label: {$ref: '#/$defs/LocalizedText'}
+          logo: {$ref: '#/$defs/display-logo'}
   publication:
     description: >-
       Optional provider-authored public facts that cannot be derived from the governed service,
@@ -419,6 +427,42 @@ $defs:
     maxLength: 2048
     pattern: '^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\u005C\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+([/?#][^\u005C\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*)?$'
     description: An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.
+  DisplayText:
+    type: string
+    not:
+      pattern: '[\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\ufdd0-\ufdef\ufffe\uffff]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿'
+  display-label:
+    description: Display text of 1 to 256 UTF-8 bytes.
+    $ref: '#/$defs/DisplayText'
+    minLength: 1
+    maxLength: 256
+  LocalizedText:
+    description: Plain text or translations keyed by language tags that are unique without regard to case.
+    oneOf:
+      - $ref: '#/$defs/display-label'
+      - type: object
+        minProperties: 1
+        maxProperties: 32
+        propertyNames:
+          pattern: '^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$'
+          maxLength: 35
+        additionalProperties:
+          $ref: '#/$defs/display-label'
+  display-logo:
+    type: object
+    additionalProperties: false
+    required: [uri]
+    properties:
+      uri:
+        description: Public HTTPS logo URL without user information. A query is allowed.
+        $ref: '#/$defs/Url'
+        pattern: '^[Hh][Tt][Tt][Pp][Ss]://'
+      altText:
+        description: Plain text or translations in languages used by the accompanying label.
+        $ref: '#/$defs/LocalizedText'
+  display-color:
+    type: string
+    pattern: '^#[0-9A-Fa-f]{6}$'
   ExternalId:
     type: string
     minLength: 1
@@ -1443,11 +1487,29 @@ $defs:
     properties:
       question:
         description: Human-facing presentation; excluded from the definition behavior revision.
-        type: string
+        $ref: '#/$defs/DisplayText'
         minLength: 1
         maxLength: 2048
-        not:
-          pattern: '[\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\ufdd0-\ufdef\ufffe\uffff]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿'
+      label:
+        description: Credential name shown in wallets.
+        $ref: '#/$defs/LocalizedText'
+      display:
+        description: Wallet display order and branding for this credential.
+        type: object
+        additionalProperties: false
+        dependentRequired:
+          backgroundColor: [textColor]
+          textColor: [backgroundColor]
+        properties:
+          order:
+            description: List preferred output handles once each. Remaining outputs follow in handle order.
+            type: array
+            maxItems: 16
+            uniqueItems: true
+            items: {$ref: '#/$defs/local-id'}
+          logo: {$ref: '#/$defs/display-logo'}
+          backgroundColor: {$ref: '#/$defs/display-color'}
+          textColor: {$ref: '#/$defs/display-color'}
       grantCeiling:
         description: >-
           Package-owned authority, actor, value-origin and audience ceilings. The definition's
@@ -1689,6 +1751,9 @@ $defs:
                 result maps. It is governed explicitly and is never inferred
                 from the concept URI.
               $ref: '#/$defs/local-id'
+            label:
+              description: Name shown for this output in wallets.
+              $ref: '#/$defs/LocalizedText'
             uri:
               description: >-
                 Stable identifier that names this concept as `providesValueFor` in the assertion
