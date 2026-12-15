@@ -498,6 +498,21 @@ signatures, the expected audience and nonce, and independently pinned expectatio
   protected-resource metadata are unauthenticated. So is the
   [public certificate check](#the-public-certificate-check) when the operator activates it. Every
   route that returns an assertion or a protected definition requires a verified access token.
+- Anyone can read authored labels and branding in the OID4VCI adapter's 1.0 Final issuer metadata.
+  When a label is missing, the adapter publishes a readable version of the definition identifier
+  or output name.
+  Claim paths expose concept identifiers unless a structured projection supplies a different claim name.
+  Display data comes only from the catalogue.
+  It excludes request data, subject values and identifiers, tokens, and credentials.
+  {/* Evidence: crates/registry-evidence-oid4vci/src/service.rs, issuer_metadata();
+       crates/registry-evidence-oid4vci/src/metadata.rs, credential_metadata(), display_for,
+       metadata_carries_only_catalog_text, a_projected_structured_value_is_described_under_its_claim_name. */}
+- Even without wallet delivery, authenticated Evidence discovery shows callers the definition and
+  output labels for every definition they are authorised to use.
+  {/* Evidence: crates/registry-evidence/src/runtime.rs, discover(), discovery_definition, discovery_concept;
+       crates/registry-evidence/src/runtime_tests.rs,
+       discovery_requires_authentication_and_returns_no_unentitled_definitions,
+       discovery_publishes_authored_display_and_omits_it_when_absent. */}
 - A SQLite extract's freshness rests on the publication time its publisher writes into the
   extract. Evidence refuses an extract published more than `maximumExtractAgeSeconds` before the
   evaluation instant, and an extract published more than 10 minutes after it. Within those bounds
