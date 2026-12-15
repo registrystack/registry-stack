@@ -50,6 +50,27 @@ protected_header:
       verifier, with its own anchors.
   prohibited: [jku, x5u, jwk, crit, b64]
 claims:
+  # The separate holder-bound profile uses the same mapping. Before structured
+  # projections, the wallet receives 19 visible root members. The Evidence
+  # verifier checks the technical provider (iss) and legal issuer (issuedBy),
+  # the credential type (vct), supportsRequirement, the issuance purpose,
+  # assuranceProfile and configurationRevision against its policy. It checks
+  # when the source was read (observedAt) against issuance (iat) and uses
+  # iat and expiry (exp) to bound the credential lifetime.
+  #
+  # subjectBinding declares the mode. The verifier checks the full set of
+  # roles and holder-derived bindings in subjects. cnf binds the public key
+  # used to verify the holder's key-binding JWT. The verifier requires three
+  # matches to reconstruct a consistent assertion. id repeats the Evidence
+  # identifier in jti, providedBy repeats iss and sub repeats subjects[0].binding.
+  #
+  # _sd_alg identifies the digest algorithm. The root _sd commits to one
+  # disclosure per unprojected output. For a projection, structuredValues
+  # supplies the mapping and the named object's _sd commits to its direct
+  # fields. The holder receives every disclosure and can withhold values
+  # from a verifier. Display labels hide nothing from the holder.
+  # The protected header identifies the format (typ), signature algorithm
+  # (alg) and signing key (kid). Optional x5c carries the certificate chain.
   always_disclosed:
     iss:
       source: service.providerId
@@ -75,6 +96,12 @@ claims:
     providedBy: {source: service.providerId}
     supportsRequirement: {source: supportsRequirement}
     purpose: {source: purpose}
+    subjectBinding:
+      source: subjectBinding
+      rule: >-
+        The verifier requires the signed mode and checks it against policy.
+        This audience-scoped profile requires audience and requestNonce.
+        The separate holder-bound profile forbids both and requires cnf.
     audience: {source: audience}
     assuranceProfile: {source: assuranceProfile, rule: always disclosed and compared with an independent relying-procedure expectation}
     observedAt: {source: observedAt}

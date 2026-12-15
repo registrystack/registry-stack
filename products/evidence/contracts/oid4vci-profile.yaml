@@ -70,6 +70,8 @@ draft13_compatibility_profile:
         authorization_servers, no nonce_endpoint and no batch member. The
         document is addressed by appending the well-known suffix to the
         profile's issuer identifier, not by inserting it between host and path.
+        Display settings leave this Draft 13 document unchanged byte for byte.
+        It carries no display, credential_metadata, claims or order members.
     - path: POST /protocol/oid4vci/draft-13/offers
       rule: >-
         The adopter-facing offer endpoint of the profile, with the same request
@@ -176,6 +178,43 @@ endpoints:
       adapter and discard its outstanding exchanges before changing or
       restarting the backing Evidence bundle, then restart the adapter after
       Evidence is ready so it begins from fresh authenticated discovery.
+
+      In 1.0 Final the issuer has a top-level display array only when
+      discovery supplies issuerDisplay. Each credential_configurations_supported
+      entry always carries credential_metadata.display and
+      credential_metadata.claims arrays. A configuration never carries
+      display at its top level.
+
+      Each display array gives one name without locale for a plain label,
+      or one name and locale per language tag in tag order. Tags retain
+      their spelling. Missing translations stay absent. The default name
+      comes from the definition handle for a credential and the output
+      handle for an output. The adapter replaces hyphens and underscores
+      with spaces and uppercases the first letter. These public defaults
+      have no locale. The adapter supplies no default issuer name.
+
+      Each output has one claims entry with a display array and a unique
+      one-element path naming the signed claim. This is the concept identifier
+      unless a structured projection supplies sdJwtVcClaim. Outputs named in
+      display.order come first in that order. The rest follow in output name
+      order, which applies to all outputs by default. The array gives the
+      display order only. It omits technical members, individual structured
+      fields and the mandatory flag.
+
+      Issuer and credential display entries can carry a logo. Its address
+      appears only as logo.uri, an HTTPS URL with no username or password.
+      A query is allowed. Plain logo.alt_text applies to every entry with
+      that logo. Translated text appears only for a matching locale.
+      Credential entries can also carry background_color and text_color
+      together, each a # followed by six hexadecimal digits. Omitted
+      branding stays absent.
+
+      Public display data comes only from the catalog. It exposes labels,
+      readable defaults, claim identifiers and authored branding, never
+      request data, subject values or identifiers, tokens or credentials.
+      Evidence publishes no SD-JWT VC type metadata and signs no vct#integrity.
+      A wallet that retrieves type metadata at an HTTPS vct gives that
+      display precedence over the 1.0 Final labels.
   - path: GET /.well-known/oauth-authorization-server
     authorization: none
     rule: >-
