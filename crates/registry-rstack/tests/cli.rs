@@ -109,6 +109,17 @@ fn installation_commands_document_and_enforce_the_component_selection() {
 }
 
 #[test]
+fn dev_check_refuses_retired_project_flag() {
+    let output = run(&["dev", "check", "--project", "sample"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unexpected argument '--project'"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn unknown_component_and_duplicate_format_are_usage_failures() {
     let unknown = run(&["install", "bogus"]);
     assert_eq!(unknown.status.code(), Some(2));
