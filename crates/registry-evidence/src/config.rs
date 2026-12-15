@@ -8336,6 +8336,151 @@ mod tests {
     }
 
     #[test]
+    fn bundle_display_members_match_runtime_and_schema_bounds() {
+        use serde_json::{json, Value};
+
+        let validator = bundle_contract_validator();
+        let check = |bundle: &Value, case: &str, accepted: bool| {
+            let yaml = serde_norway::to_string(bundle).expect("bundle encodes as YAML");
+            assert_eq!(
+                EvidenceConfig::parse_yaml(yaml.as_bytes()).is_ok(),
+                accepted,
+                "runtime: {case}"
+            );
+            assert_eq!(validator.is_valid(bundle), accepted, "schema: {case}");
+        };
+        let mut bundle = bundle_contract_instance(include_bytes!(
+            "../../../products/evidence/fixtures/conformance/supported-values/evidence.yaml"
+        ));
+        check(&bundle, "all display members omitted", true);
+        bundle["issuer"]["display"] = json!({"label": "Registry"});
+        bundle["requirements"][0]["display"] = json!({"order": ["controlled-code", "boolean"]});
+        check(&bundle, "issuer name and partial output order alone", true);
+
+        let uri = "https://example.invalid/logo.png?v=3";
+        bundle["issuer"]["display"] = json!({
+            "label": {"en": "Registry", "fr": "Registre"},
+            "logo": {"uri": uri, "altText": "Seal"}
+        });
+        let definition = &mut bundle["requirements"][0];
+        definition["label"] = json!({"en": "Record", "pt-BR": "Registro"});
+        definition["concepts"][0]["label"] = json!("Flag");
+        definition["display"]["logo"] = json!({"uri": uri, "altText": {"en": "Seal"}});
+        definition["display"]["backgroundColor"] = json!("#001aBc");
+        definition["display"]["textColor"] = json!("#FFFFFF");
+        check(&bundle, "branding with a partial translation", true);
+
+        let replace = |path: &str, value: Value| {
+            let mut candidate = bundle.clone();
+            *candidate.pointer_mut(path).expect("display member") = value;
+            candidate
+        };
+        let issuer = "/issuer/display";
+        let display = "/requirements/0/display";
+        let logo = "/requirements/0/display/logo";
+        for path in [issuer, "/issuer/display/logo", display, logo] {
+            let mut candidate = bundle.clone();
+            candidate.pointer_mut(path).expect("display object")["unknown"] = json!(true);
+            check(&candidate, path, false);
+        }
+        for path in [
+            "/issuer/display/label",
+            "/requirements/0/label",
+            "/requirements/0/concepts/0/label",
+            "/issuer/display/logo/altText",
+            "/requirements/0/display/logo/altText",
+        ] {
+            check(&replace(path, json!("")), path, false);
+            check(&replace(path, json!({"en": "a".repeat(257)})), path, false);
+            check(&replace(path, json!({"en": "a\u{202e}b"})), path, false);
+        }
+
+        let label = "/requirements/0/concepts/0/label";
+        let languages = |count: usize| {
+            let entries = (0..count)
+                .map(|i| (format!("en-{i}"), json!("Flag")))
+                .collect();
+            Value::Object(entries)
+        };
+        let tag = "en-abcdefgh-abcdefgh-abcdefgh-abcde";
+        for (case, value, accepted) in [
+            ("one byte", json!("A"), true),
+            ("256 bytes", json!({"en": "é".repeat(128)}), true),
+            ("257 characters", json!("x".repeat(257)), false),
+            ("empty map", json!({}), false),
+            ("32 languages", languages(32), true),
+            ("33 languages", languages(33), false),
+            ("malformed tag", json!({"pt_BR": "Flag"}), false),
+            ("35-byte tag", json!({(tag): "Flag"}), true),
+            ("36-byte tag", json!({(format!("{tag}f")): "Flag"}), false),
+        ] {
+            check(&replace(label, value), case, accepted);
+        }
+
+        let prefix = "https://example.invalid/";
+        let boundary = format!("{prefix}{}", "x".repeat(2048 - prefix.len()));
+        let logo_only = replace(display, json!({"logo": {"uri": boundary}}));
+        check(&logo_only, "2048-character logo URI alone", true);
+        let order = "/requirements/0/display/order";
+        let logo_uri = "/requirements/0/display/logo/uri";
+        let background = "/requirements/0/display/backgroundColor";
+        let text = "/requirements/0/display/textColor";
+        for (case, path, value) in [
+            ("missing issuer label", issuer, json!({})),
+            ("repeated output", order, json!(["boolean", "boolean"])),
+            ("missing logo URI", logo, json!({"altText": "Seal"})),
+            (
+                "cleartext logo",
+                logo_uri,
+                json!("http://example.invalid/logo"),
+            ),
+            (
+                "logo user info",
+                logo_uri,
+                json!("https://user@example.invalid/logo"),
+            ),
+            ("oversized logo", logo_uri, json!(format!("{boundary}x"))),
+            (
+                "background alone",
+                display,
+                json!({"backgroundColor": "#123456"}),
+            ),
+            ("text alone", display, json!({"textColor": "#123456"})),
+            ("short color", text, json!("#fff")),
+            ("non-hex color", background, json!("#abcdeg")),
+        ] {
+            check(&replace(path, value), case, false);
+        }
+
+        // JSON Schema counts characters and cannot compare language or output names.
+        for (case, value) in [
+            ("257 bytes", json!(format!("{}x", "é".repeat(128)))),
+            ("repeated language", json!({"pt-BR": "A", "pt-br": "B"})),
+        ] {
+            assert!(
+                EvidenceConfig::parse_projection(&replace(label, value)).is_err(),
+                "{case}"
+            );
+        }
+        let alt = "/requirements/0/display/logo/altText";
+        let plain = json!({"label": "Registry", "logo": {"uri": uri, "altText": {"en": "Seal"}}});
+        for (field, path, value) in [
+            ("definition display order", order, json!(["missing"])),
+            ("definition display logo", alt, json!({"fr": "Sceau"})),
+            ("issuer display logo", issuer, plain),
+        ] {
+            let yaml = serde_norway::to_string(&replace(path, value)).expect("bundle encodes");
+            assert!(
+                matches!(
+                    EvidenceConfig::parse_yaml_reporting_rule(yaml.as_bytes()),
+                    Err(ConfigError::InvalidField(_, name)) if name == field
+                ),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
     fn requirement_question_matches_display_text_runtime_and_schema_constraints() {
         let validator = bundle_contract_validator();
         let fixture = include_bytes!(
