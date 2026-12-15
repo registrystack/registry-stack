@@ -707,6 +707,7 @@ test('the CLI exits 1 and preserves recovery state while an owned rstack child s
       closed.then(() => { throw new Error(`CLI exited before starting the witness:\n${stderr}`) }),
     ])
     const { pid, stateDir } = JSON.parse(readFileSync(readyMarker, 'utf8')) as { pid: number; stateDir: string }
+    assert.equal(existsSync(fixturePidFile), false, 'The Evidence starter manages its own source mock')
     assert.ok(parent.kill('SIGINT'))
     // The real TERM and KILL grace periods total ten seconds. The witness has
     // its own longer lifetime and the test has a separate CLI deadline.
