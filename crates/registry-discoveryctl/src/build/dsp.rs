@@ -895,6 +895,11 @@ pub async fn fetch_dsp_dataset(
     let dataset_url = append_dsp_path(&endpoints.base, &format!("/catalog/datasets/{encoded_id}"));
 
     let response = send_get(&dataset_url, JSON_ACCEPT, &fetch, MAX_DSP_RESPONSE_BYTES).await?;
+    // A 404 on this exact lookup is a provider answer. Discovery and catalogue
+    // endpoints that return 404 still indicate an operational failure.
+    if response.status == StatusCode::NOT_FOUND {
+        return Err(BuildError::DatasetNotFound);
+    }
     validate_dsp_response(&response)?;
     parse_verified_dataset(
         &dataset_url,

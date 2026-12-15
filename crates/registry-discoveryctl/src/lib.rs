@@ -147,7 +147,7 @@ enum Command {
         #[arg(long)]
         revision: Option<String>,
     },
-    /// Fetch and verify one dataset from a public DSP 2025-1 connector.
+    /// Fetch and verify one dataset from a public DSP 2025-1 connector (experimental).
     DspDataset {
         /// Connector origin root URL (for example `https://connector.example`).
         #[arg(long, value_name = "URL")]
@@ -821,6 +821,13 @@ mod tests {
             root.join("runtime.yaml"),
         )
         .expect("runtime");
+    }
+
+    #[test]
+    fn dataset_help_marks_the_experimental_command() {
+        let help =
+            Arguments::try_parse_from(["discoveryctl", "dsp-dataset", "--help"]).unwrap_err();
+        assert!(help.to_string().contains("(experimental)"));
     }
 
     #[test]

@@ -132,6 +132,9 @@ These surfaces stay outside the promise, including those whose release packaging
 Those with a `v1alpha1` version string keep it, and each may change or be removed in any minor
 release without deprecation:
 
+- In Discovery 0.60, the `dcat-jsonld` and `dsp-2025-1` profiles, their `contracts` and
+  `dsp` settings, `discoveryctl dsp-dataset`, and the GET routes `/v1/participants`,
+  `/v1/catalog`, `/v1/catalog.jsonld` and `/v1/operations`
 - Registry Scheduling, and the `scheduling` namespace of the client packages
 - Registry Messaging, and the `messaging` namespace the client packages carry from `v0.38.0`
 - Registry Render, and the `render` SDK namespace. Render client packages are held out of releases

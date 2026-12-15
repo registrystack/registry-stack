@@ -16877,7 +16877,7 @@
         {
           "name": "dsp-dataset",
           "invocation": "discoveryctl dsp-dataset",
-          "about": "Fetch and verify one dataset from a public DSP 2025-1 connector",
+          "about": "Fetch and verify one dataset from a public DSP 2025-1 connector (experimental)",
           "long_about": null,
           "usage": "discoveryctl dsp-dataset [OPTIONS] --root <URL> --dsp-path <PATH> --dataset-id <ID>",
           "arguments": [],

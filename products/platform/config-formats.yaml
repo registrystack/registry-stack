@@ -2424,6 +2424,8 @@ formats:
     restrictingMembers: []
 
   # discovery
+  # The v1 envelope and native Evidence profile keep their promise. In 0.60,
+  # dcat-jsonld, dsp-2025-1 and their contracts and dsp settings are experimental.
   - id: discovery/origins
     product: discovery
     title: Discovery approved origins
