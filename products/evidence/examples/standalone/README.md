@@ -17,47 +17,92 @@ Private source facts stay inside Evidence.
 | `professional-licence-status` | `licence-check` | `active`, `suspended`, or `expired` |
 | `legal-parent-relationship` | `relationship-check` | Boolean for the child and candidate-parent roles |
 
-Use an active `rstack` installation that includes the Evidence component. Use
-`evidence` and `evidencectl` native tools that match that installation, plus
-Python 3. It needs no Docker and no database.
-Start from a writable copy outside the repository. Keep the example's generated
-credentials and responses private. The commands below run in that copy.
-`dev.yaml` is the development plan: the people who may call, and the journey
-in `dev-journeys.yaml` that the run checks before it reports ready.
+## Ask for proof of age
+
+Use one terminal and `rstack` 0.60 or later with the Evidence component.
+You need no Docker or database. Start in an empty directory. If you already
+have this project open in a writable copy, start at `rstack dev start`.
+
+```sh
+rstack evidence init age-check
+cd age-check
+rstack dev start
+```
+
+The run packages a private copy of the project and starts Evidence and the
+test register on free local ports. The `synthetic-register` entry under
+`sourceMocks` in `dev.yaml` selects `mocks/source.yaml`. The test records are
+in `mocks/cases/`. The run supplies the register's token.
+
+The journey in `dev-journeys.yaml` checks for HTTP 200. Then `askOnStart`
+asks the question again and verifies the signed answer. Look for this line.
+
+```text
+Asked adult-status about adult as caller: yes (purpose age-check, signature and request binding verified)
+```
+
+Repeat the question, then change the applicant to get a verified **no**.
+The caller receives the answer without the birth date. The last command
+stops both Evidence and the register.
+
+```sh
+rstack evidence ask adult-status --subject adult --as caller
+rstack evidence ask adult-status --subject minor --as caller
+rstack dev stop
+```
+
+If a journey fails, the run skips `askOnStart`. If either step fails after
+the run is ready, use the printed run ID with `rstack dev status RUN_ID` and
+`rstack dev stop RUN_ID` before fixing the problem and restarting.
+
+Before switching to your own register, review `askOnStart` and every journey
+in the file named by `journeyFile`. They would send the sample requests to
+that register automatically. Adjust or remove those requests first, then
+remove `synthetic-register` under `sourceMocks` and set the connection's
+origin in `local-target.yaml`.
+
+## Check the project offline
+
+Use `evidencectl` and `evidence` from the same release as `rstack`. Work in
+the project directory and keep generated credentials and responses private.
+Skip this block if you used `init`, which already created these keys.
+Run it only for a fresh copy from the repository.
 
 ```sh
 umask 077
 evidencectl keygen signing --output-dir .generated/secrets
 evidencectl keygen secret --output .generated/secrets/audit-hmac-key
 evidencectl keygen secret --output .generated/secrets/subject-binding-hmac-key
-evidencectl keygen token --output .generated/secrets/synthetic-source-token
+```
+
+Check the target, run the synthetic fixtures and inspect the definitions.
+
+```sh
 evidencectl check . --target local-target.yaml --posture development
 evidencectl test . --target local-target.yaml --posture development
 evidencectl explain . --target local-target.yaml
 evidencectl types . --language typescript --output .generated/evidence.ts
 ```
 
-To exercise definition discovery by itself, use a copy that includes
-`dev-discovery-journeys.yaml`. If you used `evidencectl init --template-dir`, copy
-that file from the standalone example. Set `journeyFile: dev-discovery-journeys.yaml`
-in the copy's `dev.yaml` and run `rstack dev start .` with the source stopped.
+## Discover definitions without a register
+
+In a separate copy of the starter, set `journeyFile: dev-discovery-journeys.yaml`
+in `dev.yaml` and remove both `askOnStart` and `sourceMocks` from that copy.
+The default `init` includes the discovery file. If you used `init --starter`,
+copy it from the standalone example. Run `rstack dev start` in the copy.
 `Journey discover-definitions passed` means the authorized caller received its
 available Evidence request definitions from `GET /v1/evidence-definitions`.
-The journey checks the audience and the adult-status requirement. Stop this
-run with `rstack dev stop RUN_ID`, then restore `journeyFile: dev-journeys.yaml`
-to run the assertion journey below.
+The journey checks the audience and the adult-status requirement. Stop the
+run with `rstack dev stop` and return to the original project.
 
-In another terminal, run the source from the same directory:
+## Prepare a request and verify the response offline
 
-```sh
-python3 serve-source.py --port 8081
-```
-
-Start the run. It packages a copy of the project, starts Evidence on a free port and
-reports the address. A caller needs a short-lived token header file, so fetch
-one for each call:
+To keep the request and its verification context, start a fresh run with
+the original `dev.yaml`. Use `jq` to read the run report and fetch a
+short-lived token header file for each call.
 
 ```sh
+umask 077
 rstack dev check .
 rstack --format json dev start . --ttl 2h > run.json
 run_id="$(jq -r .run_id run.json)"
@@ -66,7 +111,7 @@ runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
 headers_for() {
   rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
-evidencectl request prepare --definition adult-status \
+evidencectl request prepare adult-status --posture development \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \
@@ -80,6 +125,7 @@ rstack evidence api /v1/evidence \
 evidencectl verify .evidence/requests/adult/response.json \
   --context .evidence/requests/adult/verification.json \
   --output .evidence/requests/adult/verified.json
+rstack dev stop "$run_id"
 ```
 
 `request prepare` selects the public Requirement URI and closes verifier pins
@@ -92,33 +138,31 @@ Use a new request name for each call. Other synthetic selectors are `minor`,
 licence `active`, `suspended`, or `expired`, and child `child` with candidate-parent
 `parent` or `unlisted`. A parent request supplies both `--subject
 child:record-id=child` and `--subject candidate-parent:record-id=parent`.
-`missing` and `ambiguous` return a refusal. The authored fixtures also cover the
-Bangkok date boundary, invalid outputs, unavailable sources and private canaries.
+For people, `missing` and `ambiguous` return a refusal. The authored fixtures
+also cover the Bangkok date boundary, invalid outputs, unavailable sources
+and private canaries.
 
-To try a conforming substitute, stop only the source and restart it with
-`--variant alternate`. Evidence keeps the same source contract and definition
-revision. Restarting the source with `--person-source-unavailable` refuses adult
-and residence assertions while licence and relationship definitions remain
-serviceable.
+## Package the project and run the register separately
 
-For a reviewable deployment handoff, package to a new directory outside this
-project. `local-target.yaml` declares the stable installed package path; edit its
-bindings and `dev-authority.yaml` for the intended environment before packaging.
-Production uses the same complete grants with production transport and signer
-requirements.
+Package the local example to a new directory outside this project.
+`local-target.yaml` declares the installed package path. For a deployment
+handoff, review the target bindings and `dev-authority.yaml` for the intended
+environment before packaging. Production requires production transport and
+signing as well as complete grants.
 
 ```sh
 evidencectl package . --target local-target.yaml --posture development --output ../evidence-candidate
 ```
 
 The candidate contains `bundle/`, `runtime.yaml`, and `compiled-authority.yaml`.
-Install the bundle at the path declared in the emitted runtime, provision the
-referenced secrets, then activate and check the complete target authority. For
-this fresh local project, the generated secrets already exist. Preflight fetches
-the token issuer's keys, so run `doctor` where the issuer the target names is
-reachable:
+For the example's unchanged local target, generate the source token once and
+install the bundle at the path declared in the emitted runtime. Activate the
+complete target authority. Preflight fetches the token issuer's keys, so
+run `doctor` only with a separate test issuer available at the address in
+`local-target.yaml`. The development issuer stopped with the run.
 
 ```sh
+evidencectl keygen token --output .generated/secrets/synthetic-source-token
 candidate=$(cd ../evidence-candidate && pwd)
 cp -R "$candidate/bundle" .generated/package
 evidence authority activate --posture development --runtime-config "$candidate/runtime.yaml" \
@@ -131,8 +175,14 @@ a separately derived revision and durable activation history. Authority changes
 require a process restart to adopt the new snapshot; ongoing requests keep their
 original snapshot and live task-grant release checks.
 
-Stop the run when finished, then interrupt the source:
+For live requests to this package outside `rstack dev`, serve the same test
+records with the target's source token. Set `REGISTER_ADDR` to the numeric
+loopback address and port from the `register` endpoint's `origin` in
+`local-target.yaml`, without `http://`. Run this in the project directory
+and stop it with Ctrl+C when finished.
 
 ```sh
-rstack dev stop "$run_id"
+rstack evidence source mock serve --config mocks/source.yaml \
+  --http-addr "$REGISTER_ADDR" \
+  --bearer-token-file .generated/secrets/synthetic-source-token
 ```

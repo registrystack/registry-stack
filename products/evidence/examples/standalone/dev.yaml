@@ -25,8 +25,10 @@ people:
         evidence_audience: 'urn:example:audience:standalone-app'
 journeyFile: dev-journeys.yaml
 # The run serves the test register in mocks/source.yaml for the
-# synthetic-register connection and stops it with the run. Delete these
-# lines to use a register you run yourself.
+# synthetic-register connection and stops it with the run. Before switching
+# to your own register, review askOnStart and the journeys in journeyFile.
+# Their automatic requests would go to that register. Only then remove
+# synthetic-register under sourceMocks and set its origin in local-target.yaml.
 sourceMocks:
   synthetic-register:
     configFile: mocks/source.yaml
