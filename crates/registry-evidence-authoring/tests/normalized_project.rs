@@ -250,41 +250,53 @@ const LABEL_PARENTS: [&str; 2] = [
     "/assertionDefinitions/active-status/outputs/active",
 ];
 
-fn project_with_label(parent: &str, label: &Value) -> Vec<u8> {
+fn project_document() -> Value {
     let mut document = serde_json::to_value(project()).unwrap();
     document["apiVersion"] = json!(project::PROJECT_API_VERSION);
     document["kind"] = json!(project::PROJECT_KIND);
+    document
+}
+
+fn project_with_label(parent: &str, label: &Value) -> Vec<u8> {
+    let mut document = project_document();
     document.pointer_mut(parent).unwrap()["label"] = label.clone();
     serde_json::to_vec_pretty(&document).unwrap()
+}
+
+fn assert_project_refusal(bytes: &[u8], path: &str, code: &str, message: &str) {
+    let Err(report) = project::read_project("evidence.json", bytes) else {
+        panic!("expected {code} at {path}");
+    };
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected one diagnostic at {path}");
+    };
+    assert_eq!(diagnostic.severity, Severity::Error);
+    assert_eq!(diagnostic.code, code, "{path}");
+    assert_eq!(diagnostic.path, path);
+    assert!(
+        diagnostic.message == message,
+        "unexpected message at {path}"
+    );
+    let document = read_document("evidence.json", bytes, &Expect::one(&project::PROJECT)).unwrap();
+    let at = match code {
+        "evidence.project.display-label" | "evidence.project.display-locale" => {
+            document.key_span_of(path)
+        }
+        _ => document.span_of(path),
+    }
+    .unwrap()
+    .start;
+    let source = diagnostic.source.as_ref().unwrap();
+    assert_eq!(
+        (source.line, source.column),
+        (Some(at.line), Some(at.column))
+    );
 }
 
 fn assert_label_refusal(label: Value, suffix: &str, code: &str, message: &str) {
     for parent in LABEL_PARENTS {
         let bytes = project_with_label(parent, &label);
-        let report = project::read_project("evidence.json", &bytes)
-            .expect_err("the invalid label must be refused");
-        let [diagnostic] = report.diagnostics() else {
-            panic!("{}", report.render_human());
-        };
-        let path = format!("{parent}/label{suffix}");
-        assert_eq!(diagnostic.severity, Severity::Error);
-        assert_eq!(diagnostic.code, code, "{path}");
-        assert_eq!(diagnostic.path, path);
-        assert_eq!(diagnostic.message, message);
-        let document =
-            read_document("evidence.json", &bytes, &Expect::one(&project::PROJECT)).unwrap();
-        let at = if code == "evidence.project.display-text" {
-            document.span_of(&path)
-        } else {
-            document.key_span_of(&path)
-        }
-        .unwrap()
-        .start;
-        let source = diagnostic.source.as_ref().unwrap();
-        assert_eq!(
-            (source.line, source.column),
-            (Some(at.line), Some(at.column))
-        );
+        assert_project_refusal(&bytes, &format!("{parent}/label{suffix}"), code, message);
     }
 }
 
@@ -383,6 +395,94 @@ fn a_label_over_its_bounds_is_refused() {
             "evidence.project.display-text",
             "display text contains a character that cannot be shown safely",
         );
+    }
+}
+
+#[test]
+fn alt_text_translated_beyond_its_label_is_refused() {
+    let mut document = project_document();
+    let definition = &mut document["assertionDefinitions"]["active-status"];
+    definition["display"] = json!({
+        "logo": {
+            "uri": "https://registry.example.org/logo.png",
+            "altText": {"en": "Seal", "fr": "Sceau"}
+        }
+    });
+    for label in [json!("Status"), json!({"en": "Status"})] {
+        document["assertionDefinitions"]["active-status"]["label"] = label;
+        assert_project_refusal(
+            &serde_json::to_vec_pretty(&document).unwrap(),
+            "/assertionDefinitions/active-status/display/logo/altText",
+            "evidence.project.display-translation",
+            "translate altText only into the languages of the label beside it",
+        );
+    }
+}
+
+#[test]
+fn display_order_names_each_output_once() {
+    let mut document = project_document();
+    document["assertionDefinitions"]["active-status"]["outputs"]["verified"] =
+        json!({"concept": "urn:example:concept:verified", "type": "boolean"});
+    for order in [json!(["active", "active"]), json!(["missing"])] {
+        document["assertionDefinitions"]["active-status"]["display"] = json!({"order": order});
+        assert_project_refusal(
+            &serde_json::to_vec_pretty(&document).unwrap(),
+            "/assertionDefinitions/active-status/display/order",
+            "evidence.project.display-order",
+            "display.order must name outputs of this definition, each once",
+        );
+    }
+}
+
+#[test]
+fn a_logo_uri_is_https_without_credentials() {
+    let with_uri = |uri: &str| {
+        let mut document = project_document();
+        document["assertionDefinitions"]["active-status"]["display"] =
+            json!({"logo": {"uri": uri}});
+        serde_json::to_vec_pretty(&document).unwrap()
+    };
+    let prefix = "https://registry.example.org/logo.png?v=";
+    let maximum = format!("{prefix}{}", "a".repeat(2048 - prefix.len()));
+    for uri in [
+        "http://registry.example.org/logo.png",
+        "https://user@registry.example.org/logo.png",
+        "https://:pass@registry.example.org/logo.png",
+        "https://",
+        &format!("{maximum}x"),
+    ] {
+        assert_project_refusal(
+            &with_uri(uri),
+            "/assertionDefinitions/active-status/display/logo/uri",
+            "evidence.project.display-logo",
+            "write the logo as an https URL without a user name or password",
+        );
+    }
+    assert!(project::read_project("evidence.json", &with_uri(&maximum)).is_ok());
+}
+
+#[test]
+fn colors_are_written_together_as_six_hex_digits() {
+    let mut document = project_document();
+    for (field, other) in [
+        ("backgroundColor", "textColor"),
+        ("textColor", "backgroundColor"),
+    ] {
+        let path = format!("/assertionDefinitions/active-status/display/{field}");
+        let mut refuse = |display: Value| {
+            document["assertionDefinitions"]["active-status"]["display"] = display;
+            assert_project_refusal(
+                &serde_json::to_vec_pretty(&document).unwrap(),
+                &path,
+                "evidence.project.display-color",
+                "write backgroundColor and textColor together, each as # followed by six hexadecimal digits",
+            );
+        };
+        refuse(json!({(field): "#12107C"}));
+        for invalid in ["12107C", "#FFF", "#12107CFF", "#FFFFFG"] {
+            refuse(json!({(field): invalid, (other): "#FFFFFF"}));
+        }
     }
 }
 
