@@ -11,8 +11,10 @@
 
 use std::{path::Path, time::Duration};
 
+use chrono::{DateTime, Utc};
 use registry_platform_audit::AuditEntry;
 use serde_json::{json, Value};
+use tokio_postgres::Transaction;
 use uuid::Uuid;
 
 use crate::audit::RegistryAudit;
@@ -24,7 +26,7 @@ use crate::postgres::{
     verify_catalog_identity_for_catalog, verify_migration_role, ConnectionConfig,
     ExpectedManagedCatalog, ExpectedRegistryIdentity, RegistryLockKey, SqlIdentifier,
 };
-use crate::runtime_config::load_runtime_config;
+use crate::runtime_config::{load_runtime_config, RuntimeConfig};
 
 /// Schema of the request and response entries of one idempotency receipt
 /// sweep.
@@ -34,6 +36,12 @@ pub const IDEMPOTENCY_RETENTION_AUDIT_SCHEMA: &str = "breg-idempotency-retention
 /// receipt horizon. The migration identity, actual target catalog and registry
 /// interlock are checked again in the same transaction that drops them.
 pub struct IdempotencyRetentionOperatorService {
+    authority: RetentionOperatorAuthority,
+    audit: RegistryAudit,
+}
+
+/// Preview uses the same package and database binding without opening a journal.
+struct RetentionOperatorAuthority {
     expected: ExpectedRegistryIdentity,
     expected_catalog: ExpectedManagedCatalog,
     lock_key: RegistryLockKey,
@@ -42,7 +50,6 @@ pub struct IdempotencyRetentionOperatorService {
     runtime_role: SqlIdentifier,
     lock_timeout: Duration,
     statement_timeout: Duration,
-    audit: RegistryAudit,
 }
 
 impl IdempotencyRetentionOperatorService {
@@ -57,9 +64,18 @@ impl IdempotencyRetentionOperatorService {
         Self::from_loaded_config(config).await
     }
 
-    pub async fn from_loaded_config(
-        config: crate::runtime_config::RuntimeConfig,
-    ) -> Result<Self, MutationError> {
+    pub async fn from_loaded_config(config: RuntimeConfig) -> Result<Self, MutationError> {
+        Ok(Self {
+            authority: RetentionOperatorAuthority::from_loaded_config(&config).await?,
+            audit: RegistryAudit::open_companion(&config)
+                .await
+                .map_err(|_| MutationError::Unavailable)?,
+        })
+    }
+}
+
+impl RetentionOperatorAuthority {
+    async fn from_loaded_config(config: &RuntimeConfig) -> Result<Self, MutationError> {
         let package = config.load_active_package().map_err(|error| match error {
             PackageError::ExpectedDigestMismatch(mismatch) => {
                 MutationError::PackagePinMismatch(mismatch)
@@ -97,12 +113,11 @@ impl IdempotencyRetentionOperatorService {
             runtime_role: config.database().roles().runtime().clone(),
             lock_timeout: config.operational_timeouts().migration_lock,
             statement_timeout: config.operational_timeouts().migration_statement,
-            audit: RegistryAudit::open_companion(&config)
-                .await
-                .map_err(|_| MutationError::Unavailable)?,
         })
     }
+}
 
+impl IdempotencyRetentionOperatorService {
     #[cfg(feature = "postgres-test")]
     #[doc(hidden)]
     pub fn new_for_test(
@@ -115,14 +130,16 @@ impl IdempotencyRetentionOperatorService {
         audit: RegistryAudit,
     ) -> Self {
         Self {
-            expected,
-            expected_catalog,
-            lock_key,
-            migration_connection,
-            migration_role,
-            runtime_role,
-            lock_timeout: Duration::from_secs(5),
-            statement_timeout: Duration::from_secs(10),
+            authority: RetentionOperatorAuthority {
+                expected,
+                expected_catalog,
+                lock_key,
+                migration_connection,
+                migration_role,
+                runtime_role,
+                lock_timeout: Duration::from_secs(5),
+                statement_timeout: Duration::from_secs(10),
+            },
             audit,
         }
     }
@@ -133,11 +150,8 @@ impl IdempotencyRetentionOperatorService {
     /// transaction opens, so an audit outage drops nothing. Its response
     /// records the dropped count once the transaction commits, or the failure
     /// when it does not.
-    pub async fn erase_expired(
-        &self,
-        before: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, MutationError> {
-        if before > chrono::Utc::now() {
+    pub async fn erase_expired(&self, before: DateTime<Utc>) -> Result<u64, MutationError> {
+        if before > Utc::now() {
             return Err(MutationError::InvalidRequest);
         }
         let correlation = Uuid::new_v4().to_string();
@@ -146,7 +160,7 @@ impl IdempotencyRetentionOperatorService {
                 "kind": "idempotencyRetention",
                 "phase": phase,
                 "outcome": outcome,
-                "activationId": self.expected.activation_id,
+                "activationId": self.authority.expected.activation_id,
                 "actor": "breg:idempotency-retention-operator",
                 "before": before.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 "correlation": correlation,
@@ -164,13 +178,13 @@ impl IdempotencyRetentionOperatorService {
             )
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        let erased = match self.erase_in_transaction(before).await {
+        let erased = match self.authority.erase_in_transaction(before).await {
             Ok(Erasure::Committed(erased)) => Ok(erased),
             // A commit that returned an error may still have committed, so
             // the outcome recorded for this destructive operation is the one
             // the database holds, read on a fresh connection.
             Ok(Erasure::Unacknowledged { erased, cutoff }) => {
-                match self.expired_receipts_remain(cutoff).await {
+                match self.authority.expired_receipts_remain(cutoff).await {
                     Some(false) => Ok(erased),
                     resolved => {
                         let outcome = if resolved == Some(true) {
@@ -211,35 +225,46 @@ impl IdempotencyRetentionOperatorService {
             }
         }
     }
+}
 
+impl RetentionOperatorAuthority {
     /// Whether a held response past its horizon at `cutoff` remains, read on
     /// a fresh connection after a sweep commit returned an error. `None` when
     /// it cannot be read.
-    async fn expired_receipts_remain(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Option<bool> {
+    async fn expired_receipts_remain(&self, cutoff: DateTime<Utc>) -> Option<bool> {
         let pool = self.migration_connection.build_pool().ok()?;
         let client = pool.get().await.ok()?;
         expired_receipts_remain(&client, cutoff).await.ok()
     }
 
-    /// Drop the expired held responses in one transaction. A commit that
-    /// returned an error, which does not prove the transaction rolled back, is
-    /// reported with the count it would have dropped and the cutoff it
-    /// dropped through; every earlier error is returned as one.
-    async fn erase_in_transaction(
-        &self,
-        before: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Erasure, MutationError> {
+    async fn migration_client(&self) -> Result<deadpool_postgres::Object, MutationError> {
         let pool = self
             .migration_connection
             .build_pool()
             .map_err(|_| MutationError::Unavailable)?;
-        let mut client = pool.get().await.map_err(|_| MutationError::Unavailable)?;
-        let client: &mut tokio_postgres::Client = &mut client;
-        verify_migration_role(client, &self.migration_role)
+        let client = pool.get().await.map_err(|_| MutationError::Unavailable)?;
+        let pg_client: &tokio_postgres::Client = &client;
+        verify_migration_role(pg_client, &self.migration_role)
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        let transaction = client
-            .transaction()
+        Ok(client)
+    }
+
+    async fn begin_sweep<'a>(
+        &self,
+        client: &'a mut tokio_postgres::Client,
+        before: DateTime<Utc>,
+        apply: bool,
+    ) -> Result<(Transaction<'a>, DateTime<Utc>), MutationError> {
+        let mut builder = client.build_transaction();
+        if !apply {
+            // Keep the catalog checks and count in a single snapshot.
+            builder = builder
+                .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+                .read_only(true);
+        }
+        let transaction = builder
+            .start()
             .await
             .map_err(|_| MutationError::Unavailable)?;
         transaction
@@ -252,12 +277,14 @@ impl IdempotencyRetentionOperatorService {
             )
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        lock_registry(&transaction, self.lock_key)
-            .await
-            .map_err(|error| match error {
-                HistoryMaintenanceError::MigrationLockHeld => MutationError::MigrationLockHeld,
-                _ => MutationError::Unavailable,
-            })?;
+        if apply {
+            lock_registry(&transaction, self.lock_key)
+                .await
+                .map_err(|error| match error {
+                    HistoryMaintenanceError::MigrationLockHeld => MutationError::MigrationLockHeld,
+                    _ => MutationError::Unavailable,
+                })?;
+        }
         verify_catalog_identity_for_catalog(
             &transaction,
             &self.expected,
@@ -279,12 +306,22 @@ impl IdempotencyRetentionOperatorService {
             return Err(MutationError::Unavailable);
         }
         // The cutoff the sweep applies, fixed by the transaction's start.
-        let cutoff: chrono::DateTime<chrono::Utc> = transaction
+        let cutoff: DateTime<Utc> = transaction
             .query_one("SELECT LEAST($1, CURRENT_TIMESTAMP)", &[&before])
             .await
             .map_err(|_| MutationError::Unavailable)?
             .get(0);
-        let erased = drop_expired_receipts(&transaction, before).await?;
+        Ok((transaction, cutoff))
+    }
+
+    /// Drop the expired held responses in one transaction. A commit that
+    /// returned an error, which does not prove the transaction rolled back, is
+    /// reported with the count it would have dropped and the cutoff it
+    /// dropped through; every earlier error is returned as one.
+    async fn erase_in_transaction(&self, before: DateTime<Utc>) -> Result<Erasure, MutationError> {
+        let mut client = self.migration_client().await?;
+        let (transaction, cutoff) = self.begin_sweep(&mut client, before, true).await?;
+        let erased = drop_expired_receipts(&transaction, cutoff).await?;
         if transaction.commit().await.is_err() {
             return Ok(Erasure::Unacknowledged { erased, cutoff });
         }
@@ -292,13 +329,40 @@ impl IdempotencyRetentionOperatorService {
     }
 }
 
+/// Count receipts eligible for the sweep without opening the companion audit
+/// journal, taking the migration lock or changing any rows.
+pub async fn preview_expired(
+    config: &RuntimeConfig,
+    before: DateTime<Utc>,
+) -> Result<u64, MutationError> {
+    if before > Utc::now() {
+        return Err(MutationError::InvalidRequest);
+    }
+    let authority = RetentionOperatorAuthority::from_loaded_config(config).await?;
+    let mut client = authority.migration_client().await?;
+    let (transaction, cutoff) = authority.begin_sweep(&mut client, before, false).await?;
+    // As in drop_expired_receipts, include spent keys even when their
+    // response body was already erased but the caller has yet to be dropped.
+    let count: i64 = transaction
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_idempotency
+              WHERE receipt_expires_at <= $1 AND receipt_dropped_at IS NULL",
+            &[&cutoff],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?
+        .get(0);
+    transaction
+        .rollback()
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    u64::try_from(count).map_err(|_| MutationError::Unavailable)
+}
+
 /// How a sweep transaction ended once every statement in it succeeded.
 enum Erasure {
     Committed(u64),
-    Unacknowledged {
-        erased: u64,
-        cutoff: chrono::DateTime<chrono::Utc>,
-    },
+    Unacknowledged { erased: u64, cutoff: DateTime<Utc> },
 }
 
 /// Drop only held responses whose receipt horizon has passed. Diagnostics
@@ -311,10 +375,10 @@ pub async fn erase_expired(
     if !path.is_absolute() {
         return Err(MutationError::InvalidRequest);
     }
-    let before = chrono::DateTime::parse_from_rfc3339(before)
+    let before = DateTime::parse_from_rfc3339(before)
         .map_err(|_| MutationError::InvalidRequest)?
-        .with_timezone(&chrono::Utc);
-    if before > chrono::Utc::now() {
+        .with_timezone(&Utc);
+    if before > Utc::now() {
         return Err(MutationError::InvalidRequest);
     }
     IdempotencyRetentionOperatorService::from_runtime_config(path, posture)
