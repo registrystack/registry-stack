@@ -817,10 +817,19 @@ pub(super) fn explain(project: &Path) -> Result<Value> {
     )
 }
 pub(super) fn test(project: &Path, deny_warnings: bool) -> Result<Value> {
+    test_with_fixtures(project, deny_warnings, &mut Vec::new())
+}
+
+// A refusal carries only diagnostics in JSON. Keep the evaluated paths for
+// JUnit so passing files beside a refused fixture are still reported.
+pub(super) fn test_with_fixtures(
+    project: &Path,
+    deny_warnings: bool,
+    checked: &mut Vec<PathBuf>,
+) -> Result<Value> {
     use std::io::Read as _;
     let project_check = check(project, false, deny_warnings)?;
     let policy = load_and_check_policy(project)?;
-    let mut checked = Vec::new();
     let mut diagnostics = Report::new(serde_json::from_value(
         project_check["diagnostics"].clone(),
     )?);
@@ -848,12 +857,10 @@ pub(super) fn test(project: &Path, deny_warnings: bool) -> Result<Value> {
                 &bytes,
                 &policy,
             ) {
-                Ok(decoded) => {
-                    diagnostics.extend(decoded.document.warnings());
-                    checked.push(path);
-                }
+                Ok(decoded) => diagnostics.extend(decoded.document.warnings()),
                 Err(refused) => diagnostics.extend(refused),
             }
+            checked.push(path);
         }
     }
     if diagnostics.has_errors()
