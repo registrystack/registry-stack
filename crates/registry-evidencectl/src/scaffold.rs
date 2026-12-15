@@ -314,25 +314,28 @@ fn create(
     if command == "init" && args.directory.join("dev.yaml").is_file() {
         println!("  Next: rstack dev start {}", args.directory.display());
     }
+    let cli = if std::env::var_os("RSTACK_GENERATION_DIR").is_some() {
+        "rstack evidence"
+    } else {
+        "evidencectl"
+    };
     match source {
         AuthoringSource::OpenApi(_) => println!(
-            "Next: run `evidencectl source suggest {}` to draft one editable source.",
+            "Next: run `{cli} source suggest {}` to draft one editable source.",
             args.directory.display()
         ),
-        AuthoringSource::SqliteExtract => {
-            println!(
-            "Next: run `evidencectl check {}` and `evidencectl test {}` to prove the synthetic starter, then edit its source, statement, schemas, derivation, and fixtures together.",
-                args.directory.display(),
-                args.directory.display()
-            );
-        }
+        AuthoringSource::SqliteExtract => println!(
+            "Next: run `{cli} check {}` and `{cli} test {}` to prove the synthetic starter, then edit its source, statement, schemas, derivation, and fixtures together.",
+            args.directory.display(),
+            args.directory.display()
+        ),
         AuthoringSource::Starter(_) if starter_ships_a_source => println!(
-            "Next: run `evidencectl check {}` and `evidencectl test {}` to prove the copied starter before live credentials.",
+            "Next: run `{cli} check {}` and `{cli} test {}` to prove the copied starter before live credentials.",
             args.directory.display(),
             args.directory.display()
         ),
         AuthoringSource::Starter(_) => println!(
-            "Next: follow {}/README.md; this starter ships no source, so import or author one before `evidencectl check {}` and `evidencectl test {}`.",
+            "Next: follow {}/README.md; this starter ships no source, so import or author one before `{cli} check {}` and `{cli} test {}`.",
             args.directory.display(),
             args.directory.display(),
             args.directory.display()
