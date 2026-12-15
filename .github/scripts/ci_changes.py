@@ -548,17 +548,12 @@ EVIDENCE_TUTORIAL_INPUTS = (
     "docs/site/scripts/generate-evidence-examples.mjs",
     "docs/site/src/content/docs/configure/enable-sd-jwt-vc.mdx",
     "docs/site/src/content/docs/configure/evidence-oid4vci.mdx",
-    "docs/site/src/content/docs/tutorials/assert-a-role-bound-relationship.mdx",
     "docs/site/src/content/docs/tutorials/build-and-deploy-evidence-project.mdx",
     "docs/site/src/content/docs/tutorials/connect-a-sqlite-extract.mdx",
     "docs/site/src/content/docs/tutorials/connect-an-institution-source.mdx",
     "docs/site/src/content/docs/tutorials/control-who-can-request-evidence.mdx",
     "docs/site/src/content/docs/tutorials/first-evidence-assertion.mdx",
-    "docs/site/src/content/docs/tutorials/prove-an-evidence-project.mdx",
-    "docs/site/src/content/docs/tutorials/request-evidence-as-sd-jwt-vc.mdx",
     "docs/site/src/content/docs/tutorials/request-evidence-from-an-application.mdx",
-    "docs/site/src/content/docs/tutorials/return-a-governed-value.mdx",
-    "docs/site/src/content/docs/tutorials/verify-an-assertion-as-a-consumer.mdx",
     "products/evidence/examples/fhir/**",
     "products/evidence/examples/public-check/**",
     "products/evidence/examples/standalone/**",
@@ -581,8 +576,8 @@ EVIDENCE_TUTORIAL_INPUTS = (
 )
 
 # Every input the Base Registry Engine tutorial gate replays or is built from:
-# the page runner, the pages whose frontmatter it replays (tutorials and the
-# opt-in configure and explanation pages alike), and the build inputs of the
+# the page runner, the pages whose frontmatter it replays (including the
+# opt-in configuration and operations guides), and the build inputs of the
 # binaries it runs. Native Proposal attachments are exercised by the
 # PostgreSQL lane. The replayed pages here must stay in step with their
 # tutorial_test frontmatter, which test_ci_changes.py enforces.
@@ -597,13 +592,13 @@ BREG_TUTORIAL_INPUTS = (
     "docs/site/src/content/docs/configure/breg-actions.mdx",
     "docs/site/src/content/docs/configure/breg-journeys.mdx",
     "docs/site/src/content/docs/configure/breg.mdx",
-    "docs/site/src/content/docs/explanation/registry-modeling-patterns.mdx",
+    "docs/site/src/content/docs/operate/breg-webhooks.mdx",
+    "products/breg/examples/future-activation/**",
+    "products/breg/fixtures/generic-operator-workflows/**",
     "docs/site/src/content/docs/tutorials/change-a-registry-with-an-action.mdx",
     "docs/site/src/content/docs/tutorials/derive-a-registry-from-publicschema.mdx",
-    "docs/site/src/content/docs/tutorials/extend-a-registry-with-a-module.mdx",
     "docs/site/src/content/docs/tutorials/first-breg.mdx",
     "docs/site/src/content/docs/tutorials/query-breg-client.mdx",
-    "docs/site/src/content/docs/tutorials/send-registry-events-to-a-webhook.mdx",
     # The client tutorial imports the maintained client packages, and the
     # runner assembles them from this commit with these scripts and this
     # pinned build tool. A change to any of them changes what the replay

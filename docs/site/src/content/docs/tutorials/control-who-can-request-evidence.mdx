@@ -14,7 +14,7 @@ locale: en
 standards_referenced: []
 tutorial_test:
   toolset: evidence
-  after: tutorials/return-a-governed-value
+  after: tutorials/first-evidence-assertion
 ---
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
@@ -25,20 +25,47 @@ You will send the same region request as both.
 
 <QuickstartMeta
   outcome="Two callers with distinct access profiles, one region request answered and one refused."
-  time="About 15 minutes"
+  time="About 20 minutes"
   level="Local development with synthetic data"
   prerequisites={['The running age check']}
 />
 
-## Give each application one question
+## Check the allowed regions
 
-Use the project from [the age check](../first-evidence-assertion/).
-If you followed [Return a governed value](../return-a-governed-value/), keep the same run.
-Work in the `age-check` directory.
+In the running [age check](../first-evidence-assertion/), stay in the `age-check` directory.
+Ask for the same applicant's region as `caller`.
 
 ```sh test-cwd="age-check"
-export REGISTRY_STACK_POSTURE=development
+rstack evidence ask residence-region --subject adult --as caller
 ```
+
+Look for the verified value `north`.
+
+In `evidence.yaml`, the `residence-region` definition limits the answer to `north` or `south`.
+Run the fixture that tries to return `unreviewed` instead.
+
+```sh
+export REGISTRY_STACK_POSTURE=development
+rstack evidence test . --target local-target.yaml --fixture fixtures/residence-region.yaml --explain
+```
+
+```text test-excerpt
+"id": "negative-outside-controlled-values",
+"observedResult": {
+  "class": "service-unavailable"
+},
+"reasonCode": "output-refused",
+```
+
+The fixture passes because Evidence blocked a value outside the list.
+This check applies even when the caller has permission to ask.
+
+{/* Evidence: products/evidence/examples/standalone/serve-source.py, residence_region;
+    products/evidence/examples/standalone/evidence.yaml, residence-region;
+    products/evidence/examples/standalone/fixtures/residence-region.yaml, negative-outside-controlled-values;
+    crates/registry-evidence/src/main.rs, validate_injected_rejection, ReasonCode::OutputRefused. */}
+
+## Give each application one question
 
 The token for `caller` carries the requester tag `standalone-service`.
 That profile in `dev-authority.yaml` grants access to every question in the project.
@@ -81,7 +108,7 @@ Give each profile one grant.
         valueOrigin: request
 ```
 
-Check that each grant stays inside its definition's grant ceiling.
+Check that each grant stays inside its definition's [grant ceiling](../../reference/glossary/#grant-ceiling).
 
 ```sh
 rstack evidence check . --target local-target.yaml
@@ -178,6 +205,7 @@ rstack dev token "<run-id>" --as age-checker
 
 Replace `<age-headers>` with the file path after `evidence headers`.
 Keep the `@` before the path.
+Keep the header files and prepared request directories private because they contain access tokens.
 
 `adult-status` declares only the purpose `age-check`.
 Try to prepare a request for `residence-check`.
@@ -262,8 +290,10 @@ cat region-by-age-checker.response
 }
 ```
 
-The development response identifies the failed access-profile check. Production omits
-`failedCheck`. Both responses use `evidence.denied` and keep the grant details private.
+The same request worked for `region-router`.
+Evidence refused `age-checker` because its profile lacks a grant for `residence-region`.
+Development names the failed check.
+Production omits `failedCheck` and keeps the same `evidence.denied` code.
 [Evidence problems](../../reference/evidence-problems/) lists every code.
 
 {/* Evidence: crates/registry-evidencectl/src/request.rs, validate_closed_inputs;
@@ -276,5 +306,4 @@ The development response identifies the failed access-profile check. Production 
 Leave the project running to [check age from Python](../request-evidence-from-an-application/).
 Use the same `age-checker` that could not see the region.
 
-You can also [check a family relationship](../assert-a-role-bound-relationship/) with this project.
 To finish, run `rstack dev stop`.

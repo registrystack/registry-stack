@@ -456,9 +456,13 @@ both the intended PublicSchema removal and the unintended loss of `registration-
 operator grants. Do not seek migration approval for this result: first compare the source and
 restore the local decision.
 
-To build a selection by answering questions instead, run `rstack breg init <directory> --from
-publicschema` at a terminal. [The PublicSchema wizard
-prompts](../../reference/bregctl-publicschema-wizard/) describes each question.
+## Choose fields at the prompt
+
+For your own project, run `rstack breg init my-registry --from publicschema` in an interactive terminal.
+Choose the concepts, relationships and fields your registry needs.
+Check the proposed access profiles and sensitivity of each field before you confirm.
+The wizard writes nothing until you confirm.
+To repeat a reviewed selection in a script, pass `--selection` with the saved selection file.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, init_from_model::Source::File and init_from_model::Source::Interactive;
     crates/registry-bregctl/src/init_from_model/{selection,resolve,render,wizard}.rs. */}

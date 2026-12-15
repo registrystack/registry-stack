@@ -50,7 +50,6 @@ Use the adopter guides for authoring, local evaluation, and operation.
 - [Query a spatial registry from QGIS](https://docs.registrystack.org/configure/breg-spatial-queries/)
 - [Author a registry project](../../docs/site/src/content/docs/configure/breg.mdx)
 - [Deploy and operate a registry](../../docs/site/src/content/docs/operate/breg.mdx)
-- [Modeling patterns for registries](../../docs/site/src/content/docs/explanation/registry-modeling-patterns.mdx)
 - [Base Registry Engine configuration reference](../../docs/site/src/content/docs/reference/breg-configuration.mdx)
 - [Base Registry Engine API reference](../../docs/site/src/content/docs/reference/breg-api.mdx)
 
@@ -112,9 +111,9 @@ a new project from the PublicSchema reference model snapshot pinned in
 `crates/registry-linkml`, either from the shipped `household` starter
 selection (`--starter household`) or from an authored selection document
 (`--selection <file>`); without either flag the command asks which concepts
-and properties to select at the terminal. [Register and transfer a
-facility](https://docs.registrystack.org/configure/breg/#register-and-transfer-a-facility), [Native persisted field
-patterns](https://docs.registrystack.org/configure/breg-native-patterns/), and [Current membership
+and properties to select at the terminal. [Follow a facility
+registration](https://docs.registrystack.org/configure/breg/#follow-a-facility-registration), [Native persisted field
+patterns](https://docs.registrystack.org/configure/breg/#check-field-values), and [Current membership
 access](https://docs.registrystack.org/configure/breg-access/) describe modeling patterns a derived or starter
 project can build on. An action handler can also be a WebAssembly module:
 [WASM action handlers](https://docs.registrystack.org/configure/breg-wasm-action-handlers/) covers what ships, the
@@ -187,7 +186,7 @@ database, and the administrator installs `btree_gist`.
 - [Event records](https://docs.registrystack.org/configure/breg-event-records/)
 - [Portable metadata contract](https://docs.registrystack.org/reference/breg-api/)
 - [Evidence lookup exporter](https://docs.registrystack.org/configure/breg-evidence/)
-- [ODRL export](https://docs.registrystack.org/reference/breg-odrl-export/)
+- [ODRL export](https://docs.registrystack.org/configure/breg-access/#export-read-permissions-as-odrl)
 - [Security model](https://docs.registrystack.org/security/breg/)
 - [Record timers and the future-activation example](examples/future-activation/README.md)
 
@@ -222,7 +221,7 @@ and the QGIS installation-client path described in
 The [person-registration-rhai project](acceptance/person-registration-rhai/README.md)
 combines a persisted native identifier pattern with an input-only immediate Rhai
 handler, declared business refusal, coordinated creates and an optional patch.
-See [native string patterns](https://docs.registrystack.org/configure/breg-native-patterns/) for stored integrity rules.
+See [native string patterns](https://docs.registrystack.org/configure/breg/#check-field-values) for stored integrity rules.
 Its synthetic CLI cases assert computed effects and its PostgreSQL journeys
 verify stored values and existing action authority and concurrency contracts.
 For current native Proposal context pairing and independent application authority,

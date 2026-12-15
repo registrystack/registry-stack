@@ -41,7 +41,7 @@ wrote <target>/public-keys/<successor-thumbprint>.jwk.json (kid <successor-thumb
 Keep the predecessor's file. A deployment target cannot author a published-key overlap or a
 signing-key denylist (the bundle carries `publishedPublicJwkFiles: []` and `revokedKeyIds: []`), so
 rotation relies on overlap trust that consumers hold, set up as in
-[Manage verifier trust](../manage-evidence-verifier-trust/). Give consumers both keys as one set:
+[Manage verifier trust](../../configure/verify-an-evidence-answer/#trust-the-providers-keys). Give consumers both keys as one set:
 
 ```sh
 rstack evidence jwks --output "<overlap.jwks.json>" \

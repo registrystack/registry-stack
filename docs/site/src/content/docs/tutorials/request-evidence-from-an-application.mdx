@@ -20,11 +20,11 @@ tutorial_test:
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
 Ask Registry Evidence whether someone is an adult.
-You will verify the signed answer in Python before your application uses it.
+Verify the signed answer in Python before your application uses it, then check the same decision offline.
 
 <QuickstartMeta
   outcome="An application that decides from a verified assertion and keeps it for replay."
-  time="About 15 minutes"
+  time="About 20 minutes"
   level="Local development with synthetic data"
   prerequisites={[
     'The running project from Control who can request evidence',
@@ -34,13 +34,11 @@ You will verify the signed answer in Python before your application uses it.
 
 ## Use the age checker
 
-Start with [the age check](../first-evidence-assertion/) if you have no running project.
-Complete [Control who can request evidence](../control-who-can-request-evidence/) to set up
-`age-checker` if you have not already done so.
+Use the `age-checker` identity from [Control who can request evidence](../control-who-can-request-evidence/).
 This identity can request only `adult-status` for the purpose `age-check`.
 
 Work in the `age-check` directory.
-If you stopped the project, run `rstack dev start` again.
+If you stopped the project, run `rstack dev start .` again.
 Get a token using the ID from your latest `rstack dev start`.
 
 ```sh test-cwd="age-check"
@@ -61,7 +59,8 @@ Keep the file private.
 ## Prepare the request
 
 Use the Evidence URL and runtime file from the same run to ask about the test record `adult`.
-The command saves the provider keys and checks your application needs to verify the answer.
+The command saves the provider keys and the checks your application will apply to the answer.
+Keep the `@` before the header file path.
 
 ```sh
 rstack evidence request prepare adult-status \
@@ -149,16 +148,115 @@ Use only the value in `verified.evidence`.
     crates/registry-rstack-dev/src/issuer.rs, token_expiry;
     crates/registry-evidence-client/src/retained.rs, RetainedEvidenceVerification. */}
 
+## Replay the decision offline
+
+Stop the local project.
+You can check the decision without contacting Evidence or fetching its current keys.
+
+```sh test-cwd="age-check"
+rstack dev stop
+```
+
+```text test-expect
+Run <run-id> stopped
+```
+
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs, stop. */}
+
+Keep the three files together and protect them from changes.
+
+- `adult-status.response.jws` holds the original signed answer.
+- `adult-status.retained.json` holds the trusted keys and checks from before the request.
+  Keep its permissions at `0600`.
+- `adult-status.verified-at.txt` records the decision time in Unix seconds.
+
+For a new decision, check that the answer is valid now with `verify_retained` or the command line.
+The example answer expires after five minutes.
+If it has expired, skip the current check and replay the original decision in Python.
+
+```sh
+rstack evidence verify adult-status.response.jws \
+  --context adult-status.retained.json \
+  --output adult-status.replayed.json
+```
+
+```text test-expect
+VERIFIED
+```
+
+{/* Evidence: crates/registry-evidencectl/src/verify.rs, run (retained context only);
+    products/evidence/examples/standalone/evidence.yaml, validitySeconds. */}
+
+Save this program as `replay_adult_status.py`.
+It uses `verify_retained_as_of` to check the answer at the recorded time, even after expiry.
+It then changes one character of the signed payload and checks the copy with the same keys and time.
+
+```python title="replay_adult_status.py" test-file
+import json
+from pathlib import Path
+
+from registry_client.evidence import VerificationError, verify_retained_as_of
+
+context = Path("adult-status.retained.json").read_bytes()
+response = Path("adult-status.response.jws").read_bytes()
+decided_at = int(Path("adult-status.verified-at.txt").read_text())
+
+replayed = verify_retained_as_of(context, response, decided_at)
+value = replayed.evidence["supportedValues"][0]["value"]
+print(f"REPLAYED adult={json.dumps(value)}")
+
+document = json.loads(response)
+payload = document["payload"]
+document["payload"] = ("A" if payload[0] != "A" else "B") + payload[1:]
+try:
+    verify_retained_as_of(context, json.dumps(document).encode(), decided_at)
+except VerificationError as error:
+    print(f"REFUSED {error.code}")
+else:
+    raise RuntimeError("accepted a changed payload")
+```
+
+Run the program in the same Python environment.
+
+```sh
+python3 replay_adult_status.py
+```
+
+```text test-expect
+REPLAYED adult=true
+REFUSED signature
+```
+
+If the original fails, check the code on `VerificationError` and restore the three files from the same decision.
+Use a client version that can read the retained context.
+A replay checks the earlier decision only.
+For a fresh decision, move the three files to a private directory so the script cannot overwrite them.
+[Prepare a new request](#prepare-the-request) with a different `--name` to get a fresh nonce.
+Pass the new request directory to the program.
+
+In Node.js, `evidence.verifyRetainedAsOf` takes milliseconds.
+Multiply the stored time by 1,000.
+
+{/* Evidence: crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi,
+    verify_retained, verify_retained_as_of, VerificationError;
+    crates/registry-evidence-client/src/retained.rs, from_slice and verify_as_of;
+    crates/registry-evidence-client-node/index.d.ts, verifyRetainedAsOf;
+    crates/registry-stack-client-node/index.d.ts, evidence;
+    crates/registry-evidence-verifier/src/verifier.rs, verify_flattened_jws_report, kind. */}
+
 ## Create the client profile
 
-Skip this step for a local run.
 For a deployed service, create a client profile with the values from your operator.
+Skip this step for the local project.
+[Review the provider's keys](../../configure/verify-an-evidence-answer/#trust-the-providers-keys)
+and keep `trusted-jwks.next.json` beside the profile.
 Use the token issuer's identifier for `--client-assertion-audience` as described in
 [Request an access token](../../configure/request-an-access-token/).
 
 ```sh test-skip="needs a deployed service and the client registration its operator issues"
 rstack evidence client profile create \
   --base-url https://evidence.example.com \
+  --pinned-jwks trusted-jwks.next.json \
   --client-id age-checker \
   --private-key-file app-key/client-assertion-p384-private-jwk \
   --client-assertion-audience https://issuer.example.com \
@@ -184,18 +282,6 @@ answer = client.request("adult-status", **{"record-id": "adult"})
     crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, EvidenceClient, from_profile;
     crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile, ExpectedServiceProfile. */}
 
-## Keep the files
-
-Keep the project and the three files your program wrote for offline verification.
-
-- `adult-status.response.jws` holds the signed answer.
-- `adult-status.retained.json` holds the verification context.
-  Keep its permissions at `0600` so only you can change the trusted keys.
-- `adult-status.verified-at.txt` records the decision time in Unix seconds.
-
-If you finish now, run `rstack dev stop`.
-Otherwise, leave the run for the cleanup step after verification.
-
 ## Next
 
-[Verify an assertion as a consumer](../verify-an-assertion-as-a-consumer/)
+[Test and deploy the age check](../build-and-deploy-evidence-project/).

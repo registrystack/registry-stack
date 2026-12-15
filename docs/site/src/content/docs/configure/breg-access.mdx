@@ -8,7 +8,8 @@ source_repos:
 last_reviewed: "2026-11-28"
 doc_type: how-to
 locale: en
-standards_referenced: []
+standards_referenced:
+  - odrl
 tutorial_test:
   toolset: breg
 ---
@@ -1511,6 +1512,27 @@ synthetic claims to preview a decision without a token or a database. To prove t
     crates/registry-bregctl/src/explain_report.rs, actions();
     crates/registry-bregctl/tests/cli.rs, explain_access_human_reports_profile_gates_permissions_and_target_row_reach();
     crates/registry-breg/src/access_preview.rs. */}
+
+## Export read permissions as ODRL
+
+To review access offline, run `rstack breg generate odrl facility --output access-policy-review` in the directory that contains `facility`.
+Choose a new output directory. The files can reveal internal field names, profiles and token requirements. Review them before sharing.
+
+Open `generated/odrl/coverage.json` in the output directory first.
+The report explains why each permission appears or was omitted.
+Only supported `get` and `list` grants on current records with unrestricted row access can appear in `policies.jsonld`.
+The facility example omits every grant. Check the reasons in the report, including row restrictions.
+An empty export can succeed even when callers have access.
+
+The experimental ODRL 2.2 profile in `profile.jsonld` describes the projected fields and caller conditions.
+BReg still authorises every request.
+Do not wrap this export in an Eclipse EDC `PolicyDefinition` and import it directly.
+EDC drops the target of each rule, including the limits on which fields a caller may read.
+
+{/* Evidence: products/breg/contracts/odrl-profile.jsonld, skos:note;
+    crates/registry-breg/src/odrl_export.rs;
+    crates/registry-bregctl/tests/odrl_cli.rs, odrl_cli_exports_supported_reads_and_reports_omissions;
+    crates/registry-breg/tests/odrl_export.rs. */}
 
 ## Next
 
