@@ -141,6 +141,38 @@ fn payment_connections_can_be_checked_without_secrets_a_registry_project_or_netw
         .contains("PAYMENT_SIMULATOR_TOKEN"));
 }
 
+#[cfg(unix)]
+#[test]
+fn payments_check_refuses_a_runtime_file_writable_by_others() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().canonicalize().unwrap().join("payments.yaml");
+    std::fs::write(&runtime, collection_example()).unwrap();
+    let check = || {
+        run_json(vec![
+            "adapterctl".into(),
+            "--format=json".into(),
+            "payments".into(),
+            "check".into(),
+            runtime.to_str().unwrap().into(),
+            "--posture".into(),
+            "development".into(),
+        ])
+    };
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (exit, report) = check();
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o602)).unwrap();
+    let (exit, report) = check();
+    assert_eq!(exit, ExitCode::from(1), "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["code"], "platform.runtime-config.unsafe-file",
+        "{report}"
+    );
+}
+
 #[test]
 fn payment_check_keeps_the_shared_reader_diagnostic_and_position() {
     let directory = tempfile::tempdir().unwrap();
