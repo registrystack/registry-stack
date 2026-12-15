@@ -1069,6 +1069,40 @@ together:
     crates/registry-breg/src/evidence_source.rs, export_evidence_source() and
     forwardAccessAttribution. */}
 
+### Review Evidence labels before repackaging
+
+Through authenticated discovery, callers see definition and output labels for every
+definition they can use, even without wallet delivery.
+Review existing labels before you repackage the project.
+Move reviewer notes to `description` and keep each label or translation within 1 to 256 UTF-8 bytes.
+
+Update readers that enforce a closed `registry.evidence-definitions/v1` schema.
+Accept optional `issuerDisplay` on the document, `label` and `display` on each definition,
+and `label` and `sdJwtVcClaim` on each concept.
+Labels can be plain text or a map of language tags to text.
+
+In Rust, add these fields to struct literals to preserve the previous shape.
+
+- `EvidenceDefinitionsDocument` needs `issuer_display: None`.
+- `EvidenceDefinition` needs `label: None` and `display: None`.
+- `DefinitionConcept` needs `label: None` and `sd_jwt_vc_claim: None`.
+
+In exhaustive patterns, match the added fields or use `..` to ignore them.
+
+A display-only edit changes the bundle digest.
+Relying parties can keep their `configurationRevision` pins.
+If you run `evidence-oid4vci`, stop it and discard outstanding offers before replacing the bundle.
+Follow the [coordinated cutover](../../../configure/evidence-oid4vci/#serve) even for a translation change.
+
+{/* Evidence: crates/registry-evidence/src/runtime.rs, discover, discovery_definition, discovery_concept;
+    crates/registry-evidence/src/runtime_tests.rs, discovery_publishes_authored_display_and_omits_it_when_absent;
+    products/evidence/contracts/definitions.schema.yaml, issuerDisplay, sdJwtVcClaim;
+    crates/registry-evidence-client/src/definitions.rs, EvidenceDefinitionsDocument,
+    EvidenceDefinition, DefinitionConcept, a_definitions_document_without_display_still_parses;
+    products/evidence/reference/authoring-projects/CONFIG.md, Wallet display;
+    crates/registry-evidence/src/bundle.rs, display_is_excluded_from_the_configuration_revision;
+    products/evidence/contracts/oid4vci-profile.yaml, honest_limits. */}
+
 ### Upgrade Evidence selectors
 
 Upgrade Evidence together with the generated TypeScript client, native clients (Rust, Node,

@@ -77,7 +77,7 @@ The delivery service gets names from Evidence through authenticated discovery.
 You can leave the display settings out of your project and target.
 
 :::caution
-Review existing labels before you publish or upgrade.
+Review existing labels before you package or repackage the project.
 Anyone can read the wallet metadata, including definition and output labels, concept
 identifiers, and any branding.
 Without a label, the service turns the definition identifier or output name into a public name.
@@ -365,14 +365,24 @@ gateway or token issuer.
 Run exactly one replica: offers, codes, and tokens live in process memory, and a restart
 invalidates every outstanding exchange. An independent process has a different tagging key and no
 matching live state, so it refuses another process's codes and tokens as unknown. One replica keeps
-every later request routed to the process that created the exchange. A change to the gateway's
-bundle or batch ceiling needs a coordinated restart: stop `evidence-oid4vci`, change or restart the
-gateway, then start `evidence-oid4vci` again so its first catalogue comes from the new gateway.
+every later request routed to the process that created the exchange.
+
+:::caution
+Every Evidence bundle or batch ceiling change requires a coordinated restart, even for a label correction.
+Waiting for the catalogue cache to expire cannot replace this cutover.
+
+1. Stop `evidence-oid4vci` and discard outstanding offers and other exchanges.
+2. Update or restart Evidence and wait until it is ready.
+3. [Inspect the metadata](#inspect-what-wallets-will-read) before restarting the adapter.
+   Check the public names, including defaults, and the claim paths.
+4. Restart the adapter only when the metadata is correct. Issue replacement offers as needed.
+:::
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/main.rs, openapi;
     crates/registry-evidence-oid4vci/src/authorizer.rs;
     crates/registry-evidence-oid4vci/src/service.rs, HEALTH_PATH, READY_PATH, health, ready,
     TcpListener, restartInvalidatesOutstandingExchanges;
+    crates/registry-evidence-oid4vci/src/issuer.rs, CATALOG_LIFETIME;
     products/evidence/contracts/oid4vci-profile.yaml, honest_limits. */}
 
 ## Limits and refusals
@@ -538,6 +548,23 @@ Compare the saved card's title and the labels and order of its facts with the
 [metadata you inspected](#inspect-what-wallets-will-read).
 
 ## Troubleshooting
+
+### Inspection reports that the service metadata is unavailable
+
+If Evidence is reachable, check the size of the definitions response for the adapter's client identity.
+The adapter reads at most 256 KiB for the entire document before filtering for wallet delivery.
+Definitions the adapter cannot offer to wallets count too.
+Adding translations can put the catalogue over the limit. The adapter has no setting to raise it.
+
+If the response is too large, shorten translations or narrow the client's Evidence grants to the definitions it needs.
+During the [coordinated restart](#serve), confirm that `inspect` lists the expected configurations.
+
+{/* Evidence: crates/registry-evidence-client/src/config.rs, DEFAULT_MAX_METADATA_BYTES;
+    crates/registry-evidence-client/src/client.rs, discover, get_json,
+    the_metadata_bound_is_not_the_signed_response_bound;
+    crates/registry-evidence-oid4vci/src/issuer.rs, EvidenceIssuer, catalog, IssuanceError;
+    crates/registry-evidence-oid4vci/src/metadata.rs, CredentialCatalog, configuration_for;
+    crates/registry-evidence-oid4vci/src/main.rs, the service metadata is unavailable. */}
 
 ### The credential is missing from the metadata
 
