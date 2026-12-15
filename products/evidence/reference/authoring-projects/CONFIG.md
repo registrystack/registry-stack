@@ -142,7 +142,7 @@ in Registry Discovery. Neither supplies a default issuer name.
 
 Write a credential, fact or issuer `label` as plain text (`label: Market permit`)
 or a map of 1 to 32 language tags to text (`label: {en: Market permit, fr: Permis de marché}`).
-Use 1 to 256 UTF-8 bytes per text. Each tag starts with 2 to 8 ASCII letters
+Use 1 to 256 characters per entry. Each tag starts with 2 to 8 ASCII letters
 and may have hyphen-separated parts of 1 to 8 ASCII letters or digits.
 Tags may be at most 35 bytes and must be unique ignoring case. Duplicate
 label warnings compare plain names together and translations within each language.
