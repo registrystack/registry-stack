@@ -190,6 +190,24 @@ fn app_with_evaluator(
     evaluator: Option<Arc<ActionEvidenceEvaluator>>,
     fault: Option<MutationFaultPoint>,
 ) -> (axum::Router, RuntimePool) {
+    configured_app(database, registry, identity, |mutations| {
+        let mutations = match evaluator {
+            Some(evaluator) => mutations.with_evidence_evaluator(evaluator),
+            None => mutations,
+        };
+        match fault {
+            Some(fault) => mutations.with_fault_for_test(fault),
+            None => mutations,
+        }
+    })
+}
+
+fn configured_app(
+    database: &TestDatabase,
+    registry: Arc<registry_breg::CompiledRegistry>,
+    identity: ExpectedRegistryIdentity,
+    configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
+) -> (axum::Router, RuntimePool) {
     let pool = database.runtime_config.build_pool().unwrap();
     let audit =
         database.audit(AuditProfile::production_from_secret_bytes(vec![0x42; 32].into()).unwrap());
@@ -219,14 +237,7 @@ fn app_with_evaluator(
         Duration::from_secs(5),
         audit,
     );
-    let mutations = match evaluator {
-        Some(evaluator) => mutations.with_evidence_evaluator(evaluator),
-        None => mutations,
-    };
-    let mutations = match fault {
-        Some(fault) => mutations.with_fault_for_test(fault),
-        None => mutations,
-    };
+    let mutations = configure(mutations);
     (
         router(Arc::new(
             HttpService::new(registry, read_identity, reads, Arc::new(Ready), cursors)
@@ -350,6 +361,32 @@ async fn missing_evidence_refuses_guarded_action_while_unrelated_action_commits(
     .await;
     assert_eq!(ordinary.0, StatusCode::OK, "{}", ordinary.1);
     assert_eq!(counts(&database, &registry).await, vec![0, 1, 1, 1, 1, 0]);
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn immediate_action_evidence_deadline_returns_service_unavailable_without_storing_receipt() {
+    let (database, registry, identity) = setup_commit_evidence().await;
+    let provider = EvidenceProvider::start().await;
+    let (app, _) = configured_app(&database, registry.clone(), identity, |mutations| {
+        mutations
+            .with_evidence_evaluator(Arc::new(ActionEvidenceEvaluator::new(provider.client())))
+            .with_action_timeout_for_test(Duration::from_millis(500))
+    });
+
+    provider.pause();
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        send(app, ACTION, "deadline", input("guarded", false), true),
+    )
+    .await;
+    provider.resume();
+
+    let (status, problem) = result.expect("Action answers while Evidence is paused");
+    assert_eq!(provider.calls(), 1);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(problem["code"], "service.unavailable");
+    assert_eq!(counts(&database, &registry).await, vec![0; 6]);
     database.cleanup().await;
 }
 
