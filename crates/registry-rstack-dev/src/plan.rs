@@ -2998,9 +2998,11 @@ pub(super) fn validate_mock_connection(
                 field: field.to_owned(),
                 reason: format!(
                     "dev.yaml serves a source mock for connection {connection}, but \
-                     local-target.yaml points it away from this computer. To use that register, \
-                     delete {connection} under sourceMocks in dev.yaml. To use the mock, \
-                     set the origin back to a loopback address such as http://127.0.0.1:8081."
+                     local-target.yaml points it away from this computer. To use the mock, \
+                     set the origin back to a loopback address such as http://127.0.0.1:8081. \
+                     To use that register, first review the requests this run sends on its own \
+                     (askOnStart and the journeys in journeyFile), because they would go to the \
+                     register, then delete {connection} under sourceMocks in dev.yaml."
                 ),
                 remedy: "Choose the register or the source mock for this connection.".into(),
             });
@@ -3029,8 +3031,7 @@ pub(super) fn validate_mock_connection(
                 reason: format!(
                     "dev.yaml serves a source mock for connection {connection}, but its \
                      endpoints in local-target.yaml do not share one authentication. Give every \
-                     endpoint of {connection} the same tokenRef, or no authentication, or \
-                     delete {connection} under sourceMocks in dev.yaml."
+                     endpoint of {connection} the same tokenRef, or no authentication."
                 ),
                 remedy: "Set the same tokenRef or type none on every endpoint.".into(),
             });
@@ -5351,8 +5352,7 @@ journeys: []
                 diagnostic.message,
                 "dev.yaml serves a source mock for connection synthetic-register, but its \
                  endpoints in local-target.yaml do not share one authentication. Give every \
-                 endpoint of synthetic-register the same tokenRef, or no authentication, or \
-                 delete synthetic-register under sourceMocks in dev.yaml."
+                 endpoint of synthetic-register the same tokenRef, or no authentication."
             );
             assert_start_refusal(root, diagnostic);
         }
@@ -5389,9 +5389,11 @@ journeys: []
             assert_eq!(
                 diagnostic.message,
                 "dev.yaml serves a source mock for connection synthetic-register, but \
-                 local-target.yaml points it away from this computer. To use that register, \
-                 delete synthetic-register under sourceMocks in dev.yaml. To use the mock, \
-                 set the origin back to a loopback address such as http://127.0.0.1:8081."
+                 local-target.yaml points it away from this computer. To use the mock, \
+                 set the origin back to a loopback address such as http://127.0.0.1:8081. \
+                 To use that register, first review the requests this run sends on its own \
+                 (askOnStart and the journeys in journeyFile), because they would go to the \
+                 register, then delete synthetic-register under sourceMocks in dev.yaml."
             );
 
             assert_start_refusal(root, diagnostic);
