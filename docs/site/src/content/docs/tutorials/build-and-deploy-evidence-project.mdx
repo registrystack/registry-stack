@@ -33,7 +33,8 @@ The issuer from `rstack dev` stops with the project.
 
 ## Test the age rule
 
-Work in `age-check` from [the age check](../first-evidence-assertion/).
+Keep working in `age-check` from [the age check](../first-evidence-assertion/), including any access changes you made.
+The offline checks work with the project stopped.
 The target uses local signing keys. Set the development posture in this terminal.
 
 ```sh
@@ -121,10 +122,9 @@ This also stops its test register.
 rstack dev stop
 ```
 
-The assertion provider owns the Evidence project: `assertionDefinitions`, `sources`, `derivations`,
-`lookups`, `outputs`, and each `grantCeiling`. You own the environment, in a
-[deployment target](../../reference/glossary/#target) kept beside the project. Step out of `age-check` and create one from the project's local
-settings:
+The assertion provider sets the grant ceiling for each question. You choose which grants to deploy within that limit.
+Step out of `age-check` and create a [deployment target](../../reference/glossary/#target) beside it.
+`target new` copies the local settings and the authority file that grants callers access.
 
 ```sh test-cwd="age-check"
 cd ..
@@ -135,8 +135,7 @@ rstack evidence target new ./deploy-target --settings age-check/local-target.yam
 Created Evidence target ./deploy-target
 ```
 
-`deploy-target/target.yaml` names the project, the authority file that grants callers access, and
-every host binding. `target new` refuses an existing destination.
+`target new` refuses an existing destination. Check which authority file the target names.
 
 ```yaml title="deploy-target/target.yaml" test-excerpt="deploy-target/target.yaml"
 id: local
@@ -203,20 +202,32 @@ public origin together:
 ```
 
 The bind must be a loopback or private address unless `listener.networkExposure` says
-`container-private`. Read back what the target selects, offline:
+`container-private`. Check the first three lines of the target report.
 
 ```sh
 rstack evidence target explain deploy-target/target.yaml age-check
 ```
 
-```text test-expect
+```text test-excerpt
 Target: local
 Project: standalone-evidence
 Authority: dev-authority.yaml
-Access profiles: 1
 ```
 
-{/* Evidence: crates/registry-evidencectl/src/target.rs, reject_existing, secretResolution;
+Review the grants in `deploy-target/dev-authority.yaml` before packaging.
+The starter has one profile, `standalone-service`, which lets `caller` ask all four questions.
+If you [added the two applications](../control-who-can-request-evidence/), expect three profiles.
+The two extra profiles leave the starter's access in place.
+
+- `age-checker-service` lets `age-checker` ask only `adult-status`.
+- `region-router-service` lets `region-router` ask only `residence-region`.
+
+If any grant is broader than you intend, correct the deployment copy before continuing.
+
+{/* Evidence: crates/registry-evidencectl/src/target.rs, copy_explicit_target, reject_existing, secretResolution;
+    products/evidence/examples/standalone/evidence.yaml, grantCeiling;
+    products/evidence/examples/standalone/dev-authority.yaml;
+    products/evidence/examples/standalone/dev.yaml;
     crates/registry-evidencectl/src/keygen.rs, generate_p256_keypair;
     crates/registry-evidence/src/config.rs, ListenerNetworkExposure. */}
 
