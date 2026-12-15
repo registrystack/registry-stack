@@ -2016,6 +2016,35 @@ fn service_role_receipts_keep_product_scopes_when_the_issuer_combines_the_grants
 }
 
 #[test]
+fn a_function_service_identity_does_not_reach_a_repeated_product() {
+    let refusal = machine_service_deployment(
+        |deployment, service, fixture| {
+            // Even a reference matching the kind cannot bind an asService role
+            // when two facts documents state that kind.
+            deployment["audiences"] = json!({"breg": "urn:breg:example", "land": "urn:breg:land"});
+            fixture.facts.push((
+                "land".into(),
+                fixture.facts[0].1.replace("urn:breg:example", "urn:breg:land"),
+            ));
+            service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+            service["roles"]["requester"] =
+                json!({"actorKind": "service", "accessProfiles": {"breg": ["case-read"]}});
+            service["functions"]["draft-notice"]["asService"] =
+                json!({"role": "requester", "products": ["permits"]});
+        },
+        |_, _| panic!("the function must not bind to one of two registers"),
+    )
+    .unwrap_err();
+    let [diagnostic] = refusal.report().unwrap().diagnostics() else {
+        panic!("expected exactly one diagnostic");
+    };
+    assert_eq!(
+        diagnostic.code,
+        "identity.deployment.function-product-facts-required"
+    );
+}
+
+#[test]
 fn service_role_generation_requires_owning_facts_and_admission() {
     for (profile, admits_generated_client, code) in [
         (
@@ -2759,6 +2788,28 @@ fn claims_that_select_an_ungranted_profile_are_refused() {
 }
 
 #[test]
+fn claims_that_select_a_profile_on_a_second_instance_are_refused() {
+    let mut case = case();
+    case.deployment = case
+        .deployment
+        .replace("product: evidence", "product: primary");
+    case.deployment.push_str(
+        "\naudiences:\n  primary: urn:evidence:example\n  secondary: urn:evidence:secondary\n",
+    );
+    // Both instances admit field-agent and select invoke with the same claims.
+    // Only the primary instance participates in task exchange.
+    let (invoke, _) = case.facts[1].1.split_once("  - id: task-invoke").unwrap();
+    let secondary = invoke
+        .replace("urn:evidence:example", "urn:evidence:secondary")
+        .replace("allowedClients: unrestricted", "allowedClients: [field-agent]");
+    case.facts.push(("secondary".into(), secondary));
+    assert_eq!(
+        case.refusal(),
+        ["identity.deployment.claims-select-ungranted-profile"]
+    );
+}
+
+#[test]
 fn a_granted_profile_the_clients_claims_cannot_select_is_refused() {
     let mut case = case();
     case.deployment = case
@@ -2954,6 +3005,35 @@ fn browser_apps_users_and_extension_types_render_without_secrets_or_a_logo_by_de
     assert_eq!(farmer["credentials"]["password"], "{{.FARMER_ONE_PASSWORD}}");
     let organization = of_type(&documents, "organization_unit");
     assert_eq!(organization[0]["handle"], "registry");
+}
+
+#[test]
+fn the_receipt_keys_facts_inputs_by_reference() {
+    let mut case = case();
+    case.deployment = case.deployment.replace("product: breg", "product: permits");
+    case.deployment.push_str(
+        "
+audiences:
+  permits: urn:breg:example
+  land: urn:breg:land
+  checks: urn:evidence:example
+",
+    );
+    case.facts.push((
+        "another.yaml".into(),
+        case.facts[0].1.replace("urn:breg:example", "urn:breg:land"),
+    ));
+
+    let generated = case.run().unwrap();
+    let receipt: Value = serde_json::from_slice(&generated.files[RECEIPT_FILE]).unwrap();
+    assert_eq!(
+        receipt["inputs"]["facts"],
+        json!({
+            "permits": {"digest": digest_of(case.facts[0].1.as_bytes())},
+            "evidence": {"digest": digest_of(case.facts[1].1.as_bytes())},
+            "land": {"digest": digest_of(case.facts[2].1.as_bytes())}
+        })
+    );
 }
 
 #[test]
