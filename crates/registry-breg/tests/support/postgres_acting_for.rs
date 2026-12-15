@@ -4199,6 +4199,145 @@ async fn real_postgres_acting_for_membership_bounded_grant_without_party_needs_t
     fixture.database.cleanup().await;
 }
 
+#[tokio::test]
+async fn real_postgres_acting_for_subject_needs_the_recorded_party_and_current_membership() {
+    let mut project = acting_for_project();
+    project["actions"]["propose-facility"]["execution"]["proposal"]["subject"] =
+        json!({"input": "organization", "field": "owner"});
+    let owner = &mut project["accessProfiles"]["member"]["permissions"]["proposals"][0];
+    owner["submitsFor"] = json!("anyone");
+    // Give the subject a profile with no owner grant, even at route admission.
+    project["accessProfiles"]["member-no-prov"]["permissions"]["proposals"] = json!([{
+        "action": "propose-facility", "party": "subject", "operations": ["get", "cancel"],
+        "readableInputs": ["label"], "targets": owner["targets"]
+    }]);
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let filer = fixture.token("filer", "membership:use");
+    let subject = fixture.token("subject", "membership:no-prov");
+    let party = fixture
+        .create_org_with_owner(&steward, "Party", Some("subject"), "party")
+        .await;
+    let other = fixture.create_org(&steward, "Other", "other").await;
+    fixture
+        .create_membership(&steward, &party, "filer", true, None, None, "filer-member")
+        .await;
+    let (membership, revision) = fixture
+        .create_membership(&steward, &party, "subject", true, None, None, "subject-a")
+        .await;
+    fixture
+        .create_membership(&steward, &other, "subject", true, None, None, "subject-b")
+        .await;
+
+    let acting_for = ("registry-acting-for", party.as_str());
+    let (status, headers, started) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &filer,
+            &[acting_for, ("idempotency-key", "subject-start")],
+            Some(json!({"input": {"organization": party, "label": "Clinic"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    assert_eq!(started["actingFor"], party);
+    let id = started["id"].as_str().unwrap();
+    let (status, _, submitted) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?accessProfile=member"),
+            &filer,
+            &[
+                acting_for,
+                ("if-match", &etag_of(&headers)),
+                ("idempotency-key", "subject-submit"),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+
+    let get = async |headers: &[(&str, &str)]| {
+        fixture
+            .send(
+                Method::GET,
+                &format!("/v1/proposals/{id}?accessProfile=member-no-prov"),
+                &subject,
+                headers,
+                None,
+            )
+            .await
+    };
+    let (status, headers, got) = get(&[acting_for]).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["partyRole"], "subject");
+    assert_eq!(got["actingFor"], party);
+    assert_eq!(got["input"], json!({"label": "Clinic"}));
+    let etag = etag_of(&headers);
+    let cancel = async |party_headers: &[(&str, &str)]| {
+        let mut headers = vec![
+            ("if-match", etag.as_str()),
+            ("idempotency-key", "subject-cancel"),
+        ];
+        headers.extend_from_slice(party_headers);
+        fixture
+            .send(
+                Method::POST,
+                &format!("/v1/proposals/{id}/cancel?accessProfile=member-no-prov"),
+                &subject,
+                &headers,
+                Some(json!({})),
+            )
+            .await
+    };
+    let refused = async |headers: &[(&str, &str)], expected: StatusCode, code: &str| {
+        for (status, response, body) in [get(headers).await, cancel(headers).await] {
+            assert_eq!(status, expected, "{body}");
+            assert_eq!(body["code"], code, "{body}");
+            assert!(response.get("etag").is_none());
+        }
+    };
+    // Both memberships are current. Only the party recorded at Start admits the subject.
+    refused(&[], StatusCode::NOT_FOUND, "resource.not-found").await;
+    refused(
+        &[("registry-acting-for", &other)],
+        StatusCode::NOT_FOUND,
+        "resource.not-found",
+    )
+    .await;
+
+    let set_active = async |active: bool, revision: &str, key: &str| {
+        let (status, headers, body) = fixture
+            .send(
+                Method::PATCH,
+                &format!("/v1/records/memberships/{membership}?accessProfile=steward"),
+                &steward,
+                &[("idempotency-key", key), ("if-match", revision)],
+                Some(json!([{"op": "replace", "path": "/data/active", "value": active}])),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        etag_of(&headers)
+    };
+    let revoked = set_active(false, &revision, "revoke-subject").await;
+    refused(&[acting_for], StatusCode::FORBIDDEN, "acting-for.not-held").await;
+    assert!(fixture
+        .committed("proposals.propose-facility.cancel")
+        .is_empty());
+
+    // The refusals left the original subject ETag and cancellation key usable.
+    set_active(true, &revoked, "restore-subject").await;
+    let (status, _, cancelled) = cancel(&[acting_for]).await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(cancelled["partyRole"], "subject");
+    assert_eq!(
+        fixture.committed("proposals.propose-facility.cancel").len(),
+        1
+    );
+    fixture.database.cleanup().await;
+}
+
 /// A profile whose Start grant on `propose-facility` is membership-bounded
 /// while its Proposal entry has no `party`, holds `rebase`, and bounds its
 /// targets without any membership source.
