@@ -3,6 +3,13 @@
 ## Unreleased
 
 - Added: `bregctl test --format junit` writes a JUnit XML report.
+- BReg v0.60.0 supports direct upgrades from v0.58.x and v0.59.x in one
+  activation. With a membership boundary on a Proposal target, v0.59.0
+  `bregctl plan` could refuse a valid v0.58.0 database with
+  `apply.database.catalog-refused`. The database stays unchanged.
+  Verify the original v0.58.0 package with v0.58.0 tools and use it as
+  the baseline for the [v0.60.0 successor](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-breg-directly-to-v0600).
+  BReg checks the exact catalogue the sealing release installed. Fixes #3341.
 
 - BREAKING: `bregctl history erase`, `bregctl proposal-retention erase`,
   `bregctl evidence-retention erase-expired`,

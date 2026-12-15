@@ -142,13 +142,18 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 Before upgrading to v0.60.0, finish or cancel any ingestion run that names a party,
 because its creator cannot read, resume or cancel it after the upgrade.
 
+Check `manifest.compiler.release` in the active `package.json`.
+Changing the running binary can leave an older seal in place.
+BReg v0.60.0 supports [direct upgrades from v0.58.x and v0.59.x](#upgrade-breg-directly-to-v0600).
+From a v0.57.x seal, activate a v0.58.0 successor first.
+
 If `bregctl` reports `predecessor-unreadable`, keep the database and the original seal.
 If the package was sealed by a newer release than the one you have installed, use that
 release's tools. BReg never downgrades.
 
-The supported upgrade floor is the immediately preceding release line. A `.0` release accepts any
+The usual upgrade floor is the immediately preceding release line. A `.0` release accepts any
 patch from the preceding minor line. A patch release accepts the previous patch from its own minor
-line. Move through the supported releases in order. At each step, use that release's tools to
+line. At each step, use the target release's tools to
 [build a successor](../../breg-changes/#test-and-package-the-successor) against the active
 package, then [activate it](../../breg-changes/#activate-the-successor). Verify the active
 digest before taking the next step.
@@ -167,7 +172,61 @@ then [activate that package](../../breg/#activate-and-serve) with `--initial`.
     crates/registry-bregctl/src/apply_lifecycle.rs, StartupInputs::load_for_activation;
     crates/registry-breg/src/runtime_config.rs, load_verified_startup_config;
     crates/registry-breg/src/package.rs, rederive and validate_predecessor_compiler_release;
-    release/notes/v0.55.0.md and release/notes/v0.57.0.md. */}
+    crates/registry-breg/src/package/tests/predecessor_sources.rs, marked_predecessors_follow_the_forward_release_policy();
+    release/notes/v0.55.0.md, release/notes/v0.57.0.md and release/notes/v0.59.0.md. */}
+
+### Upgrade BReg directly to v0.60.0
+
+From a v0.58.0 seal, go straight to v0.60.0 in one activation.
+With a membership boundary on a Proposal target, v0.59.0 `bregctl plan` can refuse a valid
+v0.58.0 database with `apply.database.catalog-refused`.
+The command leaves the database unchanged.
+The message can mention ownership when v0.59.0 expects a lock function that v0.58.0 never installed.
+Keep the original seal and database.
+
+Back up the database and rehearse on an [isolated restored copy](../back-up-and-restore/#run-a-disaster-recovery-drill).
+Verify the active package with the release that sealed it, using v0.58.0 `bregctl verify --runtime-config FILE` for a v0.58.0 seal.
+The v0.60.0 verifier rebuilds the package and reports `verify.package.build-mismatch`
+if a v0.58.0 membership declaration lacks `profiles`.
+
+Use v0.60.0 tools to build and activate the successor from either release line.
+Use absolute paths for the package directories and runtime files.
+
+1. Edit only the authored project.
+   Add any missing [membership profiles](../../../configure/breg-access/#require-a-current-membership).
+   Run `bregctl project lock PROJECT`, then `bregctl check PROJECT`.
+2. Run `bregctl diff PROJECT --package ACTIVE_DIR` against the original seal.
+   Compare the baseline digest with the active digest in `bregctl status --runtime-config FILE`.
+   If they differ, locate the active seal before continuing.
+3. [Test and package the successor](../../breg-changes/#test-and-package-the-successor).
+   Pass `--baseline-package ACTIVE_DIR` to both `bregctl test` and `bregctl package`.
+   Test on a disposable database and use the resulting receipt to seal the successor.
+4. Set `package.root` and `package.expectedDigest` in a copy of the runtime file to the successor's path and digest.
+   Run `bregctl verify --runtime-config FILE` with that copy.
+5. Run `bregctl plan` with the runtime file still pinned to the active package.
+   Select the successor with `--package` and `--expected-digest`.
+   Check both digests and review the pending activation.
+   The packaged migration can use `DROP FUNCTION IF EXISTS` before creating a membership lock function,
+   even when v0.58.0 never installed one.
+6. Drain traffic and stop BReg before you [activate the successor](../../breg-changes/#activate-the-successor).
+   Run `bregctl apply` with the same arguments and any required backup bindings.
+   Restart BReg v0.60.0 with the verified successor runtime file.
+   Check `/ready` and confirm the successor digest in `bregctl status` before resuming traffic.
+
+If v0.60.0 refuses the catalogue, stop and investigate the difference before retrying.
+BReg checks the database against the exact catalogue for the sealing release.
+A changed owner or an unexpected object still blocks activation before any change.
+
+{/* Evidence: crates/registry-breg/src/package.rs, membership_locks(), load_predecessor_package() and rederive();
+    crates/registry-breg/src/membership.rs, target_boundaries();
+    crates/registry-breg/src/package/tests/predecessor_sources.rs, assert_v058_membership_refresh();
+    crates/registry-breg/tests/postgres_package/membership_upgrade.rs, upgrade_membership() and assert_drift_refused();
+    crates/registry-breg/tests/postgres_package/reconcile_predecessor.rs, v059_predecessor_plans_and_applies_to_narrowed_hook_retention();
+    crates/registry-breg/tests/membership_authoring.rs, membership_profiles_list_is_required_and_non_empty();
+    crates/registry-bregctl/src/lib.rs, verify(), package_refusal(), project_lock(), diff(), PackageCandidateArgs,
+    PlanArgs, ApplyArgs and StatusReport;
+    release/notes/v0.59.0.md, Base Registry Engine packages and clients;
+    docs/site/src/content/docs/operate/breg-changes.mdx, Activate the successor. */}
 
 ## Retain BReg state when upgrading to v0.55.0
 
