@@ -72,6 +72,60 @@ fn bare_init_creates_the_editable_standalone_example_without_replacing_edits() {
     assert_no_staging_directories(workspace.path());
 }
 
+#[test]
+fn bare_init_allows_identity_facts_under_a_restrictive_umask() {
+    let workspace = TempDir::new().expect("temporary directory");
+    let run = |arguments: &[&str]| {
+        Command::new("/bin/sh")
+            .current_dir(workspace.path())
+            // macOS strips DYLD_* when launching /bin/sh.
+            .env(
+                "EVIDENCECTL_TEST_DYLD_FALLBACK_LIBRARY_PATH",
+                std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default(),
+            )
+            .arg("-ec")
+            .arg(concat!(
+                "umask 077\n",
+                "export DYLD_FALLBACK_LIBRARY_PATH=\"$EVIDENCECTL_TEST_DYLD_FALLBACK_LIBRARY_PATH\"\n",
+                "exec \"$0\" \"$@\"",
+            ))
+            .arg(env!("CARGO_BIN_EXE_evidencectl"))
+            .args(arguments)
+            .output()
+            .expect("running evidencectl under umask 077")
+    };
+    let init = run(&["init", "age-check"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    assert!(init.stderr.is_empty());
+
+    let project = workspace.path().join("age-check");
+    for (relative, expected) in [
+        ("access", 0o755),
+        ("access/clients", 0o755),
+        ("access/clients/example-caller.yaml", 0o644),
+    ] {
+        let mode = fs::metadata(project.join(relative))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, expected, "{relative} has mode {mode:04o}");
+    }
+
+    let facts = run(&[
+        "generate",
+        "identity-facts",
+        "age-check",
+        "--target",
+        "age-check/local-target.yaml",
+        "--output",
+        "facts.yaml",
+    ]);
+    assert!(facts.status.success(), "{}", stderr(&facts));
+    assert!(facts.stderr.is_empty());
+    assert!(workspace.path().join("facts.yaml").is_file());
+}
+
 fn standalone_example() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone")
 }

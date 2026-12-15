@@ -177,6 +177,7 @@ fn create(
 
     let staging = tempfile::Builder::new()
         .prefix(".evidencectl-new-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)
         .with_context(|| format!("staging the project in {}", parent.display()))?;
     let staged_root = staging.path();
@@ -210,9 +211,20 @@ fn create(
             .with_context(|| format!("creating the empty {directory} directory"))?;
     }
     for file in starter_files {
-        let path = staged_root.join(file.relative);
+        let path = staged_root.join(&file.relative);
         fs::create_dir_all(path.parent().expect("starter file has a parent"))?;
         write_new_file(&path, &file.contents, 0o644)?;
+        // The access reader requires exact modes even under a restrictive umask.
+        if source.is_none() && file.relative.parent() == Some(Path::new("access/clients")) {
+            for (entry, mode) in [
+                (staged_root.join("access"), 0o755),
+                (staged_root.join("access/clients"), 0o755),
+                (path, 0o644),
+            ] {
+                fs::set_permissions(&entry, fs::Permissions::from_mode(mode))
+                    .with_context(|| format!("setting permissions on {}", entry.display()))?;
+            }
+        }
     }
     if let (Some(source), false) = (source, supplied_normalized_starter) {
         write_normalized_starter(staged_root, source)?;
