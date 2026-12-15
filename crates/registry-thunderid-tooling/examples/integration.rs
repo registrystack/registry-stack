@@ -15,15 +15,21 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use p256::elliptic_curve::Generate as _;
 use registry_platform_crypto::PrivateJwk;
-use registry_platform_httputil::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
+use registry_platform_httputil::client::{scope_claim_tokens, unverified_jwt_claims};
+use registry_platform_httputil::{
+    OAuthErrorCode, PrivateKeyJwt, PrivateKeyJwtConfig, TokenError, TokenProvider,
+};
 use registry_thunderid_tooling::bootstrap::{Bootstrap, SystemCommandRunner};
 use registry_thunderid_tooling::container::Session;
 use registry_thunderid_tooling::description::{
     ClientSecretMethod, CompatibilityClient, IssuerDescription, MachineClient, OrganizationUnit,
     Resource, ResourceServer, Role, SessionIdentity,
 };
-use registry_thunderid_tooling::render;
+use registry_thunderid_tooling::identity_generate::{
+    generate_with_session_runtime, Inputs, Source,
+};
 use registry_thunderid_tooling::version::ThunderIdPin;
+use registry_thunderid_tooling::{local, render};
 
 const PORT: u16 = 18_493;
 const RESOURCE: &str = "urn:registry:tooling-test:evidence";
@@ -309,25 +315,38 @@ fn ureq_well_known(issuer: &str) -> Result<bool, ()> {
 /// The functional readiness check: the configured client obtains a correctly
 /// scoped token through the shared platform provider.
 fn exchange(issuer: &str, key: &PrivateJwk) -> Result<serde_json::Value, String> {
+    exchange_for(issuer, key, CLIENT_ID, RESOURCE, &["evidence:invoke"])
+        .map_err(|error| format!("the token exchange failed: {error}"))
+}
+
+fn exchange_for(
+    issuer: &str,
+    key: &PrivateJwk,
+    client_id: &str,
+    resource: &str,
+    scopes: &[&str],
+) -> Result<serde_json::Value, TokenError> {
     let endpoint: url::Url = format!("{issuer}/oauth2/token")
         .parse()
         .expect("the token endpoint parses");
     let provider = PrivateKeyJwt::new(
-        PrivateKeyJwtConfig::new(endpoint, CLIENT_ID, key.clone())
+        PrivateKeyJwtConfig::new(endpoint, client_id, key.clone())
             .with_audience(issuer.to_owned())
-            .with_resource(RESOURCE)
-            .with_scopes(["evidence:invoke"]),
-    )
-    .map_err(|error| format!("the provider refused its configuration: {error}"))?;
-    let token = tokio_block_on(provider.bearer_token())
-        .map_err(|error| format!("the token exchange failed: {error}"))?;
+            .with_resource(resource)
+            .with_scopes(scopes.iter().copied()),
+    )?;
+    let token = tokio_block_on(provider.bearer_token())?;
     // The public header accessor is the one sanctioned way to read the
     // credential: strip the scheme and decode locally, never logging it.
     let header = token.authorization_header_value();
-    let header = header
+    header
         .to_str()
-        .map_err(|_| "the credential is not header-safe ASCII".to_owned())?;
-    decode_token_claims(header.strip_prefix("Bearer ").unwrap_or(header))
+        .ok()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(unverified_jwt_claims)
+        .ok_or(TokenError::Invalid {
+            reason: "the credential has no readable JWT claims",
+        })
 }
 
 fn tokio_block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -340,15 +359,117 @@ fn tokio_block_on<F: std::future::Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
-fn decode_token_claims(compact: &str) -> Result<serde_json::Value, String> {
-    let payload = compact
-        .split('.')
-        .nth(1)
-        .ok_or("the credential is not a compact JWT")?;
-    let decoded = URL_SAFE_NO_PAD
-        .decode(payload)
-        .map_err(|_| "the credential payload is not base64url")?;
-    serde_json::from_slice(&decoded).map_err(|_| "the credential payload is not JSON".to_owned())
+fn register_journey(base: &Path, issuer: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            Source {
+                label: $name,
+                bytes: include_bytes!(concat!("../fixtures/identity/registers/", $name)),
+            }
+        };
+    }
+
+    let (key, public_jwks) = fresh_client_key("farm-office");
+    let portal = fixture!("keys/portal-exchange.jwks.json");
+    let inputs = Inputs {
+        deployment: fixture!("deployment.yaml"),
+        service: fixture!("service.yaml"),
+        facts: &[
+            fixture!("facts-farmers.yaml"),
+            fixture!("facts-land.yaml"),
+            fixture!("facts-vehicles.yaml"),
+        ],
+        public_jwks: &[
+            (
+                "keys/farm-office.jwks.json".to_owned(),
+                public_jwks.into_bytes(),
+            ),
+            (portal.label.to_owned(), portal.bytes.to_vec()),
+        ]
+        .into(),
+    };
+    let generated = generate_with_session_runtime(&inputs, Some(fixture!("session-runtime.yaml")))
+        .map_err(|_| "three-register fixture generation failed")?;
+    let root = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(base)
+        .map_err(|_| "could not create private register state")?;
+    // Session::prepare supplies the loopback deployment instead of the hosted fragment.
+    for (name, bytes) in generated.files {
+        let path = Path::new(&name);
+        if path.starts_with(render::RESOURCES_DIR) || path.starts_with(render::BOOTSTRAP_DIR) {
+            let target = root.path().join(path);
+            std::fs::create_dir_all(target.parent().expect("generated file has a directory"))
+                .and_then(|()| std::fs::write(target, bytes))
+                .map_err(|_| "could not stage the generated register files")?;
+        }
+    }
+    write_secret(
+        &root.path().join("secrets/direct_auth_secret"),
+        random_urlsafe(24).as_bytes(),
+    );
+    let pin = ThunderIdPin::load().map_err(|_| "the maintained pin did not load")?;
+    let session = Session {
+        label: "identity-registers",
+        id: "b2c3d4e5f6071829",
+        port: PORT,
+        state_root: root.path(),
+        image: &pin.image,
+    };
+    let docker = Path::new("docker");
+    local::start(&session, docker, &mut || false)
+        .map_err(|_| "the three-register session did not start")?;
+    let result = check_register_grants(issuer, &key);
+    local::stop(&session, docker).map_err(|_| "the three-register session did not stop")?;
+    root.close()
+        .map_err(|_| "could not remove private register state")?;
+    result
+}
+
+fn check_register_grants(issuer: &str, key: &PrivateJwk) -> Result<(), String> {
+    // Request each register's reader permissions independently of the generated roles.
+    for (name, audience, requested, expected) in [
+        (
+            "farmers",
+            "urn:breg:farmers",
+            &["records:get"][..],
+            &["records:get"][..],
+        ),
+        (
+            "land",
+            "urn:breg:land",
+            &["records:get", "records:search"][..],
+            &[],
+        ),
+        (
+            "vehicles",
+            "urn:breg:vehicles",
+            &["records:lookup"][..],
+            &[],
+        ),
+    ] {
+        let claims = match exchange_for(issuer, key, "farm-office", audience, requested) {
+            Ok(claims) => claims,
+            Err(TokenError::Refused {
+                code: OAuthErrorCode::InvalidScope,
+            }) if expected.is_empty() => continue,
+            // A narrowed response can still carry a partial grant.
+            Err(error) => return Err(format!("register exchange failed for {name}: {error}")),
+        };
+        if claims.get("aud").and_then(serde_json::Value::as_str) != Some(audience) {
+            return Err(format!("unexpected audience for {name}"));
+        }
+        let granted = match claims.get("scope") {
+            None => Vec::new(),
+            Some(scope) => scope_claim_tokens(scope).ok_or("malformed register scope")?,
+        };
+        if granted != expected {
+            return Err(format!("unexpected grants for {name}"));
+        }
+    }
+    Ok(())
 }
 
 fn require(condition: bool, message: &str) {
@@ -450,6 +571,7 @@ fn main() {
                 "the requester-tag array was lost across the restart",
             );
             stop(&state_root);
+            register_journey(&state, &live.issuer).unwrap_or_else(|error| fail(&error));
             println!("PASS A09.schema-and-restart");
         }
         "A10.client-key-rotation" => {
