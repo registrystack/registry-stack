@@ -40,9 +40,13 @@ front end and runs without it.
 
 ## What you need
 
-- A definition with `subjectBinding: holder-bound` that permits `sd-jwt-vc`, as
-  [Enable SD-JWT VC](../enable-sd-jwt-vc/) sets up. The front end offers only
-  [holder-bound](../../reference/glossary/#holder-bound) definitions.
+- A [holder-bound](../../reference/glossary/#holder-bound) definition and matching grants for
+  the delivery service's Evidence client. Set `subjectBinding: holder-bound` on both.
+  Include `sd-jwt-vc-batch` in the definition's `representations` in `evidence.yaml`
+  and in each matching grant's `representations` in the target authority file.
+  If you followed [Enable SD-JWT VC](../enable-sd-jwt-vc/), both lists become
+  `representations: [sd-jwt-vc, sd-jwt-vc-batch]`.
+  The service requests the batch response even for one holder key.
 - A running Registry Evidence, as
   [Build and deploy an Evidence project](../../tutorials/build-and-deploy-evidence-project/) leaves
   you.
@@ -58,9 +62,104 @@ front end and runs without it.
   `/var/lib/registry-evidence-oid4vci` for the adapter's audit journal. The image has no shell, so
   your platform owns the probes.
 
-{/* Evidence: crates/registry-evidence-oid4vci/src/metadata.rs, HolderBound;
+{/* Evidence: crates/registry-evidence-oid4vci/src/metadata.rs, HolderBound,
+    a_holder_bound_requirement_without_batch_issuance_is_never_published;
+    crates/registry-evidence-oid4vci/src/issuer.rs, send_holder_bound_batch;
+    crates/registry-evidence/src/runtime.rs, discovery_definition, definition_permits_response_format;
+    products/evidence/contracts/holder-bound-profile.yaml, grant_permission;
     crates/registry-evidencectl/src/oid4vci.rs, HELPER;
     release/docker/Dockerfile.evidence-oid4vci, nonroot, WORKDIR, EXPOSE. */}
+
+## Name the credential for holders
+
+A label helps the holder read a field. It does not hide the field.
+The delivery service gets names from Evidence through authenticated discovery.
+You can leave the display settings out of your project and target.
+
+:::caution
+Review existing labels before you publish or upgrade.
+Anyone can read the wallet metadata, including definition and output labels, concept
+identifiers, and any branding.
+Without a label, the service turns the definition identifier or output name into a public name.
+It replaces hyphens and underscores with spaces and capitalises the first letter.
+For example, `market-permit` becomes `Market permit`, without a language tag.
+Keep reviewer notes in `description`, which stays out of wallet metadata.
+:::
+
+In `evidence.yaml`, set the card name on the definition and each fact's label under `outputs`.
+This excerpt shows only the display settings for a permit. Keep the existing output types and concepts.
+
+```yaml
+assertionDefinitions:
+  market-permit:
+    label:
+      en: Market trading permit
+      fr: Permis de vente au marché
+    display:
+      order: [valid, renewable]
+      backgroundColor: "#163B46"
+      textColor: "#FFFFFF"
+      logo:
+        uri: https://example.org/market.svg
+        altText:
+          en: Market hall
+          fr: Halle du marché
+    outputs:
+      valid:
+        label:
+          en: Valid today
+          fr: Valable aujourd'hui
+      renewable:
+        label: Renewable
+```
+
+List each preferred output name once in `display.order`.
+The service lists those facts first, then the rest in output name order.
+Without `display.order`, all facts follow output name order.
+
+To name the issuing organisation, add `issuerDisplay` beside `service.issuer` in your target file.
+The block requires a label. Omit the block and the service publishes no issuer display name.
+
+```yaml
+service:
+  issuerDisplay:
+    label:
+      en: Markets Office
+      fr: Bureau des marchés
+    logo:
+      uri: https://example.org/seal.png
+      altText: Markets Office
+```
+
+Write each `label` as plain text or a map of language tags to text.
+Use 1 to 256 UTF-8 bytes per text and up to 32 languages.
+Use each tag once, ignoring case. Tags such as `en` or `pt-BR` can be up to 35 bytes long.
+Plain text has no language tag. Translations keep their tags and appear in tag order.
+The service leaves missing translations out so the wallet can choose a fallback.
+
+Both logos are optional. Use a public HTTPS `logo.uri` of at most 2,048 characters
+without a username or password. A query is allowed.
+The image host can tell when a wallet fetches the logo.
+Plain `altText` applies to every version of that logo.
+Translate `altText` only for languages in the corresponding label.
+A language without alternative text still gets the logo.
+For card colours, supply `backgroundColor` and `textColor` together, each as `#` followed by
+six hexadecimal digits. The service supplies no default colours or logos.
+
+Run `rstack evidence check . --target <target-file>` from the project directory.
+Correct any errors before you [package the project](../../tutorials/build-and-deploy-evidence-project/#check-and-package).
+A display-only change leaves the definition's `configurationRevision` intact but changes
+the bundle digest.
+For a running service, follow the [coordinated restart](#serve).
+
+{/* Evidence: crates/registry-evidence-authoring/src/project.rs, AssertionDefinition, Output;
+    crates/registry-evidence-authoring/src/target_binding.rs, TargetService;
+    products/evidence/reference/authoring-projects/CONFIG.md;
+    products/evidence/contracts/oid4vci-profile.yaml, issuerDisplay;
+    crates/registry-evidence-oid4vci/src/metadata.rs, display_for, display_entries,
+    a_missing_translation_is_omitted_never_copied_from_another_language,
+    claims_follow_display_order_then_name_order_with_one_path_each,
+    issuer_display_is_published_only_when_evidence_states_one, metadata_carries_only_catalog_text. */}
 
 ## Write the runtime file
 
@@ -205,15 +304,41 @@ or lock the audit destination:
 rstack evidence oid4vci inspect --runtime-config runtime.yaml
 ```
 
-It prints one JSON document: the profile marker `registry.evidence.oid4vci-profile/v1`, the
-credential issuer and authorization server metadata, and a `deployment` block stating one replica,
-that a restart invalidates outstanding exchanges, and whether metrics are enabled. If the gateway
-cannot be reached, it exits 1 and logs that the credential source is unavailable. The wire behaviour
-follows the
+In the JSON document, open `credentialIssuerMetadata`.
+Check the issuer's optional `display`, then find your requirement identifier under
+`credential_configurations_supported`.
+Each OID4VCI 1.0 Final configuration has a `credential_metadata` object.
+
+- Check the card names, languages, and any branding in `credential_metadata.display`.
+- Check the fact labels and their order in `credential_metadata.claims`.
+  Each output has one entry with a `display` and a single-element `path`.
+  The path names the signed claim, usually the concept identifier.
+  A projected structured value uses its configured claim name.
+  Individual fields inside it and technical claims have no separate entries.
+
+Evidence publishes no SD-JWT VC type metadata.
+A wallet that retrieves type metadata from an HTTPS `vct` gives its display settings
+precedence over these labels.
+If you enable `draft13Profile`, `inspect` also prints `draft13CredentialIssuerMetadata`.
+Display settings leave that separate Draft 13 document unchanged. It carries no display data.
+
+The same JSON document includes the profile marker `registry.evidence.oid4vci-profile/v1`
+and `authorizationServerMetadata`.
+The `deployment` block states that one replica runs, that a restart invalidates outstanding
+exchanges, and whether metrics are enabled.
+If the gateway cannot be reached, `inspect` exits 1 and logs that the credential source is unavailable.
+The wire behaviour follows the
 [frozen OID4VCI profile](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/oid4vci-profile.yaml),
 which also lists what the front end does not support.
 
-{/* Evidence: crates/registry-evidence-oid4vci/src/service.rs, inspect;
+{/* Evidence: crates/registry-evidence-oid4vci/src/service.rs, inspect_with,
+    credentialIssuerMetadata, draft13CredentialIssuerMetadata;
+    crates/registry-evidence-oid4vci/src/metadata.rs, credential_metadata,
+    a_projected_structured_value_is_described_under_its_claim_name,
+    technical_members_are_never_described_as_claims;
+    crates/registry-evidence-oid4vci/tests/draft13_profile.rs, draft13_metadata_is_unchanged_by_display,
+    inspect_shows_the_draft13_metadata_only_when_the_profile_is_on;
+    products/evidence/contracts/oid4vci-profile.yaml, credential_configurations_supported;
     crates/registry-evidence-oid4vci/src/issuer.rs, IssuanceError, Unavailable;
     crates/registry-evidence-oid4vci/src/main.rs, the service metadata is unavailable. */}
 
@@ -320,37 +445,116 @@ the service log. Neither repeats a nonce, a key, or any value the proof carried.
     Oid4vciProofCheck; crates/registry-evidence-oid4vci/src/service.rs, ProofRefusal;
     products/evidence/contracts/oid4vci-profile.yaml, proof_rules. */}
 
+## What stays in the signed credential
+
+The delivery service passes on the exact bytes Evidence signed.
+The holder receives every disclosure. Selective disclosure lets the holder withhold values
+from a verifier. It cannot shorten the list of fields a wallet chooses to show the holder.
+
+Before any structured projections, the holder-bound payload has 19 visible top-level members.
+These stay visible to a verifier even when the holder withholds a fact.
+
+- The verifier uses `iss` to identify the technical provider that signed the credential.
+  `issuedBy` identifies the legal issuer.
+- The verifier checks the credential type (`vct`), requirement (`supportsRequirement`),
+  `purpose`, `assuranceProfile`, and `configurationRevision` against its policy.
+- `observedAt` records when Evidence read the fact.
+  The verifier checks this against the signing time (`iat`) and checks expiry (`exp`).
+- `subjectBinding` declares the binding mode.
+  The verifier checks every role and holder-derived binding in `subjects`.
+  The holder proves possession of the key identified by `cnf` at presentation.
+- The verifier checks three repeated values when it reconstructs the assertion.
+  `id` repeats the Evidence identifier in `jti`, `providedBy` repeats `iss`, and
+  `sub` repeats `subjects[0].binding`.
+- `_sd_alg` names the digest algorithm. The verifier checks disclosures against the digests
+  in `_sd`. Each unprojected output has one disclosure named by its concept identifier.
+
+For a projected structured value, `structuredValues` describes the mapping without source values.
+The named object has its own `_sd` with a digest for each direct field's disclosure.
+The Evidence verifier requires the whole structured value if you present it.
+
+The signed credential omits `audience` and `requestNonce` in holder-bound mode.
+The profile also omits `status`, `nbf`, and `aud`.
+The protected header identifies the format (`typ`), signature algorithm (`alg`), and signing
+key (`kid`). When configured, `x5c` carries the certificate chain.
+
+{/* Evidence: products/evidence/contracts/sd-jwt-vc-profile.yaml, protected_header, claims, verifier_rules;
+    products/evidence/contracts/holder-bound-profile.yaml, binding_derivation, trust_chain;
+    crates/registry-platform-sdjwt/src/lib.rs, SdJwtIssuanceInput;
+    crates/registry-evidence-verifier/src/sdjwt_vc.rs, issuance_input, evidence_payload_from_claims,
+    a_holder_bound_projection_carries_no_audience_and_no_request_nonce;
+    crates/registry-evidence-verifier/src/verifier.rs, HolderBoundPresentationPolicyDocument. */}
+
 ## Check wallet interoperability
 
-Each release is checked against one wallet: Inji Wallet, at the exact revisions of the wallet and
-its Kotlin and Swift OID4VCI clients that the
+### Local protocol checks
+
+The local protocol check uses the Inji Wallet request and response shapes from the
 [pinned profile](https://github.com/registrystack/registry-stack/blob/main/products/evidence/fixtures/interoperability/inji-oid4vci/profile.json)
-names. The check drives the release's `evidence-oid4vci` binary through the pre-authorized code
-flow of OID4VCI 1.0 Final with a `did:jwk` holder key and an ES256 proof, and verifies that the
-`dc+sd-jwt` credential it returns is holder-bound Evidence. It also replays twelve refusals, among
-them a wrong proof audience, a reused or expired nonce, and a replayed access token. The profile
-records those wire shapes and cases, plus what the check excludes: device or UI testing,
-authorization code with PAR and DPoP, deferred or encrypted issuance, and more than one replica.
+for specific wallet, Kotlin client, and Swift client revisions.
+The check drives the `evidence-oid4vci` binary through the pre-authorized code flow of OID4VCI 1.0 Final.
+It uses a `did:jwk` holder key and an ES256 proof and verifies the returned `dc+sd-jwt` as holder-bound Evidence.
+The profile lists twelve refusal cases, including a wrong proof audience, an expired nonce,
+and a replayed access token.
+An adapter test checks that a client can collect and present a credential while ignoring
+display metadata.
+These checks do not exercise a device or wallet interface.
+They exclude authorization code with PAR and DPoP, deferred or encrypted issuance, and more than one replica.
 The
 [receipt](https://github.com/registrystack/registry-stack/blob/main/products/evidence/fixtures/interoperability/inji-oid4vci/receipt.json)
-records the run against those upstream revisions on 2026-08-09: the environment, the client tests
-that passed, and the claim boundary. A pass is bounded evidence for those revisions, not
-certification or general Inji compatibility. The
+records the environment and upstream client tests that passed on 2026-08-09.
+That result applies only to the pinned revisions.
+It establishes neither certification nor general Inji compatibility.
+The
 [check scripts](https://github.com/registrystack/registry-stack/tree/main/products/evidence/scripts/compat)
 live in the repository for contributors.
-
-To confirm your own deployment, have your front end create a credential offer at `/offers` for a
-holder-bound definition and open it in the wallet your holders use. The wallet reads the metadata,
-redeems the pre-authorized code at `/token`, fetches a nonce, and calls `/credential`; the
-credential it stores is the Registry Evidence's SD-JWT VC response, bound to the wallet's key.
 
 {/* Evidence: products/evidence/fixtures/interoperability/inji-oid4vci/profile.json, upstream,
     metadata, wire, negativeCases, exclusions, testedOn;
     products/evidence/fixtures/interoperability/inji-oid4vci/receipt.json, results, claimBoundary;
-    crates/registry-evidence-oid4vci/tests/inji_interoperability.rs;
+    crates/registry-evidence-oid4vci/tests/inji_interoperability.rs,
+    a_client_that_ignores_display_metadata_still_collects_and_presents;
     products/evidence/contracts/oid4vci-profile.yaml, claim_rule. */}
 
+### Display on an Android emulator
+
+A separate display probe used a modified build of Inji Mobile `v1.0.0-rc.1` on an Android emulator.
+Only one line in the keystore capability check changed to let the app start.
+The metadata and display code stayed unchanged.
+The probe served edited copies of issuer metadata in place of the adapter's own document.
+Two observations apply to that build and setup.
+
+- A labelled fact disappeared from the details view when its claim name contained a dot.
+  For this build, choose concept identifiers without dots, such as `urn:example:permit:valid` (a URN).
+- The wallet matched language tags exactly. A device set to `fil` did not select `fil-PH` as a match.
+
+### Check your deployment
+
+Have your front end create a credential offer at `/offers` for a holder-bound definition.
+Open the offer in the wallet your holders use.
+The wallet reads the metadata, redeems the pre-authorized code at `/token`, fetches a nonce,
+and calls `/credential`. It stores the Evidence response bound to the wallet's key.
+Compare the saved card's title and the labels and order of its facts with the
+[metadata you inspected](#inspect-what-wallets-will-read).
+
 ## Troubleshooting
+
+### The credential is missing from the metadata
+
+If `inspect` omits your requirement, check the definition and the matching grants for
+the delivery service's Evidence client.
+Both must be holder-bound and include `sd-jwt-vc-batch` in `representations`.
+With only `sd-jwt-vc`, the service silently skips the definition even for one key.
+Check that only one eligible definition uses that requirement identifier.
+Deploy the corrected project or authority with a [coordinated restart](#serve) and run
+[`inspect`](#inspect-what-wallets-will-read) again.
+
+{/* Evidence: crates/registry-evidence-oid4vci/src/metadata.rs,
+    a_holder_bound_requirement_without_batch_issuance_is_never_published,
+    a_requirement_carried_by_two_definitions_is_dropped_rather_than_chosen_between;
+    crates/registry-evidence/src/runtime.rs, discovery_definition. */}
+
+### Configuration and proof errors
 
 | Code | Meaning | Recovery |
 | --- | --- | --- |
