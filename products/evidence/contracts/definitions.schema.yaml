@@ -31,7 +31,7 @@ properties:
     items: {$ref: '#/$defs/definition'}
 $defs:
   display-label:
-    description: Display text of 1 to 256 UTF-8 bytes.
+    description: Display text of 1 to 256 characters.
     type: string
     minLength: 1
     maxLength: 256
@@ -45,6 +45,7 @@ $defs:
         minProperties: 1
         maxProperties: 32
         propertyNames:
+          type: string
           pattern: '^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$'
           maxLength: 35
         additionalProperties:
