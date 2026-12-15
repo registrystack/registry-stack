@@ -19,11 +19,11 @@ configuration the products already have. You write one file for what no product 
 
 ## How the inputs fit together
 
-Each product that admits tokens states its identity facts once, from its own configuration: the
-issuer, the audience, the clients it admits, the claims it reads, and its access profiles. The
-launcher runs each product's public `generate identity-facts` command. The product chooses the
-issuer entry from its own configuration. The launcher merges the facts, reads your deployment
-file, and renders the result.
+Each product instance that admits tokens states its identity facts in one file.
+The product's `generate identity-facts` command reads its configuration to find the issuer,
+audience, admitted clients, claims, and access profiles.
+You can run the command yourself or let the launcher run it.
+The launcher merges the facts and uses your deployment file to generate the issuer configuration.
 
 - **The issuer** comes from the `issuer` of the products' issuer entries and is written as
   `server.public_url`.
@@ -166,10 +166,10 @@ reads the `PlatformIdentityFacts` YAML file separately and checks its contents.
 
 ## Prerequisites
 
-- A same-version binary for each product you select. If a binary is missing, the command names
-  the environment variable you can set to a verified binary. The launcher trusts that binary to
-  write the facts.
-- The configuration file for each selected product. Include a project or package where its
+- A facts file for each instance or a same-version binary for each product you ask the launcher
+  to run. If a binary is missing, the command names the environment variable you can set to a
+  verified binary. The launcher trusts that binary to write the facts.
+- The configuration file for each product the launcher runs. Include a project or package where its
   flags require one.
 - The deployment file, its companion `service.yaml`, and the public key files the deployment
   names, for example `identity-deployment.yaml` and `keys/case-portal.jwks.json`.
@@ -184,22 +184,46 @@ rstack identity check identity-deployment.yaml
 rstack identity check breg-facts.yaml
 ```
 
-Pass the products' facts files with `--facts` to check a deployment against them as well. The
-cross-file rules include refusing role assignments that name profiles the client cannot use.
-The check runs in memory and writes nothing.
+The deployment check runs in memory and writes nothing.
+What it checks depends on `--facts` and `--session-runtime-config`.
+
+- With neither flag, the command checks the deployment and client public keys.
+  It checks role assignments against `service.yaml` and accepts names from `audiences` in roles.
+  It does not check product profiles or warn about a missing Session runtime file.
+- With `--facts FILE` alone, repeat the flag for each instance to check grants against product facts.
+  If you list Session exchange clients, the command reports one
+  `identity.session.runtime-not-checked` warning at `/sessionExchangeClients`.
+  Add `--session-runtime-config FILE` to check those clients against the external sign-ins.
+- With both `--facts` and `--session-runtime-config FILE`, the command runs the same Session
+  checks as generation. If you see `identity.session.exchange-grant-unused`, no external sign-in
+  uses that client. Correct the sign-in's `productTokens.clientId` or remove the unused entry.
+- With `--session-runtime-config FILE` alone, the command exits 1 with `identity.facts.none`
+  at `facts` before reading the runtime file. Add `--facts FILE` for each instance.
+
+For example, check a deployment against BReg and Messaging facts.
 
 ```bash
 rstack identity check identity-deployment.yaml --facts breg-facts.yaml --facts messaging-facts.yaml
 ```
 
 The command exits 0 when no error is reported, 1 when the file is refused, 2 for a usage error and
-3 when the file cannot be read. `--deny-warnings` also exits 1 on a warning, and `--format json`
+3 when the main input file cannot be read. `--deny-warnings` also exits 1 on a warning, and `--format json`
 prints the report as JSON.
+
+{/* Evidence: crates/registry-rstack/src/cli.rs IdentityCommand,
+    crates/registry-rstack/src/identity.rs check(),
+    crates/registry-thunderid-tooling/src/identity_check.rs check_file_with_session_runtime(), check_bytes(),
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs apply(),
+    crates/registry-rstack/tests/identity.rs check_with_a_session_runtime_and_no_facts_is_refused(). */}
 
 ## Generate
 
-Select each product with its own flags. The form is explicit: a product is driven only when you
-name its configuration file.
+Include every instance that admits tokens from this issuer.
+Pass each saved `PlatformIdentityFacts` file with `--facts FILE` or use the product's flags
+to have the launcher generate its facts.
+You can combine both sources. Each product's flags select at most one instance.
+For additional instances, repeat `--facts` as in
+[several instances of one product](#several-instances-of-one-product).
 
 The command covers BReg, Casework, Evidence, Messaging, Scheduling, Document Store, Render,
 Adapter, Coordinator, Evidence OID4VCI, both roles of Evidence OID4VP, BReg MCP and Registry MCP.
@@ -208,23 +232,24 @@ the package named by its runtime configuration. Supply Render's
 package with `--render-package` and the Adapter's payment configuration with
 `--adapter-payments-config` when it applies.
 
-Set `--issuer ID` to select that issuer entry in each configured product. A product's
+Set `--issuer ID` to select that issuer entry in each product the launcher runs. A product's
 `--<product>-issuer ID` takes precedence. For example, use `--oid4vp-applicant-issuer portal`
 when the applicant role calls the shared issuer `portal`. A writer with one entry can infer
 its selection. Writers refuse an omitted id when several entries are present, and they refuse
 an id absent from their issuer set. The refusal names the product and the tool. Human and JSON
 reports list the effective ids you supplied.
 
-{/* Evidence: crates/registry-rstack/src/identity.rs, write_facts(), generate_report_human(), and generate_report_json(). */}
+{/* Evidence: crates/registry-rstack/src/cli.rs ThunderidArguments,
+    crates/registry-rstack/src/identity.rs generate_thunderid(), write_facts(), generate_report_human(), and generate_report_json(). */}
 
 Use `--expected-issuer HTTPS_URL` to verify the exact issuer URL before the launcher writes the
 output directory. `--oid4vp-applicant-runtime-config` and `--oid4vp-evidence-runtime-config`
 can refer to the same file. Each role must have a distinct audience when you generate facts
-for both. The merge refuses a repeated audience with
+for both. The merge refuses these two roles on the same audience with
 `identity.facts.duplicate-audience`.
 
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs, generate_to_directory_with_expected_issuer();
-    crates/registry-platform-config/src/identity_facts.rs, identity.facts.duplicate-audience. */}
+    crates/registry-thunderid-tooling/src/identity_facts.rs, merge_with_audiences(). */}
 
 BReg MCP and Registry MCP facts describe inbound caller admission from
 `resourceServer.issuers.<id>` and `resourceServer.requiredScopes`. Outbound RFC 8693
@@ -250,8 +275,8 @@ rstack identity generate thunderid \
 Choose an output directory that does not exist. The launcher refuses an existing path before
 running any product tools. Standard output lists the directory, the files written, counts,
 and any effective issuer entry IDs you supplied on the command line.
-The facts the products write go to a private scratch directory that is removed whether the command
-succeeds or fails.
+The launcher removes its private directory of generated facts whether the command succeeds or fails.
+Files you pass with `--facts` stay in place.
 
 Each product tool runs with a cleared environment: the system variables it needs to start, and,
 for a runtime configuration, the variables that file names in `${NAME}` expressions, so the tool
@@ -274,10 +299,126 @@ The directory holds:
   placeholders need. Standard output also prints one plain-language line per external sign-in
   grant.
 
-Two runs over the same inputs produce a byte-identical directory.
+Two runs over the same inputs produce a byte-identical directory when no signing keys are generated.
+Generating a fresh signing key for a Session exchange client or a function changes the output.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/key_custody.rs prepare(), mint(),
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs two_runs_are_byte_identical(),
+    the_host_keeps_the_exchange_key_in_owner_only_session_custody(). */}
 
 The receipt is written last. If a run is interrupted, an output directory without
 `identity-receipt.json` is incomplete: do not use it, and generate into a new directory.
+
+## Several instances of one product
+
+For a product with one facts file, keep using its product name even if you list its audience
+under `audiences`.
+Once you add a second instance, the bare product name stops working and you must use
+the names under `audiences` for every instance.
+
+Use those names in `roles.<role>.accessProfiles` in `service.yaml` and in the deployment's
+`browserApps[].product`, `sessionApps[].products`, and `sessionExchangeClients[].products`.
+The generator matches each name to the audience in the facts file.
+File names and flag order do not affect the match.
+
+A function's `asService` role can reach a product only when exactly one facts file states that product.
+Generation refuses a missing or repeated product for that role with
+`identity.deployment.function-product-facts-required`.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences(),
+    crates/registry-thunderid-tooling/src/identity_generate.rs generate_with_function_keys(),
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs the_bare_product_name_of_a_repeated_product_names_nothing(),
+    a_function_service_identity_does_not_reach_a_repeated_product(). */}
+
+### Three BReg registers and one Session exchange client
+
+Run `bregctl generate identity-facts` with each register's project directory.
+Pass the absolute path to its runtime file with `--runtime-config` and a new file path with `--output`.
+Keep the facts unchanged.
+In this example, all three files state `product: breg` and the same issuer.
+Each register has its own audience and admits `portal-exchange`.
+
+In `deployment.yaml`, give each audience a local name and assign the office client's role.
+Copy each audience URI from the corresponding facts file.
+
+```yaml
+audiences:
+  farmers: urn:breg:farmers
+  land: urn:breg:land
+  vehicles: urn:breg:vehicles
+clients:
+  - id: farm-office
+    publicJwksFile: keys/farm-office.jwks.json
+    roles: [farm-reader]
+```
+
+In the `sessionExchangeClients` entry for `portal-exchange`, set
+`products: [farmers, land, vehicles]` and `roles: []`.
+Match `identityProvider` to the external sign-in's `identityProvider.id`.
+In [the Session runtime file](../../../configure/session/#configure-a-separate-sign-in-provider),
+keep `productTokens.scopes` keyed by audience URI with an empty list for each audience.
+
+All three registers define a profile called `reader`.
+In the sibling `service.yaml`, select that profile only on `farmers`.
+
+```yaml
+roles:
+  farm-reader:
+    actorKind: service
+    accessProfiles:
+      farmers: [reader]
+```
+
+Run the check from the directory containing the inputs. If it exits 0, generate the configuration.
+For generation, the launcher needs a product tool such as `bregctl` to create the exchange signing key.
+Choose an output directory that does not exist and keep its contents private.
+
+```bash
+rstack identity check deployment.yaml \
+  --facts facts-farmers.yaml --facts facts-land.yaml --facts facts-vehicles.yaml \
+  --session-runtime-config session-runtime.yaml
+
+rstack identity generate thunderid \
+  --deployment deployment.yaml --output identity-out \
+  --facts facts-farmers.yaml --facts facts-land.yaml --facts facts-vehicles.yaml \
+  --session-runtime-config session-runtime.yaml
+```
+
+The generated configuration has three resource servers.
+The role for `farm-office` grants only `records:get` on `urn:breg:farmers`.
+In `identity-out/identity-receipt.json`, check for one digest per register under `inputs.facts`.
+Under `sessionExchangeClients.portal-exchange.products`, each name has its own audience
+and an empty scope list.
+
+{/* Evidence: crates/registry-bregctl/src/lib.rs GenerateArgs, generate_identity_facts(),
+    crates/registry-rstack/src/cli.rs hosted_identity(),
+    crates/registry-thunderid-tooling/fixtures/identity/registers/deployment.yaml,
+    crates/registry-thunderid-tooling/fixtures/identity/registers/service.yaml,
+    crates/registry-thunderid-tooling/fixtures/identity/registers/session-runtime.yaml,
+    crates/registry-thunderid-tooling/fixtures/identity/registers/facts-farmers.yaml,
+    crates/registry-thunderid-tooling/fixtures/identity/registers/facts-land.yaml,
+    crates/registry-thunderid-tooling/fixtures/identity/registers/facts-vehicles.yaml,
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs three_registers_and_one_session_exchange_client_generate_every_resource(),
+    crates/registry-rstack/tests/identity.rs check_with_the_session_runtime_file_accepts_three_registers_and_one_exchange_client(). */}
+
+### If the merge fails
+
+- `identity.facts.duplicate-product` means the same product and audience appear twice.
+  Remove a repeated file. If two instances share an audience, give each a distinct audience
+  in its runtime configuration and regenerate the facts.
+- `identity.facts.instance-unnamed` means a repeated product has an audience without a name.
+  For two BReg files with different audiences, add both entries to `audiences` and replace
+  `breg` in roles and application or exchange client references.
+- `identity.facts.duplicate-audience` means different products share an audience outside
+  the [shared person audience](../../../configure/session/#2-declare-the-identity-application).
+  Configure distinct audiences and regenerate the facts.
+- `identity.deployment.unknown-audience` means no facts file states the audience.
+  Correct the URI in `audiences` or supply the missing facts file.
+- `identity.deployment.audience-name-taken` means another product already uses the name.
+  Choose a distinct name and update its references.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences(),
+    crates/registry-rstack/tests/identity.rs check_refuses_two_unnamed_registers_and_a_repeated_file(). */}
 
 ## Provide the secrets
 
