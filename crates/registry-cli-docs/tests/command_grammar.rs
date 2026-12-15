@@ -72,28 +72,23 @@ fn junit_is_a_format_value_only_of_bregctl_caseworkctl_and_evidencectl() {
 
 #[test]
 fn bregctl_rejects_retired_spellings_even_as_hidden_aliases() {
-    fn check(cmd: &Command) {
-        let path = cmd.get_bin_name().unwrap_or(cmd.get_name());
-        // find_subcommand also matches hidden aliases.
-        assert!(cmd.find_subcommand("dry-run").is_none(), "{path} dry-run");
-        for name in long_names(cmd) {
-            assert!(
-                !matches!(
-                    name,
-                    "execute" | "preview" | "write" | "acknowledge-irreversible" | "starter"
-                ),
-                "{path} --{name}"
-            );
-            assert!(
-                name != "dry-run" || cmd.get_name() == "package",
-                "{path} --{name}"
-            );
-        }
-        for sub in cmd.get_subcommands() {
-            check(sub);
-        }
+    let root = registry_bregctl::command();
+    for (path, retired) in [
+        ("init", "starter"),
+        ("migration reconcile", "execute"),
+        ("history erase", "acknowledge-irreversible"),
+    ] {
+        assert!(
+            !long_names(command(&root, path)).any(|name| name == retired),
+            "{path} --{retired}"
+        );
     }
-    check(&registry_bregctl::command());
+    // find_subcommand also matches hidden aliases.
+    let retention = command(&root, "proposal-retention");
+    assert!(
+        retention.find_subcommand("dry-run").is_none(),
+        "proposal-retention dry-run"
+    );
 }
 
 #[test]

@@ -58,7 +58,6 @@ fn help_honours_the_global_json_format_with_the_catalog_schema() {
             .expect("shipped selection option");
         let description = preset["description"].as_str().expect("preset help");
         assert!(description.contains("household"), "{description}");
-        assert!(!init.to_string().contains("--starter"), "{init}");
         // The published catalog states the symbolic-link refusal on every
         // bregctl path argument; the inline catalog is the same walker and
         // must not drift from it.
