@@ -759,9 +759,21 @@ fn target_issuer_display_preserves_plain_and_translated_names_and_optional_brand
         let Ok(decoded) = target::read_target("target.json", &bytes) else {
             panic!("expected a valid issuer display");
         };
-        let service = serde_json::to_value(decoded.value.service).unwrap();
+        let (governed_service, issuer) = decoded.value.service.governed_values().unwrap();
+        let mut service = serde_json::to_value(decoded.value.service).unwrap();
         assert!(service.get("issuerDisplay") == document["service"].get("issuerDisplay"));
+        let fields = service.as_object_mut().unwrap();
+        let mut expected_issuer = serde_json::json!({"uri": fields.remove("issuer").unwrap()});
+        if let Some(display) = fields.remove("issuerDisplay") {
+            expected_issuer["display"] = display;
+        }
+        assert!(issuer == expected_issuer);
+        assert!(governed_service == service);
     };
+    document["service"]
+        .as_object_mut()
+        .unwrap()
+        .remove("issuerDisplay");
     check(&document);
     for display in [
         serde_json::json!({"label": "Registry"}),
