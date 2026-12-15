@@ -45,19 +45,21 @@ that check and inspect reports show. The optional `project.label` and
 `label` or `description` is refused. The compiled bundle carries only the id.
 Stable identifiers connect `assertionDefinitions`, `sources`,
 `lookups` and `derivations`, each a map keyed by its identifier.
-Optional `label` and `description` fields are presentation metadata. They do
-not change a definition's behavior revision; presentation bytes included in a
-package remain covered by its integrity digest.
+Optional labels and descriptions leave the behavior revision unchanged.
+The package digest covers any presentation data included in the package.
+Definition and Output labels can become [public wallet metadata](#wallet-display).
+Keep notes for authors and reviewers in `description`.
 
 Each AssertionDefinition declares its human-readable `question`, `semantics`,
 `purpose`, `subjects`, `acquisition`, `derive`, `outputs`, `validitySeconds`,
 `subjectBinding`, `representations` and `grantCeiling`. `semantics` supplies the
 Requirement URI, assertion kind, Evidence Type URI and reference-framework
-URIs. Public requests select the Requirement URI; the local definition ID is
-for authoring, inspection and generated code. `expectedConfigurationRevision`
-is an optional public pin and refuses stale requests before authority resolution,
-credentials or source calls. URI-only requests still carry the resolved
-revision in their signed assertion.
+URIs. Public requests select the Requirement URI. Authoring and inspection
+tools and generated code use the local definition ID. The adapter also
+uses it for the default wallet name.
+`expectedConfigurationRevision` is an optional public pin and refuses stale
+requests before authority resolution, credentials or source calls. URI-only
+requests still carry the resolved revision in their signed assertion.
 
 The revision covers this definition's behavior and transitive Source,
 Derivation, selector, Output, asset and package-ceiling dependencies. Unrelated
@@ -102,6 +104,80 @@ Source script: a hand-written script must also omit a value whose type differs
 from the schema and must not throw on one record's content. Each rule has
 its own diagnostic in `evidencectl check`. Declaring `publicCheck` opens
 nothing on its own; the target authority's `publicCheck` activation does.
+
+## Wallet display
+
+The wallet adapter reads names from Evidence through authenticated discovery.
+Anyone can read the resulting OID4VCI 1.0 Final metadata. **Before publishing
+or upgrading, review existing labels, identifiers and branding for public use.**
+Project, Source, lookup, selector field, Derivation and access profile labels
+and all authoring `description` fields stay out of wallet metadata.
+
+| Where to write it | What travels in the bundle | What the adapter publishes |
+|---|---|---|
+| `assertionDefinitions.<id>.label` in `evidence.yaml` | `requirements[].label` | Credential name in `credential_metadata.display` |
+| `outputs.<name>.label` on that definition | `requirements[].concepts[].label` | Fact name in `credential_metadata.claims` |
+| `display` on that definition | `requirements[].display` | Fact order and card branding |
+| `service.issuerDisplay` in the target | `issuer.display` | Issuing organisation in the issuer's top-level `display` |
+
+All four settings are optional. Without a label the adapter turns the
+definition ID or Output name into a public name without a language tag.
+It replaces hyphens and underscores with spaces and capitalises the first
+letter, so `market-permit` becomes `Market permit`. These defaults never enter
+the bundle. Each fact's public path names the concept identifier unless a
+structured Output supplies `sdJwtVc.claim`, which discovery carries as
+`sdJwtVcClaim`. A label does not hide a field or change the signed credential.
+
+List preferred Output names once each in `display.order`. Those facts come
+first in the order written. The rest follow in Output name order, the default
+for all facts when you omit the list. The order of keys under `outputs` has
+no effect.
+
+The optional `service.issuerDisplay` block requires `service.issuerDisplay.label`.
+Omit the block and the adapter publishes no issuer display.
+`service.issuer` identifies the signer. `publication.title` names the service
+in Registry Discovery. Neither supplies a default issuer name.
+
+### Names and translations
+
+Write a credential, fact or issuer `label` as plain text (`label: Market permit`)
+or a map of 1 to 32 language tags to text (`label: {en: Market permit, fr: Permis de marché}`).
+Use 1 to 256 UTF-8 bytes per text. Each tag starts with 2 to 8 ASCII letters
+and may have hyphen-separated parts of 1 to 8 ASCII letters or digits.
+Tags may be at most 35 bytes and must be unique ignoring case. Duplicate
+label warnings compare plain names together and translations within each language.
+
+Plain text has no language tag. Translations appear in tag order with the
+original spelling of each tag. The adapter omits missing translations and
+leaves fallback to the wallet.
+
+### Optional branding
+
+Use `display.logo` for the card or `service.issuerDisplay.logo` for the issuer.
+Each `logo.uri` must be a public HTTPS URL of at most 2,048 characters without
+a username or password. A query is allowed. The image host can tell when a
+wallet fetches the logo.
+
+Optional `logo.altText` follows the same text and language rules as `label`.
+Plain text applies to every entry with that logo. Translated text requires a
+translated label and may use only its tags, ignoring case. An entry without
+matching alternative text still carries the logo.
+
+For card colours, set `display.backgroundColor` and `display.textColor`
+together. Quote each value in YAML, using `#` followed by six hexadecimal
+digits, such as `"#163B46"`. Omitted logos and colours stay absent.
+
+### Review and deploy
+
+For wallet delivery, include `sd-jwt-vc-batch` in the holder-bound definition's
+`representations` and each matching grant's `representations`, even for one key.
+A display-only change preserves the definition's `configurationRevision` but
+changes the bundle digest. [Check and package](#check-test-and-package) the
+project again. Stop `evidence-oid4vci` and discard outstanding exchanges
+before updating the bundle. Once Evidence is ready, review the public names
+and claim paths with `rstack evidence oid4vci inspect --runtime-config runtime.yaml`
+using the adapter's runtime file, then restart the adapter. The separate
+Draft 13 metadata carries no display settings.
 
 ## Sources, acquisition and Derivations
 
