@@ -3155,13 +3155,16 @@ async fn breg_problem_in_context(
             .field_path
             .as_ref()
             .is_some_and(|(category, path)| {
+                // Source-change requests refuse the whole query string as request.invalid.
+                let source_change_query =
+                    code == BRegProblemCode::RequestInvalid && path.as_str() == "query";
                 let thread_list_location = context == ProblemContext::ProposalThreadList
                     && matches!(
                         (code, path.as_str()),
                         (BRegProblemCode::RequestInvalid, "limit" | "cursor")
                             | (BRegProblemCode::QueryCursorInvalid, "cursor")
                     );
-                !(category.permits(code) || thread_list_location)
+                !(category.permits(code) || source_change_query || thread_list_location)
             })
         || extensions.refusal_code.is_some()
             != matches!(
@@ -3282,12 +3285,12 @@ enum BRegProblemPath {
     ActionInputField,
     ActionRequest,
     StatisticalDimension,
-    /// A Record write or ingestion body member.
+    /// A Record or ingestion body member.
     RecordRequest,
-    /// The lookup body's `values` member, refused when the selector takes its
-    /// values from a verified claim.
-    LookupRequest,
-    /// The `Idempotency-Key` header, or an `If-Match` header a batch refuses.
+    /// A fixed request body member, including lookup `values` refused when
+    /// the selector takes its values from a verified claim.
+    RequestMember,
+    /// The `Idempotency-Key`, batch `If-Match`, or source-change `Content-Type` header.
     Header,
     /// A fixed query parameter name such as `$select`.
     QueryParameter,
@@ -3298,7 +3301,8 @@ impl BRegProblemPath {
         match self {
             Self::AttachmentSlot => matches!(
                 code,
-                BRegProblemCode::AttachmentRequired
+                BRegProblemCode::RequestInvalid
+                    | BRegProblemCode::AttachmentRequired
                     | BRegProblemCode::AttachmentVerificationPending
                     | BRegProblemCode::AttachmentVerificationRejected
             ),
@@ -3307,7 +3311,7 @@ impl BRegProblemPath {
                 code,
                 BRegProblemCode::ActionRefused | BRegProblemCode::RequestInvalid
             ),
-            Self::ActionRequest | Self::RecordRequest | Self::LookupRequest | Self::Header => {
+            Self::ActionRequest | Self::RecordRequest | Self::RequestMember | Self::Header => {
                 code == BRegProblemCode::RequestInvalid
             }
             Self::StatisticalDimension => {
@@ -3477,18 +3481,14 @@ fn parse_constraint_violation(
 }
 
 fn breg_problem_path(path: &str) -> Option<BRegProblemPath> {
-    if path.strip_prefix("/attachments/").is_some_and(|slot| {
-        !slot.is_empty()
-            && slot.len() <= 64
-            && slot
-                .bytes()
-                .next()
-                .is_some_and(|byte| byte.is_ascii_lowercase())
-            && slot.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
-            })
-    }) {
-        return Some(BRegProblemPath::AttachmentSlot);
+    if let Some(rest) = path.strip_prefix("/attachments/") {
+        return match rest.split_once('/') {
+            None if valid_breg_identifier(rest) => Some(BRegProblemPath::AttachmentSlot),
+            Some((slot, "contentType" | "sha256" | "content")) if valid_breg_identifier(slot) => {
+                Some(BRegProblemPath::ActionRequest)
+            }
+            _ => None,
+        };
     }
     if valid_evidence_problem_path(path) {
         return Some(BRegProblemPath::EvidenceAlias);
@@ -3502,10 +3502,41 @@ fn breg_problem_path(path: &str) -> Option<BRegProblemPath> {
     if valid_statistical_dimension_problem_path(path) {
         return Some(BRegProblemPath::StatisticalDimension);
     }
-    if path == "/values" {
-        return Some(BRegProblemPath::LookupRequest);
+    if matches!(
+        path,
+        "/values"
+            | "/selector"
+            | "/submissionVersion"
+            | "/effectDigest"
+            | "/reason"
+            | "/status"
+            | "/expected"
+            | "/expected/actionId"
+            | "/expected/subject"
+            | "/expected/subject/source"
+            | "/expected/subject/subjectType"
+            | "/expected/subject/id"
+            | "/expected/subject/version"
+            | "/expected/subject/digest"
+            | "/expected/contract"
+            | "/expected/contract/id"
+            | "/expected/contract/revision"
+            | "/expected/contract/schemaDigest"
+            | "/requestId"
+            | "/taskId"
+            | "/taskRevision"
+            | "/policy"
+            | "/purpose"
+            | "/fields"
+            | "/projection"
+            | "/type"
+            | "/eventId"
+            | "/resultId"
+            | "/completedAt"
+    ) {
+        return Some(BRegProblemPath::RequestMember);
     }
-    if path == "Idempotency-Key" || path == "If-Match" {
+    if matches!(path, "Idempotency-Key" | "If-Match" | "Content-Type") {
         return Some(BRegProblemPath::Header);
     }
     if BREG_QUERY_PARAMETERS.contains(&path) {
@@ -3515,12 +3546,13 @@ fn breg_problem_path(path: &str) -> Option<BRegProblemPath> {
 }
 
 /// The fixed query parameters a `query.invalid` refusal may name.
-const BREG_QUERY_PARAMETERS: [&str; 22] = [
+const BREG_QUERY_PARAMETERS: [&str; 25] = [
     "$select",
     "$filter",
     "$orderby",
     "$count",
     "bbox",
+    "f",
     "accessProfile",
     "asOf",
     "snapshot",
@@ -3529,6 +3561,8 @@ const BREG_QUERY_PARAMETERS: [&str; 22] = [
     "to",
     "status",
     "limit",
+    "id",
+    "include",
     "action",
     "owner",
     "state",
@@ -3553,7 +3587,7 @@ fn valid_statistical_dimension_problem_path(path: &str) -> bool {
     valid_breg_identifier(dataset) && valid_breg_identifier(dimension)
 }
 
-/// A record write location: a create body's `/data` member or one of its API
+/// A record request location: a create body's `/data` member or one of its API
 /// names, a JSON Patch operation or one of its members, a batch item or
 /// member, or a fixed ingestion run or chunk member.
 fn valid_record_request_problem_path(path: &str) -> bool {
@@ -3562,7 +3596,8 @@ fn valid_record_request_problem_path(path: &str) -> bool {
     }
     if matches!(
         path,
-        "/items"
+        "/ids"
+            | "/items"
             | "/changeContext"
             | "/operation"
             | "/profileId"
@@ -3642,7 +3677,14 @@ fn valid_action_input_problem_path(path: &str) -> bool {
 fn valid_action_request_problem_path(path: &str) -> bool {
     if matches!(
         path,
-        "" | "/input" | "/preconditions" | "/text" | "/through" | "/additions" | "/formEntries"
+        "" | "/input"
+            | "/preconditions"
+            | "/targetInput"
+            | "/attachments"
+            | "/text"
+            | "/through"
+            | "/additions"
+            | "/formEntries"
     ) {
         return true;
     }
@@ -3688,6 +3730,8 @@ fn problem_failure(status: StatusCode, trace_id: TraceId) -> BaseRegistryClientE
 
 #[cfg(test)]
 mod ask_field_paths {
+    use super::{breg_problem_path, BRegProblemCode};
+
     #[test]
     fn answer_problem_locations_name_only_the_fixed_body_members() {
         assert!(super::valid_action_request_problem_path("/text"));
@@ -3695,6 +3739,24 @@ mod ask_field_paths {
         assert!(!super::valid_action_request_problem_path(
             "/additions/private-file"
         ));
+    }
+
+    #[test]
+    fn only_the_attachment_slot_can_carry_an_attachment_problem() {
+        let slot = format!("/attachments/a_1-{}", "b".repeat(60));
+        for suffix in ["", "/contentType", "/sha256", "/content"] {
+            let path = format!("{slot}{suffix}");
+            let category = breg_problem_path(&path).unwrap_or_else(|| panic!("{path}"));
+            assert!(category.permits(BRegProblemCode::RequestInvalid), "{path}");
+            for code in [
+                BRegProblemCode::AttachmentRequired,
+                BRegProblemCode::AttachmentVerificationPending,
+                BRegProblemCode::AttachmentVerificationRejected,
+            ] {
+                assert_eq!(category.permits(code), suffix.is_empty(), "{path}");
+            }
+        }
+        assert!(breg_problem_path(&format!("{slot}b")).is_none());
     }
 }
 
@@ -3707,6 +3769,9 @@ mod query_field_paths {
         for path in [
             "limit",
             "cursor",
+            "id",
+            "include",
+            "f",
             "query",
             "status",
             "inputDigest",
