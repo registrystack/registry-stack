@@ -53,7 +53,7 @@ use super::{
     private_directory,
     session_run::{self, SessionRuntime},
     sinks::GatewayServer,
-    stopping, write_private, BregAuthority, RunInput, MAILPIT_MARKER, POLL,
+    stopping, write_private, BregAuthority, RunInput, CLEAN_START_HINT, MAILPIT_MARKER, POLL,
 };
 
 #[path = "evidence.rs"]
@@ -961,7 +961,7 @@ impl<'a> ProductRunner<'a> {
             None => {
                 ensure!(
                     !recorded,
-                    "Retained key {} is missing. Start with --clean",
+                    "Retained key {} is missing. {CLEAN_START_HINT}",
                     path.display()
                 );
                 create(&path)?;
@@ -2874,7 +2874,7 @@ impl<'a> ProductRunner<'a> {
             )?;
             ensure!(
                 status.success(),
-                "bregctl diff refused the retained package or project: {}. Start with --clean",
+                "bregctl diff refused the retained package or project: {}. {CLEAN_START_HINT}",
                 report_codes(serde_json::to_vec(&diff)?.as_slice())?
             );
             if diff["changes"].as_array().is_some_and(Vec::is_empty) {
@@ -3023,7 +3023,7 @@ impl<'a> ProductRunner<'a> {
             let codes = report_codes(serde_json::to_vec(&report)?.as_slice())?;
             ensure!(
                 only_refusal(&report, "status.database.uninitialized"),
-                "bregctl status refused the retained database: {codes}. Start with --clean"
+                "bregctl status refused the retained database: {codes}. {CLEAN_START_HINT}"
             );
             return Ok(None);
         }
@@ -3034,7 +3034,7 @@ impl<'a> ProductRunner<'a> {
         let package = state.join(format!("breg-package-{}", &digest["sha256:".len()..]));
         ensure!(
             package.is_dir(),
-            "the active BReg package is missing at {}. Start with --clean",
+            "the active BReg package is missing at {}. {CLEAN_START_HINT}",
             package.display()
         );
         Ok(Some(package))
@@ -4601,7 +4601,7 @@ fn retained_loopback_listener(state: Option<&Path>, name: &str, what: &str) -> R
     let file = state.join(name);
     let port = super::retained_loopback_port(&file, what)?.unwrap_or_default();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
-        format!("cannot bind {what} on loopback port {port}, which is kept for resumable workflow connections. Start with --clean")
+        format!("cannot bind {what} on loopback port {port}, which is kept for resumable workflow connections. Free the port and start again. {CLEAN_START_HINT}")
     })?;
     if port == 0 {
         write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
@@ -4811,7 +4811,7 @@ fn retained_breg_refusal(
         });
     if has_baseline && retention_refusal {
         error.context(format!(
-            "BReg refused changes to the retained package ({}). Start with --clean",
+            "BReg refused changes to the retained package ({}). {CLEAN_START_HINT}",
             changes.join(", ")
         ))
     } else {
@@ -12351,6 +12351,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             .unwrap_err();
             let refusal = retained_breg_refusal(source, true, &["seven more".into()]);
             assert_eq!(refusal.to_string().contains("--clean"), expected);
+            assert_eq!(refusal.to_string().contains(CLEAN_START_HINT), expected);
             assert!(format!("{refusal:#}").contains(code));
             assert!(crate::is_operational(&refusal));
             assert_eq!(

@@ -347,13 +347,18 @@ struct RecoveryNeeded {
     facts: Value,
 }
 
+fn clean_after_recovery_hint(run_id: &str) -> String {
+    format!("After recovery, run rstack dev stop {run_id} --clean only if you want to delete this project's retained development data.")
+}
+
 fn recovery_message(run_id: &str, facts: &Value) -> String {
     let mut text = if let Some(reason) = facts["reason"].as_str() {
         format!("run {run_id} could not be recovered: {reason}; release these resources by hand")
     } else if let Some(detail) = facts["detail"].as_str() {
         format!(
-            "run {run_id} gave up cleanup after {} seconds ({detail}). Run rstack dev stop {run_id} --recover, or release these resources by hand. To clear managed project state after recovery, run rstack dev stop {run_id} --clean.",
-            CLEANUP_BUDGET.as_secs()
+            "run {run_id} gave up cleanup after {} seconds ({detail}). Run rstack dev stop {run_id} --recover, or release these resources by hand. {}",
+            CLEANUP_BUDGET.as_secs(),
+            clean_after_recovery_hint(run_id)
         )
     } else {
         format!(
@@ -2033,10 +2038,10 @@ fn start_abandoned(signals: &AtomicBool, deadline: Instant) -> Option<anyhow::Er
     }
 }
 
-/// Runs the supervisor's startup, turning a panic into an operational failure
-/// that carries no panic payload.
-fn kept_scenario_conflict(report: &Value) -> bool {
-    report["steps"]
+const CLEAN_START_HINT: &str = "In the project directory, use rstack dev start . --clean only if you want to delete this project's retained development data.";
+
+fn add_kept_scenario_action(report: &mut Value) {
+    if report["steps"]
         .as_array()
         .into_iter()
         .flatten()
@@ -2048,8 +2053,13 @@ fn kept_scenario_conflict(report: &Value) -> bool {
                     Some("mutation.conflict" | "idempotency.key-reused")
                 )
         })
+    {
+        report["action"] = json!(format!("Stop the run before retrying. {CLEAN_START_HINT}"));
+    }
 }
 
+/// Runs the supervisor's startup, turning a panic into an operational failure
+/// that carries no panic payload.
 fn catch_startup<T>(startup: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(startup)).unwrap_or_else(|_| {
         Err(operational(anyhow::anyhow!(
@@ -2110,7 +2120,7 @@ fn reserve_project_issuer(
         Some(state) if state.try_exists()? => {
             ensure_private(state, false)?;
             retained_loopback_port(&state.join(RUN_ISSUER_PORT), "the run issuer")
-                .context("cannot read the saved run issuer port. Start with --clean to delete kept data and choose a new port")?
+                .with_context(|| format!("cannot read the saved run issuer port. A clean start chooses a new port. {CLEAN_START_HINT}"))?
                 .unwrap_or_default()
         }
         _ => 0,
@@ -2120,7 +2130,7 @@ fn reserve_project_issuer(
             if port == 0 {
                 "reserve run issuer loopback listener".to_owned()
             } else {
-                format!("cannot bind the saved run issuer on loopback port {port}. Free the port and start again. --clean deletes kept data and chooses a new port")
+                format!("cannot bind the saved run issuer on loopback port {port}. Free the port and start again. A clean start chooses a new port. {CLEAN_START_HINT}")
             }
         })
         .map_err(operational)?;
@@ -2133,11 +2143,12 @@ fn check_daemon(state: &Path, daemon: &str) -> Result<()> {
         return Ok(());
     }
     if let Some(saved) = read_private(&state.join("docker-daemon"))? {
-        let saved = std::str::from_utf8(&saved)
-            .context("cannot read the retained Docker daemon ID. Start with --clean")?;
+        let saved = std::str::from_utf8(&saved).with_context(|| {
+            format!("cannot read the retained Docker daemon ID. {CLEAN_START_HINT}")
+        })?;
         ensure!(
             saved == daemon,
-            "Development state belongs to Docker daemon {saved}, but the current daemon is {daemon}. Switch back to {saved} or start with --clean"
+            "Development state belongs to Docker daemon {saved}, but the current daemon is {daemon}. Switch back to {saved} to keep using its volume. {CLEAN_START_HINT}"
         );
     }
     Ok(())
@@ -2320,7 +2331,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 if retained_volume {
                     ensure!(
                         state_exists,
-                        "volume {} has no development state directory {}. Start with --clean",
+                        "volume {} has no development state directory {}. {CLEAN_START_HINT}",
                         docker::volume_name(key),
                         state.display()
                     );
@@ -2332,7 +2343,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     let generation = engine.volume_generation(key)?;
                     ensure!(
                         !generation.is_empty() && saved.as_deref() == Some(generation.as_bytes()),
-                        "volume {} and development state directory {} have different generations. Start with --clean",
+                        "volume {} and development state directory {} have different generations. {CLEAN_START_HINT}",
                         docker::volume_name(key),
                         state.display()
                     );
@@ -2426,7 +2437,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             Some(path) => read_private(path)?
                 .map(|bytes| serde_json::from_slice(&bytes))
                 .transpose()
-                .context("cannot read retained journeys. Start with --clean")?
+                .with_context(|| format!("cannot read retained journeys. {CLEAN_START_HINT}"))?
                 .unwrap_or_default(),
             None => BTreeMap::new(),
         };
@@ -2457,9 +2468,8 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     applied.insert(journey.id.clone(), digest);
                     write_private(path, &serde_json::to_vec(&applied)?)?;
                 }
-            } else if retained_volume && kept_scenario_conflict(&report) {
-                report["action"] =
-                    json!("Start with --clean to clear kept data before running this journey.");
+            } else if retained_volume {
+                add_kept_scenario_action(&mut report);
             }
             journey_reports.push(report);
         }
@@ -2547,7 +2557,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 "replacedMissingVolume": orphaned_state.is_some(),
                 "orphanedState": orphaned_state,
                 "volume": docker::volume_name(input.project_key.as_deref().expect("managed key")),
-                "retention": format!("Development data is kept after stop in {}; start this project with --clean to clear it.", project_state.as_ref().expect("managed state").display())
+                "retention": format!("Development data is kept after stop in {}. {CLEAN_START_HINT}", project_state.as_ref().expect("managed state").display())
             })
         } else {
             json!({"mode": "address", "retention": "Databases and roles on the supplied PostgreSQL server are run-scoped and dropped at stop."})
@@ -3293,13 +3303,13 @@ const CLEAN_REQUEST: &str = "stop-clean.request";
 fn clean_project(engine: &Docker, state: &Path, key: &str) -> Result<()> {
     ensure_private(state, false)?;
     let generation = read_private(&state.join("generation"))?
-        .context("missing project generation. Start with --clean")?;
+        .with_context(|| format!("missing project generation. {CLEAN_START_HINT}"))?;
     check_daemon(state, &engine.daemon_id()?)?;
     engine.require_free_volume(key)?;
     if engine.has_project_volume(key)? {
         ensure!(
             engine.volume_generation(key)?.as_bytes() == generation,
-            "volume {} and development state directory {} have different generations. Start with --clean",
+            "volume {} and development state directory {} have different generations. {CLEAN_START_HINT}",
             docker::volume_name(key),
             state.display()
         );
@@ -3380,8 +3390,9 @@ fn stop_with_clean(run_id: &str, clean: bool) -> Result<Value> {
         if let Some(mut result) = request_clean(&root, run_id)? {
             let recovery = || {
                 format!(
-                "Run rstack dev stop {run_id} --recover, then rstack dev stop {run_id} --clean."
-            )
+                    "Run rstack dev stop {run_id} --recover. {}",
+                    clean_after_recovery_hint(run_id)
+                )
             };
             let mut report = stop(run_id).map_err(|error| {
                 if error.is::<RecoveryNeeded>() {
@@ -3420,7 +3431,7 @@ fn stop_with_clean(run_id: &str, clean: bool) -> Result<Value> {
     ensure_private(&state, false)?;
     ensure!(
         read_private(&state.join(format!("run-{run_id}")))?.as_deref() == Some(key.as_bytes()),
-        "development state for run {run_id} changed. Start the project with --clean"
+        "development state for run {run_id} changed. {CLEAN_START_HINT}"
     );
     clean_project(&Docker::connect()?, &state, &key)?;
     let mut report = simple_report(run_id, "stopped");
@@ -3588,8 +3599,8 @@ fn recover_run(run_id: &str) -> Result<Value> {
     if let Some(project) = project.filter(|_| !not_dropped.is_empty()) {
         report["recovered"]["notDropped"] = json!(not_dropped);
         report["recovered"]["action"] = json!(format!(
-            "Run rstack dev start {} --clean to clear the remaining rehearsal objects.",
-            project.display()
+            "To clear the remaining rehearsal objects, run rstack dev start {} --clean only if you want to delete this project's retained development data.",
+            quote_shell_path(&project)
         ));
     }
     Ok(report)
@@ -4158,7 +4169,7 @@ fn quote_shell_word(word: &str) -> String {
 fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
     let fix = || {
         format!(
-            "cannot read retained file {}. Start with --clean",
+            "cannot read retained file {}. {CLEAN_START_HINT}",
             path.display()
         )
     };
@@ -4293,26 +4304,21 @@ mod tests {
 
     #[test]
     fn only_a_failed_kept_data_conflict_suggests_clearing_scenario_state() {
-        let report = |status, result, code| {
-            json!({
+        let action = |status, result, code| {
+            let mut report = json!({
                 "steps": [{"status": status, "result": result, "problem": {"code": code}}]
-            })
+            });
+            add_kept_scenario_action(&mut report);
+            report["action"].clone()
         };
-        assert!(kept_scenario_conflict(&report(
-            409,
-            "failed",
-            "mutation.conflict"
-        )));
-        assert!(!kept_scenario_conflict(&report(
-            409,
-            "passed",
-            "mutation.conflict"
-        )));
-        assert!(!kept_scenario_conflict(&report(
-            403,
-            "failed",
-            "access.denied"
-        )));
+        for code in ["mutation.conflict", "idempotency.key-reused"] {
+            assert_eq!(
+                action(409, "failed", code),
+                "Stop the run before retrying. In the project directory, use rstack dev start . --clean only if you want to delete this project's retained development data."
+            );
+        }
+        assert!(action(409, "passed", "mutation.conflict").is_null());
+        assert!(action(403, "failed", "access.denied").is_null());
     }
 
     #[test]
@@ -4355,7 +4361,7 @@ mod tests {
         let error = check_daemon(root.path(), "engine-two")
             .unwrap_err()
             .to_string();
-        for expected in ["engine-one", "engine-two", "Switch back", "--clean"] {
+        for expected in ["engine-one", "engine-two", "Switch back", CLEAN_START_HINT] {
             assert!(error.contains(expected), "{error}");
         }
     }
@@ -4475,7 +4481,8 @@ mod tests {
         let message = format!("{refusal:#}");
         assert!(message.contains(&address.port().to_string()), "{message}");
         assert!(message.contains("Free the port"), "{message}");
-        assert!(message.contains("--clean deletes kept data"), "{message}");
+        assert!(message.contains(CLEAN_START_HINT), "{message}");
+        assert!(message.contains("new port"), "{message}");
 
         let fresh = reserve_project_issuer(&mut paired_run_issuer_plan(), Some(&state), true)
             .unwrap()
@@ -5294,6 +5301,10 @@ exit {exit}
             "{message}"
         );
         assert!(message.contains("database unreachable"), "{message}");
+        assert!(
+            message.contains("delete this project's retained development data"),
+            "{message}"
+        );
         assert!(!message.contains("30 minutes"), "{message}");
         assert_eq!(
             error_report(&gave_up.into()).0["recovery"]["kind"],
