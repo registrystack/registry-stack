@@ -856,7 +856,7 @@ async fn v059_predecessor_reconciles_applying_s1_back_to_s0() {
 
     let operator_reference = "v059-s1-revert";
     let assessed = fixture.reconcile_assess(operator_reference).await.unwrap();
-    fixture.assert_revertible_s0_report(&assessed, "applying", false);
+    fixture.assert_revertible_s0_report(&assessed, &pinned, false);
     assert_eq!(fixture.status().await, pinned);
     assert!(fixture.database.activation_audit_entries().is_empty());
     assert_eq!(
@@ -866,10 +866,10 @@ async fn v059_predecessor_reconciles_applying_s1_back_to_s0() {
     );
 
     let reverted = fixture.reconcile_execute(operator_reference).await.unwrap();
-    fixture.assert_revertible_s0_report(&reverted, "applying", true);
 
     let activation_id = activation_id.to_string();
     let ready = fixture.status().await;
+    fixture.assert_revertible_s0_report(&reverted, &ready, true);
     assert_eq!(ready.identity, fixture.current);
     assert_eq!(ready.maintenance_status, "ready");
     assert!(ready.maintenance_target_package_digest.is_none());
@@ -917,7 +917,7 @@ async fn v059_predecessor_reconciles_applying_s2_to_s3() {
 
     let operator_reference = "v059-s2-complete";
     let assessed = fixture.reconcile_assess(operator_reference).await.unwrap();
-    fixture.assert_completable_s2_report(&assessed, false);
+    fixture.assert_completable_s2_report(&assessed, &pinned, false);
 
     let resume = fixture
         .plan()
@@ -932,7 +932,6 @@ async fn v059_predecessor_reconciles_applying_s2_to_s3() {
     assert!(fixture.database.activation_audit_entries().is_empty());
 
     let completed = fixture.reconcile_execute(operator_reference).await.unwrap();
-    fixture.assert_completable_s2_report(&completed, true);
 
     let activation_id = activation_id.to_string();
     let expected_identity = ExpectedRegistryIdentity {
@@ -942,7 +941,8 @@ async fn v059_predecessor_reconciles_applying_s2_to_s3() {
         ..fixture.current.clone()
     };
     fixture.assert_reconcile_audit(&activation_id, "completed", operator_reference, true, false);
-    fixture.assert_s3_runtime_ready(&expected_identity).await;
+    let ready = fixture.assert_s3_runtime_ready(&expected_identity).await;
+    fixture.assert_completable_s2_report(&completed, &ready, true);
     assert_eq!(
         fixture
             .reconcile_assess(operator_reference)
@@ -969,7 +969,7 @@ async fn v059_predecessor_reconcile_refuses_mixed_function_and_runtime_delete() 
     let operator_reference = "v059-mixed-refusal";
     let assessed = fixture.reconcile_assess(operator_reference).await.unwrap();
     assert_eq!(assessed.outcome, ReconcileOutcome::Unresolvable);
-    fixture.assert_reconcile_report_identity(&assessed, "applying");
+    assert_reconcile_report_identity(&assessed, &pinned, fixture.target.package_digest());
     assert_eq!(
         assessed.unresolvable_reason,
         Some(UNRESOLVABLE_CATALOG_UNMATCHED),
@@ -1085,7 +1085,7 @@ async fn v059_predecessor_apply_interrupts_between_catalog_commit_and_activation
         .reconcile_assess("v059-interrupted-s2-assess")
         .await
         .unwrap();
-    fixture.assert_completable_s2_report(&assessed, false);
+    fixture.assert_completable_s2_report(&assessed, &pinned, false);
     assert_eq!(fixture.status().await, pinned);
     assert_eq!(
         fixture.database.activation_audit_entries(),
@@ -1544,7 +1544,7 @@ impl V059PredecessorFixture {
         assert_eq!(response["record"]["outcome"], "failed");
 
         let assessed = self.reconcile_assess(operator_reference).await.unwrap();
-        self.assert_revertible_s0_report(&assessed, "failed", false);
+        self.assert_revertible_s0_report(&assessed, &after, false);
         assert_eq!(assessed.plan_kind, expected_migration_kind);
         assert_eq!(self.status().await, after);
         assert_eq!(
@@ -1784,7 +1784,10 @@ impl V059PredecessorFixture {
             .await
     }
 
-    async fn assert_s3_runtime_ready(&self, expected: &ExpectedRegistryIdentity) {
+    async fn assert_s3_runtime_ready(
+        &self,
+        expected: &ExpectedRegistryIdentity,
+    ) -> ActivationStatus {
         let ready = self.status().await;
         assert_eq!(&ready.identity, expected);
         assert_eq!(ready.maintenance_status, "ready");
@@ -1842,32 +1845,17 @@ impl V059PredecessorFixture {
 
         drop(runtime);
         drop(pool);
-    }
-
-    fn assert_reconcile_report_identity(&self, report: &ReconcileReport, maintenance_status: &str) {
-        assert_eq!(
-            report.maintenance_status.as_deref(),
-            Some(maintenance_status),
-        );
-        assert_eq!(
-            report.maintenance_target_package_digest.as_deref(),
-            Some(self.target.package_digest()),
-        );
-        assert_eq!(
-            report.active_package_digest.as_deref(),
-            Some(self.predecessor.package_digest()),
-        );
-        assert_eq!(report.target_package_digest, self.target.package_digest());
+        ready
     }
 
     fn assert_revertible_s0_report(
         &self,
         report: &ReconcileReport,
-        maintenance_status: &str,
+        status: &ActivationStatus,
         executed: bool,
     ) {
         assert_eq!(report.outcome, ReconcileOutcome::Revertible);
-        self.assert_reconcile_report_identity(report, maintenance_status);
+        assert_reconcile_report_identity(report, status, self.target.package_digest());
         assert_eq!(
             report.target_catalog_finding,
             Some("managed object ownership differs from the closed catalog"),
@@ -1877,9 +1865,14 @@ impl V059PredecessorFixture {
         assert_eq!(report.executed, executed);
     }
 
-    fn assert_completable_s2_report(&self, report: &ReconcileReport, executed: bool) {
+    fn assert_completable_s2_report(
+        &self,
+        report: &ReconcileReport,
+        status: &ActivationStatus,
+        executed: bool,
+    ) {
         assert_eq!(report.outcome, ReconcileOutcome::Completable);
-        self.assert_reconcile_report_identity(report, "applying");
+        assert_reconcile_report_identity(report, status, self.target.package_digest());
         assert!(report.target_catalog_finding.is_none());
         assert_eq!(
             report.active_catalog_finding,

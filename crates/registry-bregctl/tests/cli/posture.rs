@@ -12,6 +12,7 @@ enum Regression {
     Status,
     Doctor,
     ActivationFindings,
+    Reconcile,
 }
 
 #[test]
@@ -27,6 +28,42 @@ fn doctor_reports_maintenance_and_the_recorded_posture() {
 #[test]
 fn development_plan_and_initial_apply_report_the_relaxed_custody() {
     check_activation_posture(Some(Regression::ActivationFindings));
+}
+
+#[test]
+fn migration_reconcile_reports_applied_only_after_reverting_the_pinned_target() {
+    check_activation_posture(Some(Regression::Reconcile));
+}
+
+fn publish_revertible_successor(project: &TestProject, package: &Path, target: &Path) {
+    let active = load_predecessor_package(
+        package,
+        &PackageLoadContext {
+            posture: registry_platform_config::Posture::Development,
+        },
+    )
+    .unwrap();
+    // An additive change with the wrong fingerprint rolls back its DDL and
+    // leaves a failed target pinned over the intact active catalog.
+    let mut request = packaging_request(project, &format!("sha256:{}", "4".repeat(64)));
+    let mut module: Value = serde_json::from_slice(&request.modules[0].bytes).unwrap();
+    module["recordTypes"]["record"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "label", "type": "string", "maximumLength": 32, "classification": "internal"
+        }));
+    request.modules[0].bytes = canonicalize_json(&module).unwrap();
+    let module = parse_module_json(&request.modules[0].bytes).unwrap();
+    request.project.bytes = package_project_bytes(&module_digest(&module));
+    request.from_package_digest = Some(active.package_digest().to_owned());
+    request.migration_plan = PackageMigrationPlanInput::SuccessorFromBaseline {
+        prior_baseline: Box::new(active.migration_baseline().clone()),
+    };
+    prepare_package(request)
+        .unwrap()
+        .publish_to_directory(target)
+        .unwrap();
 }
 
 fn check_activation_posture(regression: Option<Regression>) {
@@ -247,6 +284,43 @@ fn check_activation_posture(regression: Option<Regression>) {
                                 assert!(diagnostics.iter().any(|item| item["code"] == code), "{report}");
                             }
                         }
+                        Regression::Reconcile => {
+                            let target = config_root.path().join("reconcile-target");
+                            publish_revertible_successor(&project, &package, &target);
+                            let failed = run(&[
+                                "apply", "--runtime-config", path(&config), "--package", path(&target),
+                                "--posture", recorded,
+                            ]);
+                            assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+                            assert!(failed.stderr.is_empty());
+                            let report = json_stdout(&failed);
+                            assert_eq!(report["diagnostics"][0]["code"], "apply.package.fingerprint-mismatch", "{report}");
+                            for (flags, applied, expected_status) in [
+                                (&[][..], false, "failed"),
+                                (&["--apply"][..], true, "ready"),
+                            ] {
+                                let mut args = vec![
+                                    "migration", "reconcile", "--runtime-config", path(&config),
+                                    "--package", path(&target), "--posture", recorded,
+                                    "--operator-reference", "synthetic-reconcile",
+                                ];
+                                args.extend(flags);
+                                let output = run(&args);
+                                assert!(output.status.success(), "{output:?}");
+                                assert!(output.stderr.is_empty());
+                                let report = json_stdout(&output);
+                                assert_eq!(report["outcome"], "revertible", "{report}");
+                                assert_eq!(report["applied"], applied, "{report}");
+                                assert!(report.get("executed").is_none(), "{report}");
+                                let current = status(recorded);
+                                assert!(current.status.success(), "{current:?}");
+                                let state = json_stdout(&current);
+                                assert_eq!(state["maintenanceStatus"], expected_status, "{state}");
+                                for key in ["maintenanceStatus", "activePackageDigest", "maintenanceTargetPackageDigest"] {
+                                    assert_eq!(report.get(key), state.get(key), "{key}: {report}");
+                                }
+                            }
+                        }
                         Regression::ActivationFindings => unreachable!(),
                     }
                     return;
@@ -282,7 +356,7 @@ fn check_activation_posture(regression: Option<Regression>) {
                 prepare_packaging_candidate(&project, &format!("sha256:{}", "4".repeat(64)))
                     .publish_to_directory(&reconcile_target)
                     .unwrap();
-                for flags in [&[][..], &["--execute"][..]] {
+                for flags in [&[][..], &["--apply"][..]] {
                     let mut arguments = vec![
                         "migration", "reconcile", "--runtime-config", path(&config),
                         "--package", path(&reconcile_target), "--posture", declared,

@@ -2429,6 +2429,11 @@ fn packaging_project() -> TestProject {
 }
 
 fn prepare_packaging_candidate(project: &TestProject, schema_fingerprint: &str) -> PreparedPackage {
+    prepare_package(packaging_request(project, schema_fingerprint))
+        .expect("package candidate prepares")
+}
+
+fn packaging_request(project: &TestProject, schema_fingerprint: &str) -> PackageBuildRequest {
     let project_bytes =
         fs::read(project.path().join("registry.yaml")).expect("package project reads");
     let project_source = parse_project_yaml(&project_bytes).expect("package project parses");
@@ -2440,7 +2445,7 @@ fn prepare_packaging_candidate(project: &TestProject, schema_fingerprint: &str) 
         fs::read(project.path().join("modules/core/module.yaml")).expect("package module reads");
     let journey_bytes =
         fs::read(project.path().join(FIXTURE_JOURNEYS_PATH)).expect("package journey reads");
-    prepare_package(PackageBuildRequest {
+    PackageBuildRequest {
         from_package_digest: None,
         compiler_source_revision: identity.source_revision.clone(),
         schema_fingerprint: schema_fingerprint.to_owned(),
@@ -2459,8 +2464,7 @@ fn prepare_packaging_candidate(project: &TestProject, schema_fingerprint: &str) 
             bytes: journey_bytes,
         },
         migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
-    })
-    .expect("package candidate prepares")
+    }
 }
 
 /// Test-only raw construction of the receipt shape emitted by a successful
@@ -10895,21 +10899,32 @@ fn migration_reconcile_verifies_intent_before_database_authority_and_stays_value
         "migration.reconcile.operator-reference.refused"
     );
 
+    let reconcile = |flag| {
+        bregctl(&[
+            "--format",
+            "json",
+            "migration",
+            "reconcile",
+            "--runtime-config",
+            path(&fixture.runtime_config),
+            "--package",
+            path(&fixture.package),
+            "--operator-reference",
+            "change-1",
+            flag,
+        ])
+    };
+    let retired = reconcile("--execute");
+    assert_eq!(retired.status.code(), Some(2), "{retired:?}");
+    assert!(retired.stderr.is_empty());
+    assert_eq!(
+        json_stdout(&retired)["diagnostics"][0]["code"],
+        "usage.invalid"
+    );
+
     // The active package is never its own successor, so the pinned target is
     // refused before any database secret is resolved.
-    let output = bregctl(&[
-        "--format",
-        "json",
-        "migration",
-        "reconcile",
-        "--runtime-config",
-        path(&fixture.runtime_config),
-        "--package",
-        path(&fixture.package),
-        "--operator-reference",
-        "change-1",
-        "--execute",
-    ]);
+    let output = reconcile("--apply");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stderr.is_empty());
     let report = json_stdout(&output);
@@ -11323,10 +11338,11 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
         "--runtime-config <ABSOLUTE_FILE>",
         "--package <ABSOLUTE_DIRECTORY>",
         "--operator-reference <REFERENCE>",
-        "--execute",
+        "--apply",
     ] {
-        assert!(reconcile_help.contains(required));
+        assert!(reconcile_help.contains(required), "{reconcile_help}");
     }
+    assert!(!reconcile_help.contains("--execute"), "{reconcile_help}");
     let package_help = bregctl(&["package", "--help"]);
     let package_help = String::from_utf8(package_help.stdout).expect("package help is UTF-8");
     for required in [
