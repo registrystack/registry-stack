@@ -1674,15 +1674,22 @@ fn start(
         issuer_only: false,
     };
     let ready = spawn_supervisor(&base, &root, &input, &signals)?;
-    Ok(finish_start(&input, ready, &signals))
+    Ok(finish_start(&input, &base, ready, &signals))
 }
 
 /// Only the starting process reports this first request. The supervisor's
 /// ready report stays usable for subsequent requests, even if this one fails.
-fn finish_start(input: &RunInput, mut report: Value, terminate: &AtomicBool) -> (Value, u8) {
-    let mut failed = has_failed_journey(&report);
+fn finish_start(
+    input: &RunInput,
+    state: &Path,
+    mut report: Value,
+    terminate: &AtomicBool,
+) -> (Value, u8) {
+    let journey_failed = has_failed_journey(&report);
+    let mut failed = journey_failed;
+    let run = &input.run_id;
     if let Some(ask) = &input.plan.ask_on_start {
-        let mut result = if failed {
+        let mut result = if journey_failed {
             json!({"ok": false, "diagnostics": []})
         } else {
             products::ask_on_start(input, ask, terminate).unwrap_or_else(|error| {
@@ -1692,17 +1699,28 @@ fn finish_start(input: &RunInput, mut report: Value, terminate: &AtomicBool) -> 
                 }]})
             })
         };
-        result["command"] = json!(format!(
+        let command = format!(
             "rstack evidence ask {} --subject {} --as {}",
             ask.definition,
             quote_shell_word(&ask.subject),
             ask.person
-        ));
+        );
+        result["command"] = json!(command);
         failed = result["ok"] == false;
         report["askOnStart"] = result;
+        // Only the ask uses the project shortcut. Keep run-specific recovery
+        // unless we can confirm that more than one run is live.
+        if failed
+            && !journey_failed
+            && live_project_runs(&input.project, state).is_ok_and(|(_, runs)| runs.len() > 1)
+        {
+            report["recovery"] = json!(format!(
+                "Run {run} is still running and this project has more than one live run. List them with rstack dev status . and stop each run you do not want with rstack dev stop RUN_ID. When one is left, run: {command}"
+            ));
+            return (report, 1);
+        }
     }
     if failed {
-        let run = &input.run_id;
         report["recovery"] = json!(format!(
             "Run {run} is still running. Inspect it with rstack dev status {run}, stop it with rstack dev stop {run}, then fix the problem and run rstack dev start."
         ));
@@ -4807,11 +4825,19 @@ mod tests {
         .unwrap()
     }
 
-    fn ready_start(subject: Option<&str>, journey: &str, mut reply: Value) -> (Value, String, u8) {
+    fn ready_start(subject: Option<&str>, journey: &str, reply: Value) -> (Value, String, u8) {
+        ready_start_with_runs(1, subject, journey, reply)
+    }
+
+    fn ready_start_with_runs(
+        live_runs: usize,
+        subject: Option<&str>,
+        journey: &str,
+        mut reply: Value,
+    ) -> (Value, String, u8) {
         let scratch = tempfile::tempdir().unwrap();
-        let project = scratch.path().join("project");
-        private_directory(&project).unwrap();
-        let input = evidence_start_input(&project.canonicalize().unwrap(), subject);
+        let (project, state, _locks) = project_runs(scratch.path(), live_runs);
+        let input = evidence_start_input(&project, subject);
         let tool = &input.binaries[&Product::Evidence].tool;
         reply["apiVersion"] = json!("id.registrystack.org/formats/evidence/ctl-report/v1alpha1");
         reply["kind"] = json!("EvidenceCtlReport");
@@ -4832,11 +4858,11 @@ exit {exit}
         .unwrap();
         let ready = json!({
             "run_id": RUN_ID, "status": "ready",
-            "scenarios": [{"id": "ask-adult-status", "result": journey}],
+            "scenarios": [{"id": "adult-status-route", "result": journey}],
             "products": {"evidence": format!("http://{}:42000", Ipv4Addr::LOCALHOST)},
             "people": ["caller"]
         });
-        let (report, code) = finish_start(&input, ready, &AtomicBool::new(false));
+        let (report, code) = finish_start(&input, &state, ready, &AtomicBool::new(false));
         let calls = tool.with_extension("calls");
         if let Some(subject) = subject.filter(|_| journey == "passed") {
             assert_eq!(
@@ -4887,12 +4913,55 @@ exit {exit}
   evidence http://{host}:42000
   Asked adult-status about {subject} as caller: {answer} (purpose age-check, signature and request binding verified)
   Repeat it with {command}
-  Journey ask-adult-status passed
+  Journey adult-status-route passed
   rstack dev token {RUN_ID} --as caller
 ",
                     host = Ipv4Addr::LOCALHOST
                 )
             );
+        }
+    }
+
+    fn ordinary_recovery() -> String {
+        format!(
+            "Run {RUN_ID} is still running. Inspect it with rstack dev status {RUN_ID}, stop it with rstack dev stop {RUN_ID}, then fix the problem and run rstack dev start."
+        )
+    }
+
+    #[test]
+    fn a_failed_ask_with_one_live_run_keeps_the_ordinary_recovery_line() {
+        let (report, human, exit) = ready_start(
+            Some("adult"),
+            "passed",
+            json!({"ok": false, "status": "domain-refusal", "diagnostics": []}),
+        );
+        assert_eq!(exit, 1);
+        assert_eq!(report["recovery"], ordinary_recovery());
+        assert!(human.ends_with(&format!("  {}\n", ordinary_recovery())));
+    }
+
+    #[test]
+    fn a_failed_journey_with_two_live_runs_keeps_the_ordinary_recovery_line() {
+        let (report, human, exit) = ready_start_with_runs(2, Some("adult"), "failed", json!({}));
+        assert_eq!(exit, 1);
+        assert_eq!(report["recovery"], ordinary_recovery());
+        assert!(human.ends_with(&format!("  {}\n", ordinary_recovery())));
+    }
+
+    #[test]
+    fn the_json_recovery_member_equals_the_last_human_line_in_both_cases() {
+        for count in [1, 2] {
+            let (report, human, exit) = ready_start_with_runs(
+                count,
+                Some("two words"),
+                "passed",
+                json!({"ok": false, "status": "domain-refusal", "diagnostics": []}),
+            );
+            assert_eq!(exit, 1);
+            let command = report["askOnStart"]["command"].as_str().unwrap();
+            let recovery = report["recovery"].as_str().unwrap();
+            assert_eq!(recovery.ends_with(command), count == 2);
+            assert_eq!(human.lines().last().unwrap(), format!("  {recovery}"));
         }
     }
 
@@ -4903,9 +4972,7 @@ exit {exit}
             "message": "Evidence unavailable. This says nothing about the subject.",
             "suggestedAction": "Check the test subject before asking again."
         }]);
-        let recovery = format!(
-            "Run {RUN_ID} is still running. Inspect it with rstack dev status {RUN_ID}, stop it with rstack dev stop {RUN_ID}, then fix the problem and run rstack dev start."
-        );
+        let recovery = ordinary_recovery();
         for (journey, expected_diagnostics, lines) in [
             (
                 "passed",
@@ -4939,7 +5006,7 @@ exit {exit}
                     "Run {RUN_ID} ready
   evidence http://{host}:42000
 {lines}
-  Journey ask-adult-status {journey}
+  Journey adult-status-route {journey}
   rstack dev token {RUN_ID} --as caller
   {recovery}
 ",
@@ -5027,7 +5094,12 @@ exit {exit}
                 )
                 .unwrap();
             }
-            let (report, exit) = finish_start(&input, ready.clone(), &AtomicBool::new(false));
+            let (report, exit) = finish_start(
+                &input,
+                scratch.path(),
+                ready.clone(),
+                &AtomicBool::new(false),
+            );
             assert_eq!(exit, 1);
             assert_eq!(report["status"], "ready");
             assert_eq!(report["askOnStart"]["ok"], false);
@@ -5492,7 +5564,7 @@ exit {exit}
         let mut input = evidence_start_input(&project, Some("missing"));
         let mut report = local_product_report(&root, "evidence", "evidence-candidate/runtime.yaml");
         input.run_id = report["run_id"].as_str().unwrap().to_owned();
-        report["scenarios"] = json!([{"id": "ask-adult-status", "result": "passed"}]);
+        report["scenarios"] = json!([{"id": "adult-status-route", "result": "passed"}]);
         report["askOnStart"] = json!({
             "command": "rstack evidence ask adult-status --subject missing --as caller",
             "ok": false, "diagnostics": []
