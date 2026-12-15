@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- One identity deployment can include several instances of a product.
+  Name each instance's audience under `audiences` in the deployment file and
+  repeat `--facts FILE` on `rstack identity generate thunderid`.
+  `identity.facts.duplicate-product` now applies only when you supply the
+  same product and audience twice.
+  The merge reports `identity.facts.instance-unnamed` for a missing name,
+  `identity.deployment.unknown-audience` for an audience absent from all facts
+  files and `identity.deployment.audience-name-taken` for a name another
+  product already uses.
+
 ## 0.59.0
 
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to
