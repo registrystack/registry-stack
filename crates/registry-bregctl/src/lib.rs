@@ -19165,6 +19165,7 @@ mod tests {
             names,
             [
                 "api",
+                "list",
                 "connection",
                 "serve",
                 "mcp",
