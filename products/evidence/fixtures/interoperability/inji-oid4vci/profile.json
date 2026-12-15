@@ -32,7 +32,17 @@
     ],
     "anonymousPreAuthorizedGrant": true,
     "nonceEndpointRequired": true,
-    "batchSize": 4
+    "batchSize": 4,
+    "display": [{"name": "Example Registry"}],
+    "credentialMetadata": {
+      "display": [{"name": "Decision certificate"}],
+      "claims": [
+        {
+          "path": ["urn:example:concept:outcome"],
+          "display": [{"name": "Approved"}]
+        }
+      ]
+    }
   },
   "wire": {
     "grantType": "urn:ietf:params:oauth:grant-type:pre-authorized_code",
