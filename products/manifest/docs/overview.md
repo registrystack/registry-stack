@@ -4,8 +4,9 @@ A registry manifest is one `metadata.yaml` file that describes a registry for th
 need to find and understand it: its catalogue and publisher, its datasets, entities, and fields,
 the public services and forms around it, the codelists it uses, and the Evidence it can offer.
 Registry Manifest is the Rust library and the `registry-manifest` command that check that file
-and render it into standards-shaped metadata. It serves no HTTP, reads no database, and handles
-no credentials, so it runs anywhere, including CI.
+and render it into standards-shaped metadata. Validation, rendering and static publication
+run offline without credentials. Only the optional X-Road administration commands
+`xroad diff` and `xroad apply` need a network connection and a separate operator key.
 
 ## What a manifest holds, and what it refuses
 
@@ -55,6 +56,9 @@ out of both the manifest and the catalogue, relationship edges included.
   file to standard output. It keeps transitive local `#/components/...` definitions and referenced
   security schemes, and strips `example` and `examples` recursively.
 - `validate-profiles` checks profile descriptors and their fixture manifests.
+- `xroad plan` previews a disabled REST service from local DCAT and OpenAPI files.
+  `xroad diff` checks a Connector and `xroad apply` adds the missing registration
+  and selected endpoints after approval. Activation and permissions stay with the operator.
 
 [Validate and render a manifest](./validate-and-render.md) walks through validating, rendering,
 projecting public OpenAPI contracts, checking DCAT 3 files, and publishing a bundle.

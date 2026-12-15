@@ -7,6 +7,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+- Add experimental `registry-manifest xroad plan`, `diff` and `apply` for
+  existing X-Road 8 subsystems. Preview REST registration offline from DCAT
+  and OpenAPI, compare it with the Connector and approve only missing additions
+  to a disabled service. Credentials, activation and access grants remain
+  outside the metadata. See the [operator guide](docs/reference.md#x-road-8-connector-registration-experimental).
+
 - BREAKING: datasets that omit `policy` no longer receive a fabricated default
   `odrl:Offer` proposing unconstrained `odrl:use` (which v0.59.0 synthesized as
   `#policy-<id>-offer`). `CompiledDataset.policy` is now

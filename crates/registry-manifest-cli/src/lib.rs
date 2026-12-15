@@ -77,6 +77,15 @@ pub fn command() -> Command {
         .version(registry_platform_buildinfo::DISPLAY_VERSION)
         .subcommand_required(true)
         .arg_required_else_help(true)
+        .subcommand(
+            Command::new("xroad")
+                .about("Prepare disabled REST services on an X-Road 8 Connector (experimental)")
+                .subcommand_required(true)
+                .arg_required_else_help(true)
+                .subcommand(xroad_command("plan", "Preview registration from local DCAT and OpenAPI files offline"))
+                .subcommand(xroad_command("diff", "Compare with an HTTPS admin API and print changes and their approval digest"))
+                .subcommand(xroad_command("apply", "Recheck the approved diff and add missing disabled configuration without granting access")),
+        )
         .subcommand(check_command(
             "validate",
             "Validate one Registry Manifest metadata document",
@@ -221,6 +230,86 @@ pub fn command() -> Command {
                 )
                 .arg(report_format()),
         )
+}
+
+fn xroad_command(name: &'static str, about: &'static str) -> Command {
+    let option = |key: &'static str, value: &'static str, help: &'static str| {
+        Arg::new(key)
+            .long(key)
+            .value_name(value)
+            .help(help)
+            .required(true)
+    };
+    let mut command = Command::new(name)
+        .about(about)
+        .arg(
+            Arg::new("catalog")
+                .value_name("FILE")
+                .required(true)
+                .help("Local DCAT 3 JSON-LD catalog"),
+        )
+        .arg(option(
+            "document-url",
+            "URL",
+            "Published HTTPS catalog URL for resolving relative IRIs",
+        ))
+        .arg(option(
+            "service-id",
+            "IRI",
+            "Exact dcat:DataService IRI in the catalog",
+        ))
+        .arg(option(
+            "openapi",
+            "FILE",
+            "Local OpenAPI JSON from the selected endpoint description",
+        ))
+        .arg(
+            option(
+                "operation",
+                "OPERATION_ID",
+                "Named literal operation to register. Repeat for each operation",
+            )
+            .action(ArgAction::Append),
+        )
+        .arg(option(
+            "subsystem",
+            "ID",
+            "Existing X-Road instance:memberClass:memberCode:subsystem",
+        ))
+        .arg(option(
+            "service-code",
+            "CODE",
+            "Unversioned REST service code on that subsystem",
+        ));
+    if name != "plan" {
+        command = command
+            .arg(option(
+                "admin-url",
+                "ORIGIN",
+                "Trusted Connector administration HTTPS origin, including port, without /api/v1",
+            ))
+            .arg(option(
+                "api-key-file",
+                "FILE",
+                "Local file containing only the X-Road admin API key",
+            ))
+            .arg(
+                option(
+                    "ca-file",
+                    "FILE",
+                    "Trust only this PEM CA bundle for the admin connection",
+                )
+                .required(false),
+            );
+    }
+    if name == "apply" {
+        command = command.arg(option(
+            "approve",
+            "DIGEST",
+            "Exact approvalDigest from the reviewed live diff",
+        ));
+    }
+    command
 }
 
 fn check_command(name: &'static str, about: &'static str, path: Arg) -> Command {

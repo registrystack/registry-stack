@@ -167,6 +167,30 @@ If `select-openapi` refuses a document, check these limits:
 - Keep `servers` unambiguous without server variables, using HTTPS (or HTTP on
   `localhost`, `127.0.0.1`, or `[::1]` for local tests).
 
+## Prepare X-Road REST registration (experimental)
+
+Use [the X-Road operator guide](docs/reference.md#x-road-8-connector-registration-experimental)
+to preview, compare and add a disabled REST service on an existing X-Road 8 subsystem.
+The planner reads local DCAT 3 and OpenAPI JSON without a Discovery server or OpenFn.
+Only `xroad diff` and `xroad apply` contact the operator's HTTPS admin API.
+The portable library, ordinary rendering and static publication stay offline.
+
+Run the OpenSPP example from the monorepo root to try the offline step.
+
+```sh
+example=products/adapter/examples/openspp-consultation
+mkdir -p target/openspp
+registry-manifest render "$example/manifest.json" --artifact-format dcat > target/openspp/dcat.jsonld
+registry-manifest xroad plan target/openspp/dcat.jsonld \
+  --document-url https://adapter.example.org/dcat.jsonld \
+  --service-id https://social.example.org/services/openspp \
+  --openapi "$example/generated/status.openapi.json" --operation lookupIndividuals \
+  --subsystem DEV:GOV:123:Registry --service-code openspp
+```
+
+The preview includes one service registration and one endpoint for
+`POST /v1/collections/individuals/lookup`. Use your own approved backend for live work.
+
 ## Evidence Offering Metadata
 
 Registry Manifest can publish public metadata that helps a partner find and

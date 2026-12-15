@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Preview X-Road 8 REST registration from local DCAT and OpenAPI with
+  `registry-manifest xroad plan`. The experimental `diff` and `apply` commands
+  require a separate HTTPS administration connection. They add only approved
+  missing configuration and leave the service disabled.
+
 ## 0.59.0
 
 - Use the Registry Manifest 0.59.0 binaries and installers from the Registry Stack beta-73 release.

@@ -83,6 +83,122 @@ retaining only the local `$ref` closure, used security schemes, and optional
 select-openapi <file> --operation <operation-id>... [--server <url>]
 ```
 
+### X-Road 8 Connector registration (experimental)
+
+An operator can register selected REST operations on an existing subsystem.
+Start with an institution's local DCAT 3 JSON-LD catalogue and the local OpenAPI
+3.0 or 3.1 JSON document it describes. Manifest can generate both files. An
+independent publisher can supply them directly. You need no Discovery server.
+
+#### Review the proposed service offline
+
+In this Bash example, replace the public URLs, service IRI, operation ID,
+subsystem and code with the values you reviewed. The subsystem has four
+colon-separated parts, in order of instance, member class, member code and
+subsystem code. Use letters, digits and hyphens within each part and in the
+unversioned REST code. Confirm the code is available on the target Connector.
+
+```bash
+selection=(
+  dcat.jsonld
+  --document-url https://adapter.example.org/dcat.jsonld
+  --service-id https://social.example.org/services/openspp
+  --openapi status.openapi.json
+  --operation lookupIndividuals
+  --subsystem DEV:GOV:123:Registry
+  --service-code openspp
+)
+registry-manifest xroad plan "${selection[@]}"
+```
+
+`plan` reads only those files. Review the two source digests, the selected
+service and operations, and each proposed `POST` path and body in the JSON.
+An empty subsystem would need one REST description and one endpoint for
+each selected operation. In this example, the only business operation is
+`POST /v1/collections/individuals/lookup`.
+
+- Use one catalogue in the default graph. Link the service by IRI with
+  `dcat:service`. Provide a title, `dcat:endpointURL` and
+  `dcat:endpointDescription`. Use HTTPS and inline contexts.
+- Obtain the files from the approved publisher. The CLI uses the description
+  URL to resolve relative OpenAPI servers. It never fetches the URL or
+  verifies that a local copy matches the publisher. The effective server
+  must match the backend. Review the backend and its authentication requirements
+  independently. A REST registration does not install provider credentials.
+- Repeat `--operation` for each named operation. Choose a small set of
+  literal paths. The CLI refuses DSP connectors, path templates, encoded
+  segments, wildcards and double dots. It does not import a whole API.
+
+#### Compare with a Connector
+
+Only `diff` and `apply` contact the Connector. They require Unix file permissions.
+Choose the trusted admin origin and CA separately from the catalogue.
+Use a dedicated key file containing only the API key, mode `0600`, in a
+directory you control. Keep the key outside all publication directories.
+Store a private CA's public certificate bundle in a protected PEM file
+(up to 64 KiB). With `--ca-file`, only that bundle is trusted. Omit the option
+to use the default trusted roots. The CLI verifies TLS and refuses redirects.
+
+Use an API key with `VIEW_CLIENT_SERVICES`, `VIEW_SERVICE_ACL` and
+`VIEW_ENDPOINT_ACL` for comparison. Adding the registration and endpoints
+also needs `ADD_OPENAPI3` and `ADD_OPENAPI3_ENDPOINT`. Obtain those rights
+through your Connector administrator. The key is sent to the configured
+admin origin on the first read, before any approval check.
+
+```bash
+admin=(
+  --admin-url https://connector.example.org:4000
+  --api-key-file /secure/xroad/admin.key
+  --ca-file /secure/xroad/ca.pem
+)
+registry-manifest xroad diff "${selection[@]}" "${admin[@]}"
+```
+
+`diff` uses read-only requests. Review the admin origin and trust setting,
+the existing configuration identifiers under `current`, and the proposed
+`changes`. An empty array means no additions are needed. Conflicts stop
+the command with a nonzero exit. Inspect them in the Connector.
+
+The CLI only extends an exact, disabled REST registration with backend TLS
+verification, the 60-second default timeout and no grants. The generated
+wildcard endpoint must exist. Keep it ungranted. Service-wide permission
+could expose operations beyond the selected endpoints. The CLI checks
+service-wide and individual endpoint grants and refuses extra endpoints,
+an enabled service or a conflicting registration.
+
+#### Apply a reviewed diff
+
+Schedule a single writer for the subsystem. Copy the `approvalDigest` from
+the reviewed diff into the following command. Keep the same files, selection,
+admin origin and trust settings. Do not automate approval by piping the
+digest directly from `diff`.
+
+```bash
+registry-manifest xroad apply "${selection[@]}" "${admin[@]}" \
+  --approve '<approvalDigest>'
+registry-manifest xroad diff "${selection[@]}" "${admin[@]}"
+```
+
+`apply` reads the Connector again before writing. A mismatch stops the
+command. The digest binds the reviewed input bytes, selection, admin origin,
+trust setting, relevant state and proposed additions. It is a comparison
+check. It does not replace the operator's rights or expire after one use.
+Restoring identical state can reproduce a digest.
+
+The CLI checks the resulting state after each addition. Expect `applied`
+to count the writes and the final diff to show `"changes": []`. The API
+does not provide an atomic transaction across these requests. If a write
+fails or its result is uncertain, stop. Check the service, disabled state
+and permissions in the Connector. Run `diff` again, review what remains
+and approve that result separately. The CLI never deletes, updates, enables
+or grants access. The operator still configures backend trust, reviews each
+grant and tests the data exchange before making the service available.
+
+The implementation targets the
+[X-Road 8 administration API](https://github.com/nordic-institute/X-Road/blob/ea7d2ad4537595dbbec0ffdabd479fd0497924b3/src/security-server/openapi-model/src/main/resources/META-INF/openapi-definition.yaml).
+The registration check covers the administration API only. It does not
+provision a node, enrol a member or verify a federated exchange.
+
 ### Check exit codes and diagnostics
 
 `validate` and `validate-profiles` are the offline checks for the metadata
