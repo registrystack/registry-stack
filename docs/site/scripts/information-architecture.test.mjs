@@ -947,6 +947,21 @@ test('avoids competing next steps in Evidence and BReg tutorials', () => {
   }
 });
 
+for (const [slug, product] of [['first-breg', 'breg'], ['first-evidence-assertion', 'evidence']]) {
+  test(`${slug} checks the version after either install path before starting`, () => {
+    const source = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/' + slug + '.mdx'), 'utf8');
+    const [setup] = source.split(`rstack ${product} init`);
+    const [existing, fresh, shared] = setup.split('```');
+    assert.ok(existing.includes(`rstack install ${product}`));
+    assert.doesNotMatch(existing, /\]\(#start-/);
+    assert.match(existing, /keeps your selected release/);
+    assert.ok(fresh.includes(`bash rstack-install.sh ${product}`));
+    assert.ok(shared.includes(`rstack ${product} --version`));
+    assert.match(shared, /earlier than 0\.60, stop/);
+    assert.match(shared, /if the version picker lists it/);
+  });
+}
+
 test('each starter runs from its own directory with one terminal and no copied values', () => {
   const commands = (slug) => {
     const source = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/' + slug + '.mdx'), 'utf8');
