@@ -7,7 +7,7 @@ import YAML from 'yaml';
 
 // The PublicSchema tutorial quotes the embedded snapshot pin. The optional
 // products/breg/evidence/organization-selection.yaml also follows it, but the
-// Evidence composition tutorial uses an explicit authored registry instead.
+// Evidence composition guide uses an explicit authored registry instead.
 
 const siteRoot = resolve(import.meta.dirname, '..');
 const repoRoot = resolve(siteRoot, '../..');
@@ -29,8 +29,21 @@ test('the shipped optional PublicSchema selection tracks the embedded revision',
   assert.equal(selection.modelVersion, pin.version, 'modelVersion must equal PIN.yaml version');
 });
 
-test('the Evidence composition tutorial uses the explicit authored source registry', () => {
-  const page = readRepo('docs/site/src/content/docs/tutorials/evidence-from-breg.mdx');
+test('the Evidence composition guide uses the explicit authored source registry', () => {
+  const page = readRepo('docs/site/src/content/docs/configure/breg-evidence.mdx');
+  const { accessProfiles } = YAML.parse(readRepo('products/breg/evidence/registry/registry.yaml'));
+  for (const profile of Object.values(accessProfiles)) {
+    assert.ok(profile.requiredScopes.length && profile.requiredPurposes.length);
+    assert.equal(profile.permissions.records[0].rowBoundaries, 'unrestricted');
+  }
+  assert.doesNotMatch(page, /breg\.access\.profile-unrestricted-rows/u);
+  const { journeys } = YAML.parse(readRepo('products/breg/evidence/registry/dev-journeys.yaml'));
+  const seed = journeys.find(({ id }) => id === 'seed-records');
+  const { body } = seed.steps.find(({ id }) => id === 'active');
+  const live = page.split('## Check the live permissions')[1];
+  assert.ok(live.includes(seed.id), 'show where to find the synthetic record before a live lookup');
+  const selector = JSON.parse(live.match(/\x60{3}json\n(.+)\n/)[1]);
+  assert.equal(selector.values.code, body.data.code);
   assert.match(page, /cp -R teaching-inputs\/registry \.\/registry/);
   assert.match(page, /rstack breg check \.\/registry/);
   assert.match(page, /rstack breg generate evidence-source \.\/registry/);

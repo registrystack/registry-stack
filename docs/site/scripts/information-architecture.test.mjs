@@ -770,9 +770,7 @@ test('keeps consumer and wallet-provider guidance in separate Evidence groups', 
   assert.deepEqual(consumer.items.map((item) => item.slug), [
     'tutorials/request-evidence-from-an-application',
     'configure/request-an-access-token',
-    'tutorials/verify-an-assertion-as-a-consumer',
     'configure/verify-an-evidence-answer',
-    'tutorials/manage-evidence-verifier-trust',
   ]);
   assert.deepEqual(wallet.items.map((item) => item.slug), [
     'configure/enable-sd-jwt-vc',
@@ -887,77 +885,16 @@ test('gives Registry Evidence a lane on both front doors without a retired Notar
 test('keeps the BReg guide and references in one adoption path', () => {
   const breg = topLevelSection(sidebarSource, 'Base Registry Engine');
   assert.ok(breg, 'could not isolate the Base Registry Engine section');
+  const groups = section('Base Registry Engine').items.filter((item) => item.items);
+  const tasks = new Map(groups.flatMap((group) => group.items.map(({ slug }) => [slug, group.label])));
+  assert.equal(tasks.get('configure/breg'), 'Design a register');
+  assert.equal(tasks.get('configure/breg-access'), 'Control access');
+  assert.equal(tasks.get('operate/breg-webhooks'), 'Connect other services');
+  assert.equal(tasks.get('configure/breg-evidence'), 'Connect other services');
+  assert.equal(tasks.get('configure/breg-external-projections'), 'Deploy and operate');
+  assert.equal(tasks.get('reference/breg-configuration'), 'Reference');
   const slugs = [...breg.matchAll(/slug: '([^']+)'/g)].map((match) => match[1]);
-  assert.deepEqual(slugs, [
-    'start/breg-quickstart',
-    'tutorials/first-breg',
-    'tutorials/preview-a-breg-service',
-    'explanation/configuration-defined-registry',
-    'tutorials/change-a-registry-with-an-action',
-    'tutorials/extend-a-registry-with-a-module',
-    'tutorials/derive-a-registry-from-publicschema',
-    'tutorials/query-breg-client',
-    'configure/breg',
-    'explanation/registry-modeling-patterns',
-    'configure/breg-native-patterns',
-    'configure/breg-event-records',
-    'configure/breg-access',
-    'configure/breg-consent',
-    'configure/breg-claim-record',
-    'configure/breg-actions',
-    'configure/breg-wasm-action-handlers',
-    'configure/breg-record-timers',
-    'configure/breg-proposals',
-    'configure/breg-history',
-    'configure/breg-spatial-queries',
-    'configure/breg-field-encryption',
-    'configure/breg-statistics',
-    'configure/breg-evidence',
-    'configure/breg-external-projections',
-    'configure/breg-external-views',
-    'configure/breg-journeys',
-    'operate/breg',
-    'operate/breg-changes',
-    'operate/breg-monitor',
-    'operate/breg-access-log',
-    'operate/breg-retention',
-    'operate/breg-data',
-    'operate/breg-webhooks',
-    'reference/breg-client-capabilities',
-    'reference/client-api',
-    'reference/typescript-clients',
-    'reference/breg-api',
-    'reference/breg-task-grants',
-    'reference/breg-odrl-export',
-    'reference/bregctl-publicschema-wizard',
-    'reference/bregctl-explain',
-    'explanation/esignet-authentication-over-breg',
-    'tutorials/send-registry-events-to-a-webhook',
-    'tutorials/evidence-from-breg',
-    'tutorials/review-breg-changes-in-casework',
-    'configure/breg-mcp',
-    'reference/breg-configuration',
-    'security/breg',
-  ]);
-  for (const slug of slugs) {
-    assert.ok(hasDocForSlug(slug), `${slug} must be reachable from the BReg journey`);
-  }
-  assertOrdered(
-    breg,
-    [
-      "slug: 'tutorials/first-breg'",
-      "label: 'Work with records'",
-      "slug: 'tutorials/preview-a-breg-service'",
-      "label: 'Design a register'",
-      "label: 'Deploy and operate'",
-      "label: 'Call from an application'",
-      "label: 'Connect other services'",
-      "slug: 'reference/breg-configuration'",
-    ],
-    'Base Registry Engine',
-  );
-  const overview = readFileSync(resolve(siteRoot, 'src/content/docs/start/breg-quickstart.mdx'), 'utf8');
-  assert.match(overview, /\]\(\.\.\/\.\.\/tutorials\/preview-a-breg-service\/\)/u);
+  assert.equal(new Set(slugs).size, slugs.length, 'keep one route to each BReg task');
 
   // The homepage offers a choice and a single exercise. Deeper tasks belong in the product section.
   for (const slug of ['start/breg-quickstart', 'tutorials/first-breg']) {
@@ -1057,7 +994,6 @@ test('keeps operating requirements in each product Deploy group, not in Start', 
     evidence,
     [
       "label: 'Test and deploy'",
-      "slug: 'tutorials/prove-an-evidence-project'",
       "slug: 'tutorials/build-and-deploy-evidence-project'",
       "slug: 'operate/evidence-audit'",
     ],
@@ -1102,6 +1038,40 @@ test('keeps operating requirements in each product Deploy group, not in Start', 
     /'\/start\/evaluate-breg\/': internalRedirect\('\/operate\/breg\/'\)/,
   );
   assert.equal(bregRewriteRedirects((path) => path)['/operate/breg-requirements/'], '/operate/breg/');
+});
+
+test('retired examples take web and Markdown readers to a live task in the selected docset', () => {
+  const rules = configSource.match(/const foldedPageMoves = \[([\s\S]*?)\n\];/)?.[0];
+  const helper = configSource.match(/export function foldedPageRedirects[\s\S]*?^}/m)?.[0];
+  assert.ok(rules && helper);
+  const redirects = new Function(rules + '\n' + helper.replace(/^export /, '') +
+    '\nreturn foldedPageRedirects((path) => "/dev" + path);')();
+  assert.ok(configSource.includes('...foldedPageRedirects(internalRedirect)'));
+  for (const slug of [
+    'tutorials/return-a-governed-value',
+    'tutorials/assert-a-role-bound-relationship',
+    'tutorials/request-evidence-as-sd-jwt-vc',
+    'tutorials/verify-an-assertion-as-a-consumer',
+    'tutorials/manage-evidence-verifier-trust',
+    'tutorials/evidence-from-breg',
+    'tutorials/prove-an-evidence-project',
+    'tutorials/preview-a-breg-service',
+    'tutorials/extend-a-registry-with-a-module',
+    'explanation/registry-modeling-patterns',
+    'configure/breg-native-patterns',
+    'reference/breg-odrl-export',
+    'reference/bregctl-publicschema-wizard',
+    'reference/bregctl-explain',
+    'tutorials/send-registry-events-to-a-webhook',
+  ]) {
+    assert.equal(hasDocForSlug(slug), false, slug);
+    const destination = redirects['/' + slug + '/'];
+    assert.ok(destination?.startsWith('/dev/'), slug);
+    assert.equal(redirects['/' + slug + '.md'], destination, slug);
+    const target = new URL(destination, 'https://example.org');
+    assert.ok(hasDocForSlug(target.pathname.slice(5, -1)), destination);
+    assert.ok(!sidebarSource.includes("slug: '" + slug + "'"), slug);
+  }
 });
 
 test('redirects each page the Base Registry Engine rewrite retired and its Markdown twin to one target', () => {
@@ -1215,8 +1185,7 @@ test('organizes Registry Evidence tasks without publishing the obsolete Relay co
     configSource,
     /'\/explanation\/integration-patterns\/': internalRedirect\('\/start\/concepts\/'\)/,
   );
-  // How Evidence works has one seat, right after the first tutorial, and the
-  // tutorials that follow it sit in the order each one's `after:` chains them.
+  // Readers can find the model and permissions from the initial example.
   assert.equal(
     [...sidebarSource.matchAll(/slug: 'explanation\/how-evidence-works'/g)].length,
     1,
@@ -1226,10 +1195,7 @@ test('organizes Registry Evidence tasks without publishing the obsolete Relay co
     [
       "slug: 'tutorials/first-evidence-assertion'",
       "slug: 'explanation/how-evidence-works'",
-      "slug: 'tutorials/return-a-governed-value'",
       "slug: 'tutorials/control-who-can-request-evidence'",
-      "slug: 'tutorials/assert-a-role-bound-relationship'",
-      "slug: 'tutorials/request-evidence-as-sd-jwt-vc'",
     ],
     'Registry Evidence tutorial order',
   );

@@ -35,9 +35,13 @@ Choose one language or run both examples against the same directory.
 ## Set the registry address and editor file
 
 Open a terminal in `contacts`.
-Use the BReg address and editor file path from the run you just started.
-Keep the file private. Your programs read it directly.
+Use the BReg address and editor file path from [the last step](../change-a-registry-with-an-action/#read-the-new-contact).
 Keep the quotes around each value.
+
+:::caution[Keep the editor file private]
+Anyone who can read the file can use its bearer token until it expires.
+Point your program at the file without pasting the token into your code.
+:::
 
 ```sh test-cwd="contacts"
 export REGISTRY_URL="<breg-url>"
@@ -74,7 +78,7 @@ cd ../contacts-app
 version="<version>"
 ```
 
-For Python, in a virtual environment:
+For Python, create a virtual environment and install the client.
 
 ```sh
 python3 -m venv .venv
@@ -82,7 +86,7 @@ python3 -m venv .venv
 python -m pip install --quiet "registry-stack-client==$version"
 ```
 
-For Node:
+For Node, install the client in the same directory.
 
 ```sh
 npm install --silent "@registrystack/client-node@$version"
@@ -92,7 +96,7 @@ Each package carries a native build for Linux amd64, Linux arm64, and macOS arm6
 
 ## Connect to the registry
 
-Every program starts the same way, so put that in one file. Create `registry.py`:
+Create `registry.py` for the connection each program uses.
 
 ```python title="registry.py" test-file
 import os
@@ -110,7 +114,7 @@ client = breg.BaseRegistryClient(
 contract = client.registry_contract(access_profile=PROFILE)
 ```
 
-Or, for Node, `registry.mjs`:
+For Node, create `registry.mjs`.
 
 ```js title="registry.mjs" test-file
 import { readFileSync } from 'node:fs';
@@ -133,7 +137,7 @@ profile: its name and version, and the operations and Actions the profile may us
 
 ## Read the contacts
 
-Create `read.py`:
+Create and run `read.py`.
 
 ```python title="read.py" test-file
 from registry import PROFILE, client, contract
@@ -156,7 +160,7 @@ Moving contact new@example.test
 Registered contact registered@example.test
 ```
 
-Or create `read.mjs`:
+For Node, create and run `read.mjs`.
 
 ```js title="read.mjs" test-file
 import { PROFILE, client, contract } from './registry.mjs';
@@ -181,16 +185,14 @@ Moving contact new@example.test
 Registered contact registered@example.test
 ```
 
-The first line is the `registry` block of `registry.yaml`: its `id` and the `version` you give your
-project. The others are the contacts from the first two tutorials, each a
-[Record](../../reference/glossary/#registry-record) of the `contact`
-[Record type](../../reference/glossary/#record-type). `contacts` is the Record type's route, and
-each item carries its fields under `domainData`. The list comes back in no particular order, so
-the programs sort it by name.
+The first line identifies the project in `registry.yaml`.
+The others are the three contacts from the earlier exercises.
+`contacts` is the route and `domainData` holds each Record's fields.
+The programs sort by name because the list has no guaranteed order.
 
 ## Add a contact
 
-Create `add_contact.py`, which adds a test contact and prints its identifier:
+Create `add_contact.py`, which adds a test contact and prints its identifier.
 
 ```python title="add_contact.py" test-file
 from registry import PROFILE, client, contract
@@ -204,7 +206,7 @@ created = client.create_record(
 print(created["value"]["data"]["recordId"])
 ```
 
-Or `add_contact.mjs`:
+For Node, create `add_contact.mjs`.
 
 ```js title="add_contact.mjs" test-file
 import { PROFILE, client, contract } from './registry.mjs';
@@ -218,10 +220,10 @@ const created = await client.createRecord(
 console.log(created.value.data.recordId);
 ```
 
-`select_create` finds the create operation in the contract and fails at once if the profile may
-not use it. The last argument, `add-ada-lovelace`, is the idempotency key: send the same request
-under the same key again, after a timeout or a crash, and the registry returns the contact it
-already created instead of adding a second one. Run the program and keep the identifier:
+Both programs select the create operation from the contract.
+They send the same request with the same idempotency key, `add-ada-lovelace`.
+You can retry after a timeout without adding a second contact.
+Run either program and keep the identifier.
 
 ```sh
 python add_contact.py
@@ -231,7 +233,7 @@ python add_contact.py
 <record-id>
 ```
 
-The Node program prints the same identifier, because it sends the same request under the same key:
+If you run both programs, expect the same identifier.
 
 ```sh
 node add_contact.mjs
@@ -255,9 +257,8 @@ Registered contact registered@example.test
 
 ## Change an email with an Action
 
-The project allows one change to an existing contact: the
-[Action](../../reference/glossary/#action) `update-contact-email`, which the registry applies in
-the same request. Create `change_email.py`, which takes a contact's identifier and a new address:
+Use the [Action](../../reference/glossary/#action) `update-contact-email` to change a contact immediately.
+Create `change_email.py` to take a contact ID and a new address.
 
 ```python title="change_email.py" test-file
 import sys
@@ -285,7 +286,7 @@ except breg.BaseRegistryClientError as error:
 print(outcome["value"])
 ```
 
-Or `change_email.mjs`:
+For Node, create `change_email.mjs`.
 
 ```js title="change_email.mjs" test-file
 import { breg } from '@registrystack/client-node';
@@ -313,10 +314,9 @@ try {
 }
 ```
 
-The target conditions are the contact's current state as the registry sees it. The registry makes
-the change only if the contact still matches them, so two programs changing the same contact at
-once cannot overwrite each other unseen. The idempotency key includes the contact's revision: a
-retry of this change reuses it, and the next change gets a new one.
+The registry checks that the contact still matches the target conditions before applying the change.
+If another caller edited the contact, read it again before deciding whether to retry.
+The idempotency key includes the revision so each edit can have a distinct key.
 
 Replace `<record-id>` with the identifier your program printed when you added Ada.
 
@@ -346,13 +346,9 @@ node change_email.mjs "<record-id>" ada@analytical.example.test
 }
 ```
 
-The registry answered each call with an ActionReceipt. It names the Action, gives the change an
-`applicationId`, and lists under each effect of the Action's
-[Action Plan](../../reference/glossary/#action-plan), here the single effect `contact-email`, the Record it
-changed and that Record's new revision.
-
-When the registry refuses, the client raises `BaseRegistryClientError`, and its `kind` says what
-went wrong. Ask for a contact that does not exist:
+The ActionReceipt identifies the changed Record and its revision under `contact-email`.
+If you run only the Node example, expect revision 2.
+To see a refusal, ask for a contact that does not exist.
 
 ```sh test-exit="1"
 python change_email.py 00000000-0000-4000-8000-000000000000 someone@example.test
@@ -362,18 +358,14 @@ python change_email.py 00000000-0000-4000-8000-000000000000 someone@example.test
 refused: not-found (resource.not-found)
 ```
 
-The Node program prints the same line. `kind` is what a program branches on; `code` is the
-registry's own reason. An address the Action does not accept, such as an empty one, is refused
-with `invalid-request` before anything is sent. The
-[client capabilities](../../reference/breg-client-capabilities/) reference lists every operation,
-and the [client API reference](../../reference/client-api/#base-registry-engine) every error kind.
+Both clients raise `BaseRegistryClientError`.
+Use `kind` for [error handling](../../reference/client-api/#base-registry-engine) and `code` for the registry's reason.
 
 ## Register a contact through a Proposal
 
-The other Action, `register-contact`, changes nothing when it starts. It opens a
-[Proposal](../../reference/glossary/#proposal): a draft you submit, which the registry then
-applies. This project requires no review, so the registry applies it straight after the submit.
-Create `register.py`:
+`register-contact` opens a [Proposal](../../reference/glossary/#proposal).
+This project needs no review, so the registry applies the change automatically after submission.
+Create `register.py`.
 
 ```python title="register.py" test-file
 import time
@@ -398,8 +390,8 @@ print(proposal.document["state"], proposal.document["application"]["resultLinks"
 print(proposal.document["links"]["cancel"]["availability"])
 ```
 
-Or `register.mjs`. The Node client takes the inputs and submit body as plain objects, and returns the
-Proposal's document as exact JSON text:
+For Node, create `register.mjs`.
+The Node client returns the Proposal document as JSON text.
 
 ```js title="register.mjs" test-file
 import { setTimeout } from 'node:timers/promises';
@@ -438,11 +430,9 @@ applied {'recordId': '<record-id>', 'recordType': 'contact', 'revision': 1}
 {'available': False, 'observedRevision': 3, 'reason': 'already-applied', 'recovery': 'receipt-only'}
 ```
 
-The Proposal started as a `draft`. After the submit, the program reads it until the registry has
-applied it, then prints the Record the registry created. The last line is the availability of the
-Proposal's `cancel` link. A Proposal lists the moves it allows, each with an availability: whether
-the move is open now and, if not, the `reason` and the `recovery`, what you can still do.
-`receipt-only` means the Proposal is finished and only its record of what happened remains.
+The last line explains why you can no longer cancel the Proposal.
+`receipt-only` means you can still inspect the outcome.
+If the program keeps waiting, stop it with Ctrl+C and [check the worker](../../operate/breg-monitor/#watch-the-background-workers).
 
 ```sh
 node register.mjs
@@ -463,8 +453,9 @@ applied {
 }
 ```
 
-The Node program used the same keys, so the registry handed back the same Proposal rather than
-opening a second one. List the contacts once more:
+The programs reuse the same keys, so both return the same Proposal.
+Run `python read.py` or `node read.mjs` again.
+If you ran only the Python email change, Ada's address will be `ada@lovelace.example.test`.
 
 ```sh
 python read.py
@@ -483,6 +474,18 @@ Registered contact registered@example.test
     crates/registry-breg-client-node/client.d.ts; crates/registry-breg-client/src/actions.rs;
     crates/registry-breg-client/src/proposal.rs; products/breg/examples/minimal/registry.yaml; crates/registry-rstack-dev/src/lib.rs. */}
 
-## Next
+## Stop the registry
 
-[Extend a registry with a module](../extend-a-registry-with-a-module/)
+Return to `contacts` and stop the development run.
+Stopping leaves your local data and keys in place.
+
+```sh test-cwd="contacts"
+rstack dev stop
+```
+
+```text test-expect
+Run <run-id> stopped
+```
+
+To resume, run `rstack dev start` in `contacts` and request a fresh editor token.
+For other operations, see the [client reference](../../reference/breg-client-capabilities/).

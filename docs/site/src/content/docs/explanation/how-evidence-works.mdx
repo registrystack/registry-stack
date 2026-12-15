@@ -12,19 +12,19 @@ standards_referenced:
   - sd-jwt-vc
 ---
 
-If you have run [Your first assertion](../../tutorials/first-evidence-assertion/) and want the
-model behind it before you design questions of your own, five questions settle most of it.
+When you design a question for Registry Evidence, you choose which facts to read and what the answer may reveal.
+In the [age check](../../tutorials/first-evidence-assertion/), Evidence reads a birth date and returns a yes or no.
 
 ## What do I define?
 
 You define an [Evidence project](../../reference/glossary/#evidence-project): an `evidence.yaml`
 file and the scripts it names, kept in version control. It declares four things.
 
-- **Assertion definitions.** Each entry under `assertionDefinitions` is one question with its
+- **[Assertion definitions](../../reference/glossary/#assertion-definition).** Each entry under `assertionDefinitions` is one question with its
   [Requirement URI](../../reference/glossary/#requirement), the purpose it serves, the subject
   roles a caller names, the source it reads, the outputs it may return, and the grant ceiling no
   caller can exceed.
-- **Sources.** Each entry under `sources` binds a reviewed Adapter pack route to a named
+- **[Sources](../../reference/glossary/#source).** Each entry under `sources` binds a reviewed Adapter pack route to a named
   connection and only the authorised selector fields it needs. The route acquires and normalises
   facts, using HTTP reads or a reviewed statement over a read-only SQLite extract.
 - **Lookups.** A [lookup](../../reference/glossary/#lookup) bounds what a caller may send to identify a subject.
@@ -119,6 +119,23 @@ arbitrary winner.
     crates/registry-evidence/src/discovery_channel_tests.rs;
     crates/registry-evidence-client/src/definitions.rs, request_shape. */}
 
+## How does Evidence distinguish subject roles?
+
+A question about two people names a role for each.
+In the [Evidence example projects](../../examples/evidence-examples.tar.gz), `standalone/fixtures/legal-parent-relationship.yaml` pairs a `child` with a `candidate-parent`.
+The request must supply each role and each required selector field exactly once.
+Swapping the values changes whose parents the source looks up.
+
+Only the child's identifier goes to the source.
+Evidence refuses an incomplete list of parents because a missing name could give a false negative.
+The signed answer contains a binding for each role and one Boolean, `is-parent`.
+The identifiers and the list stay out of the answer.
+
+{/* Evidence: products/evidence/examples/standalone/evidence.yaml, parent-record and legal-parent-relationship;
+    products/evidence/examples/standalone/adapter-packs/synthetic-register/scripts/lookup.rhai, parents;
+    products/evidence/examples/standalone/fixtures/legal-parent-relationship.yaml, incomplete-set;
+    crates/registry-evidencectl/src/request.rs, validate_closed_inputs. */}
+
 ## What exists at runtime?
 
 `evidencectl package` compiles the project and its target into an immutable bundle, a runtime
@@ -191,4 +208,4 @@ When you cannot tell which kind of change it is, treat it as a change in meaning
 
 ## Next
 
-- [Return a governed value](../../tutorials/return-a-governed-value/)
+- [Control who can request evidence](../../tutorials/control-who-can-request-evidence/)

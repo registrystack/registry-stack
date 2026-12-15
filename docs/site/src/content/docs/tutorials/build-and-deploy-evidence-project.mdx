@@ -1,6 +1,6 @@
 ---
-title: Build and deploy a Registry Evidence project
-description: Write a deployment target for a proved Registry Evidence project, package it into a candidate with a repeatable digest, activate its authority on the target host, and start serving.
+title: Test and deploy an Evidence project
+description: Test the age rule offline and build a local package. With a test token issuer, you can also check the running service.
 status: current
 owner: registry-docs
 source_repos:
@@ -14,35 +14,107 @@ locale: en
 standards_referenced: []
 tutorial_test:
   toolset: evidence
-  after: tutorials/prove-an-evidence-project
+  after: tutorials/first-evidence-assertion
 ---
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-You are the operator who puts the proved `age-check` project in front of real callers: bind it
-to a host, package it into a candidate whose digest you can repeat, activate it, and prove its
-dependencies before it opens a listener.
+Check the exact moment an applicant turns 18 before you deploy the age check.
+Build and check the package on your machine using synthetic data.
+To run the service after that, you'll also need a test token issuer at `http://127.0.0.1:8082`.
+The issuer from `rstack dev` stops with the project.
 
 <QuickstartMeta
-  outcome="An activated Registry Evidence candidate with a recorded package digest and passing dependency preflight."
-  time="About 30 minutes"
+  outcome="A checked Evidence package and its digest."
+  time="About 40 minutes"
   level="Operator handoff with synthetic data and a local signer"
-  prerequisites={['The tested age-check project', 'The Evidence component installed for rstack', 'Free loopback port 18090']}
+  prerequisites={['The age-check project', 'The Evidence component for rstack', 'Python 3', 'Free ports 8081 and 18090']}
 />
 
-For the local commands in this tutorial, declare development in your shell.
-`rstack dev` sets this value for the processes it starts.
+## Test the age rule
+
+Work in `age-check` from [the age check](../first-evidence-assertion/).
+The target uses local signing keys. Set the development posture in this terminal.
 
 ```sh
 export REGISTRY_STACK_POSTURE=development
 ```
 
-## Before you begin
+The file `fixtures/adult-status.yaml` tests the instant before midnight in Bangkok
+on the applicant's eighteenth birthday and the instant they turn 18.
+The expected answer changes from **no** to **yes**.
+Using midnight UTC would give the wrong answer.
 
-Use the `age-check` project from [the age check](../first-evidence-assertion/).
-The deployment needs a separate test register because you'll run Evidence outside `rstack dev`.
-You'll need Python 3 and port 8081.
+Run the project's fixtures before you package it.
 
+```sh test-cwd="age-check"
+rstack evidence test . --target local-target.yaml --deny-warnings
+```
+
+```text test-expect
+PASS: check
+PASS: fixtures/adult-status.yaml (10 cases)
+PASS: fixtures/legal-parent-relationship.yaml (9 cases)
+PASS: fixtures/professional-licence-status.yaml (10 cases)
+PASS: fixtures/residence-region.yaml (9 cases)
+5 passed, 0 failed (38 cases evaluated)
+Proof: offline synthetic fixture evaluation; no live dependency readiness was checked
+```
+
+Stop if a case fails. These [fixtures](../../reference/evidence-fixtures/#case-forms) use recorded responses.
+You still need to test the live register and identity provider.
+
+{/* Evidence: products/evidence/examples/standalone/fixtures/adult-status.yaml, boundary-before-bangkok-midnight and boundary-at-bangkok-midnight;
+    crates/registry-evidencectl/src/fixtures.rs. */}
+
+Which facts does the age check use?
+
+```sh
+rstack evidence explain . --target local-target.yaml
+```
+
+Look under `Definition adult-status`.
+
+```text test-excerpt
+      Facts: birth-date (string), residence-region (string)
+```
+
+Both facts are available to the calculation.
+Only the answer goes to the benefits office.
+Follow the midnight case through that calculation.
+
+```sh
+rstack evidence test . --target local-target.yaml \
+  --fixture fixtures/adult-status.yaml \
+  --case boundary-at-bangkok-midnight \
+  --explain --deny-warnings
+```
+
+The trace lists every stage the case reached. Two of them read:
+
+```text test-excerpt
+{
+  "note": "fact keys [\"birth-date\", \"residence-region\"]",
+  "stage": "extract",
+  "status": "ok"
+},
+{
+  "note": "the derivation script produced 1 value(s)",
+  "stage": "derive",
+  "status": "ok"
+},
+```
+
+The trace names fact keys and counts, never a response, fact, derived value, or selector value.
+A failed case stops at the stage that ended it and adds its finding codes, so read the last stage
+first.
+
+{/* Evidence: crates/registry-evidence/src/trace.rs, Stage, finding_codes;
+    crates/registry-evidence/src/main.rs, diagnosticsExclude. */}
+
+## Run the test register
+
+The deployed service runs outside `rstack dev` and needs its own test register.
 In `age-check`, stop the development run if it is still active.
 
 ```sh test-cwd="age-check"
@@ -279,9 +351,14 @@ warning[evidence.posture.local-assurance] <package-document> /assuranceProfile
 0 errors, 1 warning in 23 files
 ```
 
-The digest matches the one `package` printed. Then prove the startup dependencies: `doctor`
-resolves every secret, proves the signer, opens the audit log, and fetches the token issuer's
-keys, as startup does. Name the runtime file by absolute path:
+Compare the digest with the one `package` printed.
+If they match, you've finished the offline checks.
+
+## Check live dependencies
+
+Continue only if your operator has started a test issuer that publishes its keys at
+`http://127.0.0.1:8082/oauth2/jwks`.
+The `doctor` command fetches those keys, resolves secrets, checks the signer and opens the audit log.
 
 ```sh test-skip="needs the token issuer your operator names"
 rstack evidence doctor --runtime-config "$PWD/candidate/runtime.yaml"
@@ -297,18 +374,20 @@ source.
 
 {/* Evidence: crates/registry-evidence/src/main.rs:265; crates/registry-evidence/src/main.rs:791;
     crates/registry-evidence/src/cli.rs, AuthorityCommand, Check;
-    crates/registry-evidencectl/src/runtime.rs:172-180. */}
+    crates/registry-evidencectl/src/runtime.rs:172-180;
+    products/evidence/examples/standalone/local-target.yaml, jwksSource. */}
 
 ## Start serving
 
-Start the service in a terminal of its own; it logs `evidence service listening` with the
-package digest:
+Open a new terminal in the directory containing `age-check` and `candidate`.
+Start the service and look for `evidence service listening` with the package digest.
 
 ```sh test-skip="runs in the foreground until stopped"
+export REGISTRY_STACK_POSTURE=development
 rstack evidence runtime serve --runtime-config "$PWD/candidate/runtime.yaml"
 ```
 
-Route traffic through your TLS front only after the readiness request succeeds:
+In the first terminal, check readiness. Keep this development service on loopback and use synthetic requests only.
 
 ```sh test-skip="needs the running service"
 rstack evidence api /ready --url http://127.0.0.1:18090
@@ -318,14 +397,12 @@ Read `posture: development` and the enabled settings under `developmentSettings`
 
 Create `deployment-check-client.json` by following
 [Create the client profile](../request-evidence-from-an-application/#create-the-client-profile).
-Use this deployment's reviewed endpoint and trust pins, plus the client registration, assertion
-audience, resource, and scopes issued for that endpoint. A loopback-only smoke may use
-`--local-loopback-discovery`; a deployed call uses its HTTPS origin and reviewed pinned trust after
-the deployment signer has been provisioned. Do not carry the development session's identity or
-discovery settings into this profile.
+For this local test, set `--base-url http://127.0.0.1:18090` and replace
+`--pinned-jwks trusted-jwks.next.json` with `--local-loopback-discovery`.
+Set `--output deployment-check-client.json` and use the client registration and scopes from the test issuer.
+Keep the HTTPS origin and reviewed keys for a deployed service.
 
-Prepare a new synthetic request from that profile. This discovers the deployment's published
-contract and retains the pinned verification context before any response exists:
+Prepare a synthetic request. This saves the verification context before the service answers.
 
 ```sh test-skip="needs the running service and token issuer"
 rstack evidence request prepare \
@@ -346,13 +423,12 @@ umask 077
 install -m 600 /dev/null "<owner-only-token-file>"
 ```
 
-Have your secret-management path write the token into that file. Replace
-`https://<evidence-host>` with the same endpoint the profile names, then send the emitted request
-and verify the response against the emitted retained context:
+Have your secret manager write the token to that file.
+Send the request to the same endpoint as the profile and verify the response.
 
 ```sh test-skip="needs the running service and an access token"
 rstack evidence api /v1/evidence \
-  --url 'https://<evidence-host>' \
+  --url http://127.0.0.1:18090 \
   --token-file "<owner-only-token-file>" \
   --input .evidence/requests/deployment-check/request.json \
   --accept application/jose+json \

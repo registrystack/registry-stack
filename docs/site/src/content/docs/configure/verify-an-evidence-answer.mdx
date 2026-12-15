@@ -13,19 +13,55 @@ locale: en
 standards_referenced: []
 ---
 
-If your application reads Registry Evidence (Evidence) answers with its own code instead of the
-Evidence client, you must make every check the client makes. A response with a valid signature can
-still be expired, meant for another relying party, or the answer to a different request.
+If you accept a signed answer, check who signed it and which request it answers.
+Even a valid signature can belong to an expired answer or to another application.
 
-## With the Evidence client
-
-The Python and Node clients generate the request nonce, keep it, and make every check on this page
-when they verify a response. Use them where you can:
-[Request Evidence from your application](../../tutorials/request-evidence-from-an-application/)
-shows how. The rest of this page is for code that does not use them.
+The [Python and Node clients](../../tutorials/request-evidence-from-an-application/) handle nonces and verification.
+Choose trusted keys for your client. If you implement your own verifier, also follow the [request checks](#send-a-new-request-nonce-with-every-request).
 
 {/* Evidence: crates/registry-evidence-client/src/nonce.rs; crates/registry-evidence-client/src/prepare.rs, prepare;
     crates/registry-evidence-verifier/src/verifier.rs, verify_flattened_jws. */}
+
+## Trust the provider's keys
+
+Obtain the provider's current and next public keys through a channel your organisation approves.
+Never take a key from the response you are verifying. Build a new set in a private directory.
+
+```sh
+rstack evidence jwks \
+  --output trusted-jwks.next.json \
+  provider-current.public.jwk.json \
+  provider-next.public.jwk.json
+```
+
+```text test-expect
+wrote trusted-jwks.next.json
+```
+
+The command refuses private keys and existing files. Review the set before activating it.
+Keep the previous file for rollback. Use the approved file when you
+[create your client profile](../../tutorials/request-evidence-from-an-application/#create-the-client-profile).
+Pass its path relative to the profile with `--pinned-jwks`.
+Omitting that option allows discovery from the service.
+
+Add the next key before the provider starts using it.
+After the last signature with the old key, allow the maximum assertion lifetime plus clock skew before removing it.
+For a compromised key, remove it from the profile's pinned set immediately.
+Clients constructed directly can also deny a key by its ID with `revoked_key_ids` in Python or
+`revokedKeyIds` in Node. Revocation takes precedence over pinning.
+
+If verification fails with `key`, stop and confirm the change with the provider.
+[Replaying a saved answer](../../tutorials/request-evidence-from-an-application/#replay-the-decision-offline)
+uses the keys retained at request time.
+Providers can [rotate their signing keys](../../tutorials/rotate-evidence-signing-keys/) independently.
+
+{/* Evidence: crates/registry-evidencectl/src/jwks.rs, force;
+    crates/registry-evidencectl/src/client.rs, pinned_jwks;
+    crates/registry-evidence-client/src/client.rs, a_revoked_identifier_overrides_the_still_pinned_key;
+    crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile;
+    crates/registry-evidence-client/src/retained.rs, RetainedEvidenceVerification;
+    crates/registry-evidence-client-node/client.d.ts, revokedKeyIds;
+    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, revoked_key_ids. */}
 
 ## Send a new request nonce with every request
 
@@ -163,12 +199,3 @@ A verifier that accepts any of those is missing a check.
 {/* Evidence: products/evidence/fixtures/conformance/consumer-verification/cases.json;
     crates/registry-evidence-verifier/tests/consumer_verification.rs,
     the_published_consumer_vector_is_accepted_and_refused_as_stated. */}
-
-## Next
-
-- [Errors and problem codes](../../reference/evidence-problems/), for what each refusal from
-  Evidence means
-- [Verify an assertion as a consumer](../../tutorials/verify-an-assertion-as-a-consumer/), to replay
-  a kept answer with the Evidence client
-- [Manage verifier trust](../../tutorials/manage-evidence-verifier-trust/), to choose which provider
-  keys you pin

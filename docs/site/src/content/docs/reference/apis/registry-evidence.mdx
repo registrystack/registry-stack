@@ -81,7 +81,7 @@ nothing, and writes no audit entry.
 
 Neither the key set nor the issuer metadata is a trust anchor. The key set holds public keys only,
 and a verifier fixes the provider identity and key-set location in its own configuration
-([Manage Evidence verifier trust](../../../tutorials/manage-evidence-verifier-trust/)).
+([Manage Evidence verifier trust](../../../configure/verify-an-evidence-answer/#trust-the-providers-keys)).
 
 {/* Evidence: crates/registry-evidence/src/server.rs, ROUTE_TEMPLATES and discovery_description;
     crates/registry-evidence/src/runtime_tests.rs,
@@ -112,7 +112,7 @@ See the [public certificate check example](https://github.com/registrystack/regi
 - `application/dc+sd-jwt`: the same assertion as an SD-JWT VC response under the frozen profile in
   [`sd-jwt-vc-profile.yaml`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/sd-jwt-vc-profile.yaml).
   It is a second encoding of one response, never a credential lifecycle
-  ([Request evidence as an SD-JWT VC](../../../tutorials/request-evidence-as-sd-jwt-vc/)).
+  ([Request evidence as an SD-JWT VC](../../../configure/enable-sd-jwt-vc/#permit-the-representation)).
 
 A grant may also permit the visibly unsigned envelope
 `application/vnd.registrystack.evidence-unsigned+json`, which is not later-verifiable evidence, and

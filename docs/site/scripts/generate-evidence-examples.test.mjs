@@ -119,12 +119,12 @@ test('tutorial fact snapshots follow the standalone projection schema', async ()
     .sort(([left], [right]) => left.localeCompare(right, 'en'));
   const factTypes = facts.map(([name, shape]) => `${name} (${shape.type})`).join(', ');
   const factKeys = facts.map(([name]) => `\\"${name}\\"`).join(', ');
-  const [firstAssertion, proveProject] = await Promise.all([
+  const [firstAssertion, deployment] = await Promise.all([
     readFile(join(site, 'src/content/docs/tutorials/first-evidence-assertion.mdx'), 'utf8'),
-    readFile(join(site, 'src/content/docs/tutorials/prove-an-evidence-project.mdx'), 'utf8'),
+    readFile(join(site, 'src/content/docs/tutorials/build-and-deploy-evidence-project.mdx'), 'utf8'),
   ]);
 
-  assert.ok(proveProject.includes(`      Facts: ${factTypes}`));
+  assert.ok(deployment.includes(`      Facts: ${factTypes}`));
   assert.ok(firstAssertion.includes('birth date') && firstAssertion.includes('region'));
-  assert.ok(proveProject.includes(`"note": "fact keys [${factKeys}]"`));
+  assert.ok(deployment.includes(`"note": "fact keys [${factKeys}]"`));
 });

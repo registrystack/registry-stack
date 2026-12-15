@@ -4,7 +4,7 @@
 **Last reviewed:** 2026-11-19
 **Applies to:** every page under `src/content/docs/` and every contributor or agent that writes them.
 
-This guide tells you how to write for Registry Docs. It is short on purpose. When in doubt, prefer clarity over cleverness, evidence over assertion, and the reader's task over the writer's voice. Borrowed from GitLab's documentation style guide, then trimmed and adapted to a 20-page institutional docs site.
+Write for the task the reader wants to finish. This guide adapts GitLab's documentation style guide for Registry Stack.
 
 If a rule here conflicts with `design-registry-docs.md`, follow the design doc for anything visual (typography, colour, components) and this guide for anything textual (voice, structure, evidence).
 
@@ -17,7 +17,7 @@ If a rule here conflicts with `design-registry-docs.md`, follow the design doc f
 5. **Concise.** A clear sentence beats a clear paragraph. A clear paragraph beats a clear section. Concision cuts words, not the reason for a step, the consequence of a step, or the recovery from a step.
 6. **Scanning is for finding. Procedures are for doing.** Principle 4 governs reference pages, landings, and anything a reader reaches from search. A reader part-way through a procedure with a terminal open is not scanning: that reader needs why the step exists, what it forecloses, and what to do when it fails, even when those cost a sentence each. Trimming a procedure until it scans well is how a page stops working.
 7. **The compiled model is the only catalogue.** A table of keys, codes, fields, or rules is generated from the product's schemas or code by a script under `scripts/`, never typed. When the product cannot produce a catalogue the page needs, the page carries prose and the gap is reported to the product; a hand-typed inventory is a finding in review, because every drift the site has carried started as one.
-8. **Each fact has one home.** A procedure lives on exactly one page and is linked from the others. One explanation page per product answers what you define, what exists at runtime, who owns the result, and how you inspect or recover it. Troubleshooting is one section keyed by diagnostic code, or nothing where the tool already prints the remedy.
+8. **Each fact has one home.** A procedure lives on exactly one page and is linked from the others. Where the model needs explaining, say what you define, what exists at runtime, who owns the result, and how you inspect or recover it. Troubleshooting is one section keyed by diagnostic code, or nothing where the tool already prints the remedy.
 
 ### When principles conflict
 
@@ -27,19 +27,26 @@ The principles above pull against each other on real pages. These are the tie-br
 - **Generated over typed, and prose over both when nothing generates.** When the product cannot produce the catalogue a page needs, the page says what the reader needs in prose and the gap goes to the product as a finding. Typing the table to close the gap is how the gap becomes permanent.
 - **The product over the page.** When a page needs a workaround to explain the product, a step the tool makes awkward or a remedy the tool should print itself, write the finding and keep the page honest about the awkwardness. Documentation that papers over the product hides the fault from the people who can fix it.
 - **One home over convenience.** When a fact would help on two pages, it lives on one and the other links. A copy is a future drift, and the reader who finds the stale one has no way to know.
-- **Fewer pages over more.** Consolidate before splitting. A split is justified by a different reader or a different altitude, never by length alone; a long page is usually carrying another page's content, and the fix is to move that content home, not to mint a page for it.
+- **Fewer pages.** Combine repeated instructions. Split only when readers need to complete a distinct task or make a separate decision.
 - **Publish or delete.** A page that cannot be published as it stands goes, with its useful lines moved to a page that can. `draft: true` is for a page days from publication, not a parking place for one nobody will finish.
 
 ## What belongs in the docs
 
+Start with the task someone would struggle to finish if this page disappeared.
+Look for an existing guide, working example, command help or generated reference that already answers it.
+If the missing piece is discoverability, link to it where the reader makes the choice.
+A feature release alone is no reason to add a page.
+
+A new page earns ongoing maintenance when a distinct task or decision has no suitable home.
+A demonstration can live in a runnable example. Publish a video or article only if the story warrants one.
+Keep the instructions needed for safe use, including permissions, consequences and recovery, in versioned documentation.
+
+When combining pages, keep the unique steps and checks once. Drop the rest.
+A summary of every removed section leaves just as much to keep in sync.
+
 The docs hold what a reader needs to use a product. General guidance on how to design a register, and on law or policy, does not belong here. No code can confirm it, so nobody can keep it true.
 
-A page stays when one of these holds:
-
-- A reader needs it to install, configure, operate, integrate with, or verify a product.
-- It is the one home of a product concept or a product limit.
-
-Inside a page that stays, a sentence stays when one of these holds:
+Keep a sentence when it meets one of these tests.
 
 1. A change to code, a schema, a test, or a release could make it false.
 2. It sets out a decision the product forces, with the consequence of each option and no recommended answer.
@@ -51,7 +58,7 @@ Everything else is advice, and it goes. Two checks find it:
 - Swap the product name for another product's. If the sentence is still true, it is not about this product.
 - For each imperative, ask what the reader configures or runs. If the answer is nothing, the sentence is advice.
 
-Before a page goes, move its product facts to the page that owns them. Advice worth keeping belongs in an article under its author's name, where a reader can weigh it as an opinion.
+When retiring a page, test the old link from a fresh start. A reader following it needs to reach the setup that makes the example work.
 
 ## Voice and tone
 
@@ -96,11 +103,10 @@ Rules specific to the docs:
 - Altitude follows position. A page reached from the sidebar's first group or from the homepage is read by someone who has not run anything yet. It settles one question (which product, whether it fits, what a deployment asks of you) and stops. Operating detail, capacity figures, and identifiers belong in the product's own Deploy or Operate group, where the reader arrives with a deployment in mind. A Start page longer than the tutorial it precedes is at the wrong altitude.
 - Length is a budget, not a target. A Start or chooser page fits on one screen, about 600 words, the length GitHub Docs allows a quickstart. An explanation page is as long as the model it leaves behind, without a tour of its evidence. A tutorial or how-to is as long as the procedure, with every step earning its place under Principle 6. A page over budget is usually carrying another page's content.
 - Increment heading levels by one. Do not skip from H2 to H4.
-- Max depth is H4. If a page wants H5, split the page.
+- Flatten headings deeper than H4. Check for duplicate material before splitting a page.
 - Sentence case for all headings. `Architecture overview`, not `Architecture Overview`.
-- One topic per page. If the page has two unrelated sections, it is two pages.
-- End a long page with a short `Next` list of 3 to 5 links.
-- Tutorials are chained rings on one project. A product's tutorials thread one small project through them in a fixed order; each ring adds at most three product nouns and ends where the next begins, and a tutorial's `Next` points to the next ring, never to a sibling. Every YAML block on the product's pages is an excerpt of that project or of a diff a tutorial applies, so the tutorial runner can check it; no page prints a whole file to show one block.
+- Give each page one job. A short example or optional step can belong beside the decision it illustrates.
+- Link the natural next action where the reader needs it. End when the task is complete.
 - A reader meets a product noun first in the tool's output or an API response, with one sentence and a glossary link, not in a definitions section ahead of the first command.
 
 ## Frontmatter
@@ -130,9 +136,11 @@ standards_referenced:
 
 Each page belongs to exactly one `doc_type`. The pattern is enforced by the type.
 
-**Tutorial.** Goal, prerequisites, estimated time, ordered steps, how the reader knows each step worked, what to do when it did not, cleanup, next page. The reader can finish the tutorial in one sitting. "How the reader knows it worked" is a statement about observable state, not a mandatory transcript block: a line the command prints, a file that now exists, a status code, a key the reader can list. Show a transcript only under the rules in "Code, commands, paths".
+**Tutorial.** Goal, prerequisites, estimated time, ordered steps, how the reader knows each step worked, what to do when it did not and cleanup. Link to a next step if one follows naturally. The reader can finish the tutorial in one sitting. "How the reader knows it worked" is a statement about observable state, not a mandatory transcript block: a line the command prints, a file that now exists, a status code, a key the reader can list. Show a transcript only under the rules in "Code, commands, paths".
 
-A product's tutorials form a sequence, not a category. Each one starts from the project the previous one left behind and adds at most three new nouns, and its `Next` list points at the one after. One small project threads the whole sequence, so every configuration block on the product's pages is an excerpt of that project and the tutorial gate checks the excerpt against it. A tutorial that starts from a fresh project in the middle of the sequence is a sign the sequence is broken, not a reason to add a second project.
+Start from the simplest project that demonstrates the outcome. Reuse a project when that saves work.
+Require an earlier exercise only if the next task uses the state it created.
+Test the transition with that exact state.
 
 **How-to.** When to use it, prerequisites, ordered steps, verification, troubleshooting. Scoped to one task. Verification, output, and recovery follow the same rules as a tutorial.
 
@@ -199,6 +207,12 @@ do not relabel an existing integration as a different domain.
 - Do not use bold inside list items for keywords. Reserve bold for UI labels.
 
 ## Code, commands, paths
+
+Write the commands someone would type in a terminal. Use the project directory and supported defaults.
+Show the smallest action that produces a useful result, then vary one input to explain the behaviour.
+Keep shell helpers, output parsing and setup for automated tests in the runner. If users must copy
+addresses, IDs or credential paths between steps, check for a simpler supported command. If none
+exists, describe the working route honestly and flag the product issue in review.
 
 - Inline backticks for: file paths, env vars, route paths, schema versions, media types, command flags, identifiers, short literal values, repo slugs, HTTP status codes.
 - Fenced code blocks for multi-line commands, configuration, request/response payloads, and example output. Always declare a language: ` ```sh `, ` ```yaml `, ` ```json `, ` ```http `, ` ```text `.
@@ -376,8 +390,9 @@ This applies to every page that touches a standard or a contract.
   suggestions and warnings run in CI so style drift is visible before v0 ships. The
   plain-English rules `Semicolons`, `SentenceLength`, `BritishSpelling`, and
   `ProductNounVariants` are warnings only.
-- **Readability report.** `npm run report:readability` prints sentences, sentences over 25
-  words, semicolons, and commas per sentence for each page, and a corpus total. It never fails.
+- **Readability report.** `npm run report:readability` shows prose volume and sentence measures for authored pages.
+  Compare shell lines, installer steps, `jq` or `awk` lines, placeholders and background commands.
+  These are clues to reader effort. Verify the actual work at a terminal.
 - **Link check** runs in CI.
 - **Tutorial checks** separate dry-run extraction or classification from execution.
   `npm run check` runs the tutorial dry runs; these do not execute the documented journeys.
@@ -390,7 +405,11 @@ This applies to every page that touches a standard or a contract.
 
 ## Review
 
-Two reviews per change:
+Before editing sentences, ask what readers would lose if the page went away.
+Follow the task from the overview or a search result through the first useful outcome.
+Flag repeated setup and unnecessary prerequisites even when every command succeeds.
+
+Two reviews per change follow.
 
 1. **Technical correctness review.** Does the page agree with the source repo at the cited commit? Are claim levels defensible? Are generated tables in sync with their data files?
 2. **Writing review.** Read the page as the reader it was written for, with nothing else open, then answer:

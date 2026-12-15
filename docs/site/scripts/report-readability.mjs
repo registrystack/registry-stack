@@ -4,9 +4,9 @@
 // src/content/docs, so writers can see where sentences run long. Never a gate;
 // exits 0 whenever the pages can be read.
 //
-// Per page: sentences, sentences over the word ceiling, semicolons, and commas
-// per sentence. Frontmatter, imports, MDX comments, JSX and HTML tags, fenced
-// code and inline code are not prose and are not counted.
+// Measure prose volume and sentence structure separately from shell examples.
+// Frontmatter, imports, MDX comments, JSX and HTML tags, fenced code and
+// inline code are excluded from prose.
 //
 // Usage: node scripts/report-readability.mjs [--docs <dir>]
 
@@ -19,24 +19,54 @@ const scriptDir = dirname(scriptPath);
 
 export const MAX_SENTENCE_WORDS = 25;
 
-function markdownFiles(dir) {
+function markdownFiles(dir, root = dir) {
   const found = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) found.push(...markdownFiles(path));
+    // The CLI generator builds a temporary tree beside the published catalog.
+    if (dir === root && entry.name === 'products') continue;
+    if (dir === join(root, 'reference') &&
+        (entry.name === 'cli' || entry.name.startsWith('.cli-reference-'))) continue;
+    if (entry.isDirectory()) found.push(...markdownFiles(path, root));
     else if (/\.(md|mdx)$/.test(entry.name)) found.push(path);
   }
   return found.sort();
 }
 
+const FENCE = /^[ \t]*(```|~~~)([^\n]*)\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm;
+
+function pageBody(source) {
+  return source
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+}
+
+// Count printed examples, including skipped blocks. These are source markers,
+// not counts of commands, running services or terminals.
+function shellMeasures(source) {
+  const counts = { shellLines: 0, installerLines: 0, jqAwkLines: 0, placeholders: 0, backgrounds: 0 };
+  for (const [, , info, body] of pageBody(source).matchAll(FENCE)) {
+    if (!/^\s*(?:sh|bash|shell)(?:\s|$)/.test(info)) continue;
+    const lines = body.split('\n').filter((line) => !/^\s*(?:#|$)/.test(line));
+    counts.shellLines += lines.length;
+    if (lines.some((line) => /\binstall\.sh\b|\brstack install\b/.test(line))) {
+      counts.installerLines += lines.length;
+    }
+    if (/\btest-background=/.test(info)) counts.backgrounds += 1;
+    for (const line of lines) {
+      if (/\b(?:jq|awk)\b/.test(line)) counts.jqAwkLines += 1;
+      counts.placeholders += (line.match(/<[\w.-]+>/g) ?? []).length;
+    }
+  }
+  return counts;
+}
+
 // The prose blocks of a page: one string per paragraph, list item, heading-free
 // table cell row or HTML text run, with everything that is not prose removed.
 export function proseBlocks(source) {
-  const text = source
-    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
-    .replace(/^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[ \t]*$/gm, '')
-    .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
+  const text = pageBody(source)
+    .replace(FENCE, '')
     .replace(/^(?:import|export)\s.*$/gm, '')
     .replace(/`[^`\n]*`/g, '')
     .replace(/<\/?[A-Za-z][^>]*>/g, ' ')
@@ -94,40 +124,47 @@ export function wordCount(sentence) {
 
 export function measure(source, { maxWords = MAX_SENTENCE_WORDS } = {}) {
   const all = proseBlocks(source).flatMap(sentences);
+  let words = 0;
   let long = 0;
   let semicolons = 0;
   let commas = 0;
   for (const sentence of all) {
-    if (wordCount(sentence) > maxWords) long += 1;
+    const count = wordCount(sentence);
+    words += count;
+    if (count > maxWords) long += 1;
     semicolons += (sentence.match(/;/g) ?? []).length;
     commas += (sentence.match(/,/g) ?? []).length;
   }
-  return { sentences: all.length, long, semicolons, commas };
+  return { words, sentences: all.length, long, semicolons, commas };
 }
 
 const perSentence = ({ sentences: count, commas }) => (count === 0 ? 0 : commas / count);
 
 export function reportReadability({ docsDir = resolve(scriptDir, '../src/content/docs') } = {}) {
-  const pages = markdownFiles(docsDir).map((file) => ({
-    page: relative(docsDir, file),
-    ...measure(readFileSync(file, 'utf8')),
-  }));
-  const total = pages.reduce(
-    (sum, page) => ({
-      sentences: sum.sentences + page.sentences,
-      long: sum.long + page.long,
-      semicolons: sum.semicolons + page.semicolons,
-      commas: sum.commas + page.commas,
-    }),
-    { sentences: 0, long: 0, semicolons: 0, commas: 0 },
-  );
+  const total = { ...measure(''), ...shellMeasures('') };
+  const pages = markdownFiles(docsDir).map((file) => {
+    const source = readFileSync(file, 'utf8');
+    const counts = { ...measure(source), ...shellMeasures(source) };
+    for (const key of Object.keys(total)) total[key] += counts[key];
+    return { page: relative(docsDir, file), ...counts };
+  });
   return { pages, total };
 }
 
 export function formatReport({ pages, total }) {
-  const row = (name, m) =>
-    `${String(m.sentences).padStart(9)} ${String(m.long).padStart(5)} ${String(m.semicolons).padStart(5)} ${perSentence(m).toFixed(2).padStart(9)}  ${name}`;
-  const lines = [`sentences  >${MAX_SENTENCE_WORDS}w  semis  commas/s  page`];
+  const row = (name, m) => [
+    String(m.sentences).padStart(9), String(m.long).padStart(5), String(m.semicolons).padStart(5),
+    perSentence(m).toFixed(2).padStart(9), String(m.words).padStart(7), String(m.shellLines).padStart(6),
+    String(m.installerLines).padStart(7), String(m.jqAwkLines).padStart(6),
+    String(m.placeholders).padStart(7), String(m.backgrounds).padStart(3), '', name,
+  ].join(' ');
+  const lines = [
+    'Authored pages only. Shell counts nonblank lines except full-line comments.',
+    'Install includes shell lines in blocks with install.sh or rstack install.',
+    'jq/awk counts matching lines. <value> counts shell placeholders.',
+    'bg counts test-background blocks. Check actual terminal needs by hand.',
+    `sentences  >${MAX_SENTENCE_WORDS}w semis  commas/s   words  shell install jq/awk <value>  bg  page`,
+  ];
   for (const page of pages) lines.push(row(page.page, page));
   lines.push('', row(`TOTAL (${pages.length} pages)`, total));
   return lines.join('\n');

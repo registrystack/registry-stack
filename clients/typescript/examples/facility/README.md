@@ -84,5 +84,5 @@ The example service assigns `facility-reader` to a service and
 officer both permissions. Only offer the combined journey where your
 approved project and Session routes already allow it for that person.
 Keep tokens and service credentials out of the page. The [service preview
-tutorial](https://docs.registrystack.org/tutorials/preview-a-breg-service/)
+guide](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/#preview-a-browser-service)
 shows how to run a different project with sign-in and a declared function.
