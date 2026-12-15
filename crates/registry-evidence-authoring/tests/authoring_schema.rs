@@ -662,6 +662,220 @@ fn target_service_requires_the_runtime_public_origin() {
     assert_eq!(diagnostic.path, "/service");
 }
 
+fn assert_issuer_display_refusal(document: &Value, suffix: &str, code: &str, message: &str) {
+    let path = format!("/service/issuerDisplay{suffix}");
+    let bytes = serde_json::to_vec_pretty(document).unwrap();
+    let Err(report) = target::read_target("target.json", &bytes) else {
+        panic!("expected {code} at {path}");
+    };
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected one diagnostic at {path}");
+    };
+    assert_eq!(diagnostic.severity, Severity::Error);
+    assert_eq!(diagnostic.code, code, "{path}");
+    assert_eq!(diagnostic.path, path);
+    assert!(
+        diagnostic.message == message,
+        "unexpected message at {path}"
+    );
+
+    let document = read_document("target.json", &bytes, &Expect::one(&target::TARGET)).unwrap();
+    let at = match code {
+        "config.missing-key"
+        | "config.unknown-key"
+        | "evidence.target.display-label"
+        | "evidence.target.display-locale" => document.key_span_of(&path),
+        _ => document.span_of(&path),
+    }
+    .unwrap()
+    .start;
+    let source = diagnostic.source.as_ref().unwrap();
+    assert_eq!(
+        (source.line, source.column),
+        (Some(at.line), Some(at.column)),
+        "{path}"
+    );
+}
+
+#[test]
+fn the_target_issuer_display_requires_a_label() {
+    let schema = schema(TARGET_SCHEMA_FILE);
+    let mut document = yaml_as_json(NORMALIZED_TARGET);
+    for display in [
+        serde_json::json!({}),
+        serde_json::json!({"logo": {"uri": "https://registry.example.org/logo.png"}}),
+    ] {
+        document["service"]["issuerDisplay"] = display;
+        assert!(!schema.is_valid(&document));
+        assert_issuer_display_refusal(
+            &document,
+            "",
+            "config.missing-key",
+            "the required member `label` is missing",
+        );
+    }
+}
+
+#[test]
+fn target_issuer_display_and_logo_are_closed_in_schema_and_reader() {
+    let schema = schema(TARGET_SCHEMA_FILE);
+    let mut document = yaml_as_json(NORMALIZED_TARGET);
+    let uri = "https://registry.example.org/logo.png";
+    for (display, path, code, message) in [
+        (
+            serde_json::json!({"label": "Registry", "order": []}),
+            "/order",
+            "config.unknown-key",
+            "`order` is not a member of this mapping",
+        ),
+        (
+            serde_json::json!({"label": "Registry", "logo": {"uri": uri, "url": uri}}),
+            "/logo/url",
+            "config.unknown-key",
+            "`url` is not a member of this mapping",
+        ),
+        (
+            serde_json::json!({"label": "Registry", "logo": {"altText": "Seal"}}),
+            "/logo",
+            "config.missing-key",
+            "the required member `uri` is missing",
+        ),
+    ] {
+        document["service"]["issuerDisplay"] = display;
+        assert!(!schema.is_valid(&document));
+        assert_issuer_display_refusal(&document, path, code, message);
+    }
+}
+
+#[test]
+fn target_issuer_display_preserves_plain_and_translated_names_and_optional_branding() {
+    let schema = schema(TARGET_SCHEMA_FILE);
+    let mut document = yaml_as_json(NORMALIZED_TARGET);
+    let uri = "https://registry.example.org/logo.png?v=3";
+    let names = serde_json::json!({"en": "Registry", "fr": "Registre"});
+    let check = |document: &Value| {
+        assert!(schema.is_valid(document));
+        let bytes = serde_json::to_vec_pretty(document).unwrap();
+        let Ok(decoded) = target::read_target("target.json", &bytes) else {
+            panic!("expected a valid issuer display");
+        };
+        let service = serde_json::to_value(decoded.value.service).unwrap();
+        assert!(service.get("issuerDisplay") == document["service"].get("issuerDisplay"));
+    };
+    check(&document);
+    for display in [
+        serde_json::json!({"label": "Registry"}),
+        serde_json::json!({"label": "Registry", "logo": {"uri": uri}}),
+        serde_json::json!({"label": names, "logo": {"uri": uri, "altText": "Seal"}}),
+        serde_json::json!({"label": names, "logo": {"uri": uri, "altText": {"fr": "Sceau"}}}),
+    ] {
+        document["service"]["issuerDisplay"] = display;
+        check(&document);
+    }
+}
+
+#[test]
+fn target_issuer_display_checks_the_label_and_each_translation() {
+    let mut document = yaml_as_json(NORMALIZED_TARGET);
+    let languages = (1..=33)
+        .map(|index| (format!("en-{index}"), serde_json::json!("Registry")))
+        .collect();
+    for label in [
+        serde_json::json!(""),
+        serde_json::json!({}),
+        serde_json::json!({"fr": "é".repeat(129)}),
+        Value::Object(languages),
+    ] {
+        document["service"]["issuerDisplay"] = serde_json::json!({"label": label});
+        assert_issuer_display_refusal(
+            &document,
+            "/label",
+            "evidence.target.display-label",
+            "write a label of 1 to 256 bytes, in at most 32 languages",
+        );
+    }
+    for tag in ["pt_BR", "pt-br"] {
+        document["service"]["issuerDisplay"] =
+            serde_json::json!({"label": {"pt-BR": "Registro", (tag): "Registro"}});
+        assert_issuer_display_refusal(
+            &document,
+            &format!("/label/{tag}"),
+            "evidence.target.display-locale",
+            "write each language as a language tag such as en or pt-BR, once",
+        );
+    }
+    document["service"]["issuerDisplay"] = serde_json::json!({"label": {"fr": "Registre\u{202e}"}});
+    assert_issuer_display_refusal(
+        &document,
+        "/label/fr",
+        "evidence.target.display-text",
+        "display text contains a character that cannot be shown safely",
+    );
+}
+
+#[test]
+fn target_issuer_display_requires_a_public_https_logo() {
+    let mut document = yaml_as_json(NORMALIZED_TARGET);
+    let prefix = "https://registry.example.org/logo.png?v=";
+    for uri in [
+        "http://registry.example.org/logo.png",
+        "https://user@registry.example.org/logo.png",
+        "https://:pass@registry.example.org/logo.png",
+        "https://",
+        &format!("{prefix}{}", "a".repeat(2049 - prefix.len())),
+    ] {
+        document["service"]["issuerDisplay"] =
+            serde_json::json!({"label": "Registry", "logo": {"uri": uri}});
+        assert_issuer_display_refusal(
+            &document,
+            "/logo/uri",
+            "evidence.target.display-logo",
+            "write the logo as an https URL without a user name or password",
+        );
+    }
+}
+
+#[test]
+fn target_issuer_display_checks_alt_text_against_the_issuer_languages() {
+    let mut document = yaml_as_json(NORMALIZED_TARGET);
+    let uri = "https://registry.example.org/logo.png";
+    for label in [
+        serde_json::json!("Registry"),
+        serde_json::json!({"en": "Registry"}),
+    ] {
+        document["service"]["issuerDisplay"] = serde_json::json!({
+            "label": label,
+            "logo": {"uri": uri, "altText": {"en": "Seal", "fr": "Sceau"}}
+        });
+        assert_issuer_display_refusal(
+            &document,
+            "/logo/altText",
+            "evidence.target.display-translation",
+            "translate altText only into the languages of the label beside it",
+        );
+    }
+    for (alt, path, code, message) in [
+        (
+            serde_json::json!({"en_US": "Seal"}),
+            "/logo/altText/en_US",
+            "evidence.target.display-locale",
+            "write each language as a language tag such as en or pt-BR, once",
+        ),
+        (
+            serde_json::json!({"en": ""}),
+            "/logo/altText",
+            "evidence.target.display-label",
+            "write a label of 1 to 256 bytes, in at most 32 languages",
+        ),
+    ] {
+        document["service"]["issuerDisplay"] = serde_json::json!({
+            "label": {"en": "Registry"},
+            "logo": {"uri": uri, "altText": alt}
+        });
+        assert_issuer_display_refusal(&document, path, code, message);
+    }
+}
+
 #[test]
 fn target_assurance_profile_is_the_runtime_closed_vocabulary() {
     let mut document = yaml_as_json(NORMALIZED_TARGET);
