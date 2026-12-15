@@ -768,6 +768,10 @@ fn at_least_one_product_input_is_required() {
         None,
     );
     assert_eq!(run.status.code(), Some(2));
+    assert!(
+        text(&run.stderr).trim_end()
+            == "rstack: select at least one product with its project and configuration flags, for example --breg-project and --breg-runtime-config, or pass a product's identity facts with --facts"
+    );
 }
 
 #[test]
@@ -934,6 +938,83 @@ fn named_registers() -> Workspace {
         .replace("breg:", "farmers:");
     fs::write(service, roles).unwrap();
     workspace
+}
+
+fn generate_registers(workspace: &Workspace, bregctl: Option<&Path>) {
+    // A local sign-in needs no exchange key host.
+    fs::write(
+        workspace.path("session.yaml"),
+        "\
+apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+issuer: {id: https://id.registry.example}
+signIns:
+  staff: {clientId: staff-portal}
+modules:
+  - audience: urn:breg:example
+  - audience: urn:breg:land
+  - audience: urn:evidence:example
+",
+    )
+    .unwrap();
+    let deployment = workspace.deployment();
+    let mut args = vec![
+        "identity",
+        "generate",
+        "thunderid",
+        "--deployment",
+        deployment.to_str().unwrap(),
+        "--output",
+        "out",
+        "--session-runtime-config",
+        "session.yaml",
+        "--facts",
+        "facts-land.yaml",
+        "--facts",
+        "facts-evidence.yaml",
+    ];
+    if bregctl.is_some() {
+        args.extend([
+            "--breg-project",
+            "project-dir",
+            "--breg-runtime-config",
+            "runtime.yaml",
+        ]);
+    } else {
+        args.extend(["--facts", "facts-breg.yaml"]);
+    }
+    let run = workspace.rstack(&args, bregctl);
+    assert_eq!(run.status.code(), Some(0));
+    let files = tree(&workspace.path("out"));
+    assert!(files.contains_key("deployment.yaml"));
+    assert!(files.contains_key("resources/resources.yaml"));
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&files["identity-receipt.json"]).unwrap();
+    assert!(receipt["inputs"]["sessionRuntime"]["digest"].is_string());
+    let facts = &receipt["inputs"]["facts"];
+    assert_eq!(facts.as_object().unwrap().len(), 3);
+    for name in ["farmers", "land", "evidence"] {
+        assert!(
+            facts[name]["digest"].is_string(),
+            "missing facts for {name}"
+        );
+    }
+}
+
+#[test]
+fn generate_accepts_product_facts_files() {
+    let workspace = named_registers();
+    generate_registers(&workspace, None);
+}
+
+#[test]
+fn generate_accepts_product_facts_files_with_a_driven_register() {
+    let workspace = named_registers();
+    let stub = workspace.stub_writing("bregctl", VERSION, &workspace.path("facts-breg.yaml"));
+    generate_registers(&workspace, Some(&stub));
+    let log = workspace.log("bregctl").unwrap();
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.starts_with("generate identity-facts "));
 }
 
 fn check_registers(workspace: &Workspace, second: &str) -> Output {

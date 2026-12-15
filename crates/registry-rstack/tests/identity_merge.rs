@@ -156,6 +156,82 @@ fn two_products_sharing_an_audience_are_refused() {
 }
 
 #[test]
+fn two_registers_written_by_bregctl_merge_under_their_names() {
+    use registry_thunderid_tooling::identity_generate::{generate, Inputs, Source};
+    use sha2::{Digest, Sha256};
+
+    // Keep the writer's output intact except for the second register's audience.
+    let first = fixture("breg");
+    let second = first.replace("urn:example:generic-registry", "urn:example:land");
+    let result = generate(&Inputs {
+        deployment: Source {
+            label: "deployment.yaml",
+            bytes: b"\
+apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit: {handle: registry, name: Registry}
+audiences:
+  farmers: urn:example:generic-registry
+  land: urn:example:land
+clients:
+  - id: generic-registry-client
+    publicJwksFile: client.jwks.json
+    roles: [operator]
+    claims: {registry_principal: operator-one}
+",
+        },
+        service: Source {
+            label: "service.yaml",
+            bytes: b"\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  operator:
+    actorKind: service
+    claims: [registry_principal]
+    accessProfiles:
+      farmers: [operator]
+      land: [operator]
+",
+        },
+        facts: &[
+            Source {
+                label: "first.yaml",
+                bytes: first.as_bytes(),
+            },
+            Source {
+                label: "second.yaml",
+                bytes: second.as_bytes(),
+            },
+        ],
+        public_jwks: &std::collections::BTreeMap::from([(
+            "client.jwks.json".to_owned(),
+            include_bytes!(
+                "../../registry-thunderid-tooling/fixtures/identity/keys/case-portal.jwks.json"
+            )
+            .to_vec(),
+        )]),
+    });
+    let generated = result.unwrap_or_else(|error| match error {
+        ToolingError::IdentityRefused { code, location, .. } => panic!("{code} at {location}"),
+        ToolingError::FileRefused { report, .. } => {
+            let codes: Vec<_> = report.diagnostics().iter().map(|d| &d.code).collect();
+            panic!("named registers refused with {codes:?}");
+        }
+        _ => panic!("expected both named registers to generate"),
+    });
+    assert_eq!(generated.summary.resource_servers, 2);
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&generated.files["identity-receipt.json"]).unwrap();
+    let facts = &receipt["inputs"]["facts"];
+    assert_eq!(facts.as_object().unwrap().len(), 2);
+    for (name, source) in [("farmers", first), ("land", second)] {
+        let expected = format!("sha256:{}", hex::encode(Sha256::digest(source.as_bytes())));
+        assert!(facts[name]["digest"] == expected, "wrong facts for {name}");
+    }
+}
+
+#[test]
 fn a_product_stated_twice_is_refused() {
     let mut texts = with_one_issuer(all());
     texts.push(texts[0].clone());
