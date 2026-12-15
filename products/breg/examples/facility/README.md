@@ -4,31 +4,21 @@ This project combines ordinary record routes, an immediate Action that creates
 a facility and assignment atomically, and durable Proposals for later changes.
 Every permission and domain rule is authored in `registry.yaml`.
 
-With matching `breg`, `bregctl` and `rstack` binaries on `PATH` and Docker running:
+With BReg installed through `rstack` and Docker running, run these commands
+in this directory.
 
 ```sh
-bregctl check .
-bregctl explain actions .
-bregctl explain proposals .
-rstack dev start . --ttl 4h
+rstack breg check .
+rstack breg explain actions .
+rstack breg explain proposals .
+rstack dev start
 ```
 
-`rstack dev start` runs the native journeys, starts the registry and sends the requests in the
-development journey file that `dev.yaml` names. Write a header file for a caller with `rstack dev token RUN --as
-PERSON` and send further requests with `rstack breg api PATH --url BREG_URL --header @HEADER_FILE`.
-[Run a project with rstack dev](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/)
-describes the report and token expiry.
-
-The `register-facility` journey in `dev-journeys.yaml` creates an operator, registers a facility
-and assignment in one atomic Action, captures both result record IDs, reads both records, and
-checks that a caller from another jurisdiction cannot see the facility. Proposal flows are
-exercised by `tests/journeys.yaml`, which `rstack dev start` runs first. In the journeys,
-`captureResults` maps each caller-visible Action result alias to the local capture alias later
-steps use.
-
-The deactivation journey starts and inspects a draft, edits it, submits the frozen effects,
-and manually applies them as the separately authorized `applier`. No independent
-review service is required. The cancellation journey cancels a draft without applying it.
+On the first start, look for `register-facility` in the run report.
+This journey in `dev-journeys.yaml` creates an operator, then registers
+facility `FAC-EXAMPLE` and its assignment in one atomic Action. It reads
+both records and checks that a reader from another district gets a 404
+for the facility.
 
 `bregctl check` reports an intentional related-disclosure advisory. The
 `operators` related read uses the selected facility root profile, so review that
@@ -37,17 +27,20 @@ jurisdiction claim and readable field set. Sharing a claim name does not prove
 that linked operator rows meet the direct grant's boundary. The related read
 applies the facility boundary; the direct operator grant does not restrict it.
 
-`tests/journeys.yaml` exercises registration, reads both resulting records,
-checks jurisdiction concealment, edits a no-review Proposal, refuses stale
-submission conditions, and recovers the exact Submit and Apply commands. It
-reads the submitted Proposal as the applier before applying, since lifecycle
-ETags bind the caller and profile. It also checks cancellation. `rstack dev start` runs
-these authored schema tests against its disposable PostgreSQL before serving
-requests.
+Before serving requests, `rstack dev start` runs `tests/journeys.yaml`.
+Follow `captureResults` to see how the test uses both registration results.
+It also edits a deactivation Proposal, rejects a stale submission, recovers
+the exact Submit and Apply commands and checks cancellation of a separate draft.
+Deactivation needs no independent review. The separately authorized `applier`
+reads the submitted Proposal before applying it because the ETag depends on
+the caller and profile.
 
-The `author`, `applier`, and `reviewer` callers are explicit synthetic human
-fixtures. A development run is disposable: `rstack dev stop RUN` stops the services and removes
-the run's records.
+The `author`, `applier` and `reviewer` in `dev.yaml` are test callers.
+`rstack dev stop` stops the services and keeps the records.
+Run `rstack dev start` to resume. Use `rstack dev start . --clean` only if you
+want to delete the project's managed data and start fresh.
+[Run a project with rstack dev](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/)
+explains the run report and token expiry.
 
 ## Optional independent review
 

@@ -1,46 +1,32 @@
 # Local directory
 
-One Record type with generated CRUD, two Actions, and an access profile bounded
-to the caller's jurisdiction. The project includes a development plan with two synthetic callers,
-an allowed and refused journey, and a journey that adds a contact.
-
-It declares two Actions. `update-contact-email` is immediate: invoking it
-patches the contact's email at once and returns an ActionReceipt.
-`register-contact` creates a contact through a Proposal with no review: starting
-it saves a draft, and submitting it applies the Plan automatically.
-
-With matching `breg`, `bregctl` and `rstack` binaries on `PATH` and Docker running:
+Search the same contact directory as two district officers.
+With BReg installed through `rstack` and Docker running, run these commands
+in this directory.
 
 ```sh
-bregctl check .
-bregctl explain model .
-rstack dev check .
-rstack dev start . --ttl 4h
+rstack dev start
+rstack breg list contacts --as editor
+rstack breg list contacts --as foreign-editor
 ```
 
-`rstack dev start` checks and packages the project, starts a managed PostgreSQL and a local
-issuer, runs the native journeys under `tests/`, and starts the registry. The development
-journey in the project-root `dev-journeys.yaml` creates a contact as `editor` and reads it back.
-`dev.yaml` names the products, the two callers and that file. Stopping the run with
-`rstack dev stop RUN` keeps its managed data. Use `rstack dev stop RUN --clean` to remove it or
-`rstack dev start . --clean` to start fresh. A run that is not stopped ends after its time to live.
+On the first start, `dev-journeys.yaml` creates **Example contact** in `zone-a`.
+The `editor` sees that contact. The `foreign-editor` works in `zone-b` and sees
+no contacts. Both test callers have the same role in `dev.yaml`.
+The `rowBoundaries` rule in `registry.yaml` limits each officer to their district.
+`tests/journeys.yaml` also checks that knowing the contact ID gives the other
+officer no access.
+
+Leave the registry running to [change a registry with an Action](https://docs.registrystack.org/tutorials/change-a-registry-with-an-action/).
+The tutorial runs two examples from `examples/scenarios.json`.
+`update-contact-email` changes the email immediately. `register-contact` starts
+a draft Proposal, submits it and waits for automatic application.
+
+When you're finished, `rstack dev stop` stops the services and keeps local data.
+Run `rstack dev start` to resume. Use `rstack dev start . --clean` only if you
+want to delete the project's managed data and start fresh.
 [Run a project with rstack dev](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/)
-describes tokens and the rest of the report.
-
-To call the registry, write a token header file for a caller and send a request with it:
-
-```sh
-rstack dev token RUN --as editor
-rstack breg api /v1/records/contacts --url BREG_URL --header @HEADER_FILE
-```
-
-The [Change a registry with an Action](https://docs.registrystack.org/tutorials/change-a-registry-with-an-action/)
-tutorial adds journeys for both Actions to `dev-journeys.yaml`. Automatic application of a
-submitted Proposal runs after the response, so that journey reads the Proposal until it is applied.
-
-The `editor` caller operates in `zone-a`, and `foreign-editor` operates in `zone-b`.
-The refusal journey proves that knowing a contact ID does not grant access to
-another jurisdiction. Neither caller configuration contains credentials.
+explains the run report and how to recover from a failed start.
 
 The reserved registry identity and local source revision are examples. Set the
 institution's identity and an immutable source revision before preparing a
