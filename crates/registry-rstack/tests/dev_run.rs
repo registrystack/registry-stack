@@ -4631,15 +4631,17 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
     }
 }
 
+fn read_source_token(state: &std::path::Path, id: &str) -> std::io::Result<String> {
+    fs::read_to_string(
+        state
+            .join(id)
+            .join("evidence-project/.generated/secrets/synthetic-source-token"),
+    )
+}
+
 fn read_source_token_and_stop(state: &std::path::Path, runs: &[String]) -> String {
     // Stop removes the run's private copy, including the actual source token.
-    let token = runs.first().map(|id| {
-        fs::read_to_string(
-            state
-                .join(id)
-                .join("evidence-project/.generated/secrets/synthetic-source-token"),
-        )
-    });
+    let token = runs.first().map(|id| read_source_token(state, id));
     stop_evidence_runs(state, runs);
     token.expect("live Evidence run").expect("source token")
 }
@@ -4685,6 +4687,12 @@ fn start_output_holds_no_birth_date_token_or_source_record() {
     }
 }
 
+fn ready_run_recovery(id: &str) -> String {
+    format!(
+        "  Run {id} is still running. Inspect it with rstack dev status {id}, stop it with rstack dev stop {id}, then fix the problem and run rstack dev start."
+    )
+}
+
 #[test]
 fn a_failed_ask_on_start_exits_1_keeps_the_run_and_prints_recovery() {
     let scratch = init_evidence_starter();
@@ -4727,10 +4735,7 @@ fn a_failed_ask_on_start_exits_1_keeps_the_run_and_prints_recovery() {
     assert!(status.status.success(), "dev status: {}", status.status);
     let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert!(report["status"] == "ready");
-    let id = &runs[0];
-    let recovery = format!(
-        "  Run {id} is still running. Inspect it with rstack dev status {id}, stop it with rstack dev stop {id}, then fix the problem and run rstack dev start."
-    );
+    let recovery = ready_run_recovery(&runs[0]);
     let output = std::str::from_utf8(&started.stdout).unwrap();
     assert!(output
         .lines()
@@ -4759,6 +4764,103 @@ fn a_failed_ask_on_start_exits_1_keeps_the_run_and_prints_recovery() {
         report
     });
     assert!(missing["diagnostics"] == ambiguous["diagnostics"]);
+}
+
+#[test]
+fn duplicate_evidence_start_explains_how_to_keep_one_ready_run() {
+    let scratch = init_evidence_starter();
+    let project = scratch.path().join("age-check");
+    let state = scratch.path().join("state");
+    let run = |args: &[&str]| {
+        starter_launcher(scratch.path())
+            .current_dir(&project)
+            .env("RSTACK_DEV_STATE_DIR", &state)
+            .env("PATH", fake_docker_path())
+            .env_remove("RSTACK_EVIDENCECTL_BIN")
+            .env_remove("RSTACK_EVIDENCE_BIN")
+            .env_remove("EVIDENCE_BIN")
+            .args(args)
+            .output()
+    };
+
+    let started = run(&["dev", "start"]);
+    let original = live_runs(&state);
+    let duplicate = run(&["dev", "start"]);
+    let status = run(&["dev", "status", "."]);
+    // Identify the second run independently of the recovery line under test.
+    let mut added = live_runs(&state);
+    added.retain(|id| !original.contains(id));
+    let ([first], [second]) = (original.as_slice(), added.as_slice()) else {
+        stop_evidence_runs(&state, &live_runs(&state));
+        panic!("expected one live run from each start");
+    };
+    let second_token = read_source_token(&state, second);
+    let stopped = run(&["dev", "stop", second]);
+
+    let ask_and_stop = || {
+        let runs = live_runs(&state);
+        let token = runs.first().map(|id| read_source_token(&state, id));
+        let ask = run(&[
+            "evidence",
+            "ask",
+            "adult-status",
+            "--subject",
+            "adult",
+            "--as",
+            "caller",
+        ]);
+        let stop = run(&["dev", "stop"]);
+        assert_no_live_evidence_runs(&state);
+        assert!(stop.unwrap().status.success(), "project stop failed");
+        let token = token.expect("one live run").expect("source token");
+        let ask = ask.unwrap();
+        assert_no_source_data(&project, &token, &ask);
+        assert!(ask.status.success(), "repeat ask failed");
+        assert!(ask.stdout == b"adult-status about adult: yes (purpose age-check, signature and request binding verified)\n");
+        (runs, token)
+    };
+    let (remaining, first_token) = ask_and_stop();
+    assert!(remaining == original, "the original run must survive");
+    let restarted = run(&["dev", "start"]);
+    let (_, restart_token) = ask_and_stop();
+
+    let started = started.unwrap();
+    let restarted = restarted.unwrap();
+    assert!(started.status.success() && restarted.status.success());
+    assert_no_source_data(&project, &first_token, &started);
+    assert_no_source_data(&project, &restart_token, &restarted);
+    assert!(stopped.unwrap().status.success(), "stop by run ID failed");
+    let status = status.unwrap();
+    assert!(status.status.success());
+    let listing = std::str::from_utf8(&status.stdout).unwrap();
+    for id in [first, second] {
+        assert!(listing.contains(&format!("Run {id} ready")));
+    }
+
+    let duplicate = duplicate.unwrap();
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert_no_source_data(&project, &first_token, &duplicate);
+    assert_no_source_data(&project, &second_token.unwrap(), &duplicate);
+    // The existing run notice goes to stderr. The failed ask must explain
+    // the project lookup on stdout before the final run-specific recovery.
+    for bytes in [&duplicate.stdout, &duplicate.stderr] {
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert!(!text.contains("\"cause\"") && !text.contains("cause:"));
+        assert!(!text.contains("Bearer "));
+    }
+    let text = std::str::from_utf8(&duplicate.stdout).unwrap();
+    let (_, guidance) = text
+        .strip_suffix(&format!("\n{}\n", ready_run_recovery(second)))
+        .expect("last line must identify the second run")
+        .split_once("  Asked adult-status about adult as caller: no verified answer\n")
+        .expect("expected an unverified startup ask");
+    let status_hint = guidance.contains("rstack dev status .");
+    let stop_hint = guidance.contains("rstack dev stop RUN_ID");
+    let missing_cause = guidance.contains("Correct the cause reported above");
+    assert!(
+        status_hint && stop_hint && !missing_cause,
+        "duplicate start guidance: status hint={status_hint}, stop hint={stop_hint}, refers to hidden cause={missing_cause}"
+    );
 }
 
 #[test]
