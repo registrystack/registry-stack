@@ -28,6 +28,38 @@
         ],
         "type": "object"
       },
+      "DisplayColor": {
+        "pattern": "^#[0-9A-Fa-f]{6}$",
+        "type": "string"
+      },
+      "DisplayLabel": {
+        "description": "Display text of 1 to 256 UTF-8 bytes.",
+        "maxLength": 256,
+        "minLength": 1,
+        "not": {
+          "pattern": "[\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ufeff\\ufdd0-\\ufdef\\ufffe\\uffff]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
+        },
+        "type": "string"
+      },
+      "DisplayLogo": {
+        "additionalProperties": false,
+        "properties": {
+          "altText": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "uri": {
+            "description": "Public HTTPS logo URL without user information. A query is allowed.",
+            "format": "uri",
+            "maxLength": 2048,
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri"
+        ],
+        "type": "object"
+      },
       "EntityReferenceValue": {
         "additionalProperties": false,
         "properties": {
@@ -248,6 +280,39 @@
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
           },
+          "display": {
+            "additionalProperties": false,
+            "dependentRequired": {
+              "backgroundColor": [
+                "textColor"
+              ],
+              "textColor": [
+                "backgroundColor"
+              ]
+            },
+            "properties": {
+              "backgroundColor": {
+                "$ref": "#/components/schemas/DisplayColor"
+              },
+              "logo": {
+                "$ref": "#/components/schemas/DisplayLogo"
+              },
+              "order": {
+                "description": "Preferred output handles in display order. Remaining outputs follow in handle order.",
+                "items": {
+                  "pattern": "^[a-z][a-z0-9._-]{0,127}$",
+                  "type": "string"
+                },
+                "maxItems": 16,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "textColor": {
+                "$ref": "#/components/schemas/DisplayColor"
+              }
+            },
+            "type": "object"
+          },
           "evidenceType": {
             "format": "uri",
             "maxLength": 512,
@@ -264,6 +329,9 @@
               "constraint"
             ],
             "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
           },
           "purpose": {
             "pattern": "^[a-z][a-z0-9._:-]{0,127}$",
@@ -376,6 +444,27 @@
       },
       "EvidenceDefinitionConcept": {
         "additionalProperties": false,
+        "else": {
+          "not": {
+            "required": [
+              "sdJwtVcClaim"
+            ]
+          }
+        },
+        "if": {
+          "properties": {
+            "form": {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "structured"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
         "properties": {
           "concept": {
             "format": "uri",
@@ -537,8 +626,16 @@
             "pattern": "^[a-z][a-z0-9._-]{0,127}$",
             "type": "string"
           },
+          "label": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
           "required": {
             "type": "boolean"
+          },
+          "sdJwtVcClaim": {
+            "description": "Claim name replacing the concept URI for a projected structured value.",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "type": "string"
           }
         },
         "required": [
@@ -640,6 +737,21 @@
             "format": "uri",
             "maxLength": 512,
             "type": "string"
+          },
+          "issuerDisplay": {
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "$ref": "#/components/schemas/LocalizedText"
+              },
+              "logo": {
+                "$ref": "#/components/schemas/DisplayLogo"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
           },
           "maximumHolderBoundBatchSize": {
             "description": "The effective deployment ceiling for one holder-bound batch. A protocol adapter may advertise no larger batch than this value.",
@@ -1279,6 +1391,26 @@
           "jwks_uri"
         ],
         "type": "object"
+      },
+      "LocalizedText": {
+        "description": "Plain text or translations keyed by language tags that are unique without regard to case.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DisplayLabel"
+          },
+          {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DisplayLabel"
+            },
+            "maxProperties": 32,
+            "minProperties": 1,
+            "propertyNames": {
+              "maxLength": 35,
+              "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+            },
+            "type": "object"
+          }
+        ]
       },
       "P256PublicJwk": {
         "additionalProperties": false,
