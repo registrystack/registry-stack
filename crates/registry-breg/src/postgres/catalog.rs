@@ -13,6 +13,7 @@ use registry_platform_crypto::field_encryption::FIELD_ENCRYPTION_ALGORITHM;
 use crate::generated_ddl::{
     DdlObjectOwner, DdlPolicyRole, DdlStatementKind, PolicyCommand, TablePrivilege,
 };
+use crate::membership::MembershipLocks;
 use crate::model::CompiledRegistry;
 
 #[cfg(feature = "postgres-test")]
@@ -182,6 +183,7 @@ pub struct ExpectedManagedCatalog {
     objects: BTreeSet<ManagedObject>,
     column_privileges: BTreeSet<ManagedColumnPrivilege>,
     policies: BTreeSet<ManagedPolicy>,
+    membership_locks: MembershipLocks,
 }
 
 const MAX_DIAGNOSTIC_CATALOG_OBJECTS: usize = 64;
@@ -398,7 +400,15 @@ impl ExpectedManagedCatalog {
     /// Exact product inventory for one compiled Registry.
     #[must_use]
     pub fn compiled(registry: &CompiledRegistry) -> Self {
-        let mut catalog = Self::base();
+        Self::from_ddl(registry, registry.ddl(), MembershipLocks::Current)
+    }
+
+    fn from_ddl(
+        registry: &CompiledRegistry,
+        ddl: &crate::generated_ddl::DdlInventory,
+        membership_locks: MembershipLocks,
+    ) -> Self {
+        let mut catalog = Self::base(membership_locks);
         catalog.table(
             SUBJECT_ACCESS_LOG_TABLE,
             ["SELECT", "INSERT"],
@@ -421,7 +431,7 @@ impl ExpectedManagedCatalog {
             Some("EXECUTE"),
             None,
         );
-        if registry.ddl().requires_spatial_bbox() {
+        if ddl.requires_spatial_bbox() {
             catalog.grant_schema_spatial_bbox("registry_data");
             catalog.grant_schema_spatial_bbox("registry_context");
         }
@@ -697,7 +707,7 @@ impl ExpectedManagedCatalog {
             }
         }
 
-        for table in &registry.ddl().tables {
+        for table in &ddl.tables {
             let name = format!("registry_data.{}", table.physical_name);
             catalog.table(
                 &name,
@@ -728,7 +738,7 @@ impl ExpectedManagedCatalog {
                 });
             }
         }
-        for view in &registry.ddl().views {
+        for view in &ddl.views {
             catalog.view(
                 &format!("{}.{}", view.schema, view.name),
                 view.owner,
@@ -739,7 +749,7 @@ impl ExpectedManagedCatalog {
                 std::iter::empty::<&str>(),
             );
         }
-        for function in &registry.ddl().functions {
+        for function in &ddl.functions {
             catalog.function(
                 &format!(
                     "{}.{}({})",
@@ -758,10 +768,22 @@ impl ExpectedManagedCatalog {
         target: &CompiledRegistry,
         archive: &crate::package::VerifiedPredecessorPackage,
     ) -> (Self, Option<Self>) {
-        let compiled =
-            Self::compiled(&target.with_migration_baseline_schema(archive.migration_baseline()));
+        let registry = target.with_migration_baseline_schema(archive.migration_baseline());
+        let compiled = Self::compiled(&registry);
         if archive.predates_hook_retention_function() {
-            (compiled.clone().v059_predecessor(), Some(compiled))
+            let historical = match archive.membership_locks() {
+                MembershipLocks::V058 => {
+                    let ddl = crate::generated_ddl::generate_ddl_with_locks(
+                        registry.entities(),
+                        registry.physical_names(),
+                        registry.actions(),
+                        MembershipLocks::V058,
+                    );
+                    Self::from_ddl(&registry, &ddl, MembershipLocks::V058)
+                }
+                MembershipLocks::Current => compiled.clone(),
+            };
+            (historical.v059_predecessor(), Some(compiled))
         } else {
             (compiled, None)
         }
@@ -810,11 +832,12 @@ impl ExpectedManagedCatalog {
         self
     }
 
-    fn base() -> Self {
+    fn base(membership_locks: MembershipLocks) -> Self {
         let mut catalog = Self {
             objects: BTreeSet::new(),
             column_privileges: BTreeSet::new(),
             policies: BTreeSet::new(),
+            membership_locks,
         };
         for schema in MANAGED_SCHEMAS {
             catalog.schema(schema);
@@ -1678,6 +1701,7 @@ async fn verify_closed_ambient_catalog(
         })
         .map(|object| object.name.as_str())
         .collect();
+    let lock_returns_rows = expected_catalog.membership_locks == MembershipLocks::Current;
     let row = client
         .query_one(
             "SELECT
@@ -1735,8 +1759,8 @@ async fn verify_closed_ambient_catalog(
                                 OR (p.proname ~ '^membership_lock_[0-9a-f]{24}$'
                                     AND ('registry_context.' || p.proname || '(uuid)') = ANY($6::text[])
                                     AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'uuid'
-                                    AND p.prorettype = 'record'::regtype
-                                    AND p.proretset
+                                    AND p.prorettype = CASE WHEN $7::boolean THEN 'record'::regtype ELSE 'boolean'::regtype END
+                                    AND p.proretset = $7::boolean
                                     AND NOT p.prosecdef
                                     AND p.provolatile = 'v'
                                     AND p.prokind = 'f'
@@ -1849,7 +1873,15 @@ async fn verify_closed_ambient_catalog(
                  ) OR EXISTS (
                      SELECT 1 FROM pg_catalog.pg_publication WHERE puballtables
                  )",
-            &[&MANAGED_SCHEMAS, &projection_identities, &projection_returns, &projection_sets, &projection_definers, &membership_identities],
+            &[
+                &MANAGED_SCHEMAS,
+                &projection_identities,
+                &projection_returns,
+                &projection_sets,
+                &projection_definers,
+                &membership_identities,
+                &lock_returns_rows,
+            ],
         )
         .await?;
     if (0..5).any(|index| row.get::<_, bool>(index)) {
@@ -2764,6 +2796,85 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tooling")]
+    fn v058_membership_catalog(fixture: &str) -> (ExpectedManagedCatalog, ExpectedManagedCatalog) {
+        let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixture)
+            .join("package");
+        let context = crate::package::PackageLoadContext {
+            posture: registry_platform_config::Posture::Development,
+        };
+        let (seal, registry) =
+            crate::package::load_predecessor_rehearsal_baseline(&archive, &context).unwrap();
+        assert_eq!(seal.compiler_release(), Some("0.58.0"));
+        let (historical, current) = ExpectedManagedCatalog::for_predecessor(&registry, &seal);
+        assert!(current.as_ref() == Some(&ExpectedManagedCatalog::compiled(&registry)));
+        (historical, current.unwrap().v059_predecessor())
+    }
+
+    #[cfg(feature = "tooling")]
+    #[test]
+    fn v058_membership_without_apply_has_only_the_target_probe() {
+        let (catalog, later) = v058_membership_catalog("v0.58.0-membership-predecessor");
+        let lock = crate::membership::lock_function_name("clerk", "membership");
+        let target = crate::membership::target_function_name("clerk", "membership");
+        let functions = catalog
+            .objects
+            .iter()
+            .filter(|object| {
+                object.kind == ManagedObjectKind::Function
+                    && object.name.starts_with("registry_context.membership_")
+            })
+            .map(|object| object.name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(functions, [format!("registry_context.{target}(uuid)")]);
+        let removed = later
+            .policies
+            .difference(&catalog.policies)
+            .collect::<Vec<_>>();
+        let [select, update] = removed.as_slice() else {
+            panic!("only the lock's SELECT and UPDATE policies differ");
+        };
+        assert_eq!(select.name, format!("registry_{lock}"));
+        assert_eq!(update.name, format!("registry_{lock}_update"));
+        assert!(catalog.policies.is_subset(&later.policies));
+        let mut expected = catalog.column_privileges.clone();
+        assert!(expected.insert(ManagedColumnPrivilege {
+            table: select.table.clone(),
+            column: "record_id".into(),
+            grantee: "runtime".into(),
+            privilege: "UPDATE".into(),
+            grantable: false,
+        }));
+        assert_eq!(later.column_privileges, expected);
+    }
+
+    #[cfg(feature = "tooling")]
+    #[test]
+    fn v058_membership_with_apply_requires_a_boolean_lock() {
+        let (catalog, later) = v058_membership_catalog("v0.58.0-membership-apply-predecessor");
+        let lock = crate::membership::lock_function_name("clerk", "membership");
+        let helper = catalog
+            .objects
+            .iter()
+            .find(|object| {
+                object.kind == ManagedObjectKind::Function
+                    && object.name == format!("registry_context.{lock}(uuid)")
+            })
+            .expect("Apply requires a lock helper");
+        assert_eq!(helper.owner, DdlObjectOwner::Migration);
+        assert_eq!(
+            helper.runtime_privileges,
+            BTreeSet::from(["EXECUTE".to_owned()])
+        );
+        assert!(catalog.objects == later.objects);
+        assert!(catalog.policies == later.policies);
+        assert!(catalog.column_privileges == later.column_privileges);
+        assert_eq!(catalog.membership_locks, MembershipLocks::V058);
+        assert_eq!(later.membership_locks, MembershipLocks::Current);
+    }
+
     #[test]
     fn v059_predecessor_inventory_differs_only_by_hook_function_and_delivery_deletes() {
         let registry = minimal_compiled_registry();
@@ -2834,6 +2945,7 @@ mod tests {
             objects: expected_objects,
             column_privileges: compiled.column_privileges.clone(),
             policies: compiled.policies.clone(),
+            membership_locks: MembershipLocks::Current,
         };
         assert_eq!(predecessor, expected_predecessor);
 

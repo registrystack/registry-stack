@@ -1613,9 +1613,18 @@ fn stating_profiles<'a>(
     profiles
 }
 
+/// v0.58 locked only Record writes, immediate Invoke and Proposal Apply.
+/// Later compilers lock every Proposal write and return the audited revisions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MembershipLocks {
+    V058,
+    Current,
+}
+
 pub(super) fn probes<'a>(
     entities: &'a BTreeMap<String, CompiledEntity>,
     actions: &'a CompiledActionInventory,
+    locks: MembershipLocks,
 ) -> Vec<MembershipProbe<'a>> {
     let stating = stating_profiles(entities, actions);
     let principal_setting = |profile: &str| {
@@ -1641,7 +1650,7 @@ pub(super) fn probes<'a>(
     }
 
     let mut targets = BTreeSet::new();
-    for (profile, boundary, _) in target_boundaries(actions) {
+    for (profile, boundary, _) in target_boundaries(actions, locks) {
         if targets.insert((profile, boundary.membership_entity.as_str())) {
             probes.push(MembershipProbe {
                 name: target_function_name(profile, &boundary.membership_entity),
@@ -1653,7 +1662,7 @@ pub(super) fn probes<'a>(
         }
     }
     probes.extend(
-        lockable_membership_tables(entities, actions)
+        lockable_membership_tables(entities, actions, locks)
             .into_iter()
             .map(|((profile, source), boundary)| MembershipProbe {
                 name: lock_function_name(profile, source),
@@ -1668,8 +1677,9 @@ pub(super) fn probes<'a>(
 
 fn target_boundaries(
     actions: &CompiledActionInventory,
+    version: MembershipLocks,
 ) -> impl Iterator<Item = (&str, &CompiledMembershipBoundary, bool)> {
-    actions.actions.iter().flat_map(|action| {
+    actions.actions.iter().flat_map(move |action| {
         let action_operation = if action.execution.is_proposal() {
             Operation::Start
         } else {
@@ -1685,7 +1695,8 @@ fn target_boundaries(
                         (
                             grant.profile_id.as_str(),
                             boundary,
-                            matches!(action_operation, Operation::Invoke | Operation::Start),
+                            action_operation == Operation::Invoke
+                                || version == MembershipLocks::Current,
                         )
                     })
                 })
@@ -1695,22 +1706,12 @@ fn target_boundaries(
             CompiledActionExecution::Immediate => &[],
         };
         action_targets.chain(proposal_targets.iter().flat_map(move |grant| {
-            // Every Proposal write locks and audits its admitting membership rows.
-            let locks = grant.operations.iter().any(|operation| {
-                matches!(
-                    operation,
-                    ProposalOperation::Answer
-                        | ProposalOperation::Edit
-                        | ProposalOperation::Add
-                        | ProposalOperation::Submit
-                        | ProposalOperation::Revise
-                        | ProposalOperation::Cancel
-                        | ProposalOperation::Apply
-                        | ProposalOperation::Rebase
-                        | ProposalOperation::Retry
-                        | ProposalOperation::Message
-                )
-            });
+            let locks = if version == MembershipLocks::V058 {
+                grant.operations.contains(&ProposalOperation::Apply)
+            } else {
+                // Every Proposal write locks and audits its admitting membership rows.
+                grant.operations.iter().copied().any(is_proposal_write)
+            };
             grant.targets.iter().flat_map(move |target| {
                 target
                     .membership_boundaries
@@ -1729,6 +1730,7 @@ pub(crate) fn lock_function_name(profile: &str, source: &str) -> String {
 pub(crate) fn lockable_membership_tables<'a>(
     entities: &'a BTreeMap<String, CompiledEntity>,
     actions: &'a CompiledActionInventory,
+    version: MembershipLocks,
 ) -> BTreeMap<(&'a str, &'a str), &'a CompiledMembershipBoundary> {
     let mut tables = BTreeMap::new();
     for entity in entities.values() {
@@ -1755,7 +1757,7 @@ pub(crate) fn lockable_membership_tables<'a>(
             }
         }
     }
-    for (profile, boundary, locks) in target_boundaries(actions) {
+    for (profile, boundary, locks) in target_boundaries(actions, version) {
         if locks {
             tables.insert((profile, boundary.membership_entity.as_str()), boundary);
         }
