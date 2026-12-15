@@ -1143,7 +1143,10 @@ starts at the later floor named below.
 Before 1.0, the forward path covers the immediate predecessor and follows the
 documented state boundary for each product. From v0.49.0, Evidence and
 Messaging upgrade in place.
-An operator on an older release upgrades one release at a time.
+Operators normally upgrade one release at a time.
+From a v0.58.x or v0.59.x seal, operators
+[upgrade BReg directly to v0.60.0](../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-breg-directly-to-v0600)
+in one activation. This BReg exception does not change the rehearsal floor.
 A patch release does not move the floor of its minor line, so its rehearsal
 may still start from the release before that line. The workflow does not do
 that by itself: it starts from the newest published release, which for a patch
@@ -1185,8 +1188,8 @@ changelog describes. `v0.48.0` retained both products' state without a
 migration. In the move to `v0.49.0`, Messaging continued its state. Evidence
 kept `v0.48.0` authority and audit readable with the matching release and
 started fresh authority and audit for the migrated authoring. `v0.50.0`
-retained both products' state without a migration. Bring older state through
-each intervening release first.
+retained both products' state without a migration. Bring older Evidence and
+Messaging state through each intervening release first.
 The retained path started at `v0.42.0` because no product reads `v0.41.0` state:
 BReg and Casework start on a fresh database, Evidence starts at its normalized
 `v0.42.0` baseline, and Messaging and Scheduling each install a fresh schema
@@ -1787,8 +1790,8 @@ state path started there, needs no move. That PR sets `FORWARD_PATH_FLOOR` in
 `release/scripts/rehearse-upgrade.py` to that release, moves the tags
 `release/scripts/test_rehearse_upgrade.py` asserts on either side of it, and
 restates it where this file's rehearsal section and
-`docs/site/src/content/docs/reference/api-stability.mdx` name the release this
-source reads state from. `check_floor_is_current` in the same script refuses a
+`docs/site/src/content/docs/reference/api-stability.mdx` name the earliest
+release the rehearsal covers. `check_floor_is_current` in the same script refuses a
 floor older than the newest release manifest recorded as `status: released`
 below the workspace version's minor line, so the release tooling tests fail on
 the PR that leaves the floor behind, and the rehearsal refuses to run with one. A
