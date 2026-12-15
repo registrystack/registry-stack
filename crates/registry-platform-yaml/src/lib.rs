@@ -150,9 +150,10 @@ pub use secret::{SecretProvider, SecretReference, SECRET_REFERENCE_PATTERN};
 pub use structure::{Refusal, ScalarHook, ScalarSite, MAXIMUM_DEPTH};
 pub use types::{
     display_text, display_text_comparison_key, duplicate_display_text_pairs,
-    lookalike_local_id_pairs, optional_display_text, BoundedU32, BoundedU64, DataLiteral, Digest,
-    DisplayText, ExternalId, ForeignValue, Identified, LocalId, ProjectIdentity, UniqueIdList,
-    UniqueList, Url, MAXIMUM_EXTERNAL_ID_CHARS, MAXIMUM_URL_CHARS,
+    lookalike_local_id_pairs, optional_display_text, valid_language_tag, BoundedU32, BoundedU64,
+    DataLiteral, Digest, DisplayText, ExternalId, ForeignValue, Identified, LocalId, LocalizedText,
+    LocalizedTextError, ProjectIdentity, UniqueIdList, UniqueList, Url, MAXIMUM_EXTERNAL_ID_CHARS,
+    MAXIMUM_URL_CHARS,
 };
 #[doc(hidden)]
 pub use union::__private;
