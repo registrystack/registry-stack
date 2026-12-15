@@ -508,7 +508,12 @@ def verify_evidence_alone(root, bin_dir):
         },
     }
     source = subprocess.Popen(
-        ["python3", str(checkout / "serve-source.py"), "--port", str(source_port)],
+        [
+            "python3",
+            str(STACK / "products/evidence/tests/fixtures/serve-source.py"),
+            "--port",
+            str(source_port),
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

@@ -389,7 +389,7 @@ with socket.socket() as listener:
 PYPORT
 	)
 	perl -pi -e "s@http://127[.]0[.]0[.]1:8081@http://127.0.0.1:$port@" "$project/local-target.yaml"
-	python3 "$JOURNEY_ROOT/products/evidence/examples/standalone/serve-source.py" --port "$port" &
+	python3 "$JOURNEY_ROOT/products/evidence/tests/fixtures/serve-source.py" --port "$port" &
 	EVIDENCE_SOURCE_PID=$!
 	journey_poll 10 -- evidence_source_ready "$port"
 }

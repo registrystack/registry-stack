@@ -15,18 +15,34 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [total]
+                required:
+                  - total
                 properties:
-                  total: {$ref: "#/components/schemas/Total"}
+                  total:
+                    $ref: "#/components/schemas/Total"
                   record:
                     type: object
                     additionalProperties: false
-                    required: [record_id, birth_date, residence_region, address_canary]
+                    required:
+                      - record_id
+                      - birth_date
+                      - residence_region
+                      - address_canary
                     properties:
-                      record_id: {$ref: "#/components/schemas/RecordId"}
-                      birth_date: {type: string, format: date}
-                      residence_region: {type: string, enum: [north, south]}
-                      address_canary: {type: string, minLength: 1, maxLength: 128}
+                      record_id:
+                        $ref: "#/components/schemas/RecordId"
+                      birth_date:
+                        type: string
+                        format: date
+                      residence_region:
+                        type: string
+                        enum:
+                          - north
+                          - south
+                      address_canary:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
   /licences/{record-id}:
     get:
       parameters:
@@ -39,16 +55,26 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [total]
+                required:
+                  - total
                 properties:
-                  total: {$ref: "#/components/schemas/Total"}
+                  total:
+                    $ref: "#/components/schemas/Total"
                   record:
                     type: object
                     additionalProperties: false
-                    required: [record_id, status]
+                    required:
+                      - record_id
+                      - status
                     properties:
-                      record_id: {$ref: "#/components/schemas/RecordId"}
-                      status: {type: string, enum: [active, suspended, expired]}
+                      record_id:
+                        $ref: "#/components/schemas/RecordId"
+                      status:
+                        type: string
+                        enum:
+                          - active
+                          - suspended
+                          - expired
   /parents/{record-id}:
     get:
       parameters:
@@ -61,28 +87,43 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [total]
+                required:
+                  - total
                 properties:
-                  total: {$ref: "#/components/schemas/Total"}
+                  total:
+                    $ref: "#/components/schemas/Total"
                   record:
                     type: object
                     additionalProperties: false
-                    required: [record_id, complete, parents]
+                    required:
+                      - record_id
+                      - complete
+                      - parents
                     properties:
-                      record_id: {$ref: "#/components/schemas/RecordId"}
-                      complete: {type: boolean}
+                      record_id:
+                        $ref: "#/components/schemas/RecordId"
+                      complete:
+                        type: boolean
                       parents:
                         type: array
                         minItems: 1
                         maxItems: 4
-                        items: {$ref: "#/components/schemas/RecordId"}
+                        items:
+                          $ref: "#/components/schemas/RecordId"
 components:
   parameters:
     RecordId:
       name: record-id
       in: path
       required: true
-      schema: {$ref: "#/components/schemas/RecordId"}
+      schema:
+        $ref: "#/components/schemas/RecordId"
   schemas:
-    RecordId: {type: string, minLength: 1, maxLength: 64}
-    Total: {type: integer, minimum: 0, maximum: 2}
+    RecordId:
+      type: string
+      minLength: 1
+      maxLength: 64
+    Total:
+      type: integer
+      minimum: 0
+      maximum: 2

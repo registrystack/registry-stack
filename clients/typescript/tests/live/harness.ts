@@ -1117,7 +1117,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     const evidenceSourcePort = await freePort()
     const evidenceSource = spawn(
       'python3',
-      [join(repoRoot, 'products/evidence/examples/standalone/serve-source.py'), '--port', String(evidenceSourcePort)],
+      [join(repoRoot, 'products/evidence/tests/fixtures/serve-source.py'), '--port', String(evidenceSourcePort)],
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     tracker.addChild('evidence synthetic source', evidenceSource)
