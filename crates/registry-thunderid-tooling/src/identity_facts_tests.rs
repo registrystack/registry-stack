@@ -138,6 +138,30 @@ fn land() -> IdentityFacts {
     )
 }
 
+const FARMERS: (&str, &str) = ("farmers", "urn:breg:example");
+const LAND: (&str, &str) = ("land", "urn:breg:land");
+
+fn named_merge(
+    documents: Vec<IdentityFacts>,
+    names: &[(&str, &str)],
+) -> Result<MergedFacts, ToolingError> {
+    let audiences = names
+        .iter()
+        .map(|&(name, audience)| (name.to_owned(), audience.to_owned()))
+        .collect();
+    merge_with_audiences(documents, None, &audiences)
+}
+
+#[track_caller]
+fn assert_instance(instance: &ProductFacts, source: &IdentityFacts) {
+    assert_eq!(instance.product, source.product);
+    assert_eq!(instance.audience, source.audience);
+    assert_eq!(instance.access_profiles.len(), source.access_profiles.len());
+    for profile in &source.access_profiles {
+        assert_eq!(instance.access_profiles.get(&profile.id), Some(profile));
+    }
+}
+
 #[track_caller]
 fn assert_refusal(
     result: Result<MergedFacts, ToolingError>,
@@ -162,6 +186,14 @@ const DUPLICATE_INSTANCE: &str = "one product states its facts twice for one aud
 const UNNAMED_INSTANCE: &str = "several identity facts documents state this product, and this one's audience has no name. Name the audience under audiences in the deployment file.";
 
 #[test]
+fn two_instances_of_one_product_merge_under_their_names() {
+    let merged = named_merge(vec![facts(BREG), land()], &[FARMERS, LAND]).expect("two registers");
+    assert_eq!(merged.products.len(), 2);
+    assert_instance(&merged.products["farmers"], &facts(BREG));
+    assert_instance(&merged.products["land"], &land());
+}
+
+#[test]
 fn an_unnamed_instance_of_a_repeated_product_is_refused() {
     assert_refusal(
         merge(vec![facts(BREG), land()]),
@@ -169,18 +201,66 @@ fn an_unnamed_instance_of_a_repeated_product_is_refused() {
         "facts[0]/audience",
         UNNAMED_INSTANCE,
     );
+    assert_refusal(
+        named_merge(vec![facts(BREG), land()], &[FARMERS]),
+        "identity.facts.instance-unnamed",
+        "facts[1]/audience",
+        UNNAMED_INSTANCE,
+    );
 }
 
 #[test]
 fn one_product_stated_twice_for_one_audience_is_refused() {
     for second in [facts(BREG), facts(&BREG.replace("case-read", "other-read"))] {
-        assert_refusal(
-            merge(vec![facts(BREG), second]),
-            "identity.facts.duplicate-product",
-            "facts[1]/product",
-            DUPLICATE_INSTANCE,
-        );
+        for result in [
+            merge(vec![facts(BREG), second.clone()]),
+            named_merge(vec![facts(BREG), second], &[FARMERS]),
+        ] {
+            assert_refusal(
+                result,
+                "identity.facts.duplicate-product",
+                "facts[1]/product",
+                DUPLICATE_INSTANCE,
+            );
+        }
     }
+}
+
+#[test]
+fn an_audience_name_no_facts_state_is_refused() {
+    assert_refusal(
+        named_merge(vec![facts(BREG)], &[LAND]),
+        "identity.deployment.unknown-audience",
+        "deployment/audiences/land",
+        "audiences names an audience that no supplied identity facts document states. Correct the audience, or supply that product's identity facts.",
+    );
+}
+
+#[test]
+fn an_audience_name_that_another_product_uses_is_refused() {
+    assert_refusal(
+        named_merge(
+            vec![facts(BREG), land(), facts(EVIDENCE)],
+            &[("evidence", "urn:breg:example"), LAND],
+        ),
+        "identity.deployment.audience-name-taken",
+        "deployment/audiences/evidence",
+        "an audiences name is also the name of another product in the supplied identity facts. Choose a name no other product uses.",
+    );
+    let merged = named_merge(
+        vec![facts(BREG), land()],
+        &[("breg", "urn:breg:example"), LAND],
+    )
+    .expect("an instance may use its own product name");
+    assert_instance(&merged.products["breg"], &facts(BREG));
+    assert_instance(&merged.products["land"], &land());
+}
+
+#[test]
+fn a_name_for_a_product_stated_once_does_not_change_its_reference() {
+    let merged = named_merge(vec![facts(BREG)], &[FARMERS]).expect("one register");
+    assert_eq!(merged.products.len(), 1);
+    assert_instance(&merged.products["breg"], &facts(BREG));
 }
 
 #[test]
@@ -190,7 +270,7 @@ fn instances_that_declare_one_claim_with_two_types_are_refused() {
         .claims
         .insert("registry_purpose".into(), ClaimType::StringArray);
     assert_refusal(
-        merge(vec![facts(BREG), other]),
+        named_merge(vec![facts(BREG), other], &[FARMERS, LAND]),
         "identity.facts.claim-conflict",
         "facts[1]/claims",
         "one claim is declared with two types",
@@ -202,7 +282,7 @@ fn instances_that_trust_different_issuers_are_refused() {
     let mut other = land();
     other.issuer = "https://other.example".into();
     assert_refusal(
-        merge(vec![facts(BREG), other]),
+        named_merge(vec![facts(BREG), other], &[FARMERS, LAND]),
         "identity.facts.issuer-mismatch",
         "facts[1]/issuer",
         "the products trust different issuers",
@@ -220,6 +300,32 @@ fn two_instances_cannot_both_take_the_person_audience() {
         "facts[1]/product",
         DUPLICATE_INSTANCE,
     );
+}
+
+#[test]
+fn the_merge_of_instances_does_not_depend_on_document_order() {
+    let forward = named_merge(vec![facts(BREG), land()], &[FARMERS, LAND]).expect("farmers first");
+    let reverse = named_merge(vec![land(), facts(BREG)], &[FARMERS, LAND]).expect("land first");
+    assert!(
+        forward == reverse,
+        "document order changed the merged facts"
+    );
+}
+
+#[test]
+fn two_evidence_services_merge_under_their_names() {
+    let second = facts(&EVIDENCE.replace("urn:evidence:example", "urn:evidence:other"));
+    let merged = named_merge(
+        vec![facts(EVIDENCE), second.clone()],
+        &[
+            ("residence", "urn:evidence:example"),
+            ("licence", "urn:evidence:other"),
+        ],
+    )
+    .expect("two Evidence services");
+    assert_eq!(merged.products.len(), 2);
+    assert_instance(&merged.products["residence"], &facts(EVIDENCE));
+    assert_instance(&merged.products["licence"], &second);
 }
 
 #[test]
