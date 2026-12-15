@@ -929,6 +929,42 @@ fn export_preview_passes_its_output_and_needs_only_the_product_tools() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("--output"));
 }
 
+fn assert_current_project_target(action: &str) {
+    let tools = SourceTools::new();
+    write_plan(&tools.project, &["breg"]);
+    for (format, options) in [
+        (&[][..], &[][..]),
+        (&["--format", "json"][..], &["--json"][..]),
+    ] {
+        let output = tools
+            .command()
+            .current_dir(&tools.project)
+            .args(format)
+            .args(["dev", action])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(
+            hosted(&output),
+            (
+                "bregctl".to_owned(),
+                runner_arguments(action, options, Path::new("."))
+            )
+        );
+    }
+}
+
+#[test]
+fn dev_start_defaults_to_current_project() {
+    assert_current_project_target("start");
+}
+
+#[test]
+fn dev_stop_defaults_to_current_project() {
+    assert_current_project_target("stop");
+}
+
 #[test]
 fn dev_actions_encode_the_public_contract_and_launcher_json_format() {
     let tools = SourceTools::new();
