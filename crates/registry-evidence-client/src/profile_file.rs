@@ -226,6 +226,7 @@ fn definition_is_requestable(
         audience: contracts.audience.clone(),
         issued_by: contracts.issued_by.clone(),
         provided_by: contracts.provided_by.clone(),
+        issuer_display: None,
         maximum_holder_bound_batch_size: 1,
         definitions: vec![definition.clone()],
     }

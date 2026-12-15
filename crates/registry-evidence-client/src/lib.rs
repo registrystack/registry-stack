@@ -195,9 +195,10 @@ pub use config::{
     DEFAULT_MAXIMUM_RESPONSE_BYTES,
 };
 pub use definitions::{
-    ConceptForm, DefinitionAlternative, DefinitionCardinality, DefinitionConcept, DefinitionKind,
-    DefinitionRequestShape, DefinitionResponseFormat, DefinitionSelector, DefinitionSubject,
-    EvidenceDefinition, EvidenceDefinitionsDocument, SelectorField, SelectorValueOrigin,
+    ConceptForm, DefinitionAlternative, DefinitionCardinality, DefinitionConcept,
+    DefinitionDisplay, DefinitionKind, DefinitionRequestShape, DefinitionResponseFormat,
+    DefinitionSelector, DefinitionSubject, DisplayLogo, EvidenceDefinition,
+    EvidenceDefinitionsDocument, IssuerDisplay, SelectorField, SelectorValueOrigin,
     EVIDENCE_DEFINITIONS_SCHEMA_V1,
 };
 pub use error::{EvidenceClientError, TransportKind};
@@ -233,6 +234,7 @@ pub use progressive::{
 };
 pub use registry_platform_httputil::ExchangeAuthorization;
 pub use registry_platform_httputil::PeerPolicy;
+pub use registry_platform_yaml::LocalizedText;
 pub use request::SelectorValue;
 pub use request_batch::{
     EvidenceRequestBatchItemSpec, EvidenceRequestBatchSpec, PreparedEvidenceRequestBatch,
