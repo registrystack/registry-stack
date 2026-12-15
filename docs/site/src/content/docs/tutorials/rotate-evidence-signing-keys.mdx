@@ -40,8 +40,7 @@ wrote <target>/public-keys/<successor-thumbprint>.jwk.json (kid <successor-thumb
 
 Keep the predecessor's file. A deployment target cannot author a published-key overlap or a
 signing-key denylist (the bundle carries `publishedPublicJwkFiles: []` and `revokedKeyIds: []`), so
-rotation relies on overlap trust that consumers hold, set up as in
-[Manage verifier trust](../../configure/verify-an-evidence-answer/#trust-the-providers-keys). Give consumers both keys as one set:
+consumers must trust both keys during the switch. Give them both keys as one set.
 
 ```sh
 rstack evidence jwks --output "<overlap.jwks.json>" \
@@ -53,9 +52,12 @@ rstack evidence jwks --output "<overlap.jwks.json>" \
 wrote <overlap.jwks.json>
 ```
 
+Ask consumers to [update their trusted keys](../../configure/verify-an-evidence-answer/#trust-the-providers-keys)
+and [refresh each running profile-based client](../../reference/client-api/#read-a-client-from-a-profile).
 Confirm every consumer trusts the successor before you switch the signer.
 
-{/* Evidence: crates/registry-evidencectl/src/authoring.rs, render_local_bundle; products/evidence/contracts/bundle.schema.yaml; crates/registry-evidencectl/src/jwk.rs, run_from_pem */}
+{/* Evidence: crates/registry-evidence-client/src/client.rs, refresh_metadata;
+    crates/registry-evidencectl/src/authoring.rs, render_local_bundle; products/evidence/contracts/bundle.schema.yaml; crates/registry-evidencectl/src/jwk.rs, run_from_pem */}
 
 ## Build and activate the successor
 
