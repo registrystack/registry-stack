@@ -25,6 +25,7 @@
     "product": "Registry Stack Evidence and evidence-oid4vci",
     "version": "0.60.0",
     "build": "Development build (debug, cargo build --locked)",
+    "provenance": "The after runs took place before the OpenAPI logo constraint and its tests were added, and neither changes the served metadata or the credential.",
     "posture": "development, validationMode supervised-local-development",
     "credentialIssuer": "https://issuer.rig3339.test",
     "providerId": "https://evidence.rig3339.test",
@@ -78,6 +79,81 @@
       "logo": "uri only"
     },
     "conceptIdentifiers": "URNs"
+  },
+  "beforeRun": {
+    "mainCommit": "bd6e73ef84a69b609a88761eed1050cef06481ad",
+    "deviceLanguage": "en",
+    "trustPromptIssuerName": "Blank on the business registration prompt. The wallet showed no prompt for the trading licence.",
+    "homeScreen": {
+      "cards": [
+        {
+          "configuration": "urn:example:requirement:trading-licence:v1",
+          "title": "Identity Card",
+          "logo": "none",
+          "colors": "wallet default (white card)"
+        },
+        {
+          "configuration": "urn:example:requirement:business-registration:v1",
+          "title": "Identity Card",
+          "logo": "none",
+          "colors": "wallet default (white card)"
+        }
+      ],
+      "typesDistinguishable": false
+    },
+    "details": {
+      "urn:example:requirement:business-registration:v1": [
+        "Status",
+        "Id Type",
+        "Urn:example:concept:business-status:v1",
+        "Assurance Profile",
+        "Organisation Name",
+        "Registration Number",
+        "Registered On",
+        "Configuration Revision",
+        "Expires At",
+        "Issued At",
+        "Issuer",
+        "Issued By",
+        "JWT ID",
+        "Observed At",
+        "Provided By",
+        "Purpose",
+        "Form",
+        "Position",
+        "Provides Value For",
+        "Schema",
+        "Subject",
+        "Subject Binding",
+        "Subjects / Binding",
+        "Role",
+        "Supports Requirement",
+        "Verifiable Credential Type"
+      ],
+      "urn:example:requirement:trading-licence:v1": [
+        "Status",
+        "Id Type",
+        "Urn:example:concept:trading-licence-status:v1",
+        "Urn:example:concept:trading-licence-number:v1",
+        "Urn:example:concept:licensed-activity:v1",
+        "Assurance Profile",
+        "Configuration Revision",
+        "Expires At",
+        "Issued At",
+        "Issuer",
+        "Issued By",
+        "JWT ID",
+        "Observed At",
+        "Provided By",
+        "Purpose",
+        "Subject",
+        "Subject Binding",
+        "Subjects / Binding",
+        "Role",
+        "Supports Requirement",
+        "Verifiable Credential Type"
+      ]
+    }
   },
   "publishedMetadata": {
     "authorization_servers": [
