@@ -518,6 +518,25 @@ fn check_as_json_reports_the_envelope_on_success_and_refusal() {
 }
 
 #[test]
+fn offline_check_refuses_a_runtime_file_writable_by_others() {
+    let deployment = Deployment::stage("adult-status");
+    let runtime = deployment.path("runtime.yaml");
+    deployment.seal();
+    let sealed = invoke(&runtime, &["check"]);
+    set_mode(&runtime, 0o446);
+    let writable = invoke(&runtime, &["check"]);
+    deployment.unseal();
+
+    assert_success(&sealed, "Evidence package ", " requirements)\n");
+    assert_one_check_error(
+        &writable,
+        1,
+        "platform.runtime-config.unsafe-file",
+        &format!("`{}` is writable by others", runtime.display()),
+    );
+}
+
+#[test]
 fn runtime_check_and_startup_refuse_the_v052_runtime_header() {
     let deployment = Deployment::stage("adult-status");
     let runtime = deployment.path("runtime.yaml");
