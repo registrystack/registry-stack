@@ -424,11 +424,16 @@ fn display_order_names_each_output_once() {
     let mut document = project_document();
     document["assertionDefinitions"]["active-status"]["outputs"]["verified"] =
         json!({"concept": "urn:example:concept:verified", "type": "boolean"});
-    for order in [json!(["active", "active"]), json!(["missing"])] {
+    for (order, index) in [
+        (json!(["active", "active"]), 1),
+        (json!(["missing"]), 0),
+        (json!(["active", "verified", "active", "missing"]), 2),
+        (json!(["verified", "missing", "verified"]), 1),
+    ] {
         document["assertionDefinitions"]["active-status"]["display"] = json!({"order": order});
         assert_project_refusal(
             &serde_json::to_vec_pretty(&document).unwrap(),
-            "/assertionDefinitions/active-status/display/order",
+            &format!("/assertionDefinitions/active-status/display/order/{index}"),
             "evidence.project.display-order",
             "display.order must name outputs of this definition, each once",
         );
@@ -462,6 +467,8 @@ fn a_logo_uri_is_https_without_credentials() {
     assert!(project::read_project("evidence.json", &with_uri(&maximum)).is_ok());
 }
 
+const COLOR_MESSAGE: &str = "write backgroundColor and textColor together, each in quotes as # followed by six hexadecimal digits";
+
 #[test]
 fn colors_are_written_together_as_six_hex_digits() {
     let mut document = project_document();
@@ -476,14 +483,60 @@ fn colors_are_written_together_as_six_hex_digits() {
                 &serde_json::to_vec_pretty(&document).unwrap(),
                 &path,
                 "evidence.project.display-color",
-                "write backgroundColor and textColor together, each as # followed by six hexadecimal digits",
+                COLOR_MESSAGE,
             );
         };
         refuse(json!({(field): "#12107C"}));
+        refuse(json!({(field): null, (other): "#FFFFFF"}));
         for invalid in ["12107C", "#FFF", "#12107CFF", "#FFFFFG"] {
             refuse(json!({(field): invalid, (other): "#FFFFFF"}));
         }
     }
+}
+
+#[test]
+fn unquoted_yaml_colors_point_to_the_empty_member() {
+    for (field, other) in [
+        ("backgroundColor", "textColor"),
+        ("textColor", "backgroundColor"),
+    ] {
+        let yaml = format!(
+            r##"apiVersion: {}
+kind: EvidenceProject
+assertionDefinitions:
+  active-status:
+    display:
+      {field}: #12107C
+      {other}: "#FFFFFF"
+"##,
+            project::PROJECT_API_VERSION
+        );
+        let report = project::read_project("evidence.yaml", yaml.as_bytes()).unwrap_err();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected one diagnostic at {field}");
+        };
+        assert_eq!(diagnostic.code, "evidence.project.display-color");
+        assert_eq!(
+            diagnostic.path,
+            format!("/assertionDefinitions/active-status/display/{field}")
+        );
+        assert!(diagnostic.message == COLOR_MESSAGE);
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!(source.file, "evidence.yaml");
+        assert_eq!((source.line, source.column), (Some(6), Some(7)));
+    }
+}
+
+#[test]
+fn a_null_display_order_keeps_the_reader_diagnostic() {
+    let mut document = project_document();
+    document["assertionDefinitions"]["active-status"]["display"] = json!({"order": null});
+    assert_project_refusal(
+        &serde_json::to_vec_pretty(&document).unwrap(),
+        "/assertionDefinitions/active-status/display/order",
+        "config.null-value",
+        "null is never a value; an empty value after a key is null too",
+    );
 }
 
 #[test]
