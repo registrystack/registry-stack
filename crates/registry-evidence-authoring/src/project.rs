@@ -4,15 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use registry_platform_yaml::{
     duplicate_display_text_diagnostics, local_id_collision_diagnostics, lookalike_local_id_pairs,
     ApiVersion, AuthoredDisplayText, AuthoredId, BoundedU64, Decoded, Diagnostic, DisplayText,
-    EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, ProjectIdentity, Reader, Refusal,
-    RemovedKey, Report, ScalarHook, ScalarSite, UniqueList,
+    Document, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, LocalizedText,
+    LocalizedTextError, ProjectIdentity, Reader, Refusal, RemovedKey, Report, ScalarHook,
+    ScalarSite, Severity, UniqueList,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
     finding::{FieldPath, Finding},
-    formats::{findings_report, AuthoredExpressions},
+    formats::{finding_action, finding_code, finding_diagnostic, AuthoredExpressions},
 };
 
 pub const MAX_VALIDITY_SECONDS: u64 = 31_536_000;
@@ -186,17 +187,10 @@ pub struct FunctionCall {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssertionDefinition {
-    /// Optional presentation label. Stable references use the identifier.
-    #[serde(
-        default,
-        deserialize_with = "registry_platform_yaml::optional_display_text",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "Option<registry_platform_yaml::DisplayText>")
-    )]
-    pub label: Option<String>,
+    /// Optional presentation label as plain text or translations by language tag.
+    /// Stable references use the identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LocalizedText>,
     /// Human explanation for authors and reviewers; excluded from behavior revisions.
     #[serde(
         default,
@@ -492,17 +486,10 @@ pub enum ProjectionDisclosure {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Output {
-    /// Optional presentation label. Stable references use the identifier.
-    #[serde(
-        default,
-        deserialize_with = "registry_platform_yaml::optional_display_text",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "Option<registry_platform_yaml::DisplayText>")
-    )]
-    pub label: Option<String>,
+    /// Optional presentation label as plain text or translations by language tag.
+    /// Stable references use the identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LocalizedText>,
     /// Human explanation for authors and reviewers; excluded from behavior revisions.
     #[serde(
         default,
@@ -733,14 +720,23 @@ pub fn read_project(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceProject>
         .with_hook(&mut hook)
         .decode::<EvidenceProject>(bytes, &Expect::one(&PROJECT))?;
     let integrity = project_integrity_diagnostics(&mut decoded);
-    let mut diagnostics = findings_report(
-        &decoded.document,
-        "project",
-        validate_project_without_id_collisions(&decoded.value),
-    )
-    .into_diagnostics();
-    diagnostics.extend(integrity);
-    let report = decoded.document.report_with(diagnostics);
+    let mut findings = validate_project_without_id_collisions(&decoded.value);
+    findings.extend(check_localized_labels(
+        &decoded.value,
+        Some(&mut decoded.document),
+    ));
+    let document = &decoded.document;
+    let diagnostics = findings.iter().map(|finding| match finding.code {
+        "display-label" | "display-locale" => document.diagnostic_at_key(
+            Severity::Error,
+            &finding_code("project", finding.code),
+            &finding.field.to_json_pointer(),
+            &finding.message,
+            finding_action(finding.code),
+        ),
+        _ => finding_diagnostic(document, "project", finding),
+    });
+    let report = document.report_with(diagnostics.chain(integrity));
     if report.has_errors() {
         return Err(report);
     }
@@ -906,19 +902,20 @@ fn project_id_collision_diagnostics(
         .collect()
 }
 
+fn label_warnings(
+    document: &Document,
+    code: &str,
+    kind: &str,
+    values: &[(String, String, String)],
+) -> Vec<Diagnostic> {
+    let entries = values
+        .iter()
+        .map(|(id, text, pointer)| AuthoredDisplayText { id, text, pointer })
+        .collect::<Vec<_>>();
+    duplicate_display_text_diagnostics(document, code, kind, &entries)
+}
+
 fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<Diagnostic> {
-    fn warnings(
-        document: &registry_platform_yaml::Document,
-        code: &str,
-        kind: &str,
-        values: &[(String, String, String)],
-    ) -> Vec<Diagnostic> {
-        let entries = values
-            .iter()
-            .map(|(id, text, pointer)| AuthoredDisplayText { id, text, pointer })
-            .collect::<Vec<_>>();
-        duplicate_display_text_diagnostics(document, code, kind, &entries)
-    }
     let project = &decoded.value;
     let document = &decoded.document;
     let errors = project_id_collision_diagnostics(document, project);
@@ -976,28 +973,9 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
                 })
                 .collect(),
         ),
-        (
-            "evidence.project.duplicate-assertion-label",
-            "assertion definitions",
-            project
-                .assertion_definitions
-                .iter()
-                .map(|(id, item)| {
-                    let (text, member) = item
-                        .label
-                        .as_ref()
-                        .map_or((&item.question, "question"), |label| (label, "label"));
-                    let pointer = format!(
-                        "/assertionDefinitions/{}/{member}",
-                        registry_platform_yaml::escape_pointer_segment(id.as_str())
-                    );
-                    (id.as_str().to_owned(), text.clone(), pointer)
-                })
-                .collect(),
-        ),
     ];
     for (code, kind, values) in &top_groups {
-        found_warnings.extend(warnings(document, code, kind, values));
+        found_warnings.extend(label_warnings(document, code, kind, values));
     }
     for (profile_id, profile) in &project.selector_profiles {
         let values = profile
@@ -1014,32 +992,10 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
                 })
             })
             .collect::<Vec<_>>();
-        found_warnings.extend(warnings(
+        found_warnings.extend(label_warnings(
             document,
             "evidence.project.duplicate-selector-field-label",
             "selector fields",
-            &values,
-        ));
-    }
-    for (assertion_id, assertion) in &project.assertion_definitions {
-        let values = assertion
-            .outputs
-            .iter()
-            .filter_map(|(id, output)| {
-                output.label.as_ref().map(|label| {
-                    let pointer = format!(
-                        "/assertionDefinitions/{}/outputs/{}/label",
-                        registry_platform_yaml::escape_pointer_segment(assertion_id.as_str()),
-                        registry_platform_yaml::escape_pointer_segment(id.as_str())
-                    );
-                    (id.as_str().to_owned(), label.clone(), pointer)
-                })
-            })
-            .collect::<Vec<_>>();
-        found_warnings.extend(warnings(
-            document,
-            "evidence.project.duplicate-output-label",
-            "assertion outputs",
             &values,
         ));
     }
@@ -1051,6 +1007,7 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
 
 pub fn validate_project(project: &EvidenceProject) -> Vec<Finding> {
     let mut findings = validate_project_without_id_collisions(project);
+    findings.extend(check_localized_labels(project, None));
     findings.extend(project_id_collision_findings(project));
     findings
 }
@@ -1860,15 +1817,10 @@ fn validate_project_display_text(project: &EvidenceProject) -> Vec<Finding> {
         let at = FieldPath::root()
             .key("assertionDefinitions")
             .map_key(id.to_string());
-        validate_presentation(
-            definition.label.as_deref(),
-            definition.description.as_deref(),
-            &at,
-            &mut findings,
-        );
+        validate_presentation(None, definition.description.as_deref(), &at, &mut findings);
         for (id, output) in &definition.outputs {
             validate_presentation(
-                output.label.as_deref(),
+                None,
                 output.description.as_deref(),
                 &at.clone().key("outputs").map_key(id.to_string()),
                 &mut findings,
@@ -1886,6 +1838,139 @@ fn validate_project_display_text(project: &EvidenceProject) -> Vec<Finding> {
     findings
 }
 
+const UNSAFE_DISPLAY_TEXT: &str = "display text contains a character that cannot be shown safely";
+
+fn check_localized_labels(
+    project: &EvidenceProject,
+    document: Option<&mut Document>,
+) -> Vec<Finding> {
+    type LabelGroups = BTreeMap<Option<String>, Vec<(String, String, String)>>;
+
+    let mut findings = Vec::new();
+    let mut warnings = Vec::new();
+    let mut check =
+        |groups: &mut LabelGroups, id: &LocalId, label: &LocalizedText, path: FieldPath| {
+            if let Err(error) = label.validate() {
+                findings.push(label_finding(document.as_deref(), path, error));
+                return;
+            }
+            if document.is_none() {
+                return;
+            }
+            let pointer = path.to_json_pointer();
+            match label {
+                LocalizedText::Plain(text) => {
+                    groups
+                        .entry(None)
+                        .or_default()
+                        .push((id.to_string(), text.clone(), pointer))
+                }
+                LocalizedText::Localized(translations) => {
+                    for (tag, text) in translations {
+                        let segment = registry_platform_yaml::escape_pointer_segment(tag);
+                        groups
+                            .entry(Some(tag.to_ascii_lowercase()))
+                            .or_default()
+                            .push((id.to_string(), text.clone(), format!("{pointer}/{segment}")));
+                    }
+                }
+            }
+        };
+
+    let mut definitions = LabelGroups::new();
+    for (id, definition) in &project.assertion_definitions {
+        let base = FieldPath::root()
+            .key("assertionDefinitions")
+            .map_key(id.to_string());
+        if let Some(label) = &definition.label {
+            check(&mut definitions, id, label, base.clone().key("label"));
+        } else if document.is_some() {
+            definitions.entry(None).or_default().push((
+                id.to_string(),
+                definition.question.clone(),
+                base.clone().key("question").to_json_pointer(),
+            ));
+        }
+        let mut outputs = LabelGroups::new();
+        for (name, output) in &definition.outputs {
+            if let Some(label) = &output.label {
+                let path = base
+                    .clone()
+                    .key("outputs")
+                    .map_key(name.to_string())
+                    .key("label");
+                check(&mut outputs, name, label, path);
+            }
+        }
+        if let Some(document) = document.as_deref() {
+            for values in outputs.values() {
+                warnings.extend(label_warnings(
+                    document,
+                    "evidence.project.duplicate-output-label",
+                    "assertion outputs",
+                    values,
+                ));
+            }
+        }
+    }
+    if let Some(document) = document {
+        for values in definitions.values() {
+            warnings.extend(label_warnings(
+                document,
+                "evidence.project.duplicate-assertion-label",
+                "assertion definitions",
+                values,
+            ));
+        }
+        for warning in warnings {
+            document.push_warning(warning);
+        }
+    }
+    findings
+}
+
+fn label_finding(
+    document: Option<&Document>,
+    path: FieldPath,
+    error: LocalizedTextError<'_>,
+) -> Finding {
+    let locale = |tag: &str| {
+        Finding::new(
+            path.clone().map_key(tag),
+            "display-locale",
+            "write each language as a language tag such as en or pt-BR, once",
+        )
+    };
+    match error {
+        LocalizedTextError::Bounds => Finding::new(
+            path,
+            "display-label",
+            "write a label of 1 to 256 bytes, in at most 32 languages",
+        ),
+        LocalizedTextError::Locale(tag) => locale(tag),
+        LocalizedTextError::DuplicateLocale(first, second) => {
+            // The map orders tags by spelling. Blame the later spelling in the file.
+            let position = |tag: &str| {
+                document?
+                    .key_span_of(&path.clone().map_key(tag).to_json_pointer())
+                    .map(|span| span.start)
+            };
+            locale(if position(first) > position(second) {
+                first
+            } else {
+                second
+            })
+        }
+        LocalizedTextError::DisplayText(tag) => {
+            let field = match tag {
+                Some(tag) => path.map_key(tag),
+                None => path,
+            };
+            Finding::new(field, "display-text", UNSAFE_DISPLAY_TEXT)
+        }
+    }
+}
+
 pub(crate) fn validate_presentation(
     label: Option<&str>,
     description: Option<&str>,
@@ -1897,7 +1982,7 @@ pub(crate) fn validate_presentation(
             findings.push(Finding::new(
                 at.clone().key(field),
                 "display-text",
-                "display text contains a character that cannot be shown safely",
+                UNSAFE_DISPLAY_TEXT,
             ));
         }
     }

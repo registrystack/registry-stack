@@ -3,7 +3,7 @@ use registry_evidence_authoring::{
     project::{self, FunctionInterface},
     selector, target,
 };
-use registry_platform_yaml::{read_document, Expect, LocalId, Severity};
+use registry_platform_yaml::{read_document, Expect, LocalId, LocalizedText, Severity};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -202,7 +202,7 @@ fn constructed_presentation_fields_share_display_text_validation() {
                     .values_mut()
                     .next()
                     .unwrap()
-                    .label = Some(value.to_owned());
+                    .label = Some(LocalizedText::Plain(value.to_owned()));
             },
         ),
         (
@@ -305,6 +305,36 @@ fn a_language_map_refuses_a_malformed_or_repeated_tag() {
             &format!("/{tag}"),
             "evidence.project.display-locale",
             "write each language as a language tag such as en or pt-BR, once",
+        );
+    }
+}
+
+#[test]
+fn a_repeated_language_points_at_the_later_key_in_source_order() {
+    for parent in LABEL_PARENTS {
+        // Write the keys directly so serializing a JSON map cannot sort them.
+        let bytes = project_with_label(parent, &json!("placeholder"));
+        let source = String::from_utf8(bytes).unwrap().replace(
+            r#""placeholder""#,
+            r#"{"pt-br": "Estado", "pt-BR": "Estado"}"#,
+        );
+        let report = project::read_project("evidence.json", source.as_bytes()).unwrap_err();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected one duplicate language diagnostic");
+        };
+        assert_eq!(diagnostic.code, "evidence.project.display-locale");
+        assert_eq!(diagnostic.path, format!("{parent}/label/pt-BR"));
+        let document = read_document(
+            "evidence.json",
+            source.as_bytes(),
+            &Expect::one(&project::PROJECT),
+        )
+        .unwrap();
+        let at = document.key_span_of(&diagnostic.path).unwrap().start;
+        let position = diagnostic.source.as_ref().unwrap();
+        assert_eq!(
+            (position.line, position.column),
+            (Some(at.line), Some(at.column))
         );
     }
 }
