@@ -138,6 +138,41 @@ fn dev_schema_checks_tcp_connection_names_and_addresses() {
 }
 
 #[test]
+fn dev_schema_checks_evidence_source_mocks_and_ask_on_start() {
+    let documents = documents().unwrap();
+    let mut plan = example("products/evidence/examples/standalone/dev.yaml");
+    plan["sourceMocks"] = json!({"synthetic-register": {"configFile": "mocks/source.yaml"}});
+    plan["askOnStart"] = json!({"definition": "adult-status", "subject": "adult", "as": "caller"});
+
+    for (name, document) in [
+        ("generated", documents["dev.v1alpha1.schema.json"].as_str()),
+        (
+            "committed",
+            include_str!("../../../products/platform/generated/dev/dev.v1alpha1.schema.json"),
+        ),
+    ] {
+        let schema = compile(document);
+        assert!(schema.is_valid(&plan), "{name} schema rejected the starter");
+        for (key, invalid) in [
+            ("sourceMocks", json!({"synthetic-register": {}})),
+            (
+                "askOnStart",
+                json!({"definition": "adult-status", "subject": "adult"}),
+            ),
+        ] {
+            let mut changed = plan.clone();
+            changed.as_object_mut().unwrap().remove(key);
+            assert!(schema.is_valid(&changed), "{name} schema required {key}");
+            changed[key] = invalid;
+            assert!(
+                !schema.is_valid(&changed),
+                "{name} schema accepted incomplete {key}"
+            );
+        }
+    }
+}
+
+#[test]
 fn dev_schema_accepts_only_the_evidence_connection_and_identity() {
     let schema = compile(&documents().unwrap()["dev.v1alpha1.schema.json"]);
     let mut project = example("products/platform/examples/licensing/dev.yaml");
