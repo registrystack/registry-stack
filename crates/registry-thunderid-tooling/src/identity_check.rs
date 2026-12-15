@@ -100,7 +100,10 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
                 return report;
             }
         };
-        if let Err(refused) = service.validate_references(&BTreeSet::new(), |_, _| None) {
+        // Without facts, audience names resolve products but profiles cannot be checked.
+        if let Err(refused) = service.validate_references(&BTreeSet::new(), |product, _| {
+            deployment.audiences.contains_key(product).then_some(true)
+        }) {
             report.extend(refused);
         }
         for (group, principals) in [
