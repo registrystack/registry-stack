@@ -134,9 +134,21 @@ impl RoleDocument {
         assigned: &BTreeSet<&str>,
         has_profile: impl Fn(&str, &str) -> Option<bool>,
     ) -> Result<(), Report> {
+        self.validate_instance_references(assigned, has_profile, |_| false)
+    }
+
+    /// Resolve instance names first. If a reference is missing, distinguish a
+    /// product supplied under other names from one absent from this deployment.
+    pub fn validate_instance_references(
+        &self,
+        assigned: &BTreeSet<&str>,
+        has_profile: impl Fn(&str, &str) -> Option<bool>,
+        has_product_facts: impl Fn(&str) -> bool,
+    ) -> Result<(), Report> {
         self.validate_references_with_actions(
             assigned,
             has_profile,
+            has_product_facts,
             "Supply identity facts for this product or change the role in service.yaml.",
             "Use a recognized product or supply its identity facts to the hosted check.",
         )
@@ -151,6 +163,7 @@ impl RoleDocument {
         self.validate_references_with_actions(
             assigned,
             has_profile,
+            |_| false,
             "List this product in dev.yaml if supported, or change the role in service.yaml.",
             "Use a recognized product key in service.yaml or remove this reference.",
         )
@@ -160,6 +173,7 @@ impl RoleDocument {
         &self,
         assigned: &BTreeSet<&str>,
         has_profile: impl Fn(&str, &str) -> Option<bool>,
+        has_product_facts: impl Fn(&str) -> bool,
         missing_facts_action: &str,
         unknown_product_action: &str,
     ) -> Result<(), Report> {
@@ -170,6 +184,11 @@ impl RoleDocument {
                     profiles
                         .iter()
                         .find_map(|profile| match has_profile(product, profile) {
+                            None if has_product_facts(product) => Some((
+                                "identity.deployment.unknown-product",
+                                "The role names a product with several instances.",
+                                "Use the instance name declared under audiences in the deployment file.",
+                            )),
                             None if assigned.contains(role_id.as_str()) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names a product with no identity facts.",

@@ -421,6 +421,33 @@ fn the_bare_product_name_of_a_repeated_product_names_nothing() {
 }
 
 #[test]
+fn an_unused_role_needs_an_instance_name_for_a_repeated_product() {
+    let mut case = registers();
+    case.service.push_str(
+        "  unused:\n    actorKind: service\n    accessProfiles:\n      breg: [reader]\n",
+    );
+    let Err(ToolingError::FileRefused { report, .. }) = case.run() else {
+        panic!("expected a service role refusal");
+    };
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected one role reference diagnostic");
+    };
+    assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
+    assert_eq!(diagnostic.path, "/roles/unused/accessProfiles/breg");
+    assert_eq!(diagnostic.source.as_ref().unwrap().file, "service.yaml");
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Use the instance name declared under audiences in the deployment file."
+    );
+
+    case.deployment = case
+        .deployment
+        .replace("vehicles: urn:breg:vehicles", "breg: urn:breg:vehicles")
+        .replace("[farmers, land, vehicles]", "[farmers, land, breg]");
+    case.run().unwrap();
+}
+
+#[test]
 fn a_session_exchange_client_lists_exactly_the_registers_it_reaches() {
     let mut case = registers();
     let vehicles = case.facts.get_mut("vehicles").unwrap();
