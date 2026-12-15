@@ -26,12 +26,12 @@ const STARTER_TOP_LEVEL_FILES: &[&str] = &[
     "evidence.yaml",
     "local-target.yaml",
     "dev-authority.yaml",
-    "serve-source.py",
 ];
 const STARTER_DIRECTORIES: &[&str] = &[
     "adapter-packs",
     "functions",
     "fixtures",
+    "mocks",
     "codelists",
     "queries",
 ];
@@ -300,12 +300,6 @@ fn create(
             .display()
     );
     if command == "init" && args.directory.join("dev.yaml").is_file() {
-        if args.directory.join("serve-source.py").is_file() {
-            println!(
-                "  Before the assertion journey, run python3 {} --port 8081 in another terminal.",
-                args.directory.join("serve-source.py").display()
-            );
-        }
         println!("  Next: rstack dev start {}", args.directory.display());
     }
     match source {
