@@ -15,9 +15,11 @@ pub fn read(file: &str, bytes: &[u8]) -> Result<IdentityFacts, ToolingError> {
     })
 }
 
-/// One product's facts after merging.
+/// One product instance's facts after merging.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductFacts {
+    /// The product name stated in the facts document.
+    pub product: String,
     pub audience: String,
     pub delegating_clients: Vec<String>,
     pub allowed_clients: Admission,
@@ -31,6 +33,8 @@ pub struct ProductFacts {
 pub struct MergedFacts {
     /// The one issuer every product trusts.
     pub issuer: String,
+    /// Instances keyed by product name for a single instance, or by audience
+    /// name for a product with several instances.
     pub products: BTreeMap<String, ProductFacts>,
     /// Every claim any product reads, with its one type.
     pub claims: BTreeMap<String, ClaimType>,
@@ -72,6 +76,16 @@ const PERSON_AUDIENCE_PRODUCTS: [&str; 2] = ["breg", "documents"];
 pub fn merge_with_person_audience(
     documents: Vec<IdentityFacts>,
     person_audience: Option<&str>,
+) -> Result<MergedFacts, ToolingError> {
+    merge_with_audiences(documents, person_audience, &BTreeMap::new())
+}
+
+/// [`merge_with_person_audience`] with the deployment's map from names to
+/// audiences. Only products stated more than once use these names as references.
+pub fn merge_with_audiences(
+    documents: Vec<IdentityFacts>,
+    person_audience: Option<&str>,
+    audiences: &BTreeMap<String, String>,
 ) -> Result<MergedFacts, ToolingError> {
     if person_audience.is_some_and(|audience| !crate::validate::valid_resource_uri(audience)) {
         return Err(refuse(
@@ -122,10 +136,11 @@ pub fn merge_with_person_audience(
             "deployment/personAudience".to_owned(),
         ));
     }
-    let mut audiences = BTreeSet::new();
+    let mut product_audiences: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut stated_audiences = BTreeSet::new();
     let mut member_scopes = BTreeSet::new();
     let mut issuer_urls: BTreeMap<String, String> = BTreeMap::new();
-    for (index, facts) in documents.into_iter().enumerate() {
+    for (index, facts) in documents.iter().enumerate() {
         let location = format!("facts[{index}]");
         if facts.issuer != merged.issuer {
             return Err(refuse(
@@ -134,18 +149,22 @@ pub fn merge_with_person_audience(
                 format!("{location}/issuer"),
             ));
         }
-        if merged.products.contains_key(&facts.product) {
+        if !product_audiences
+            .entry(&facts.product)
+            .or_default()
+            .insert(&facts.audience)
+        {
             return Err(refuse(
                 "identity.facts.duplicate-product",
-                "a product states its facts twice",
+                "one product states its facts twice for one audience. Supply each facts file once, and give each instance of the product its own audience.",
                 format!("{location}/product"),
             ));
         }
         let member = person_audience == Some(facts.audience.as_str());
         if member {
-            check_person_member(&facts, &location, &mut member_scopes)?;
+            check_person_member(facts, &location, &mut member_scopes)?;
         }
-        if !member && !audiences.insert(facts.audience.clone()) {
+        if !stated_audiences.insert(&facts.audience) && !member {
             return Err(refuse(
                 "identity.facts.duplicate-audience",
                 "two products share one audience",
@@ -193,9 +212,50 @@ pub fn merge_with_person_audience(
                 }
             }
         }
+    }
+
+    // Resolve names only after checking every document, so a repeated pair
+    // is reported even when the deployment supplies no names.
+    let names_by_audience: BTreeMap<_, _> = audiences
+        .iter()
+        .map(|(name, audience)| (audience, name))
+        .collect();
+    let mut references = Vec::with_capacity(documents.len());
+    for (index, facts) in documents.iter().enumerate() {
+        let reference = if product_audiences[facts.product.as_str()].len() == 1 {
+            &facts.product
+        } else if let Some(&name) = names_by_audience.get(&facts.audience) {
+            name
+        } else {
+            return Err(refuse(
+                "identity.facts.instance-unnamed",
+                "several identity facts documents state this product, and this one's audience has no name. Name the audience under audiences in the deployment file.",
+                format!("facts[{index}]/audience"),
+            ));
+        };
+        references.push(reference.clone());
+    }
+    for (name, audience) in audiences {
+        if !stated_audiences.contains(audience) {
+            return Err(refuse(
+                "identity.deployment.unknown-audience",
+                "audiences names an audience that no supplied identity facts document states. Correct the audience, or supply that product's identity facts.",
+                format!("deployment/audiences/{name}"),
+            ));
+        }
+    }
+    for (reference, facts) in references.into_iter().zip(documents) {
+        if merged.products.contains_key(&reference) {
+            return Err(refuse(
+                "identity.deployment.audience-name-taken",
+                "an audiences name is also the name of another product in the supplied identity facts. Choose a name no other product uses.",
+                format!("deployment/audiences/{reference}"),
+            ));
+        }
         merged.products.insert(
-            facts.product,
+            reference,
             ProductFacts {
+                product: facts.product,
                 audience: facts.audience,
                 delegating_clients: facts.delegating_clients,
                 allowed_clients: facts.allowed_clients,
