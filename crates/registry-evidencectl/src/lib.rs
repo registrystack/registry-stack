@@ -86,7 +86,7 @@ enum Command {
         #[command(subcommand)]
         command: registry_cli_api::ConnectionCommand,
     },
-    /// Create a new editable Evidence project.
+    /// Create the editable standalone Evidence example or start from an explicit source.
     Init(scaffold::NewArgs),
     /// Generate typed project outputs and Requirement URI names.
     Types(normalized::TypesArgs),
