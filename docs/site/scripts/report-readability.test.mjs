@@ -41,6 +41,15 @@ test('proseBlocks drops frontmatter, imports, comments, JSX, code and URLs', () 
   ]);
 });
 
+test('proseBlocks removes tags exposed by stripping inner tags', () => {
+  assert.deepEqual(proseBlocks('Keep<scr<script>ipt>these</scr<script>ipt>words.'), ['Keep these words.']);
+});
+
+test('proseBlocks removes comments whose delimiters join after comment removal', () => {
+  const source = 'Keep <!<!-- inner -->-- hidden -->these {<!-- inner -->/* hidden */}words.';
+  assert.deepEqual(proseBlocks(source), ['Keep these words.']);
+});
+
 test('sentences split at a full stop before a capital and keep abbreviations whole', () => {
   assert.deepEqual(sentences('One two. Three four? Five six'), ['One two.', 'Three four?', 'Five six']);
   assert.deepEqual(sentences('Use a tool, for example e.g. Vale. Then stop.'), [
