@@ -432,7 +432,7 @@ $defs:
     not:
       pattern: '[\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\ufdd0-\ufdef\ufffe\uffff]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿'
   display-label:
-    description: Display text of 1 to 256 UTF-8 bytes.
+    description: Display text of 1 to 256 characters.
     $ref: '#/$defs/DisplayText'
     minLength: 1
     maxLength: 256
@@ -444,6 +444,7 @@ $defs:
         minProperties: 1
         maxProperties: 32
         propertyNames:
+          $ref: '#/$defs/ExternalId'
           pattern: '^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$'
           maxLength: 35
         additionalProperties:

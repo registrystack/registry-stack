@@ -522,6 +522,50 @@ fn source_input_map_keys_use_the_shared_external_identifier_contract() {
 }
 
 #[test]
+fn localized_text_keys_are_external_identifiers_with_language_tag_bounds() {
+    use serde_json::json;
+
+    let documents = documents().expect("the authoring schemas generate");
+    let bundle = yaml_as_json(include_str!(
+        "../../../products/evidence/contracts/bundle.schema.yaml"
+    ));
+    for (name, document) in [
+        (
+            PROJECT_SCHEMA_FILE,
+            serde_json::from_str(&documents[PROJECT_SCHEMA_FILE]).unwrap(),
+        ),
+        (
+            TARGET_SCHEMA_FILE,
+            serde_json::from_str(&documents[TARGET_SCHEMA_FILE]).unwrap(),
+        ),
+        ("bundle.schema.yaml", bundle),
+    ] {
+        let definitions = &document["$defs"];
+        let keys = &definitions["LocalizedText"]["oneOf"][1]["propertyNames"];
+        assert_eq!(keys["$ref"], "#/$defs/ExternalId", "{name}");
+        let validator = JSONSchema::options()
+            .with_draft(Draft::Draft202012)
+            .compile(&json!({"$defs": definitions, "$ref": "#/$defs/LocalizedText"}))
+            .expect("the localized text schema compiles");
+        assert!(
+            validator.is_valid(&json!({"pt-BR": "Olá", "th": "ก".repeat(256)})),
+            "{name}"
+        );
+        assert!(
+            validator.is_valid(&json!({"abcdefgh-abcdefgh-abcdefgh-abcdefgh": "A"})),
+            "{name}"
+        );
+        for invalid in [
+            json!({"pt_BR": "A"}),
+            json!({"abcdefgh-abcdefgh-abcdefgh-abcdefg-h": "A"}),
+            json!({"th": "ก".repeat(257)}),
+        ] {
+            assert!(!validator.is_valid(&invalid), "{name} accepted {invalid}");
+        }
+    }
+}
+
+#[test]
 fn canonical_project_target_and_authority_satisfy_schema_and_reader() {
     assert!(schema(PROJECT_SCHEMA_FILE).is_valid(&yaml_as_json(NORMALIZED_PROJECT)));
     let project = project::read_project("evidence.yaml", NORMALIZED_PROJECT.as_bytes())

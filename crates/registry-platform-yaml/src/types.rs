@@ -976,15 +976,18 @@ mod schema {
                 "maxLength": MAXIMUM_LOCALIZED_TEXT_CHARS,
                 "description": "Display text of 1 to 256 characters.",
             });
+            let mut tag = generator.subschema_for::<ExternalId>();
+            tag.insert(
+                "pattern".to_owned(),
+                "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$".into(),
+            );
+            tag.insert("maxLength".to_owned(), MAXIMUM_LANGUAGE_TAG_BYTES.into());
             json_schema!({
                 "oneOf": [text, {
                     "type": "object",
                     "minProperties": 1,
                     "maxProperties": MAXIMUM_LANGUAGES,
-                    "propertyNames": {
-                        "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
-                        "maxLength": MAXIMUM_LANGUAGE_TAG_BYTES,
-                    },
+                    "propertyNames": tag,
                     "additionalProperties": text,
                 }],
             })
