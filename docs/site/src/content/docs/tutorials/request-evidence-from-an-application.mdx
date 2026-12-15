@@ -231,8 +231,9 @@ If the original fails, check the code on `VerificationError` and restore the thr
 Use a client version that can read the retained context.
 A replay checks the earlier decision only.
 For a fresh decision, move the three files to a private directory so the script cannot overwrite them.
-[Prepare a new request](#prepare-the-request) with a different `--name` to get a fresh nonce.
-Pass the new request directory to the program.
+[Start the project again and get a fresh token](#use-the-age-checker).
+Use the new run's URL, header file and runtime file.
+Prepare the request with a different `--name` to get a fresh nonce, then pass that directory to the program.
 
 In Node.js, `evidence.verifyRetainedAsOf` takes milliseconds.
 Multiply the stored time by 1,000.

@@ -21,10 +21,10 @@ import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
 If you run Registry Evidence, you decide which questions each application can ask.
 Give one application access to the residence region and the other only to the age check.
-You will send the same region request as both.
+Ask the same question as each application and compare what they can see.
 
 <QuickstartMeta
-  outcome="Two callers with distinct access profiles, one region request answered and one refused."
+  outcome="A region router that can read the region and an age checker that cannot."
   time="About 20 minutes"
   level="Local development with synthetic data"
   prerequisites={['The running age check']}
@@ -178,7 +178,7 @@ Restart the project.
 rstack dev start .
 ```
 
-Use the new values from these three lines in the remaining commands.
+Keep these details for the Python example or the optional API checks.
 
 ```text test-excerpt test-capture
 Run <run-id> ready
@@ -191,7 +191,38 @@ Run <run-id> ready
     crates/registry-rstack-dev/src/lib.rs, emit and token_from_report;
     products/evidence/examples/standalone/dev-authority.yaml, requesterTags. */}
 
-## Try the wrong purpose
+## Compare the two applications
+
+Ask for the region as `region-router`.
+
+```sh
+rstack evidence ask residence-region --subject adult --as region-router
+```
+
+Look for the verified value `north`.
+Now change only the caller.
+
+```sh test-exit="1"
+rstack evidence ask residence-region --subject adult --as age-checker
+```
+
+The age checker cannot see this question. Evidence only advertises questions that the caller may ask.
+If both applications get the region, check their roles in `dev.yaml` and grants in `dev-authority.yaml` before continuing.
+
+You can [use the age checker from Python](../request-evidence-from-an-application/) now.
+Leave the project running and keep the run details above.
+If you're finished, run `rstack dev stop`.
+
+{/* Evidence: crates/registry-evidence/src/runtime.rs, discover;
+    products/evidence/examples/standalone/serve-source.py, residence_region;
+    products/evidence/examples/standalone/dev-authority.yaml. */}
+
+## Optional checks at the API
+
+Can the age checker get the region by sending a request directly to the API?
+Try two failures. The first happens before sending a request. The second comes from the service.
+
+### Try the wrong purpose
 
 Get a token for `age-checker`.
 
@@ -225,9 +256,9 @@ evidencectl: purpose does not match the published definition
 
 The command refuses the purpose before you can send the request.
 
-## Send the same request as both applications
+### Send a valid request without the grant
 
-Get a token for `region-router`.
+Get a token for `region-router` so you can prepare a request the age checker cannot discover.
 
 ```sh
 rstack dev token "<run-id>" --as region-router
@@ -237,8 +268,8 @@ rstack dev token "<run-id>" --as region-router
   evidence headers <region-headers>
 ```
 
-Prepare the region request using the second file path.
-Registry Evidence checks each caller's grants when you send it.
+Prepare a fresh region request using the second file path.
+Preparation saves the request locally with a [new nonce](../../configure/verify-an-evidence-answer/#send-a-new-request-nonce-with-every-request).
 
 ```sh
 rstack evidence request prepare residence-region \
@@ -249,18 +280,7 @@ rstack evidence request prepare residence-region \
   --name region-request
 ```
 
-Send it as `region-router`.
-Its profile grants `residence-region`, so the command saves the signed answer in `region-by-router.response`.
-
-```sh
-rstack evidence api /v1/evidence \
-  --url "<evidence-url>" --header "@<region-headers>" \
-  --input .evidence/requests/region-request/request.json \
-  --accept application/jose+json \
-  --output region-by-router.response
-```
-
-Send the same request as `age-checker`.
+Send it once, using the **age checker's** header file.
 Its profile grants only `adult-status`, so Registry Evidence returns HTTP `403`.
 The command saves the refusal and exits with code `1`.
 
@@ -290,8 +310,8 @@ cat region-by-age-checker.response
 }
 ```
 
-The same request worked for `region-router`.
-Evidence refused `age-checker` because its profile lacks a grant for `residence-region`.
+Evidence checked the caller's grant when it received the request.
+Knowing the request format gave the age checker no extra access.
 Development names the failed check.
 Production omits `failedCheck` and keeps the same `evidence.denied` code.
 [Evidence problems](../../reference/evidence-problems/) lists every code.
@@ -301,9 +321,4 @@ Production omits `failedCheck` and keeps the same `evidence.denied` code.
     products/evidence/contracts/problem-contract.yaml, development_refusal_member;
     products/evidence/reference/request-adapter/deployment-projects/CONFIG.md, requesterTags. */}
 
-## Next
-
-Leave the project running to [check age from Python](../request-evidence-from-an-application/).
-Use the same `age-checker` that could not see the region.
-
-To finish, run `rstack dev stop`.
+Keep the project running to [check age from Python](../request-evidence-from-an-application/), or run `rstack dev stop`.

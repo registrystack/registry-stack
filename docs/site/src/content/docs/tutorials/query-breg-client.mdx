@@ -23,10 +23,10 @@ import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 Connect a Python or Node application to the Base Registry Engine (BReg) directory from
 [Change a registry with an Action](../change-a-registry-with-an-action/).
 You'll read the contacts, add one and change an email address.
-Choose one language or run both examples against the same directory.
+Choose a language and follow its commands throughout. You can also run both examples against the same directory.
 
 <QuickstartMeta
-  outcome="Python and Node programs that read, add, and change contacts in your local registry through the Registry Stack client."
+  outcome="A Python or Node program that reads, adds and changes contacts in your local registry."
   time="About 20 minutes"
   level="Python or Node application developer"
   prerequisites={['Python 3.11 or later, or Node 24.11 or later', 'The running registry from Change a registry with an Action']}
@@ -34,9 +34,29 @@ Choose one language or run both examples against the same directory.
 
 ## Set the registry address and editor file
 
-Open a terminal in `contacts`.
-Use the BReg address and editor file path from [the last step](../change-a-registry-with-an-action/#read-the-new-contact).
-Keep the quotes around each value.
+Open a terminal in `contacts`. Use the ID from [the running register](../change-a-registry-with-an-action/#find-the-running-register).
+If you've stopped it, run `rstack dev start` again and use the new ID.
+
+```sh test-cwd="contacts"
+rstack dev status "<run-id>"
+```
+
+```text test-excerpt test-capture
+  breg <breg-url>
+```
+
+Request an editor token for that run.
+
+```sh
+rstack dev token "<run-id>" --as editor
+```
+
+```text test-excerpt test-capture
+  breg headers <editor-file>
+```
+
+Use the address after `breg` and the file path after `breg headers` below.
+Keep the quotes around both values.
 
 :::caution[Keep the editor file private]
 Anyone who can read the file can use its bearer token until it expires.
@@ -223,7 +243,8 @@ console.log(created.value.data.recordId);
 Both programs select the create operation from the contract.
 They send the same request with the same idempotency key, `add-ada-lovelace`.
 You can retry after a timeout without adding a second contact.
-Run either program and keep the identifier.
+Run the command for your language and keep the identifier it prints.
+If you run both programs, expect the same identifier.
 
 ```sh
 python add_contact.py
@@ -233,8 +254,6 @@ python add_contact.py
 <record-id>
 ```
 
-If you run both programs, expect the same identifier.
-
 ```sh
 node add_contact.mjs
 ```
@@ -243,8 +262,14 @@ node add_contact.mjs
 <record-id>
 ```
 
+Read the directory again with the same client. Look for Ada's address.
+
 ```sh
 python read.py
+```
+
+```sh
+node read.mjs
 ```
 
 ```text test-expect
@@ -348,10 +373,14 @@ node change_email.mjs "<record-id>" ada@analytical.example.test
 
 The ActionReceipt identifies the changed Record and its revision under `contact-email`.
 If you run only the Node example, expect revision 2.
-To see a refusal, ask for a contact that does not exist.
+To see a refusal, run the command for your language with an ID that does not exist.
 
 ```sh test-exit="1"
 python change_email.py 00000000-0000-4000-8000-000000000000 someone@example.test
+```
+
+```sh test-exit="1"
+node change_email.mjs 00000000-0000-4000-8000-000000000000 someone@example.test
 ```
 
 ```text test-expect
@@ -461,6 +490,10 @@ If you ran only the Python email change, Ada's address will be `ada@lovelace.exa
 python read.py
 ```
 
+```sh
+node read.mjs
+```
+
 ```text test-expect
 local-directory version 0.1.0
 Ada Lovelace ada@analytical.example.test
@@ -476,7 +509,7 @@ Registered contact registered@example.test
 
 ## Stop the registry
 
-Return to `contacts` and stop the development run.
+From `contacts-app`, return to the `contacts` directory and stop the development run.
 Stopping leaves your local data and keys in place.
 
 ```sh test-cwd="contacts"
