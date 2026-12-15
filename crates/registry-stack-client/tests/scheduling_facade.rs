@@ -11,7 +11,8 @@
 //!
 //! The Scheduling client takes `chrono` instants without re-exporting
 //! `chrono`, so the instants below are the one type named through `chrono`
-//! itself.
+//! itself. Clearing the trace context uses an inferred `None` because
+//! the facade does not re-export the platform's trace context type.
 
 use std::collections::BTreeSet;
 
@@ -59,6 +60,7 @@ async fn every_scheduling_method_names_its_types(
     requests: Requests<'_>,
 ) -> Result<(), SchedulingClientError> {
     let client: SchedulingClient = SchedulingClient::new(config)?;
+    let client: SchedulingClient = client.with_trace_context(None);
     let auth = || SchedulingAuth::new(token);
     let _: SchedulingComplete<SchedulingServiceDocument> = client.get_scheduling(auth()).await?;
     let _: SchedulingComplete<PageDocument<ServiceDocument>> =

@@ -100,5 +100,5 @@ reserved word `use` as a property name, so `name.use` is written
 ```
 adapterctl check products/adapter/fixtures/source-shapes/fhir-r4-patient-source/project.yaml \
   --profile products/adapter/profiles/breg-records/profile.yaml \
-  --runtime products/adapter/fixtures/source-shapes/fhir-r4-patient-source/runtime.yaml
+  --runtime-config products/adapter/fixtures/source-shapes/fhir-r4-patient-source/runtime.yaml
 ```

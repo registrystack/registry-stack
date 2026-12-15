@@ -4,13 +4,22 @@
 //! and the page's client only by keyed pseudonyms, and never holds a token, a
 //! cookie, a CSRF value, a record value, or a network address.
 
+use axum::http::HeaderMap;
 use registry_platform_audit::{AuditKeyHasher, AuditRequest, AuditUnavailable, AuditWriter};
+use registry_platform_httpsec::{TraceContext, TraceId};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 const AUDIT_SCHEMA: &str = "registry-breg-review-audit/v1";
 const PRINCIPAL_CLASS: &str = "breg-review-principal-v1";
 const CLIENT_CLASS: &str = "breg-review-client-v1";
+
+/// Extract one validated inbound W3C Trace Context v0 `traceId` without
+/// generating a fallback trace. The identifier is request-local correlation
+/// only and never grants authority.
+pub(crate) fn inbound_trace_id(headers: &HeaderMap) -> Option<TraceId> {
+    TraceContext::from_inbound(headers).map(|trace| trace.trace_id)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Action {
@@ -60,6 +69,7 @@ pub(crate) struct Operation {
     client: String,
     citizen: Option<String>,
     proposal_id: Option<String>,
+    trace_id: Option<TraceId>,
 }
 
 /// A pseudonym could not be derived.
@@ -92,6 +102,7 @@ impl Journal {
         action: Action,
         citizen: Option<&str>,
         proposal_id: Option<&str>,
+        trace_id: Option<TraceId>,
     ) -> Result<Operation, AuditUnavailable> {
         let citizen = citizen.map(str::to_owned);
         let proposal_id = proposal_id.map(str::to_owned);
@@ -101,6 +112,7 @@ impl Journal {
             &self.client,
             citizen.as_deref(),
             proposal_id.as_deref(),
+            trace_id.as_ref(),
         );
         let unfinished = record(
             action,
@@ -108,6 +120,7 @@ impl Journal {
             &self.client,
             citizen.as_deref(),
             proposal_id.as_deref(),
+            trace_id.as_ref(),
         );
         let request = self
             .writer
@@ -124,6 +137,7 @@ impl Journal {
             client: self.client.clone(),
             citizen,
             proposal_id,
+            trace_id,
         })
     }
 
@@ -147,6 +161,7 @@ impl Operation {
             &self.client,
             citizen,
             self.proposal_id.as_deref(),
+            self.trace_id.as_ref(),
         );
         self.request.finish(response).await
     }
@@ -158,6 +173,7 @@ fn record(
     client: &str,
     citizen: Option<&str>,
     proposal_id: Option<&str>,
+    trace_id: Option<&TraceId>,
 ) -> Value {
     let mut record = json!({
         "event": "breg-review",
@@ -172,6 +188,9 @@ fn record(
     }
     if let Some(proposal_id) = proposal_id {
         record["proposalId"] = Value::from(proposal_id);
+    }
+    if let Some(trace_id) = trace_id {
+        record["traceId"] = Value::from(trace_id.as_str());
     }
     record
 }
@@ -242,6 +261,7 @@ mod tests {
                 Action::Submit,
                 Some("principal-pseudonym"),
                 Some("request-1"),
+                None,
             )
             .await
             .unwrap();
@@ -275,8 +295,8 @@ mod tests {
         let lines = Lines::default();
         let (journal, writer) = journal(&lines);
         let (first, second) = tokio::join!(
-            journal.begin(Action::Read, Some("principal"), Some("request-1")),
-            journal.begin(Action::Read, Some("principal"), Some("request-1")),
+            journal.begin(Action::Read, Some("principal"), Some("request-1"), None),
+            journal.begin(Action::Read, Some("principal"), Some("request-1"), None),
         );
         let (first, second) = (first.unwrap(), second.unwrap());
         let first_correlation = first.request.correlation().to_owned();
@@ -300,6 +320,101 @@ mod tests {
             assert!(paired.iter().any(|entry| entry["phase"] == "request"));
             assert!(paired.iter().any(|entry| {
                 entry["phase"] == "response" && entry["record"]["outcome"] == outcome
+            }));
+        }
+    }
+
+    #[tokio::test]
+    async fn inbound_trace_id_stays_request_local_across_completed_and_unfinished_pairs() {
+        const FIRST_TRACE: &str = "0123456789abcdef0123456789abcdef";
+        const SECOND_TRACE: &str = "fedcba9876543210fedcba9876543210";
+        const SPAN: &str = "1122334455667788";
+
+        let mut valid = HeaderMap::new();
+        valid.insert(
+            "traceparent",
+            format!("00-{FIRST_TRACE}-{SPAN}-01").parse().unwrap(),
+        );
+        valid.insert("tracestate", "vendor=opaque".parse().unwrap());
+        let mut malformed = HeaderMap::new();
+        malformed.insert("traceparent", "malformed".parse().unwrap());
+
+        assert_eq!(
+            inbound_trace_id(&valid).as_ref().map(TraceId::as_str),
+            Some(FIRST_TRACE)
+        );
+        assert_eq!(inbound_trace_id(&malformed), None);
+        assert_eq!(inbound_trace_id(&HeaderMap::new()), None);
+
+        let lines = Lines::default();
+        let (journal, writer) = journal(&lines);
+        let first = journal
+            .begin(
+                Action::Read,
+                Some("principal"),
+                Some("request-1"),
+                inbound_trace_id(&valid),
+            )
+            .await
+            .unwrap();
+        let first_correlation = first.request.correlation().to_owned();
+        first.finish(Outcome::Ok, None).await.unwrap();
+
+        let second = journal
+            .begin(
+                Action::Submit,
+                Some("principal"),
+                Some("request-1"),
+                Some(TraceId::parse(SECOND_TRACE).unwrap()),
+            )
+            .await
+            .unwrap();
+        let second_correlation = second.request.correlation().to_owned();
+        drop(second);
+
+        let third = journal
+            .begin(Action::SignOut, Some("principal"), None, None)
+            .await
+            .unwrap();
+        let third_correlation = third.request.correlation().to_owned();
+        third.finish(Outcome::Refused, None).await.unwrap();
+
+        writer.wait_for_detached_entries();
+        let entries = lines.entries();
+        assert_eq!(entries.len(), 6, "{entries:?}");
+        for (correlation, expected_outcome, expected_trace) in [
+            (first_correlation, "ok", Some(FIRST_TRACE)),
+            (second_correlation, "unfinished", Some(SECOND_TRACE)),
+            (third_correlation, "refused", None),
+        ] {
+            let paired: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry["correlation"] == correlation)
+                .collect();
+            assert_eq!(paired.len(), 2, "{entries:?}");
+            for entry in &paired {
+                let record = entry["record"].as_object().unwrap();
+                assert_eq!(
+                    record.get("traceId").and_then(Value::as_str),
+                    expected_trace,
+                    "{entry:?}"
+                );
+                if expected_trace.is_none() {
+                    assert!(!record.contains_key("traceId"), "{entry:?}");
+                }
+                assert!(record.keys().all(|key| matches!(
+                    key.as_str(),
+                    "event"
+                        | "action"
+                        | "outcome"
+                        | "clientPseudonym"
+                        | "principalPseudonym"
+                        | "proposalId"
+                        | "traceId"
+                )));
+            }
+            assert!(paired.iter().any(|entry| {
+                entry["phase"] == "response" && entry["record"]["outcome"] == expected_outcome
             }));
         }
     }

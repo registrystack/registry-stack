@@ -35,6 +35,23 @@
   in `discoveryctl package`. The diagnostic omits the URL and response body.
 - Browse the catalogue, DCAT export, participants and operations through the
   generated TypeScript Discovery client.
+
+- BREAKING: `discoveryctl check` and `discoveryctl package` take the project
+  directory as the positional argument `PROJECT` instead of `--project`
+  (CFG-CLI-1). Before: `discoveryctl check --project <PROJECT>` and
+  `discoveryctl package --project <PROJECT> --output <DIRECTORY>`. After:
+  `discoveryctl check <PROJECT>` and
+  `discoveryctl package <PROJECT> --output <DIRECTORY>` (and the same positional
+  form through `rstack discovery check` and `rstack discovery package`). All
+  other flags (`--runtime-config`, `--index`, `--environment`, `--posture`,
+  `--format`, `--deny-warnings`, `--output`, and `--revision`) are unchanged.
+  Passing `--project` now exits `2` (`discovery.usage.invalid-arguments`)
+  without reading or writing files. To recover, remove `--project` and pass the
+  project directory positionally. Verify updated scripts offline with
+  `discoveryctl check <PROJECT> --posture development` (or `--posture production`
+  for production origins), confirming exit `0` and no unexpected diagnostics,
+  and verify packaging with
+  `discoveryctl package <PROJECT> --output <DIRECTORY>`.
 - BREAKING: Discovery origins, evidence mappings, runtime configuration, and
   packaged indexes now use the `/v1` format IDs. Upgrade Evidence publishers
   so their packages serve `registry-discovery-v1` catalogs, change the

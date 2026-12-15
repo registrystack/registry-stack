@@ -680,8 +680,17 @@ invariants:
       schedulingctl apply writes a scheduling-activation-audit/v1 request
       entry to the schedulingctl audit destination before it opens the
       activation transaction and a response entry with the outcome after it
-      commits or refuses. --operator-reference is stored and audited only as
-      a keyed hash under audit.hashKeyRef, scoped by the activation id.
+      commits or refuses. --operator-reference is validated against the shared
+      operatorReference grammar (1 to 64 ASCII letters, digits, and
+      . _ : / # -, starting with an ASCII letter or digit, with no whitespace,
+      control characters, non-ASCII characters, or trimming) before loading
+      configuration or connecting to PostgreSQL (CLI argument parsing returns
+      usage exit 2 without repeating the rejected value, and direct activation
+      calls refuse before loading configuration), and is stored and audited
+      only as a keyed hash under audit.hashKeyRef
+      (scheduling-operator-reference-v1), scoped by the activation id, so
+      operators read the original reference from their external change or
+      ticket record.
     refusal: >-
       Apply nothing when the audit destination cannot be opened or the
       request entry is refused; record a refused or failed activation as a

@@ -175,7 +175,8 @@ The administrator URL must match the product host and port (`platform.provision.
 ## Plan, apply, and load environment records
 
 `plan` reads with the runtime credential and writes nothing.
-`apply` uses the migration credential to migrate the schema, publish the policy, grant runtime access, and record the activation in one transaction (`--operator-reference` is stored as a keyed hash, `--backup REF` records your pre-apply backup):
+`apply` uses the migration credential to migrate the schema, publish the policy, grant runtime access, and record the activation in one transaction.
+Pass `--operator-reference` to link a change record and `--backup` to record backups you took first:
 
 ```sh
 schedulingctl plan --runtime-config /etc/registry-scheduling/runtime.yaml
@@ -185,6 +186,44 @@ schedulingctl apply --runtime-config /etc/registry-scheduling/runtime.yaml \
 
 Callers pass the published `policyRevision` on each booking.
 Reapplying the active package fails with `schedulingctl.activation.package-already-active`.
+
+`--operator-reference` is optional on `schedulingctl apply`.
+It names the change or ticket record behind the activation.
+A value must be 1 to 64 ASCII characters.
+It starts with an ASCII letter or digit, followed only by ASCII letters, digits, `.`, `_`, `:`, `/`, `#`, or `-`, with no spaces, control characters, or trimming.
+A value outside that grammar exits `2` during argument parsing without repeating the rejected value, before loading the runtime file or connecting to PostgreSQL.
+If a script passed a spaced value such as `--operator-reference "change 1234"`, replace it with `--operator-reference CHG-1234` and keep any description in your change record.
+
+Scheduling stores a supplied `--operator-reference` only as an activation-scoped keyed hash (`operatorReferenceHash`).
+The hash appears in the activation ledger, in `schedulingctl status` `history` entries, and in the `scheduling-activation-audit/v1` request and response audit entries.
+`schedulingctl apply` output omits `operatorReferenceHash`, while `schedulingctl status` includes it in `history` in both human and `--format json` output.
+Each activation keys the hash with the audit key and scopes it by `activationId`, so the same reference produces a different hash on each activation.
+Omitting the flag records `null`.
+The ledger, reports, and audit journal never store the original text, so read the original reference from your external change or ticket record.
+Existing activation ledger rows and audit entries remain intact and readable.
+
+`--backup` stays separate from `--operator-reference`.
+You can repeat `--backup` up to 16 times per activation, with each value 1 to 256 bytes and free of control characters.
+Spaces are allowed.
+Scheduling stores backup references as clear text in the activation ledger and `schedulingctl status` `history` (`backupReferences`).
+`schedulingctl apply` output omits `backupReferences`, and the activation audit records only `backupReferenceCount`, so use snapshot identifiers without personal data.
+
+{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
+    MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
+    crates/registry-schedulingctl/src/activation.rs, parse_operator_reference(),
+    parse_backup_reference(), OPERATOR_REFERENCE_CLASS, MAX_OPERATOR_TEXT_BYTES,
+    MAX_BACKUP_REFERENCES, apply_audited(), status(), activation_json(),
+    operator_text_is_bounded_and_printable, and
+    apply_refuses_invalid_operator_reference_before_loading_config;
+    crates/registry-schedulingctl/src/lib.rs, ApplyArgs, USAGE_EXIT, render_human(),
+    a_usage_error_never_repeats_a_rejected_argument_value, and
+    a_validator_reason_survives_as_the_usage_message;
+    crates/registry-scheduling/src/audit.rs, ACTIVATION_AUDIT_SCHEMA;
+    crates/registry-scheduling/migrations/0200_scheduling.sql, scheduling_activations,
+    operator_reference_hash, and backup_references;
+    crates/registry-schedulingctl/tests/activation_postgres.rs,
+    apply_records_one_row_per_activation_and_a_previous_package_is_a_new_row. */}
+
 Resolve any `duplicateKey` diagnostic in the offering and identity configuration before retrying commitments under the [task-grant contract](../../reference/scheduling-task-grants/).
 
 Supply lives in PostgreSQL, not in the package. Apply `records.yaml`:

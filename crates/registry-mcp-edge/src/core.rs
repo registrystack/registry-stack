@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use registry_platform_httpsec::TraceContext;
 use rmcp::model::{CallToolResult, Tool};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -214,6 +215,14 @@ impl GatewayCore {
     }
 
     pub async fn list_tools(&self, caller: &VerifiedCaller) -> Result<Vec<Tool>, CatalogError> {
+        self.list_tools_with_trace(caller, None).await
+    }
+
+    pub(crate) async fn list_tools_with_trace(
+        &self,
+        caller: &VerifiedCaller,
+        trace: Option<TraceContext>,
+    ) -> Result<Vec<Tool>, CatalogError> {
         let mut catalog = BTreeMap::<String, Tool>::new();
         let mut completed = 0usize;
         let mut last_failure = None;
@@ -238,7 +247,11 @@ impl GatewayCore {
                 }
                 Err(AuthorizationError::Configuration) => return Err(CatalogError::Contract),
             };
-            let tools = match binding.provider.list_tools(caller, authorization).await {
+            let tools = match binding
+                .provider
+                .list_tools(caller, authorization, trace.as_ref())
+                .await
+            {
                 Ok(tools) => tools,
                 Err(failure) if failure.valid() => {
                     tracing::warn!(
@@ -279,6 +292,16 @@ impl GatewayCore {
         tool: &str,
         arguments: Option<&Map<String, Value>>,
     ) -> CallToolResult {
+        self.call_with_trace(caller, tool, arguments, None).await
+    }
+
+    pub(crate) async fn call_with_trace(
+        &self,
+        caller: &VerifiedCaller,
+        tool: &str,
+        arguments: Option<&Map<String, Value>>,
+        trace: Option<TraceContext>,
+    ) -> CallToolResult {
         let Some(route) = self.routes.get(tool) else {
             return failure_result(&ProviderFailure::new(
                 "unknown-tool",
@@ -290,6 +313,7 @@ impl GatewayCore {
             tool: route.tool.public_name(),
             principal_pseudonym: caller.principal_pseudonym(),
             client_pseudonym: caller.client_pseudonym(),
+            trace_id: trace.as_ref().map(|trace| &trace.trace_id),
         };
         let request_id = Uuid::new_v4();
         let mut audit_request = match self
@@ -319,6 +343,7 @@ impl GatewayCore {
                             request_id,
                             tool: &route.tool,
                             arguments,
+                            trace: trace.as_ref(),
                         },
                     )
                     .await

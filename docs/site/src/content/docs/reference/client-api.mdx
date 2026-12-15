@@ -87,6 +87,45 @@ For several products, add `registry-stack-client` and [import each product by na
     crates/registry-stack-client-py/README.md, crates/registry-stack-client/Cargo.toml,
     release/scripts/assemble-registry-client-wheel.py. */}
 
+### Request traces in Rust
+
+In the v0.60.0 source, you can call `with_trace_context` on a product client through `registry-stack-client`.
+The facade does not re-export `TraceContext`.
+If you parse inbound headers, add this dependency under `[dependencies]` using the same tag as the client.
+
+```toml
+registry-platform-httpsec = { git = "https://github.com/registrystack/registry-stack", tag = "v<version>", default-features = false }
+```
+
+Keep the original client unscoped.
+For each inbound request, pass its HTTP headers (`&http::HeaderMap` from `http` 1.x) to the parser.
+
+```rust
+use registry_platform_httpsec::TraceContext;
+
+let trace = TraceContext::from_inbound(request.headers());
+let scoped = client.with_trace_context(trace.as_ref());
+```
+
+Use `scoped` for that request's product calls.
+It forwards one valid version `00` `traceparent` on each call and permitted resend.
+It skips `tracestate`.
+A missing, malformed or duplicate `traceparent` yields `None`.
+To clear the context on another copy, use `scoped.with_trace_context(None)`.
+Each call to `with_trace_context` leaves its receiver unchanged.
+
+Discard the scoped copy when the request ends.
+Never cache it in a session or save the trace with a queued command.
+A response trace ID cannot replace the inbound context.
+Node.js and Python have no equivalent option.
+
+{/* Evidence: Cargo.toml; crates/registry-stack-client/src/lib.rs, SchedulingClient;
+    crates/registry-platform-httpsec/Cargo.toml;
+    crates/registry-platform-httpsec/src/lib.rs, TraceContext;
+    crates/registry-platform-httpsec/src/client.rs, from_inbound, apply;
+    crates/registry-scheduling-client/src/client.rs, with_trace_context;
+    crates/registry-scheduling-client/tests/trace_context.rs */}
+
 ## Compatibility and namespaces
 
 Registry Stack releases are pre-1.0 (`v0.x`).
@@ -240,7 +279,7 @@ A new key can apply a change twice.
     crates/registry-breg-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
     `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, maximum_mutation_retries, outcome_unknown;
     crates/registry-scheduling-client/src/error.rs, is_outcome_unknown;
-    crates/registry-scheduling-client/src/client.rs, create_hold, release_hold, create_appointment, appointment_receipt, reschedule_appointment, cancel_appointment, record_attendance;
+    crates/registry-scheduling-client/src/client.rs, create_hold, release_hold, create_appointment, appointment_receipt, reschedule_appointment, cancel_appointment, record_attendance, mutation_json, send_keyed_json;
     crates/registry-casework-client/src/error.rs, is_outcome_unknown, resend_may_settle, mutation_class;
     crates/registry-casework-client/src/client.rs, send_keyed_json, send_keyed_empty, create_or_recover_review_request, cancel_review_request;
     crates/registry-platform-httputil/src/client/outbound.rs, send_failure_kind. */}
@@ -881,6 +920,7 @@ See the [Messaging API](../apis/registry-messaging/) for idempotency replay rule
 ## Registry Scheduling
 
 The Scheduling client reads the catalogue and availability, explains availability, manages holds, and books, reschedules, cancels, and reads appointments.
+It also records and corrects attendance.
 Hold create, appointment create, reschedule, cancel, and attendance recording take a caller-chosen idempotency key that the client never generates.
 See the [Registry Scheduling API](../apis/registry-scheduling/) for authority profiles, task grants, recovery, and problem codes.
 

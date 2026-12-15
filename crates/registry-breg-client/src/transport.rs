@@ -1,4 +1,5 @@
 use crate::PeerPolicy;
+use registry_platform_httpsec::TraceContext;
 use registry_platform_httputil::client::{
     build_client, read_failure_kind, send_failure_kind, OutboundOptions, ServiceBaseUrl,
 };
@@ -16,6 +17,7 @@ pub(crate) struct Transport {
     pub(crate) http: reqwest::Client,
     pub(crate) base_url: ServiceBaseUrl,
     pub(crate) maximum_response_bytes: u64,
+    pub(crate) trace: Option<TraceContext>,
     detect_gateway_answers: bool,
 }
 
@@ -50,6 +52,7 @@ impl Transport {
             http,
             base_url,
             maximum_response_bytes: config.maximum_response_bytes,
+            trace: None,
             detect_gateway_answers: config.detect_gateway_answers,
         })
     }
@@ -62,8 +65,13 @@ impl Transport {
 
     pub(crate) async fn send(
         &self,
-        request: reqwest::RequestBuilder,
+        mut request: reqwest::RequestBuilder,
     ) -> Result<Response, BaseRegistryClientError> {
+        if let Some(trace) = &self.trace {
+            let mut headers = HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
+        }
         let response = request
             .send()
             .await

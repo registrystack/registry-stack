@@ -81,18 +81,25 @@ Experimental `POST /v1/public-check` is unauthenticated and exists only when dec
 - **In-memory only, zero signing/verification authority**: holds sessions, ephemeral encryption keys, and presentations in bounded memory (`sessions.maximumHeldPresentationBytes`), erasing presentations on first Evidence read or `resultTtlSeconds` expiry (lost on restart). Never opens/verifies SD-JWT VCs or signs assertions, so a compromised verifier cannot make Evidence accept a forged credential.
 - **Route exposure separation**: expose only wallet-facing paths on public HTTPS (`GET /v1/requests/*`, `POST /v1/responses/*`, optional `/.well-known/did.json` and `/v1/jwks`). Restrict service routes (`POST /v1/sessions`, `GET /v1/sessions/{sessionReference}` for applicant tokens, `POST /v1/presentations/read` for Evidence only) and probes (`/health`, `/ready`, private `/metrics`) to private networks.
 - **Resident binding**: sessions bind to verified caller `(issuer, subject, client)` (`sub` required, `403 token-subject` if missing, delegated `act`/`may_act` refused `401`). For native Session sign-in kinds, a page-only module route declaring `product: evidence-oid4vp` on a dedicated verifier audience admits only configured native sign-in kinds, so each resident opens their own session with a per-resident verifier-audience token (foreign session reads return `404` -> Evidence `503 source.unavailable`). Session functions cannot target an `evidence-oid4vp` module: `registry-session` refuses it in non-public `asCaller` or `asService.products` (`platform.session-runtime.function-product-not-callable`) and in public `asService.products` (`platform.session-runtime.function-public-product`), and refuses `asCaller` on public functions (`platform.session-runtime.function-public-caller`). Under external scope-free sign-in kinds, a standalone portal client outside Session functions uses a shared service actor (the external product-token scope hold remains in force) and binds residents via `subjectLink: attribute-match` (constant-time comparison of `comparedClaim` vs `comparedSelector` inside Evidence's protocol verifier, never Rhai) or `subjectLink: possession` plus caller checks.
+- **Audit correlation boundary**: audited HTTP operations record `record.traceId` on both `request` and `response` entries, including `unfinished`, from the response `traceparent`. They never record span identifiers, `tracestate`, raw trace headers, or the protocol `requestId`. `traceId` is request-local correlation only: it grants no authority, never enters session state, and adds no audit read route or new audited operations. It stays separate from the session reference digest in `correlation` and the keyed caller pseudonyms from `audit.hashKeyRef`. See [Correlate audit entries](../../configure/evidence-oid4vp/#correlate-audit-entries).
 - **Operator duties**: run one replica, rate-limit `/v1/requests/` and `/v1/responses/` per source IP at ingress, follow [Secret files](../hardening-checklist/#secret-files), persist audit, rotate X.509 client certs before `notAfter` (`/ready` returns `503` on expiry), and restrict egress to DNS and configured OIDC hosts.
 
 {/* Evidence: release/docker/Dockerfile.evidence-oid4vp;
     crates/registry-evidence-oid4vp/src/auth.rs, a_delegated_token_is_refused;
+    crates/registry-evidence-oid4vp/src/audit.rs, SessionAudit, begin_plain, outcome_record,
+    trace_id_is_optional_and_carried_on_completed_and_unfinished_pairs;
     crates/registry-evidence-oid4vp/src/service.rs, SESSIONS_PATH, SESSION_PATH, REQUEST_PATH,
-    RESPONSE_PATH, DID_DOCUMENT_PATH, JWKS_PATH, READ_PATH, HEALTH_PATH, READY_PATH;
-    crates/registry-evidence-oid4vp/src/session.rs, SessionStore;
+    RESPONSE_PATH, DID_DOCUMENT_PATH, JWKS_PATH, READ_PATH, HEALTH_PATH, READY_PATH,
+    apply_trace_context;
+    crates/registry-evidence-oid4vp/src/session.rs, SessionStore, audit_ref;
     crates/registry-evidence-oid4vp/src/config.rs, maximum_held_presentation_bytes;
     crates/registry-evidence-oid4vp/tests/responses.rs,
     service_actor_with_sub_opens_session_and_sub_less_token_is_refused,
-    per_person_sessions_refuse_wrong_resident_status_and_read;
+    per_person_sessions_refuse_wrong_resident_status_and_read,
+    wallet_responses_and_evidence_reads_audit_each_requests_response_trace;
     crates/registry-evidence-oid4vp/tests/refusal_recording.rs, each_refusal_is_counted_and_logged_under_its_check;
+    crates/registry-evidence-oid4vp/tests/trace.rs,
+    audited_requests_record_the_responses_effective_trace_without_bleed;
     crates/registry-evidence/src/wallet_channel_tests.rs,
     attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_resident,
     wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
@@ -103,7 +110,7 @@ Experimental `POST /v1/public-check` is unauthenticated and exists only when dec
     service_compiler_and_session_agree_on_callable_products;
     crates/registry-session/tests/functions.rs,
     evidence_oid4vp_function_target_is_refused_before_starting_a_session;
-    products/evidence/contracts/oid4vp-profile.yaml, service_boundary, endpoints;
+    products/evidence/contracts/oid4vp-profile.yaml, service_boundary, endpoints, audit;
     products/evidence/contracts/security-invariant-matrix.yaml, oid4vp_verifier_service;
     products/evidence/OPERATOR-CONTRACT.md;
     deploy/helm/registry-stack/templates/evidence-oid4vp-ingress.yaml;
@@ -145,13 +152,24 @@ SD-JWT VC is an alternate stateless serialisation of the same bounded assertion 
 - **Presentation verification (`evidence verify-presentation`)**: verifies issuer signature and key-binding JWT (proving key possession over exact bytes, audience, and nonce) before checking policy expectations, collapsing all key-binding errors to `key-binding` and refusing stored credentials ending in `~`.
 - **Opaque bindings**: relying parties cannot derive subject bindings (keyed by Evidence secret) and must pin expected bindings from trusted state. Holder-bound audit pseudonyms omit audience and stay stable across issuances.
 - **Unclaimed wallet conformance**: no repository test runs a mobile wallet UI against Evidence (OID4VCI tests cover wire shapes, service-side key binding, and focused upstream Inji source tests).
+- **OID4VCI audit correlation**: `evidence-oid4vci` records an optional `record.traceId` on audited offer and post-claim delivery routes across both the 1.0 Final and Draft 13 profiles. Both `request` and `response` entries, including refused and `unfinished` entries, carry it only from one valid inbound `traceparent` header. Absent, malformed, or repeated headers omit `record.traceId`. The service never creates a fallback trace identifier and never returns `traceparent` or `tracestate` headers. `record.traceId` is request-local correlation only: it grants no authority, never enters exchange state, and adds no audit read route or new audited events. It stays separate from the opaque exchange `correlation` and keyed caller pseudonyms. Audit entries never record span identifiers, `tracestate`, or raw `traceparent` headers. See [Correlate audit entries](../../configure/evidence-oid4vci/#correlate-audit-entries).
 
 {/* Evidence: products/evidence/contracts/holder-bound-profile.yaml;
     crates/registry-evidence/src/config.rs, validate_holder_bound_requirements;
     products/evidence/contracts/supported-value-forms.yaml;
     products/evidence/contracts/bundle.schema.yaml, maximumHolderBoundBatchSize;
-    products/evidence/contracts/oid4vci-profile.yaml;
+    products/evidence/contracts/oid4vci-profile.yaml, delivery_audit, draft13_compatibility_profile;
+    products/evidence/contracts/security-invariant-matrix.yaml, oid4vci_offer_attribution_audit;
     products/evidence/scripts/compat/inji-oid4vci.sh;
+    crates/registry-evidence-oid4vci/src/audit.rs, DeliveryAudit, begin_offer_creation,
+    begin_credential_delivery, audit_record;
+    crates/registry-evidence-oid4vci/src/service.rs, inbound_trace,
+    audited_offer_and_credential_requests_record_valid_inbound_trace_id,
+    malformed_absent_and_duplicate_traceparent_headers_omit_trace_id_without_fallback;
+    crates/registry-evidence-oid4vci/tests/audit_attribution.rs,
+    offer_and_delivery_audit_records_optional_trace_id_on_both_halves_including_refused_and_unfinished;
+    crates/registry-evidence-oid4vci/tests/draft13_profile.rs,
+    draft13_audited_offer_and_credential_record_valid_inbound_trace_id_without_bleed;
     crates/registry-evidence-verifier/src/verifier.rs, VerificationError::KeyBinding and verify_sd_jwt_vc_presentation_report. */}
 
 ## Limits a deployment accepts

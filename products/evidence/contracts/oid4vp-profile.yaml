@@ -202,9 +202,19 @@ inji_notes:
 audit:
   rule: >-
     Session creation, request fetch, response acceptance, wallet error, response
-    refusal, and Evidence read are each recorded. No record carries a request
-    identifier, a nonce, a state, a presentation value, or a wallet error
-    description.
+    refusal, and Evidence read are each recorded as paired request and response
+    entries, including unfinished entries. Each audited HTTP operation records
+    traceId on both halves with the effective W3C trace identifier returned in
+    that response's traceparent header: the trace identifier from one valid
+    inbound traceparent, or the service-generated fallback when the inbound
+    header is absent, malformed, or repeated. Non-HTTP callers of SessionAudit
+    may omit traceId. traceId is request-local correlation only: it grants no
+    authority, is never stored on session state, adds no audit read route or new
+    audited operations, and leaves the session reference digest in correlation
+    (audit_ref) and the keyed client and subject pseudonyms unchanged. No record
+    carries a session reference, a protocol request identifier (request_id), a
+    nonce, a state, a presentation value, a wallet error description, a span
+    identifier, tracestate, or raw trace headers.
 not_built:
   - same-device redirect_uri and response_code
   - auditing of requests for an unknown request identifier
@@ -214,4 +224,5 @@ tests:
   - crates/registry-evidence-oid4vp/tests/endpoints.rs
   - crates/registry-evidence-oid4vp/tests/responses.rs
   - crates/registry-evidence-oid4vp/tests/startup.rs
+  - crates/registry-evidence-oid4vp/tests/trace.rs
   - crates/registry-evidence-oid4vp/src/contracts.rs

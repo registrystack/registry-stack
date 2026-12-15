@@ -57,6 +57,11 @@ fn assert_envelope(stdout: &[u8], report: &Value, exit: ExitCode) {
         "id.registrystack.org/formats/adapter/ctl-report/v1alpha1"
     );
     assert_eq!(report["kind"], "AdapterCtlReport");
+    assert_eq!(
+        report["version"],
+        registry_platform_buildinfo::DISPLAY_VERSION,
+        "{text}"
+    );
     assert!(report["command"].as_str().is_some_and(|c| !c.is_empty()));
     assert!(report["status"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(report["ok"], json!(exit == ExitCode::SUCCESS), "{text}");
@@ -1467,8 +1472,12 @@ fn anonymous_https_acknowledgement_has_strict_reader_diagnostics() {
             std::fs::write(root.join("runtime.yaml"), runtime).unwrap();
         });
         let runtime = _root.path().join("minimal").join("runtime.yaml");
-        let (exit, report, _) =
-            run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+        let (exit, report, _) = run_json(&[
+            "check",
+            &project,
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ]);
         assert_refused(exit, &report, code);
         let diagnostic = report["diagnostics"]
             .as_array()
@@ -1565,7 +1574,12 @@ fn the_runtime_file_without_environment_accepts_a_deferred_expression() {
         write_runtime(root, "90");
     });
     let runtime = _root.path().join("minimal").join("runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_eq!(exit, ExitCode::SUCCESS, "{report}");
     assert_eq!(report["diagnostics"], json!([]), "{report}");
     assert_eq!(report["filesChecked"], 7);
@@ -1580,7 +1594,12 @@ fn the_runtime_file_without_environment_refuses_an_expression_in_an_integer_memb
         write_runtime(root, "\"${ADAPTERCTL_TEST_RETENTION}\"");
     });
     let runtime = _root.path().join("minimal").join("runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_refused(exit, &report, "config.expected-integer");
     let diagnostics = report["diagnostics"].as_array().unwrap();
     let integer = diagnostics
@@ -1607,7 +1626,12 @@ fn the_runtime_file_refuses_an_expression_in_a_reference_member() {
         std::fs::write(root.join("runtime.yaml"), runtime).unwrap();
     });
     let runtime = _root.path().join("minimal").join("runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_refused(exit, &report, "config.substitution-not-allowed");
     let diagnostics = report["diagnostics"].as_array().unwrap();
     let reference = diagnostics
@@ -1633,7 +1657,12 @@ fn the_runtime_file_refuses_the_removed_ca_bundle_ref_key() {
         std::fs::write(root.join("runtime.yaml"), runtime).unwrap();
     });
     let runtime = _root.path().join("minimal").join("runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_refused(exit, &report, "config.removed-key");
     let diagnostics = report["diagnostics"].as_array().unwrap();
     let removed = diagnostics
@@ -1664,7 +1693,12 @@ fn the_runtime_file_refuses_plain_http_beyond_loopback() {
         std::fs::write(root.join("runtime.yaml"), runtime).unwrap();
     });
     let runtime = _root.path().join("minimal").join("runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_refused(exit, &report, "adapter.runtime.insecure-origin");
     let refused = report["diagnostics"]
         .as_array()
@@ -1687,7 +1721,12 @@ fn the_runtime_file_refuses_plain_http_beyond_loopback() {
         std::fs::write(root.join("runtime.yaml"), runtime).unwrap();
     });
     let runtime = _root.path().join("minimal").join("runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_refused(exit, &report, "config.unknown-key");
     let unknown = report["diagnostics"]
         .as_array()
@@ -1746,7 +1785,7 @@ fn the_runtime_file_with_environment_refuses_an_unset_variable() {
     let (exit, report, _) = run_json(&[
         "check",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
         "--environment",
     ]);
@@ -1782,7 +1821,7 @@ fn the_runtime_file_with_environment_fills_a_set_variable() {
     let (exit, report, stderr) = run_json(&[
         "check",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
         "--environment",
     ]);
@@ -1792,13 +1831,62 @@ fn the_runtime_file_with_environment_fills_a_set_variable() {
     assert!(!stderr.contains("resolved-audience"), "{stderr}");
 }
 
+/// Assert a parser usage refusal in JSON mode: exit 2, empty stderr,
+/// `usage-error`, the expected message, and no echoed path value (CFG-SEC-3).
+fn assert_usage_refusal(
+    exit: ExitCode,
+    report: &Value,
+    stderr: &[u8],
+    expected_message: &str,
+    sentinel: &str,
+) {
+    assert_eq!(exit, ExitCode::from(2), "{report}");
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(stderr));
+    assert_eq!(report["command"], "usage", "{report}");
+    assert_eq!(report["status"], "usage-error", "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["code"], "adapterctl.usage-invalid",
+        "{report}"
+    );
+    assert_eq!(
+        report["diagnostics"][0]["message"], expected_message,
+        "{report}"
+    );
+    let rendered = report.to_string();
+    assert!(
+        !rendered.contains(sentinel),
+        "refusal must not repeat file path values: {rendered}"
+    );
+}
+
+/// The retired `--runtime` flag on `check` is refused with exit 2 and no
+/// hidden alias (CFG-CHANGE-1, CFG-CLI-1).
+#[test]
+fn check_refuses_retired_runtime_flag() {
+    let sentinel = "sentinel-check-runtime-7f3a9c";
+    let missing = format!("/nonexistent/{sentinel}.yaml");
+    let (exit, report, stderr) = run_json(&["check", &minimal_project(), "--runtime", &missing]);
+    assert_usage_refusal(
+        exit,
+        &report,
+        &stderr,
+        "unexpected argument --runtime",
+        sentinel,
+    );
+}
+
 /// `--environment` without a runtime file to read is a usage error: there
 /// is nothing to fill.
 #[test]
 fn environment_without_a_runtime_file_is_a_usage_error() {
-    let (exit, report, _) = run_json(&["check", &minimal_project(), "--environment"]);
+    let (exit, report, stderr) = run_json(&["check", &minimal_project(), "--environment"]);
     assert_eq!(exit, ExitCode::from(2));
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     assert_eq!(report["status"], "usage-error");
+    assert_eq!(
+        report["diagnostics"][0]["message"], "missing required argument --runtime-config",
+        "{report}"
+    );
 }
 
 /// An environment expression in an authored file is refused where it is
@@ -2001,11 +2089,11 @@ fn a_passing_job_check_reports_an_empty_diagnostics_list() {
         "check",
         &path("pack.yaml"),
         &path("job.yaml"),
-        "--runtime",
+        "--runtime-config",
         &path("job-runtime.yaml"),
         "--profile",
         &path("profile.yaml"),
-        "--project",
+        "--project-file",
         &path("project.yaml"),
     ]);
     assert_eq!(
@@ -2016,6 +2104,106 @@ fn a_passing_job_check_reports_an_empty_diagnostics_list() {
     );
     assert_eq!(report["diagnostics"], json!([]), "{report}");
     assert_eq!(report["filesChecked"], 5, "{report}");
+}
+
+/// The retired `--runtime` flag on `job check` is refused in isolation with
+/// exit 2 and no value leakage (CFG-CHANGE-1, CFG-SEC-3).
+#[test]
+fn job_check_refuses_retired_runtime_flag() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/fixtures/corpus/base-job");
+    let path = |name: &str| base.join(name).to_str().unwrap().to_owned();
+    let sentinel = "sentinel-job-runtime-7f3a9c";
+    let missing = format!("/nonexistent/{sentinel}.yaml");
+    let (exit, report, stderr) = run_json(&[
+        "job",
+        "check",
+        &path("pack.yaml"),
+        &path("job.yaml"),
+        "--runtime",
+        &missing,
+    ]);
+    assert_usage_refusal(
+        exit,
+        &report,
+        &stderr,
+        "unexpected argument --runtime",
+        sentinel,
+    );
+}
+
+/// The retired `--project` flag on `job check` (paired with `--profile` in an
+/// otherwise valid invocation) is refused with exit 2 and no value leakage
+/// (CFG-CLI-1, CFG-SEC-3).
+#[test]
+fn job_check_refuses_retired_project_flag() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/fixtures/corpus/base-job");
+    let path = |name: &str| base.join(name).to_str().unwrap().to_owned();
+    let sentinel = "sentinel-job-project-7f3a9c";
+    let missing = format!("/nonexistent/{sentinel}.yaml");
+    let (exit, report, stderr) = run_json(&[
+        "job",
+        "check",
+        &path("pack.yaml"),
+        &path("job.yaml"),
+        "--profile",
+        &path("profile.yaml"),
+        "--project",
+        &missing,
+    ]);
+    assert_usage_refusal(
+        exit,
+        &report,
+        &stderr,
+        "unexpected argument --project",
+        sentinel,
+    );
+}
+
+/// `--project-file` and `--profile` on `job check` are required together:
+/// passing either one alone is a usage error naming the missing partner.
+#[test]
+fn job_check_requires_project_file_and_profile_together() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/fixtures/corpus/base-job");
+    let path = |name: &str| base.join(name).to_str().unwrap().to_owned();
+
+    let profile_sentinel = "sentinel-job-profile-7f3a9c";
+    let missing_profile = format!("/nonexistent/{profile_sentinel}.yaml");
+    let (exit, report, stderr) = run_json(&[
+        "job",
+        "check",
+        &path("pack.yaml"),
+        &path("job.yaml"),
+        "--profile",
+        &missing_profile,
+    ]);
+    assert_usage_refusal(
+        exit,
+        &report,
+        &stderr,
+        "missing required argument --project-file",
+        profile_sentinel,
+    );
+
+    let project_sentinel = "sentinel-job-project-file-7f3a9c";
+    let missing_project = format!("/nonexistent/{project_sentinel}.yaml");
+    let (exit, report, stderr) = run_json(&[
+        "job",
+        "check",
+        &path("pack.yaml"),
+        &path("job.yaml"),
+        "--project-file",
+        &missing_project,
+    ]);
+    assert_usage_refusal(
+        exit,
+        &report,
+        &stderr,
+        "missing required argument --profile",
+        project_sentinel,
+    );
 }
 
 /// Run `job check` over the base job with one artifact replaced by
@@ -2045,11 +2233,11 @@ fn job_check_with(replaced: &str, text: &str, extra: &[&str]) -> (ExitCode, Valu
         "check",
         pack.as_str(),
         job.as_str(),
-        "--runtime",
+        "--runtime-config",
         runtime.as_str(),
         "--profile",
         profile.as_str(),
-        "--project",
+        "--project-file",
         project.as_str(),
     ];
     arguments.extend_from_slice(extra);
@@ -2232,7 +2420,12 @@ fn check_reports_insecure_issuer_http_in_both_postures() {
             "warning",
         ),
     ] {
-        let mut args = vec!["check", &project, "--runtime", runtime.to_str().unwrap()];
+        let mut args = vec![
+            "check",
+            &project,
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ];
         args.extend_from_slice(flags);
         let (exit, report, _) = run_json(&args);
         assert_eq!(exit, expected_exit, "{report}");
@@ -2251,22 +2444,187 @@ fn check_reports_insecure_issuer_http_in_both_postures() {
     }
 }
 
+fn assert_unknown_foreign_block(report: &Value, expected_path: &str, forbidden_transport: &str) {
+    let diagnostics = report["diagnostics"].as_array().expect("diagnostics array");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item["code"] == "config.unknown-key" && item["path"] == expected_path)
+            && diagnostics.iter().all(|item| {
+                item["code"] != "config.removed-key"
+                    && !item["suggestedAction"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains(forbidden_transport)
+            }),
+        "expected config.unknown-key at {expected_path} without mislabeling {forbidden_transport}"
+    );
+}
+
+fn assert_retired_plaintext_report(
+    report: &Value,
+    stderr: &[u8],
+    label: &str,
+    (block, foreign_block): (&str, &str),
+    expected_line: usize,
+    canary: &str,
+) {
+    let pointer = format!("/{block}/testOnlyPlaintext");
+    let expected_transport = format!("{block}.transport");
+    let forbidden_prefix = format!("{foreign_block}.");
+    let report_text = report.to_string();
+    let stderr_text = String::from_utf8_lossy(stderr);
+    assert!(
+        !report_text.contains(canary) && !stderr_text.contains(canary),
+        "{label}: refusal leaked canary"
+    );
+    let finding = report["diagnostics"]
+        .as_array()
+        .expect("diagnostics array")
+        .iter()
+        .find(|item| item["path"] == pointer)
+        .unwrap_or_else(|| panic!("{label}: missing diagnostic at {pointer}"));
+    let message = finding["message"].as_str().expect("diagnostic message");
+    let action = finding["suggestedAction"]
+        .as_str()
+        .expect("diagnostic suggestedAction");
+    assert!(
+        finding["code"] == "config.removed-key"
+            && finding["source"]["line"] == json!(expected_line)
+            && finding["source"]["column"] == json!(3)
+            && action.contains(&expected_transport),
+        "{label}: unexpected removed-key diagnostic at {pointer}"
+    );
+    assert!(
+        [canary, forbidden_prefix.as_str()]
+            .iter()
+            .all(|forbidden| !message.contains(forbidden) && !action.contains(forbidden)),
+        "{label}: diagnostic leaked canary or mislabeled {forbidden_prefix}"
+    );
+}
+
 #[test]
 fn check_points_to_the_retired_database_key() {
-    let (root, project) = mutated_project(|root| {
-        let runtime = runtime_with_expressions("90").replace(
-            "database:\n",
-            "database:\n  transport: loopback-plaintext\n  testOnlyPlaintext: true\n",
-        );
-        std::fs::write(root.join("runtime.yaml"), runtime).unwrap();
-    });
+    let (root, project) = mutated_project(|_| {});
     let runtime = root.path().join("minimal/runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
-    assert_refused(exit, &report, "config.unknown-key");
-    assert_eq!(
-        diagnostic_path(&report, "config.unknown-key"),
-        "/database/testOnlyPlaintext"
-    );
+    let runtime_str = runtime.to_str().unwrap();
+
+    std::fs::write(
+        &runtime,
+        format!(
+            "{}store:\n  testOnlyPlaintext: true\n",
+            runtime_with_expressions("90")
+        ),
+    )
+    .unwrap();
+    let (exit, report, _) = run_json(&["check", &project, "--runtime-config", runtime_str]);
+    assert_eq!(exit, ExitCode::from(1), "facade check must refuse /store");
+    assert_unknown_foreign_block(&report, "/store", "store.transport");
+
+    let canary = "SYNTHETIC_FACADE_CHECK_CANARY";
+    for (label, transport, scalar) in [
+        (
+            "loopback/canary",
+            "  transport: loopback-plaintext\n",
+            canary,
+        ),
+        ("omitted/true", "", "true"),
+    ] {
+        let text = runtime_with_expressions("90").replace(
+            "database:\n",
+            &format!("database:\n{transport}  testOnlyPlaintext: {scalar}\n"),
+        );
+        let expected_line = text
+            .lines()
+            .position(|entry| entry.starts_with("  testOnlyPlaintext:"))
+            .expect("retired key line")
+            + 1;
+        std::fs::write(&runtime, text).unwrap();
+
+        let (exit, report, stderr) =
+            run_json(&["check", &project, "--runtime-config", runtime_str]);
+        assert_eq!(exit, ExitCode::from(1), "{label}: check expected exit 1");
+        assert_retired_plaintext_report(
+            &report,
+            &stderr,
+            label,
+            ("database", "store"),
+            expected_line,
+            canary,
+        );
+
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_adapterctl"))
+            .args([
+                "--format=json",
+                "provision",
+                "--runtime-config",
+                runtime_str,
+                "--print-sql",
+            ])
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{label}: provision expected exit 1"
+        );
+        let stdout_text = String::from_utf8(output.stdout).unwrap();
+        assert!(!stdout_text.contains(canary), "{label}: provision leaked");
+        let provision_report: Value = serde_json::from_str(&stdout_text).unwrap();
+        assert_eq!(
+            provision_report["executed"],
+            json!(false),
+            "{label}: provision must not execute"
+        );
+        assert_retired_plaintext_report(
+            &provision_report,
+            &output.stderr,
+            label,
+            ("database", "store"),
+            expected_line,
+            canary,
+        );
+    }
+}
+
+#[test]
+fn job_check_points_to_the_retired_store_key() {
+    let base = base_job_text("job-runtime.yaml");
+
+    let with_database = format!("{base}database:\n  testOnlyPlaintext: true\n");
+    let (exit, report, _) = job_check_with("job-runtime.yaml", &with_database, &[]);
+    assert_eq!(exit, ExitCode::from(1), "job check must refuse /database");
+    assert_unknown_foreign_block(&report, "/database", "database.transport");
+
+    let canary = "SYNTHETIC_JOB_CHECK_CANARY";
+    for (label, transport, scalar) in [
+        (
+            "loopback/canary",
+            "  transport: loopback-plaintext\n",
+            canary,
+        ),
+        ("omitted/false", "", "false"),
+    ] {
+        let text = format!(
+            "{base}store:\n  runtimeUrlRef: secret:env/JOB_DB\n{transport}  testOnlyPlaintext: {scalar}\n"
+        );
+        let expected_line = text.lines().count();
+        let (exit, report, stderr) = job_check_with("job-runtime.yaml", &text, &[]);
+        assert_eq!(
+            exit,
+            ExitCode::from(1),
+            "{label}: job check expected exit 1"
+        );
+        assert_retired_plaintext_report(
+            &report,
+            &stderr,
+            label,
+            ("store", "database"),
+            expected_line,
+            canary,
+        );
+    }
 }
 
 #[test]
@@ -2294,7 +2652,7 @@ fn check_reports_explicit_anonymous_https() {
     let (exit, report, _) = run_json(&[
         "check",
         &project,
-        "--runtime",
+        "--runtime-config",
         runtime.to_str().unwrap(),
         "--deny-warnings",
     ]);
@@ -2383,7 +2741,7 @@ fn job_check_refuses_a_non_loopback_plaintext_postgres_source() {
             "check",
             fixture.join("pack.yaml").to_str().unwrap(),
             fixture.join("job.yaml").to_str().unwrap(),
-            "--runtime",
+            "--runtime-config",
             runtime.to_str().unwrap(),
         ]);
         assert_eq!(exit, expected, "{report}");
@@ -2413,7 +2771,12 @@ fn a_refused_check_keeps_the_position_of_the_explicit_jwt_setting() {
         std::fs::write(root.join("runtime.yaml"), text).unwrap();
     });
     let runtime = root.path().join("minimal/runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_refused(exit, &report, "platform.oidc.audiences-differ");
     let settings = report["explicitProductionSettings"]
         .as_array()
@@ -2443,7 +2806,12 @@ fn issuer_entries_with_different_audiences_are_refused_offline() {
         std::fs::write(root.join("runtime.yaml"), text).unwrap();
     });
     let runtime = root.path().join("minimal/runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_eq!(exit, ExitCode::from(1), "{report}");
     assert!(
         report["diagnostics"]
@@ -2471,7 +2839,12 @@ fn deferred_issuer_does_not_hide_a_client_conflict() {
         std::fs::write(root.join("runtime.yaml"), text).unwrap();
     });
     let runtime = root.path().join("minimal/runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_eq!(exit, ExitCode::from(1), "{report}");
     assert!(
         report["diagnostics"]
@@ -2498,7 +2871,12 @@ fn a_deferred_client_keeps_other_issuer_rules_enabled() {
         std::fs::write(root.join("runtime.yaml"), text).unwrap();
     });
     let runtime = root.path().join("minimal/runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_eq!(exit, ExitCode::from(1), "{report}");
     let diagnostics = report["diagnostics"].as_array().unwrap();
     assert!(
@@ -2530,7 +2908,7 @@ fn check_writes_explicit_production_settings_after_posture() {
             "--format=json",
             "check",
             &project,
-            "--runtime",
+            "--runtime-config",
             runtime.to_str().unwrap(),
         ])
         .env_remove("REGISTRY_STACK_POSTURE")
@@ -2554,7 +2932,12 @@ fn a_refused_scope_claim_is_absent_from_explicit_production_settings() {
         std::fs::write(root.join("runtime.yaml"), text).unwrap();
     });
     let runtime = root.path().join("minimal/runtime.yaml");
-    let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
     assert_eq!(exit, ExitCode::from(1), "{report}");
     assert!(
         report["diagnostics"]
@@ -2583,7 +2966,7 @@ fn check_requires_development_for_a_test_issuer_key_source() {
                 "--format=json",
                 "check",
                 &project,
-                "--runtime",
+                "--runtime-config",
                 runtime.to_str().unwrap(),
             ])
             .env("REGISTRY_STACK_POSTURE", posture)
@@ -2632,6 +3015,11 @@ fn assert_moved_facade_key_reports(provision: bool) {
                 ),
                 "/endpoints/0/caBundleRef".to_owned(),
             )
+        } else if let Some(member) = removed.path.strip_prefix("database.") {
+            (
+                text.replace("database:\n", &format!("database:\n  {member}: legacy\n")),
+                format!("/database/{member}"),
+            )
         } else {
             let (prefix, member) = removed.path.rsplit_once('.').unwrap_or(("", removed.path));
             let fragment = if prefix.is_empty() {
@@ -2651,7 +3039,7 @@ fn assert_moved_facade_key_reports(provision: bool) {
         let args = if provision {
             vec!["provision", "--runtime-config", runtime, "--print-sql"]
         } else {
-            vec!["check", &project, "--runtime", runtime]
+            vec!["check", &project, "--runtime-config", runtime]
         };
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_adapterctl"))
             .arg("--format=json")
@@ -2660,15 +3048,24 @@ fn assert_moved_facade_key_reports(provision: bool) {
             .output()
             .unwrap();
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(1), "{report}");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "expected refusal exit code for moved facade key {}",
+            removed.path
+        );
         assert!(
             report["diagnostics"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|finding| finding["path"] == pointer
-                    && finding.to_string().contains(removed.replacement)),
-            "{report}"
+                .any(|finding| finding["code"] == "config.removed-key"
+                    && finding["path"] == pointer
+                    && finding["suggestedAction"]
+                        .as_str()
+                        .is_some_and(|action| action.contains(removed.replacement))),
+            "missing config.removed-key replacement diagnostic for moved facade key {}",
+            removed.path
         );
     }
 }
@@ -2695,7 +3092,7 @@ fn check_reports_an_operational_error_when_its_report_cannot_be_written() {
         OsString::from("--format=json"),
         OsString::from("check"),
         OsString::from(project),
-        OsString::from("--runtime"),
+        OsString::from("--runtime-config"),
         root.path().join("minimal/runtime.yaml").into_os_string(),
     ];
     let exit = registry_adapterctl::main_entry_from(args, &mut FailedOutput, &mut stderr);

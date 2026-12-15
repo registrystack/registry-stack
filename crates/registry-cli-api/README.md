@@ -1,10 +1,18 @@
 # Registry Stack CLI API tooling
 
-`registry-cli-api` owns the shared implementation behind each product CLI's raw
-`api` and saved `connection` commands. It provides bounded HTTP requests,
-strict saved-connection parsing, secret references, renewable
-`private_key_jwt` credentials, private CA trust, and project-scoped connection
-selection.
+`registry-cli-api` owns the shared implementation behind the raw `api` and
+saved `connection` commands in `bregctl`, `caseworkctl`, `coordinatorctl`,
+`discoveryctl`, `evidencectl`, `messagingctl`, and `schedulingctl` (and their
+`rstack <product>` forms). It provides bounded HTTP requests, strict
+saved-connection parsing, secret references, renewable `private_key_jwt`
+credentials, private CA trust, and project-scoped connection selection.
+
+`api PATH [PROJECT]` and `connection use NAME [PROJECT]` take an optional
+trailing positional `PROJECT` argument (`CFG-CLI-1`), and passing `--project`
+exits `2` with no alias. `PROJECT` selects which project's saved default
+connection to use or update. Omitting `PROJECT` starts the product-marker search
+in the current directory and walks ancestor directories. On `api`, explicit
+`--url` or `--connection` skips project lookup.
 
 Product adapters retain product semantics. They
 declare any access-profile header names, and decide where these commands appear

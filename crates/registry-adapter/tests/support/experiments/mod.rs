@@ -397,7 +397,7 @@ cursorKeyRef: secret:env/EXPERIMENT_CURSOR_KEY
             self.scenario.profile().to_str().expect("profile path"),
             "--pack",
             self.scenario.pack().to_str().expect("pack path"),
-            "--runtime",
+            "--runtime-config",
             self.runtime.to_str().expect("runtime path"),
             "--environment",
         ]);
@@ -430,7 +430,7 @@ cursorKeyRef: secret:env/EXPERIMENT_CURSOR_KEY
             "verify",
             "--live",
             self.scenario.directory().to_str().expect("experiment path"),
-            "--runtime",
+            "--runtime-config",
             self.runtime.to_str().expect("runtime path"),
             "--profile",
             self.scenario.profile().to_str().expect("profile path"),

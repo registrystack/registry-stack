@@ -96,6 +96,8 @@ draft13_compatibility_profile:
         unsupported_credential_format, unsupported_credential_type,
         invalid_proof (which also covers an unusable nonce, because Draft 13 has
         no invalid_nonce), and the post-claim credential_request_denied.
+        Post-claim delivery follows the same delivery_audit contract as
+        POST /credential.
   proof_rules: >-
     The proof validator is the 1.0 profile's, with these differences only: aud
     is the profile's issuer identifier, so the 1.0 issuer identifier is
@@ -372,21 +374,39 @@ delivery_audit:
   rule: >-
     The adapter owns one durable, append-only audit trail joining authenticated
     offer creation to the eventual credential-release outcome through a random,
-    opaque exchange identifier. The available normalized client and/or verified
-    subject are distinct keyed pseudonyms, and at least one is required. This
-    trail is separate from Evidence's own authorization
-    and signed-response release audit under the adapter's outbound client
-    identity. A file destination is the durable journal; stdout is durable only
-    when the deployment's collector accepts and preserves every line.
+    opaque exchange identifier in correlation. The available normalized client
+    and/or verified subject are distinct keyed pseudonyms, and at least one is
+    required. Audited offer creation and post-claim credential delivery in both
+    the 1.0 Final profile (POST /offers, POST /credential) and the Draft 13
+    compatibility profile (POST /protocol/oid4vci/draft-13/offers,
+    POST /protocol/oid4vci/draft-13/credential) are each recorded as paired
+    request (attempted) and response entries, including refused and unfinished
+    entries. When an audited HTTP request carries one valid W3C Trace Context
+    v0 traceparent header, both halves of that request's audit pair record its
+    32-hex-character trace identifier in record.traceId. When traceparent is
+    absent, malformed, or repeated, or when a direct non-HTTP caller passes no
+    trace, traceId is omitted; the adapter never creates a fallback trace
+    identifier and never returns traceparent or tracestate headers. traceId is
+    request-local correlation only: it does not carry from offer creation to
+    credential delivery or enter exchange state, grants no authority, adds no
+    audit read route or new audited events, and leaves the opaque exchange
+    identifier join and keyed pseudonyms unchanged. This trail is separate from
+    Evidence's own authorization and signed-response release audit under the
+    adapter's outbound client identity. A file destination is the durable
+    journal; stdout is durable only when the deployment's collector accepts and
+    preserves every line.
   excluded_values:
     - offer codes, transaction codes, access tokens, nonces, and proofs
     - holder keys, credentials, selectors, and raw subject or client identifiers
     - credential configuration identifiers and Evidence request material
+    - span identifiers, tracestate, and raw traceparent headers
   scope: >-
     Validated, authorized offer-creation attempts and post-claim credential
-    delivery are audited. Unauthenticated or malformed offer refusals, unknown
-    codes or tokens, and nonce requests are not durable audit events because
-    they identify no accepted protected exchange or release.
+    delivery are audited for both the 1.0 Final and Draft 13 compatibility
+    profiles. Unauthenticated or malformed offer refusals, token exchanges,
+    unknown codes or tokens, and nonce requests are not durable audit events
+    even when they carry a valid traceparent header because they identify no
+    accepted protected exchange or release.
 prohibitions:
   rule: None of the following is implemented, stubbed, feature-flagged, or left as an extension seam.
   items:

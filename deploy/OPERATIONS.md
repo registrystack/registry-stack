@@ -8,7 +8,7 @@ verifies its activation on `install` and `upgrade`, and adopts its database
 claim on `adopt-restored`. Changes to serving state apply the full Helm release.
 Check Coordinator, Messaging, the Document Store and Session with their own
 procedures before enabling their serving values. Use the chart revision and images verified
-for your installation. [Chart release and verification scope](helm/registry-stack/README.md#supported-releases)
+for your installation. [Chart release target](helm/registry-stack/README.md#which-release-the-chart-targets) · [Tested scope](helm/registry-stack/README.md#tested-scope)
 
 ## Check health and diagnose failures
 
@@ -264,7 +264,7 @@ runtime ConfigMap. Keep credentials in the existing runtime and migration
 Secrets. If the browser needs the workflow API, declare the Session module
 with a dedicated Coordinator audience and include its loopback relay target.
 
-Use the v0.56.1 Coordinator image or later, which supports
+Use the v0.56.1 Coordinator image or later, which provides
 `coordinatorctl apply --initial-only`.
 The operator checks the reviewed database and workflow set before it
 activates a fresh deployment. An immutable activation receipt binds the
@@ -291,7 +291,7 @@ crossing, then stage versioned configuration, Secrets and new read-only
 package claims as needed. Keep the previous exact inputs and a backup of
 each affected product. The Helm chart is a reference deployment. Rehearse
 the composed cutover and recovery on isolated infrastructure before relying
-on them. [Verify a release](../release/VERIFY.md) · [Chart release and verification scope](helm/registry-stack/README.md#supported-releases)
+on them. [Verify a release](../release/VERIFY.md) · [Chart release target](helm/registry-stack/README.md#which-release-the-chart-targets) · [Tested scope](helm/registry-stack/README.md#tested-scope)
 
 Render the Coordinator, Messaging and Document Store operations as separate
 named Jobs. Keep

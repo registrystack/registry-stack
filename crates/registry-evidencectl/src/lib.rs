@@ -717,6 +717,7 @@ fn run_entry() -> ExitCode {
                     &args.file,
                     matches!(format, OutputFormat::Json),
                     args.deny_warnings,
+                    registry_platform_buildinfo::DISPLAY_VERSION,
                 ) {
                     Ok(code) => ExitCode::from(code),
                     Err(error) => {

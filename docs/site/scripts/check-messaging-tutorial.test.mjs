@@ -450,7 +450,7 @@ function standInAuthorPage({ excerpt = 'id: one', path = 'tutorial-work/starter.
     '## Check the project',
     '',
     '```sh',
-    'messagingctl check --project tutorial-work/notices',
+    'messagingctl check tutorial-work/notices',
     '```',
     '',
     `\`\`\`yaml title="starter.yaml" test-excerpt="${path}"`,

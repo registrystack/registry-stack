@@ -154,11 +154,28 @@ fn a_malformed_or_repeated_pinned_digest_is_refused_before_any_dependency() {
         vec!["--input-sha256", short],
         vec!["--input-sha256", DIGEST, "--input-sha256", DIGEST],
     ] {
-        refusal(
+        let report = refusal(
             &open(MISSING_RUNTIME, &digests),
             "import-authority.request.invalid",
             "importAuthority",
         );
+        let message = report["diagnostics"][0]["message"]
+            .as_str()
+            .expect("diagnostic message");
+        for fragment in [
+            "entity",
+            "profile",
+            "reason",
+            "control characters",
+            "volume",
+            "64 lowercase hexadecimal",
+            "16",
+        ] {
+            assert!(message.contains(fragment), "{fragment}: {message}");
+        }
+        assert!(!message.contains("--operator-reference"), "{message}");
+        assert!(!message.contains(';'), "{message}");
+        assert!(!message.contains(':'), "{message}");
     }
 }
 
@@ -277,5 +294,161 @@ fn import_authority_help_describes_the_operator_contract() {
         "--reason <TEXT>",
     ] {
         assert!(stdout.contains(flag), "{flag}: {stdout}");
+    }
+}
+
+fn push_flag(arguments: &mut Vec<String>, flag: &str, value: &str) {
+    if value.starts_with('-') {
+        arguments.push(format!("{flag}={value}"));
+    } else {
+        arguments.extend([flag.to_owned(), value.to_owned()]);
+    }
+}
+
+fn open_or_close(
+    format: &str,
+    command: &str,
+    operator_reference: &str,
+    reason: &str,
+) -> Vec<String> {
+    let mut arguments = vec![
+        "bregctl".to_owned(),
+        "--format".to_owned(),
+        format.to_owned(),
+        "import-authority".to_owned(),
+        command.to_owned(),
+        "--runtime-config".to_owned(),
+        MISSING_RUNTIME.to_owned(),
+    ];
+    match command {
+        "open" => arguments.extend(
+            [
+                "--record-type",
+                "widget",
+                "--profile",
+                "loader",
+                "--max-items",
+                "10",
+            ]
+            .map(str::to_owned),
+        ),
+        "close" => arguments.extend(["--authority-id", AUTHORITY_ID].map(str::to_owned)),
+        other => panic!("unexpected import-authority command {other}"),
+    }
+    push_flag(&mut arguments, "--operator-reference", operator_reference);
+    push_flag(&mut arguments, "--reason", reason);
+    arguments
+}
+
+fn assert_human_refusal(arguments: &[String], context: &str) {
+    let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+    let (status, stdout, stderr) = run(&arguments);
+    assert_eq!(status, 1, "{context}: {stderr}");
+    assert!(stdout.is_empty(), "{context}: {stdout}");
+    let normalized_stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    for fragment in [
+        "--operator-reference",
+        "starting with an ASCII letter or digit",
+        "1 to 64 ASCII characters",
+        ". _ : / # -",
+        "OPS-1042",
+        "free text",
+    ] {
+        assert!(
+            normalized_stderr.contains(fragment),
+            "{context} missing grammar guidance {fragment}: {stderr}"
+        );
+    }
+    for canary in [OPERATOR_CANARY, REASON_CANARY, PATH_CANARY, MISSING_RUNTIME] {
+        assert!(
+            !stderr.contains(canary),
+            "{context} leaked {canary}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn open_and_close_enforce_shared_operator_reference_grammar_before_runtime_config() {
+    let max_valid = format!("A.b_c:d/e#f-{}", "9".repeat(64 - 12));
+    assert_eq!(max_valid.len(), 64);
+    let free_text_reason = format!(
+        "approved bulk load ({REASON_CANARY}); café ticket #42 with free text beyond 64 bytes"
+    );
+    assert!(free_text_reason.len() > 64);
+
+    let over_max = format!(
+        "A{OPERATOR_CANARY}{}",
+        "9".repeat(64 - OPERATOR_CANARY.len())
+    );
+    assert_eq!(over_max.len(), 65);
+    let invalid_cases = [
+        ("blank", String::new()),
+        ("65-char", over_max),
+        ("512-char", "r".repeat(512)),
+        ("internal-space", format!("change {OPERATOR_CANARY}")),
+        ("lead-space", format!(" {OPERATOR_CANARY}")),
+        ("trail-space", format!("{OPERATOR_CANARY} ")),
+        ("lead-hyphen", format!("-{OPERATOR_CANARY}")),
+        ("lead-dot", format!(".{OPERATOR_CANARY}")),
+        ("disallowed-punct", format!("{OPERATOR_CANARY}@1")),
+        ("non-ascii", format!("{OPERATOR_CANARY}-é")),
+        ("control-newline", format!("{OPERATOR_CANARY}\n1")),
+        ("control-cr", format!("{OPERATOR_CANARY}\r1")),
+        ("control-tab", format!("{OPERATOR_CANARY}\t1")),
+        ("control-nul", format!("{OPERATOR_CANARY}\u{0}1")),
+    ];
+
+    for (command, expected_command) in [
+        ("open", "import-authority open"),
+        ("close", "import-authority close"),
+    ] {
+        for valid in ["a", "Z", "7", "A.b_c:d/e#f-g", max_valid.as_str()] {
+            let report = refusal(
+                &open_or_close("json", command, valid, &free_text_reason),
+                "import-authority.unavailable",
+                "importAuthority",
+            );
+            assert_eq!(report["command"], expected_command, "{valid:?}");
+        }
+
+        for (case, invalid) in &invalid_cases {
+            let report = refusal(
+                &open_or_close("json", command, invalid, &free_text_reason),
+                "import-authority.request.invalid",
+                "importAuthority",
+            );
+            assert_eq!(report["command"], expected_command, "{case}");
+            let message = report["diagnostics"][0]["message"]
+                .as_str()
+                .expect("diagnostic message");
+            for fragment in [
+                "--operator-reference",
+                "starting with an ASCII letter or digit",
+                "1 to 64 ASCII characters",
+                ". _ : / # -",
+                "OPS-1042",
+                "free text",
+            ] {
+                assert!(
+                    message.contains(fragment),
+                    "{expected_command} {case} missing {fragment}: {message}"
+                );
+            }
+            assert!(
+                !message.contains(';'),
+                "{expected_command} {case}: {message}"
+            );
+            assert!(
+                !message.replace(". _ : / # -", "").contains(':'),
+                "{expected_command} {case}: {message}"
+            );
+
+            if matches!(*case, "65-char" | "internal-space") {
+                assert_human_refusal(
+                    &open_or_close("human", command, invalid, &free_text_reason),
+                    &format!("{expected_command} {case}"),
+                );
+            }
+        }
     }
 }

@@ -19,6 +19,7 @@ use registry_platform_config::{
     SecretProvidersConfig,
 };
 use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk};
+use registry_platform_httpsec::TraceContext;
 use registry_platform_httputil::client::StaticToken;
 use registry_platform_testing::CapturedDiagnosticLogs;
 use rmcp::model::Tool;
@@ -68,6 +69,7 @@ impl Provider for UnusedProvider {
         &self,
         _: &VerifiedCaller,
         _: ProviderAuthorization,
+        _: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure> {
         Ok(Vec::new())
     }

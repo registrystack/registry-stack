@@ -209,8 +209,8 @@ struct ApplyArgs {
     /// Runtime configuration file.
     #[arg(long, value_name = "FILE")]
     runtime_config: PathBuf,
-    /// Change or ticket reference; recorded only as a keyed hash.
-    #[arg(long, value_name = "TEXT", value_parser = activation::parse_operator_reference)]
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash.
+    #[arg(long, value_name = "REFERENCE", value_parser = activation::parse_operator_reference)]
     operator_reference: Option<String>,
     /// Reference to a backup taken before this apply; repeatable.
     #[arg(long = "backup", value_name = "REFERENCE", value_parser = activation::parse_backup_reference)]
@@ -476,6 +476,7 @@ where
                     &args.file,
                     matches!(format, OutputFormat::Json),
                     args.deny_warnings,
+                    registry_platform_buildinfo::DISPLAY_VERSION,
                 ) {
                     Ok(code) => ExitCode::from(code),
                     Err(error) => {
@@ -1314,6 +1315,8 @@ pub fn command() -> clap::Command {
 mod tests {
     use std::path::Path;
 
+    use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+    use registry_platform_audit::InvalidOperatorReference;
     use registry_scheduling_core::{SCHEDULING_CTL_REPORT_API_VERSION, SCHEDULING_CTL_REPORT_KIND};
 
     use super::*;
@@ -1587,100 +1590,206 @@ mod tests {
         assert!(report.get("diagnostics").is_none());
     }
 
-    #[test]
-    fn a_usage_error_never_repeats_a_rejected_argument_value() {
-        let sentinel = "sentinel-7f3a9c";
-        let rejected = format!("{sentinel}\n");
-        let unknown = format!("--operator-reference={sentinel}");
-        let refusals: [&[&str]; 2] = [
-            &[
-                "apply",
-                "--runtime-config",
-                "runtime.yaml",
-                "--operator-reference",
-                &rejected,
-            ],
-            &["check", "project", &unknown],
-        ];
-        for arguments in refusals {
-            for format in ["human", "json"] {
-                let mut all = vec![OsString::from("schedulingctl"), OsString::from("--format")];
-                all.push(OsString::from(format));
-                all.extend(arguments.iter().map(OsString::from));
-                let mut stdout = Vec::new();
-                let mut stderr = Vec::new();
-                let exit = main_entry_from(all, &mut stdout, &mut stderr);
-                let output = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&stdout),
-                    String::from_utf8_lossy(&stderr)
-                );
-                assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{output}");
-                assert!(!output.contains(sentinel), "{output}");
-                assert!(output.contains("--operator-reference"), "{output}");
-                assert!(output.contains("--help"), "{output}");
+    fn apply_args<'a>(flag: &'a str, value: &'a str) -> [&'a str; 5] {
+        ["apply", "--runtime-config", "runtime.yaml", flag, value]
+    }
+
+    fn assert_usage_refusal(
+        case: &str,
+        arguments: &[&str],
+        flag: &str,
+        reason: Option<&str>,
+        leak: Option<&str>,
+    ) {
+        for format in ["human", "json"] {
+            let mut all = vec![OsString::from("schedulingctl"), OsString::from("--format")];
+            all.push(OsString::from(format));
+            all.extend(arguments.iter().copied().map(OsString::from));
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = main_entry_from(all, &mut stdout, &mut stderr);
+            let output = format!(
+                "{}{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr)
+            );
+            assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{case} ({format})");
+            assert!(output.contains(flag), "missing {flag}: {case} ({format})");
+            assert!(
+                output.contains("--help"),
+                "missing --help: {case} ({format})"
+            );
+            if let Some(reason) = reason {
+                assert!(output.contains(reason), "missing reason: {case} ({format})");
+            }
+            if let Some(leak) = leak {
+                assert!(!output.contains(leak), "leaked value: {case} ({format})");
+            }
+            if format == "json" {
+                assert!(stderr.is_empty(), "json stderr: {case}");
+                let Ok(report) = serde_json::from_slice::<Value>(&stdout) else {
+                    panic!("invalid json: {case}");
+                };
+                assert_eq!(report["ok"], json!(false), "{case}");
+                assert_eq!(report["command"], "usage", "{case}");
+                assert_eq!(report["status"], "usage-error", "{case}");
+            } else {
+                assert!(stdout.is_empty(), "human stdout: {case}");
             }
         }
     }
 
     #[test]
+    fn a_usage_error_never_repeats_a_rejected_argument_value() {
+        let sentinel = "sentinel-7f3a9c";
+        let control = format!("{sentinel}\n");
+        let spaced = format!("change {sentinel}");
+        let leading_hyphen = format!("--operator-reference=-{sentinel}");
+        let whitespace = format!(" {sentinel} ");
+        let non_ascii = format!("{sentinel}-é");
+        let too_long = format!(
+            "A{sentinel}{}",
+            "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - sentinel.len())
+        );
+        assert_eq!(too_long.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+        let unknown = format!("--operator-reference={sentinel}");
+        for (case, value) in [
+            ("control", control.as_str()),
+            ("space", spaced.as_str()),
+            ("whitespace", whitespace.as_str()),
+            ("non-ascii", non_ascii.as_str()),
+            ("65-char", too_long.as_str()),
+        ] {
+            let args = apply_args("--operator-reference", value);
+            assert_usage_refusal(case, &args, "--operator-reference", None, Some(sentinel));
+        }
+        assert_usage_refusal(
+            "lead-hyphen",
+            &["apply", "--runtime-config", "runtime.yaml", &leading_hyphen],
+            "--operator-reference",
+            None,
+            Some(sentinel),
+        );
+        assert_usage_refusal(
+            "unknown-flag",
+            &["check", "project", &unknown],
+            "--operator-reference",
+            None,
+            Some(sentinel),
+        );
+    }
+
+    #[test]
     fn a_validator_reason_survives_as_the_usage_message() {
-        let refusals: [(&[&str], &str); 2] = [
+        for (case, value, reason) in [
             (
-                &["apply", "--runtime-config", "runtime.yaml", "--backup", ""],
+                "blank-backup",
+                "",
                 "--backup must be between 1 and 256 bytes",
             ),
             (
-                &[
-                    "apply",
-                    "--runtime-config",
-                    "runtime.yaml",
-                    "--operator-reference",
-                    "change\n42",
-                ],
-                "--operator-reference must not contain control characters",
+                "control-backup",
+                "line\nbreak",
+                "--backup must not contain control characters",
             ),
-        ];
-        for (arguments, reason) in refusals {
-            for format in ["human", "json"] {
-                let mut all = vec![OsString::from("schedulingctl"), OsString::from("--format")];
-                all.push(OsString::from(format));
-                all.extend(arguments.iter().map(OsString::from));
-                let mut stdout = Vec::new();
-                let mut stderr = Vec::new();
-                let exit = main_entry_from(all, &mut stdout, &mut stderr);
-                let output = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&stdout),
-                    String::from_utf8_lossy(&stderr)
-                );
-                assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{output}");
-                assert!(output.contains(reason), "{reason}: {output}");
-            }
+        ] {
+            let args = apply_args("--backup", value);
+            assert_usage_refusal(
+                case,
+                &args,
+                "--backup",
+                Some(reason),
+                (!value.is_empty()).then_some(value),
+            );
+        }
+        let guidance = InvalidOperatorReference.to_string();
+        let too_long = format!("A{}", "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS));
+        for (case, value) in [
+            ("control-op", "change\n42"),
+            ("space-op", "change 42"),
+            ("blank-op", ""),
+            ("lead-punct-op", ".CHG-42"),
+            ("lead-space-op", " CHG-42"),
+            ("trail-space-op", "CHG-42 "),
+            ("non-ascii-op", "CHG-é"),
+            ("65-char-op", too_long.as_str()),
+        ] {
+            let args = apply_args("--operator-reference", value);
+            assert_usage_refusal(
+                case,
+                &args,
+                "--operator-reference",
+                Some(&guidance),
+                (!value.is_empty()).then_some(value),
+            );
         }
     }
 
     #[test]
     fn activation_operator_text_outside_its_bounds_is_a_usage_error() {
-        let (exit, report, _) = run_json(&[
-            "apply",
-            "--runtime-config",
-            "runtime.yaml",
-            "--operator-reference",
-            "change\n42",
-        ]);
-        assert_eq!(exit, ExitCode::from(2));
-        assert_eq!(report["command"], "usage");
+        let guidance = InvalidOperatorReference.to_string();
+        let max_operator = format!(
+            "A.b_c:d/e#f-{}",
+            "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - 12)
+        );
+        let max_backup = "x".repeat(activation::MAX_OPERATOR_TEXT_BYTES);
+        for (case, value) in [("1-char", "a"), ("64-char", max_operator.as_str())] {
+            let Ok(parsed) = Cli::try_parse_from([
+                "schedulingctl",
+                "apply",
+                "--runtime-config",
+                "runtime.yaml",
+                "--operator-reference",
+                value,
+                "--backup",
+                "change 42",
+                "--backup",
+                &max_backup,
+            ]) else {
+                panic!("expected valid apply parse: {case}");
+            };
+            match parsed.command {
+                Command::Apply(args) => {
+                    assert!(args.operator_reference.as_deref() == Some(value), "{case}");
+                    assert!(args.backups == ["change 42", max_backup.as_str()], "{case}");
+                }
+                _ => panic!("expected apply command: {case}"),
+            }
+        }
+
+        let long_operator = format!("A{}", "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS));
+        for (case, value) in [
+            ("control", "change\n42"),
+            ("65-char", long_operator.as_str()),
+        ] {
+            let (exit, report, _) = run_json(&apply_args("--operator-reference", value));
+            assert_eq!(exit, ExitCode::from(2), "{case}");
+            assert_eq!(report["command"], "usage", "{case}");
+            let msg = report["diagnostics"][0]["message"]
+                .as_str()
+                .expect("message");
+            assert!(
+                msg.contains("--operator-reference")
+                    && msg.contains(&guidance)
+                    && !msg.contains(value),
+                "{case}"
+            );
+            assert!(
+                report["diagnostics"][0]["suggestedAction"]
+                    .as_str()
+                    .is_some_and(|action| action.contains("--help")),
+                "{case}"
+            );
+        }
 
         let long = "x".repeat(activation::MAX_OPERATOR_TEXT_BYTES + 1);
-        let (exit, _, _) = run_json(&[
-            "apply",
-            "--runtime-config",
-            "runtime.yaml",
-            "--backup",
-            &long,
-        ]);
+        let (exit, report, _) = run_json(&apply_args("--backup", &long));
         assert_eq!(exit, ExitCode::from(2));
+        assert_eq!(report["command"], "usage");
+        assert!(report["diagnostics"][0]["message"]
+            .as_str()
+            .expect("backup message")
+            .contains("--backup must be between 1 and 256 bytes"));
 
         let mut arguments = vec!["apply", "--runtime-config", "runtime.yaml"];
         for _ in 0..=activation::MAX_BACKUP_REFERENCES {

@@ -483,26 +483,90 @@ async fn retention_previews_by_default_and_erases_only_expired_terminal_messages
     // A minute back, so a database clock behind this host's still accepts it.
     let before = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
     let erased = "SELECT count(*) FROM messaging_message_payloads WHERE erased_at IS NOT NULL";
+    let preview_notice = "Preview only. Nothing was erased. Pass --apply to erase.";
+    let retention_audit_events = || -> Vec<Value> {
+        harness
+            .journal()
+            .into_iter()
+            .map(|entry| entry["record"].clone())
+            .filter(|record| {
+                matches!(
+                    record["event"].as_str(),
+                    Some("messaging.retention.requested" | "messaging.retention.erased")
+                )
+            })
+            .collect()
+    };
 
-    let (code, preview) = json(
+    let (code, stdout, stderr) = messagingctl(
         &runtime,
-        &["retention", "erase-expired", "--before", &before],
+        &[
+            "--format",
+            "json",
+            "retention",
+            "erase-expired",
+            "--before",
+            &before,
+        ],
     );
-    assert_eq!(code, 0, "{preview}");
+    assert_eq!(code, 0, "{stdout} {stderr}");
+    assert!(stderr.is_empty(), "JSON preview wrote stderr: {stderr}");
+    let preview: Value =
+        serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+    assert_eq!(preview["ok"], true);
     assert_eq!(preview["command"], "retention erase-expired");
     assert_eq!(preview["status"], "complete");
     assert_eq!(preview["applied"], false);
     assert_eq!(preview["payloads"], 1);
     assert_eq!(preview["records"], 0);
+    assert_eq!(preview["submissionReceipts"], 0);
     assert_eq!(preview["retention"]["payloadRetentionDays"], 7);
     assert_eq!(harness.count(erased).await, 0);
+    assert!(
+        retention_audit_events().is_empty(),
+        "JSON preview wrote retention audit records"
+    );
 
-    let (code, stdout, _) = messagingctl(
+    let (code, stdout, stderr) = messagingctl(
+        &runtime,
+        &["retention", "erase-expired", "--before", &before],
+    );
+    assert_eq!(code, 0, "{stdout} {stderr}");
+    assert!(stdout.contains("payloads due: 1"), "{stdout}");
+    assert!(stdout.contains("records due: 0"), "{stdout}");
+    assert!(stdout.contains("submission receipts due: 0"), "{stdout}");
+    assert!(
+        !stdout.contains("run again with --apply"),
+        "text preview wrote an apply hint on stdout: {stdout}"
+    );
+    assert!(
+        !stdout.contains(preview_notice),
+        "text preview wrote the stderr notice on stdout: {stdout}"
+    );
+    assert_eq!(
+        stderr.lines().last(),
+        Some(preview_notice),
+        "text preview stderr must end with the ordinary preview notice: {stderr:?}"
+    );
+    assert_eq!(harness.count(erased).await, 0);
+    assert!(
+        retention_audit_events().is_empty(),
+        "text preview wrote retention audit records"
+    );
+
+    let (code, stdout, stderr) = messagingctl(
         &runtime,
         &["retention", "erase-expired", "--before", &before, "--apply"],
     );
-    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(code, 0, "{stdout} {stderr}");
     assert!(stdout.contains("payloads erased: 1"), "{stdout}");
+    assert!(stdout.contains("records erased: 0"), "{stdout}");
+    assert!(stdout.contains("submission receipts erased: 0"), "{stdout}");
+    assert!(
+        !stdout.contains(preview_notice) && !stdout.contains("run again with --apply"),
+        "apply wrote a preview notice on stdout: {stdout}"
+    );
+    assert!(stderr.is_empty(), "apply wrote unexpected stderr: {stderr}");
     assert_eq!(harness.count(erased).await, 1);
     let kept: bool = harness
         .isolated

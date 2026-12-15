@@ -45,7 +45,7 @@ use crate::history_rebaseline::{
     history_rebaseline_entry, rebaseline_history_coverage_in_transaction, HistoryRebaselineError,
     HistoryRebaselineOutcome, HistoryRebaselineRequest,
 };
-use crate::migration::AppliedFieldEncryptionKeySource;
+use crate::migration::{operator_reference_is_well_formed, AppliedFieldEncryptionKeySource};
 use crate::migration_plan::{
     ReviewedFieldEncryptionHistory, ReviewedMigrationStepDescriptor, ValidatedReviewedMigrationPlan,
 };
@@ -66,7 +66,6 @@ pub use crate::history_maintenance::HistoryMaintenanceTimeouts as FieldEncryptio
 /// identity, step, and counts; field values never cross this boundary.
 pub const FIELD_ENCRYPTION_AUDIT_SCHEMA: &str = "breg-field-encryption-audit/v3";
 
-const MAX_OPERATOR_REFERENCE_BYTES: usize = 512;
 const MAX_REASON_BYTES: usize = 1024;
 /// Bound the records one collision report names so a bulk collision cannot
 /// flood an operator surface. The apply-side preflight applies the same cap.
@@ -1508,9 +1507,7 @@ fn validate_request(
     request: &FieldEncryptionHistoryErasureRequest<'_>,
 ) -> Result<(), FieldEncryptionHistoryErasureError> {
     request.expected.validate()?;
-    if request.operator_reference.is_empty()
-        || request.operator_reference.len() > MAX_OPERATOR_REFERENCE_BYTES
-        || request.operator_reference.chars().any(char::is_control)
+    if !operator_reference_is_well_formed(request.operator_reference)
         || request.reason.is_empty()
         || request.reason.len() > MAX_REASON_BYTES
         || request.reason.chars().any(char::is_control)
@@ -1520,4 +1517,106 @@ fn validate_request(
         return Err(FieldEncryptionHistoryErasureError::InvalidInput);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+    use crate::migration::tests::{
+        invalid_operator_references, max_valid_operator_reference, MaintenanceFixture,
+    };
+
+    use super::*;
+
+    fn request<'a>(
+        fixture: &'a MaintenanceFixture,
+        operator_reference: &'a str,
+        reason: &'a str,
+    ) -> FieldEncryptionHistoryErasureRequest<'a> {
+        FieldEncryptionHistoryErasureRequest {
+            expected: &fixture.first,
+            migration_role: &fixture.migration_role,
+            lock_key: fixture.lock_key,
+            timeouts: fixture.timeouts,
+            audit: &fixture.keyed_audit,
+            operator_reference,
+            reason,
+            registry: &fixture.registry,
+        }
+    }
+
+    #[test]
+    fn validate_request_enforces_shared_operator_reference_grammar() {
+        const CANARY: &str = "field-enc-lib-canary-7f3b";
+        const FREE_TEXT_REASON: &str = "erase pre-flip plaintext history; ticket #42 with free text and more than 64 bytes of context";
+        assert!(FREE_TEXT_REASON.len() > MAXIMUM_OPERATOR_REFERENCE_CHARS);
+
+        let fixture = MaintenanceFixture::new("field-encryption", 0x79);
+        let max_valid = max_valid_operator_reference();
+        assert_eq!(
+            validate_request(&request(&fixture, &max_valid, FREE_TEXT_REASON)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_request(&FieldEncryptionHistoryErasureRequest {
+                audit: &fixture.unkeyed_audit,
+                ..request(&fixture, &max_valid, FREE_TEXT_REASON)
+            }),
+            Err(FieldEncryptionHistoryErasureError::InvalidInput)
+        );
+
+        for invalid in invalid_operator_references(CANARY) {
+            let error = validate_request(&request(&fixture, &invalid, FREE_TEXT_REASON))
+                .expect_err("invalid operator reference is refused");
+            assert_eq!(
+                error,
+                FieldEncryptionHistoryErasureError::InvalidInput,
+                "{invalid:?}"
+            );
+            let rendered = format!("{error:?} {error}");
+            assert!(!rendered.contains(CANARY), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn lifecycle_operator_references_preserves_keyed_activation_scoped_hash() {
+        const VALUE: &str = "Ops.2026_12:inc/3#42-A";
+        const REASON: &str = "erase pre-flip plaintext history; ticket #42";
+
+        let fixture = MaintenanceFixture::new("field-encryption", 0x79);
+        let req = request(&fixture, VALUE, REASON);
+        let (operator_hash, reason_hash) =
+            lifecycle_operator_references(&req).expect("lifecycle references hash");
+        assert_eq!(
+            operator_hash,
+            fixture.expected_hash("breg-field-encryption-operator-v1", VALUE)
+        );
+        assert_eq!(
+            reason_hash,
+            fixture.expected_hash("breg-field-encryption-reason-v1", REASON)
+        );
+        assert!(operator_hash.starts_with("hmac-sha256:") && !operator_hash.contains(VALUE));
+        assert_ne!(
+            operator_hash,
+            lifecycle_operator_references(&FieldEncryptionHistoryErasureRequest {
+                expected: &fixture.second,
+                ..request(&fixture, VALUE, REASON)
+            })
+            .expect("second activation hashes")
+            .0
+        );
+        assert_ne!(
+            operator_hash,
+            lifecycle_operator_references(&request(&fixture, &VALUE.to_ascii_lowercase(), REASON))
+                .expect("case-different reference hashes")
+                .0
+        );
+
+        let entry = lifecycle_request_entry(&req, "lifecycle-ref-1").expect("request entry builds");
+        assert_eq!(entry.record()["operatorReference"], operator_hash);
+        assert_eq!(entry.record()["reasonReference"], reason_hash);
+        let rendered = entry.record().to_string();
+        assert!(!rendered.contains(VALUE) && !rendered.contains(REASON));
+    }
 }

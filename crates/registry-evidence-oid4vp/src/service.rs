@@ -20,7 +20,7 @@ use axum::{
     middleware::{from_fn, from_fn_with_state, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use registry_platform_authcommon::{
@@ -29,7 +29,7 @@ use registry_platform_authcommon::{
 use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_httpsec::{
     normalize_framework_rejection, request_body_limit, security_headers, CspBuilder,
-    FrameworkRejection, Problem, TraceContext,
+    FrameworkRejection, Problem, TraceContext, TraceId,
 };
 use registry_platform_oidc::call_context::{refuse_unsupported_acting_for, ActingForUnsupported};
 use registry_platform_ratelimit::token_bucket::{
@@ -477,9 +477,11 @@ pub fn build_app(service: Arc<VerifierService>) -> Router {
 /// The outermost layer: every response, whichever layer or handler produced
 /// it, answers with one canonical `traceparent`. A valid inbound one keeps its
 /// trace id; anything else gets a server-created trace, and `tracestate` is
-/// never answered.
-async fn apply_trace_context(request: Request, next: Next) -> Response {
+/// never answered. The same typed trace id is placed in request extensions so
+/// audited handlers record the exact id returned on the response.
+async fn apply_trace_context(mut request: Request, next: Next) -> Response {
     let trace = TraceContext::from_headers(request.headers());
+    request.extensions_mut().insert(trace.trace_id.clone());
     let mut response = next.run(request).await;
     trace.apply(response.headers_mut());
     response
@@ -855,6 +857,7 @@ struct CreateSession {
 
 async fn create_session(
     State(service): State<Arc<VerifierService>>,
+    trace_id: Option<Extension<TraceId>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -930,6 +933,7 @@ async fn create_session(
             &policy.id,
             &principal,
             service.applicants.has_multiple_issuers(),
+            trace_id.as_deref(),
         )
         .await;
     let recorded = match audit {
@@ -1033,6 +1037,7 @@ async fn session_status(
 async fn fetch_request(
     State(service): State<Arc<VerifierService>>,
     Path(request_id): Path<String>,
+    trace_id: Option<Extension<TraceId>>,
 ) -> Response {
     if let Err(response) = admit(
         &service.wallet_limiter,
@@ -1065,7 +1070,7 @@ async fn fetch_request(
 
     let pending: Pending = match service
         .audit
-        .begin_request_fetch(&audit_ref, &policy_id)
+        .begin_request_fetch(&audit_ref, &policy_id, trace_id.as_deref())
         .await
     {
         Ok(pending) => pending,
@@ -1172,6 +1177,7 @@ enum Verdict {
 async fn receive_response(
     State(service): State<Arc<VerifierService>>,
     Path(request_id): Path<String>,
+    trace_id: Option<Extension<TraceId>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1255,7 +1261,12 @@ async fn receive_response(
             service.metrics.record(Event::ResponseRefusedCapacity);
             if service
                 .audit
-                .record_response_refusal(&audit_ref, &policy_id, "held_presentation_budget")
+                .record_response_refusal(
+                    &audit_ref,
+                    &policy_id,
+                    "held_presentation_budget",
+                    trace_id.as_deref(),
+                )
                 .await
                 .is_err()
             {
@@ -1267,7 +1278,12 @@ async fn receive_response(
             service.metrics.record(Event::ResponseRefused);
             if service
                 .audit
-                .record_response_refusal(&audit_ref, &policy_id, refusal.category())
+                .record_response_refusal(
+                    &audit_ref,
+                    &policy_id,
+                    refusal.category(),
+                    trace_id.as_deref(),
+                )
                 .await
                 .is_err()
             {
@@ -1282,7 +1298,15 @@ async fn receive_response(
                 digest,
                 armed: true,
             };
-            settle(&service, reservation, &audit_ref, &policy_id, category).await
+            settle(
+                &service,
+                reservation,
+                &audit_ref,
+                &policy_id,
+                category,
+                trace_id.as_deref(),
+            )
+            .await
         }
     }
 }
@@ -1295,19 +1319,20 @@ async fn settle(
     audit_ref: &str,
     policy_id: &str,
     category: Option<crate::session::FailureCategory>,
+    trace_id: Option<&TraceId>,
 ) -> Response {
     let (pending, outcome) = match category {
         Some(category) => (
             service
                 .audit
-                .begin_wallet_error(audit_ref, policy_id, category.as_str())
+                .begin_wallet_error(audit_ref, policy_id, category.as_str(), trace_id)
                 .await,
             category.as_str(),
         ),
         None => (
             service
                 .audit
-                .begin_response_acceptance(audit_ref, policy_id)
+                .begin_response_acceptance(audit_ref, policy_id, trace_id)
                 .await,
             "accepted",
         ),
@@ -1399,6 +1424,7 @@ impl Drop for Claimed {
 /// result; a later read of the reference is a not found.
 async fn read_presentation(
     State(service): State<Arc<VerifierService>>,
+    trace_id: Option<Extension<TraceId>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1483,6 +1509,7 @@ async fn read_presentation(
             policy_for_audit,
             &reader,
             service.evidence_credentials.has_multiple_issuers(),
+            trace_id.as_deref(),
         )
         .await
     {
@@ -1797,5 +1824,59 @@ mod tests {
             ProblemCode::Unauthorized,
             "a valid bearer token is required",
         );
+    }
+
+    #[tokio::test]
+    async fn apply_trace_context_shares_the_exact_response_trace_id_inward() {
+        use axum::http::header::HeaderName;
+        use axum::response::IntoResponse;
+        use std::sync::Mutex;
+
+        let inbound = "0123456789abcdef0123456789abcdef";
+        let valid_header = format!("00-{inbound}-1122334455667788-01");
+        let other_header = "00-fedcba9876543210fedcba9876543210-1122334455667788-01";
+        let observed = Arc::new(Mutex::new(None::<TraceId>));
+        let app = Router::new()
+            .route(
+                "/probe",
+                get({
+                    let observed = Arc::clone(&observed);
+                    move |trace_id: Option<Extension<TraceId>>| {
+                        let observed = Arc::clone(&observed);
+                        async move {
+                            *observed.lock().unwrap() = trace_id.map(|Extension(id)| id);
+                            StatusCode::OK.into_response()
+                        }
+                    }
+                }),
+            )
+            .layer(from_fn(apply_trace_context));
+        let server = axum_test::TestServer::new(app);
+
+        for (headers, expected_inbound) in [
+            (vec![valid_header.as_str()], Some(inbound)),
+            (vec![], None),
+            (vec!["not-a-traceparent"], None),
+            (vec![valid_header.as_str(), other_header], None),
+        ] {
+            let mut request = server
+                .get("/probe")
+                .add_header(HeaderName::from_static("tracestate"), "vendor=canary");
+            for value in headers {
+                request = request.add_header(HeaderName::from_static("traceparent"), value);
+            }
+            let response = request.await;
+            response.assert_status_ok();
+            assert!(response.maybe_header("tracestate").is_none());
+            let response_trace =
+                registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
+            let inward_trace = observed.lock().unwrap().take().expect("inward trace id");
+            assert_eq!(inward_trace, response_trace);
+            if let Some(expected) = expected_inbound {
+                assert_eq!(inward_trace.as_str(), expected);
+            } else {
+                assert_ne!(inward_trace.as_str(), inbound);
+            }
+        }
     }
 }

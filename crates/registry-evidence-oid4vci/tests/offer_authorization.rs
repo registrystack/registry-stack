@@ -268,14 +268,14 @@ async fn restricted_and_unrestricted_clients_audit_the_same_canonical_azp() {
     )
     .expect("the audit profile loads");
     audit
-        .begin_offer_creation("unrestricted-exchange", &unrestricted_actor)
+        .begin_offer_creation("unrestricted-exchange", &unrestricted_actor, None)
         .await
         .expect("the unrestricted audit begins")
         .created()
         .await
         .expect("the unrestricted audit completes");
     audit
-        .begin_offer_creation("restricted-exchange", &restricted_actor)
+        .begin_offer_creation("restricted-exchange", &restricted_actor, None)
         .await
         .expect("the restricted audit begins")
         .created()
@@ -313,7 +313,7 @@ async fn a_sub_only_offer_token_is_accepted_and_audited_without_inventing_a_clie
     )
     .expect("the audit profile loads");
     audit
-        .begin_offer_creation("sub-only-exchange", &actor)
+        .begin_offer_creation("sub-only-exchange", &actor, None)
         .await
         .expect("the subject audit begins")
         .created()

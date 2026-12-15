@@ -31,7 +31,7 @@ Check and compile the project from the repository root:
 adapterctl check products/adapter/examples/facade-recovery/project.yaml \
   --profile products/adapter/profiles/breg-records/profile.yaml \
   --pack products/adapter/examples/facade-recovery/pack.yaml \
-  --runtime products/adapter/examples/facade-recovery/runtime.example.yaml
+  --runtime-config products/adapter/examples/facade-recovery/runtime.example.yaml
 
 adapterctl compile products/adapter/examples/facade-recovery/project.yaml \
   --profile products/adapter/profiles/breg-records/profile.yaml \

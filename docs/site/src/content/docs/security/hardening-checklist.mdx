@@ -43,7 +43,11 @@ A secret file must satisfy all of the following:
 
 ### Public configuration files
 
-Static JWKS (`jwksSource.documentRef`) and CA bundles (`caBundleRef`) read under `secretProviders.file.root` enforce the same walk, owner, no-write, no-execute, and single-link rules, allow group/other read without `compose-native`, and refuse PEM private keys or private/symmetric JWK members. Runtime configuration files checked by the trusted-path rule require an absolute, normalised, symlink-free path owned by root or the runtime user with group/other write bits cleared (root-owned sticky ancestors permitted).
+Static JWKS (`jwksSource.documentRef`) and CA bundles (`caBundleRef`) read under `secretProviders.file.root` enforce the same walk, owner, no-write, no-execute, and single-link rules, allow group/other read without `compose-native`, and refuse PEM private keys or private/symmetric JWK members.
+
+The runtimes listed under [how a runtime reads its file](../../reference/configuration-files/#how-a-runtime-reads-its-file) enforce the shared runtime configuration file rule at startup. For production, give each listed runtime an absolute, regular file without symbolic links, owned by `root` or the runtime user, with no group or other write access. Only group write relaxes in `development`.
+
+In a container or Kubernetes deployment, confirm owner, mode, and symlink resolution as the runtime user sees them. Fix any refusal at the source under [fix a mounted configuration file at the source](../../reference/configuration-files/#fix-a-mounted-configuration-file-at-the-source) without loosening permissions. Offline configuration checks do not all enforce startup path and ownership rules, so confirm startup and readiness on the target host or container.
 
 {/* Evidence: crates/registry-platform-config/src/secrets.rs, validate_secret_root, SecretResolver, resolve_public_document, open_secret_file;
     crates/registry-platform-config/src/secrets_tests.rs, compose_native_adds_only_root_owned_single_link_mode_0444,
@@ -83,7 +87,7 @@ Static JWKS (`jwksSource.documentRef`) and CA bundles (`caBundleRef`) read under
   2. Test permitted and refused synthetic calls for issuer, audience, clients, scopes, and profiles. Treat any failed negative test as a blocking defect.
   3. Pin BReg's package digest (packages carry integrity digests, not signatures) and verify row/field disclosure with a least-privilege caller.
   4. Bootstrap only intended Casework teams/queues, verify initiator exclusion, distinct approvals, revoked directory members, reviewer-owned `Registry-Source-Authorization` reads, and matching BReg/Casework versions.
-- **Evidence package freeze**: mount the installed package, `runtime.yaml`, CA bundles, and SQLite extracts read-only (`chmod -R a-w`, `chmod 444` on `runtime.yaml`), then run on the target host:
+- **Evidence package freeze**: mount the installed package, `runtime.yaml`, CA bundles, and SQLite extracts read-only (`chmod -R a-w`, `chmod 444` on `runtime.yaml`). `runtime.yaml` must also meet the shared [runtime configuration file rule](../../reference/configuration-files/#how-a-runtime-reads-its-file), and Registry Evidence enforces its read-only target requirement in both `production` and `development` postures. Then run on the target host:
 
 ```sh
 evidence check --runtime-config "<deployment-target>/runtime.yaml" \

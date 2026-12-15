@@ -121,8 +121,8 @@ enum Command {
         /// Declared posture: development or production. Unset means production.
         #[arg(long = "posture", value_name = "POSTURE")]
         posture: Option<String>,
-        /// Operator change or approval reference recorded with activation.
-        #[arg(long)]
+        /// Change or approval record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash.
+        #[arg(long, value_name = "REFERENCE", value_parser = parse_operator_reference)]
         operator_reference: Option<String>,
         /// Backup reference recorded with activation; repeat for additional references.
         #[arg(long)]
@@ -305,6 +305,11 @@ struct CheckArgs {
     #[arg(long, hide = true, conflicts_with_all = ["runtime_config", "against_breg_package", "production", "require_package_closure", "deny_warnings"])]
     review_package_provider: Option<String>,
 }
+fn parse_operator_reference(value: &str) -> Result<String, String> {
+    registry_casework::validate_operator_reference(value)?;
+    Ok(value.to_owned())
+}
+
 pub fn command() -> clap::Command {
     Cli::command()
 }
@@ -1016,6 +1021,7 @@ fn connection(
             &args.file,
             matches!(format, OutputFormat::Json),
             args.deny_warnings,
+            registry_platform_buildinfo::DISPLAY_VERSION,
         ) {
             Ok(code) => ExitCode::from(code),
             Err(error) => {
@@ -1613,7 +1619,6 @@ mod tests {
             "caseworkctl",
             "api",
             "/ready",
-            "--project",
             "project",
             "--url",
             "https://casework.example.test",

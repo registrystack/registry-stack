@@ -51,7 +51,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
 
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use registry_messaging::activation::{ActivationError, ActivationRefusal, ApplyRequest};
+use registry_messaging::activation::{
+    parse_operator_reference, ActivationError, ActivationRefusal, ApplyRequest,
+};
 use registry_messaging::config::{
     check_runtime_file, startup_report, CheckedAgainst, RuntimeCheck, RuntimeConfig,
     RuntimeConfigError,
@@ -118,6 +120,9 @@ enum Command {
     /// Check an authoring project, installed package, or runtime file.
     Check(CheckArgs),
     /// Render one template version with the given data, offline.
+    #[command(
+        override_usage = "messagingctl preview [OPTIONS] --locale <LOCALE> --data <FILE> <TEMPLATE> <VERSION> <--runtime-config <ABSOLUTE_FILE>|--package <DIRECTORY>|PROJECT>"
+    )]
     Preview(PreviewArgs),
     /// Create the roles and the database the runtime file names, or print the SQL.
     Provision(registry_platform_provision::ProvisionArgs),
@@ -176,7 +181,7 @@ struct GenerateIdentityFactsArgs {
 #[derive(Debug, Args)]
 struct GenerateTemplatesArgs {
     /// Editable Messaging project holding messaging.yaml.
-    #[arg(long, value_name = "DIRECTORY")]
+    #[arg(value_name = "PROJECT")]
     project: PathBuf,
     /// New JSON file to create. Existing files are never overwritten.
     #[arg(long, value_name = "FILE")]
@@ -348,13 +353,14 @@ struct InitArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("package_output").required(true).multiple(false).args(["output", "dry_run"])))]
 struct PackageArgs {
     /// Editable Messaging project to package.
     #[arg(value_name = "PROJECT")]
     project: PathBuf,
-    /// New directory to create for the installed package.
+    /// New directory to create for the installed package; required unless --dry-run.
     #[arg(long, value_name = "DIRECTORY")]
-    output: PathBuf,
+    output: Option<PathBuf>,
     /// Optional source revision recorded in the package envelope.
     #[arg(long, value_name = "REVISION")]
     revision: Option<String>,
@@ -363,8 +369,9 @@ struct PackageArgs {
     dry_run: bool,
 }
 
-/// Where a command reads the package from: a package directory, or the
-/// runtime configuration that names one and may pin its digest.
+/// Where a command reads the package from: an authoring project directory,
+/// an installed package directory, or the runtime configuration that names
+/// one and may pin its digest.
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("source").required(true).multiple(false)))]
 struct PackageSource {
@@ -381,7 +388,7 @@ struct PackageSource {
     #[arg(long, value_name = "DIRECTORY", group = "source")]
     package: Option<PathBuf>,
     /// Editable authoring project holding messaging.yaml.
-    #[arg(long, value_name = "DIRECTORY", group = "source")]
+    #[arg(value_name = "PROJECT", group = "source")]
     project: Option<PathBuf>,
 }
 
@@ -412,7 +419,7 @@ struct CheckArgs {
     #[arg(long, value_name = "DIRECTORY", conflicts_with = "project")]
     package: Option<PathBuf>,
     /// Editable authoring project holding messaging.yaml.
-    #[arg(long, value_name = "DIRECTORY")]
+    #[arg(value_name = "PROJECT")]
     project: Option<PathBuf>,
     /// Fill `${NAME}` expressions in the runtime file from the process
     /// environment and check the values they produce. Without it, each
@@ -427,8 +434,6 @@ struct CheckArgs {
 
 #[derive(Debug, Args)]
 struct PreviewArgs {
-    #[command(flatten)]
-    source: PackageSource,
     /// The template id.
     #[arg(value_name = "TEMPLATE")]
     template: String,
@@ -441,14 +446,16 @@ struct PreviewArgs {
     /// A JSON file holding the template data.
     #[arg(long, value_name = "FILE")]
     data: PathBuf,
+    #[command(flatten)]
+    source: PackageSource,
 }
 
 #[derive(Debug, Args)]
 struct ApplyArgs {
     #[command(flatten)]
     activation: ActivationArgs,
-    /// Change or ticket reference; stored only as an activation-scoped keyed hash.
-    #[arg(long, value_name = "TEXT")]
+    /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Stored only as an activation-scoped keyed hash.
+    #[arg(long, value_name = "REFERENCE", value_parser = parse_operator_reference)]
     operator_reference: Option<String>,
     /// Backup or snapshot reference recorded with this activation. Repeatable.
     #[arg(long = "backup", value_name = "REF")]
@@ -608,7 +615,7 @@ fn guidance(code: &str, exit: u8) -> (&'static str, &'static str) {
         ),
         "package.refused" => (
             "package-output",
-            "Correct the --output directory as the message names, then rerun messagingctl package.",
+            "Correct the --output directory or --revision as the message names, then rerun messagingctl package.",
         ),
         "config.refused" if exit == OPERATIONAL_FAILURE_EXIT => (
             "runtime-configuration",
@@ -767,10 +774,7 @@ where
             };
         }
         Err(error) => {
-            let mut message = report::usage_message(&error);
-            if let Some(hint) = report::directory_hint(&error, &args) {
-                message = format!("{message}; {hint}");
-            }
+            let message = report::usage_message(&error);
             if machine_mode {
                 let outcome = Outcome::refused(USAGE_EXIT, "usage.invalid", "arguments", message);
                 return finish(&outcome, "usage", OutputFormat::Json, stdout, stderr);
@@ -934,6 +938,7 @@ fn connection(
             &args.file,
             matches!(format, OutputFormat::Json),
             args.deny_warnings,
+            registry_platform_buildinfo::DISPLAY_VERSION,
         ) {
             Ok(code) => ExitCode::from(code),
             Err(error) => {
@@ -1039,48 +1044,60 @@ fn replace_with_service(
     }
 }
 
+fn package_error_path(
+    error: &registry_platform_config::PackageError,
+    has_output: bool,
+) -> &'static str {
+    if matches!(
+        error.kind(),
+        registry_platform_config::PackageErrorKind::Revision { .. }
+    ) {
+        "--revision"
+    } else if has_output {
+        "--output"
+    } else {
+        "project"
+    }
+}
+
 fn package(args: &PackageArgs) -> Outcome {
     let inputs = match package_inputs(&args.project) {
         Ok(inputs) => inputs,
         Err(error) => return package_refusal(&args.project, &error),
     };
-    let digest = if args.dry_run {
-        match plan_package_inputs(&args.project, &inputs, args.revision.as_deref()) {
-            Ok(digest) => digest,
-            Err(error) => {
-                return Outcome::refused(
-                    DOMAIN_REFUSAL_EXIT,
-                    "package.refused",
-                    "--output",
-                    error.to_string(),
-                )
-            }
-        }
-    } else {
-        match write_package_inputs(&args.output, &inputs, args.revision.as_deref()) {
-            Ok(package) => package.digest().to_owned(),
-            Err(error) => {
-                return Outcome::refused(
-                    DOMAIN_REFUSAL_EXIT,
-                    "package.refused",
-                    "--output",
-                    error.to_string(),
-                )
-            }
+    let output = (!args.dry_run).then(|| {
+        args.output
+            .as_deref()
+            .expect("clap requires either --output or --dry-run")
+    });
+    let result = match output {
+        Some(output) => write_package_inputs(output, &inputs, args.revision.as_deref())
+            .map(|package| package.digest().to_owned()),
+        None => plan_package_inputs(&args.project, &inputs, args.revision.as_deref()),
+    };
+    let digest = match result {
+        Ok(digest) => digest,
+        Err(error) => {
+            return Outcome::refused(
+                DOMAIN_REFUSAL_EXIT,
+                "package.refused",
+                package_error_path(&error, output.is_some()),
+                error.to_string(),
+            )
         }
     };
-    Outcome::new(
-        json!({
-            "ok": true,
-            "project": args.project,
-            "output": args.output,
-            "dryRun": args.dry_run,
-            "revision": args.revision,
-            "projectDigest": digest,
-            "projectFiles": inputs.len(),
-        }),
-        View::Package,
-    )
+    let mut report = json!({
+        "ok": true,
+        "project": args.project,
+        "dryRun": args.dry_run,
+        "revision": args.revision,
+        "projectDigest": digest,
+        "projectFiles": inputs.len(),
+    });
+    if let Some(output) = output {
+        report["output"] = json!(output);
+    }
+    Outcome::new(report, View::Package)
 }
 
 fn generate_templates(args: &GenerateTemplatesArgs) -> Outcome {
@@ -1187,7 +1204,7 @@ fn init(directory: &Path) -> Outcome {
                 "directory": directory,
                 "created": created,
                 "next": [
-                    "Run messagingctl check --project DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.",
+                    "Run messagingctl check DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.",
                     "Run messagingctl package DIRECTORY --output PACKAGE, point runtime.yaml at PACKAGE, run messagingctl plan, then messagingctl apply, then messaging serve.",
                 ],
             }),
@@ -1233,7 +1250,7 @@ fn load(
             USAGE_EXIT,
             "usage.invalid",
             "/",
-            "name --runtime-config, --package, or --project".to_owned(),
+            "name --runtime-config, --package, or PROJECT".to_owned(),
         )),
     }
 }
@@ -1365,7 +1382,7 @@ fn check(args: &CheckArgs, declared: DeclaredPosture) -> Outcome {
                 USAGE_EXIT,
                 "usage.invalid",
                 "arguments",
-                "name --runtime-config, --package, or --project".to_owned(),
+                "name --runtime-config, --package, or PROJECT".to_owned(),
             ),
         };
     };
@@ -2367,7 +2384,7 @@ fn render_human(
         View::MessageList => render_message_list(report, stdout),
         View::MessageShow => render_message_show(report, stdout),
         View::MessageAction => render_message_action(report, stdout),
-        View::Retention => render_retention(report, stdout),
+        View::Retention => render_retention(report, stdout, stderr),
     }
 }
 
@@ -2383,12 +2400,15 @@ fn shared_report(report: &Value) -> Report {
 }
 
 fn render_package(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
-    let verb = if report["dryRun"] == json!(true) {
-        "would create"
+    if report["dryRun"] == json!(true) {
+        writeln!(
+            stdout,
+            "dry run: {} (no package written)",
+            text(&report["project"])
+        )?;
     } else {
-        "created"
-    };
-    writeln!(stdout, "{verb}: {}", text(&report["output"]))?;
+        writeln!(stdout, "created: {}", text(&report["output"]))?;
+    }
     writeln!(stdout, "package digest: {}", text(&report["projectDigest"]))?;
     writeln!(stdout, "package files: {}", report["projectFiles"])
 }
@@ -2566,13 +2586,14 @@ fn render_activation(report: &Value, stdout: &mut dyn io::Write) -> io::Result<(
     Ok(())
 }
 
-fn render_retention(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
+fn render_retention(
+    report: &Value,
+    stdout: &mut dyn io::Write,
+    stderr: &mut dyn io::Write,
+) -> io::Result<()> {
+    let applied = report["applied"] == json!(true);
     writeln!(stdout, "before: {}", text(&report["before"]))?;
-    let verb = if report["applied"] == json!(true) {
-        "erased"
-    } else {
-        "due"
-    };
+    let verb = if applied { "erased" } else { "due" };
     writeln!(stdout, "payloads {verb}: {}", report["payloads"])?;
     writeln!(stdout, "records {verb}: {}", report["records"])?;
     writeln!(
@@ -2580,8 +2601,11 @@ fn render_retention(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()
         "submission receipts {verb}: {}",
         report["submissionReceipts"]
     )?;
-    if report["applied"] != json!(true) {
-        writeln!(stdout, "run again with --apply to erase")?;
+    if !applied {
+        writeln!(
+            stderr,
+            "Preview only. Nothing was erased. Pass --apply to erase."
+        )?;
     }
     Ok(())
 }
@@ -3218,10 +3242,9 @@ audit:
     ) -> Vec<&'a OsStr> {
         vec![
             OsStr::new("preview"),
-            OsStr::new("--project"),
-            package.as_os_str(),
             OsStr::new(template),
             OsStr::new("1"),
+            package.as_os_str(),
             OsStr::new("--locale"),
             OsStr::new(locale),
             OsStr::new("--data"),
@@ -3250,7 +3273,12 @@ audit:
             .collect();
         assert!(
             next.iter()
-                .any(|step| step.contains("rstack dev start DIRECTORY")),
+                .any(|step| step.contains("messagingctl check DIRECTORY")
+                    && step.contains("rstack dev start DIRECTORY")),
+            "{next:?}"
+        );
+        assert!(
+            next.iter().all(|step| !step.contains("--project")),
             "{next:?}"
         );
 
@@ -3258,12 +3286,12 @@ audit:
         let (exit, stdout, _) = run(&[OsStr::new("init"), directory.as_os_str()]);
         assert_eq!(exit, ExitCode::SUCCESS);
         assert!(
-            stdout
-                .lines()
-                .any(|line| line.starts_with("next: ")
-                    && line.contains("rstack dev start DIRECTORY")),
+            stdout.lines().any(|line| line.starts_with("next: ")
+                && line.contains("messagingctl check DIRECTORY")
+                && line.contains("rstack dev start DIRECTORY")),
             "{stdout}"
         );
+        assert!(!stdout.contains("--project"), "{stdout}");
     }
 
     #[test]
@@ -3315,18 +3343,14 @@ audit:
     }
 
     /// The committed report example is what `messagingctl --format json check
-    /// --project products/messaging/examples/starter` writes from the
-    /// repository root, byte for byte.
+    /// products/messaging/examples/starter` writes from the repository root,
+    /// byte for byte.
     #[test]
     fn the_committed_report_example_is_check_output() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let relative = "products/messaging/examples/starter";
         let project = root.join(relative);
-        let (exit, mut report) = json_run(&[
-            OsStr::new("check"),
-            OsStr::new("--project"),
-            project.as_os_str(),
-        ]);
+        let (exit, mut report) = json_run(&[OsStr::new("check"), project.as_os_str()]);
         assert_eq!(exit, ExitCode::SUCCESS, "{report}");
         report["project"] = json!(relative);
         let mut written = Vec::new();
@@ -3360,7 +3384,7 @@ audit:
         assert!(
             normalized == committed,
             "products/messaging/examples/formats/ctl-report.json drifted; rerun \
-             `messagingctl --format json check --project {relative}` from the repository \
+             `messagingctl --format json check {relative}` from the repository \
              root and commit its output"
         );
     }
@@ -3370,11 +3394,7 @@ audit:
         let root = tempfile::tempdir().unwrap();
         let directory = starter(root.path());
         let expected = load_project(&directory).unwrap();
-        let (exit, report) = json_run(&[
-            OsStr::new("check"),
-            OsStr::new("--project"),
-            directory.as_os_str(),
-        ]);
+        let (exit, report) = json_run(&[OsStr::new("check"), directory.as_os_str()]);
         assert_eq!(exit, ExitCode::SUCCESS, "{report}");
         assert_eq!(report["projectDigest"], expected.package.digest());
         assert_eq!(report["projectFiles"], expected.files.len());
@@ -3393,11 +3413,7 @@ audit:
         assert_eq!(templates[1]["samples"][0]["sms"]["encoding"], "gsm7");
         assert!(report.get("listener").is_none());
 
-        let (exit, stdout, _) = run(&[
-            OsStr::new("check"),
-            OsStr::new("--project"),
-            directory.as_os_str(),
-        ]);
+        let (exit, stdout, _) = run(&[OsStr::new("check"), directory.as_os_str()]);
         assert_eq!(exit, ExitCode::SUCCESS);
         assert!(
             stdout.contains("template: appointment-reminder-sms 1 (sms)"),
@@ -3426,11 +3442,7 @@ audit:
             .join("\n");
         std::fs::write(&provider, broken).unwrap();
 
-        let (exit, report) = json_run(&[
-            OsStr::new("check"),
-            OsStr::new("--project"),
-            directory.as_os_str(),
-        ]);
+        let (exit, report) = json_run(&[OsStr::new("check"), directory.as_os_str()]);
         assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{report}");
         let diagnostics = report["diagnostics"].as_array().unwrap();
         assert_eq!(diagnostics.len(), 1, "{report}");
@@ -3470,11 +3482,7 @@ audit:
                 .expect("the provider id is authored")
         };
 
-        let (exit, report) = json_run(&[
-            OsStr::new("check"),
-            OsStr::new("--project"),
-            directory.as_os_str(),
-        ]);
+        let (exit, report) = json_run(&[OsStr::new("check"), directory.as_os_str()]);
         assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{report}");
         let diagnostic = report["diagnostics"]
             .as_array()
@@ -3529,11 +3537,7 @@ audit:
         )
         .unwrap();
 
-        let (exit, report) = json_run(&[
-            OsStr::new("check"),
-            OsStr::new("--project"),
-            directory.as_os_str(),
-        ]);
+        let (exit, report) = json_run(&[OsStr::new("check"), directory.as_os_str()]);
         assert_eq!(exit, ExitCode::SUCCESS, "{report}");
         let diagnostics = report["diagnostics"].as_array().unwrap();
         assert_eq!(diagnostics.len(), 1, "{report}");
@@ -3549,7 +3553,6 @@ audit:
 
         let (exit, report) = json_run(&[
             OsStr::new("check"),
-            OsStr::new("--project"),
             directory.as_os_str(),
             OsStr::new("--deny-warnings"),
         ]);
@@ -3589,26 +3592,210 @@ audit:
         assert_eq!(exit, ExitCode::SUCCESS, "{checked}");
         assert_eq!(checked["projectDigest"], report["projectDigest"]);
 
-        let dry_output = root.path().join("dry-output");
         let (exit, dry) = json_run(&[
             OsStr::new("package"),
             project.as_os_str(),
-            OsStr::new("--output"),
-            dry_output.as_os_str(),
             OsStr::new("--revision"),
             OsStr::new("test-revision"),
             OsStr::new("--dry-run"),
         ]);
         assert_eq!(exit, ExitCode::SUCCESS, "{dry}");
+        assert_eq!(dry["dryRun"], true);
+        assert!(dry.get("output").is_none(), "{dry}");
         assert_eq!(dry["projectDigest"], report["projectDigest"]);
-        assert!(!dry_output.exists());
+    }
+
+    #[test]
+    fn package_requires_exactly_one_of_output_or_dry_run() {
+        fn tree_snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+            fn visit(
+                base: &Path,
+                current: &Path,
+                out: &mut std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>,
+            ) {
+                for entry in std::fs::read_dir(current).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    let relative = path.strip_prefix(base).unwrap().to_path_buf();
+                    if entry.file_type().unwrap().is_dir() {
+                        out.insert(relative, None);
+                        visit(base, &path, out);
+                    } else {
+                        out.insert(relative, Some(std::fs::read(&path).unwrap()));
+                    }
+                }
+            }
+            let mut snapshot = std::collections::BTreeMap::new();
+            visit(root, root, &mut snapshot);
+            snapshot
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let project = starter(root.path());
+        let before_preview = tree_snapshot(root.path());
+        let output = root.path().join("installed");
+        let combined_output = root.path().join("combined-output");
+
+        let (exit, dry) = json_run(&[
+            OsStr::new("package"),
+            project.as_os_str(),
+            OsStr::new("--revision"),
+            OsStr::new("rev-42"),
+            OsStr::new("--dry-run"),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{dry}");
+        assert_eq!(dry["command"], "package");
+        assert_eq!(dry["status"], "complete");
+        assert_eq!(dry["dryRun"], true);
+        assert!(
+            dry.get("output").is_none(),
+            "preview must omit output: {dry}"
+        );
+        assert_eq!(dry["revision"], "rev-42");
+        assert_eq!(
+            tree_snapshot(root.path()),
+            before_preview,
+            "JSON dry-run must not write or modify any file in the temp tree"
+        );
+
+        let (exit, human_dry, stderr) = run(&[
+            OsStr::new("package"),
+            project.as_os_str(),
+            OsStr::new("--revision"),
+            OsStr::new("rev-42"),
+            OsStr::new("--dry-run"),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+        assert!(stderr.is_empty(), "{stderr}");
+        assert!(
+            human_dry.contains(&format!(
+                "dry run: {} (no package written)\n",
+                project.display()
+            )),
+            "{human_dry}"
+        );
+        assert!(
+            human_dry.contains(&format!(
+                "package digest: {}\n",
+                dry["projectDigest"].as_str().unwrap()
+            )),
+            "{human_dry}"
+        );
+        assert!(
+            human_dry.contains(&format!("package files: {}\n", dry["projectFiles"])),
+            "{human_dry}"
+        );
+        assert_eq!(
+            tree_snapshot(root.path()),
+            before_preview,
+            "human dry-run must not write or modify any file in the temp tree"
+        );
+
+        let (exit, written) = json_run(&[
+            OsStr::new("package"),
+            project.as_os_str(),
+            OsStr::new("--output"),
+            output.as_os_str(),
+            OsStr::new("--revision"),
+            OsStr::new("rev-42"),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{written}");
+        assert_eq!(written["dryRun"], false);
+        assert_eq!(written["output"], json!(output));
+        assert_eq!(written["projectDigest"], dry["projectDigest"]);
+        assert_eq!(written["projectFiles"], dry["projectFiles"]);
+        assert!(output.join("SHA256SUMS").is_file());
+
+        let human_output = root.path().join("installed-human");
+        let (exit, human_written, stderr) = run(&[
+            OsStr::new("package"),
+            project.as_os_str(),
+            OsStr::new("--output"),
+            human_output.as_os_str(),
+            OsStr::new("--revision"),
+            OsStr::new("rev-42"),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+        assert!(stderr.is_empty(), "{stderr}");
+        assert!(
+            human_written.starts_with(&format!("created: {}\n", human_output.display())),
+            "{human_written}"
+        );
+
+        let before_refusals = tree_snapshot(root.path());
+
+        // Combining --output and --dry-run is a usage error and writes nothing.
+        let (exit, conflict) = json_run(&[
+            OsStr::new("package"),
+            project.as_os_str(),
+            OsStr::new("--output"),
+            combined_output.as_os_str(),
+            OsStr::new("--dry-run"),
+        ]);
+        assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{conflict}");
+        assert_eq!(conflict["command"], "usage");
+        assert_eq!(conflict["status"], "usage-error");
+        assert_eq!(conflict["diagnostics"][0]["code"], "usage.invalid");
+
+        let (exit, stdout, stderr) = run(&[
+            OsStr::new("package"),
+            project.as_os_str(),
+            OsStr::new("--output"),
+            combined_output.as_os_str(),
+            OsStr::new("--dry-run"),
+        ]);
+        assert_eq!(exit, ExitCode::from(USAGE_EXIT));
+        assert!(stdout.is_empty(), "{stdout}");
+        assert!(stderr.contains("conflicting use of"), "{stderr}");
+        assert!(stderr.contains(USAGE_ACTION), "{stderr}");
+
+        // Passing neither --output nor --dry-run is a usage error.
+        let (exit, missing) = json_run(&[OsStr::new("package"), project.as_os_str()]);
+        assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{missing}");
+        assert_eq!(missing["command"], "usage");
+        assert_eq!(missing["status"], "usage-error");
+        assert_eq!(missing["diagnostics"][0]["code"], "usage.invalid");
+
+        // Revision refusals point at --revision in both dry-run and write modes.
+        let invalid_revision_output = root.path().join("invalid-revision-output");
+        for mode_args in [
+            vec![OsStr::new("--dry-run")],
+            vec![OsStr::new("--output"), invalid_revision_output.as_os_str()],
+        ] {
+            let mut arguments = vec![
+                OsStr::new("package"),
+                project.as_os_str(),
+                OsStr::new("--revision"),
+                OsStr::new("bad\nrevision"),
+            ];
+            arguments.extend(mode_args);
+            let (exit, bad_revision) = json_run(&arguments);
+            assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{bad_revision}");
+            assert_eq!(bad_revision["diagnostics"][0]["code"], "package.refused");
+            assert_eq!(bad_revision["diagnostics"][0]["path"], "--revision");
+            assert!(
+                bad_revision["diagnostics"][0]["suggestedAction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--revision"),
+                "{bad_revision}"
+            );
+        }
+
+        assert_eq!(
+            tree_snapshot(root.path()),
+            before_refusals,
+            "refused package invocations must not write anything in the temp tree"
+        );
     }
 
     #[test]
     fn check_takes_one_package_at_most_and_the_environment_only_with_a_runtime_file() {
         for refused in [
-            ["check", "--project", "/a", "--package", "/b"].as_slice(),
-            ["check", "--project", "/a", "--environment"].as_slice(),
+            ["check", "/a", "--package", "/b"].as_slice(),
+            ["check", "--package", "/b", "/a"].as_slice(),
+            ["check", "/a", "--environment"].as_slice(),
+            ["check", "--project", "/a"].as_slice(),
         ] {
             let arguments: Vec<&OsStr> = refused.iter().map(OsStr::new).collect();
             let (exit, report) = json_run(&arguments);
@@ -3618,10 +3805,19 @@ audit:
         assert!(Cli::try_parse_from([
             "messagingctl",
             "check",
-            "--project",
             "/a",
             "--runtime-config",
             "/b",
+            "--environment",
+            "--deny-warnings",
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "messagingctl",
+            "check",
+            "--runtime-config",
+            "/b",
+            "/a",
             "--environment",
             "--deny-warnings",
         ])
@@ -3635,12 +3831,12 @@ audit:
         let runtime_config = directory.join("runtime.example.yaml");
         let (exit, report) = json_run(&[
             OsStr::new("check"),
-            OsStr::new("--project"),
             directory.as_os_str(),
             OsStr::new("--runtime-config"),
             runtime_config.as_os_str(),
         ]);
         assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        assert_eq!(report["project"], json!(directory));
         assert_eq!(report["runtimeConfig"], json!(runtime_config));
         assert_eq!(report["diagnostics"], json!([]));
         assert!(report["projectDigest"].is_string());
@@ -3649,6 +3845,15 @@ audit:
             report["filesChecked"],
             1 + load_project(&directory).unwrap().files.len()
         );
+        // Trailing PROJECT after --runtime-config produces the same report.
+        let (exit, trailing_report) = json_run(&[
+            OsStr::new("check"),
+            OsStr::new("--runtime-config"),
+            runtime_config.as_os_str(),
+            directory.as_os_str(),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{trailing_report}");
+        assert_eq!(trailing_report, report);
 
         let original = std::fs::read_to_string(&runtime_config).unwrap();
         let development = original.replace(
@@ -3658,7 +3863,6 @@ audit:
         std::fs::write(&runtime_config, development).unwrap();
         let (exit, report) = json_run(&[
             OsStr::new("check"),
-            OsStr::new("--project"),
             directory.as_os_str(),
             OsStr::new("--runtime-config"),
             runtime_config.as_os_str(),
@@ -3705,11 +3909,7 @@ audit:
             "{% if %}",
         )
         .unwrap();
-        let (exit, report) = json_run(&[
-            OsStr::new("check"),
-            OsStr::new("--project"),
-            directory.as_os_str(),
-        ]);
+        let (exit, report) = json_run(&[OsStr::new("check"), directory.as_os_str()]);
         assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT));
         assert!(report["diagnostics"][0]["message"]
             .as_str()
@@ -3748,6 +3948,123 @@ audit:
         expected.push(b'\n');
         assert_eq!(stdout.as_bytes(), expected.as_slice());
         assert!(stdout.contains("Ada &lt;Lovelace&gt;"), "{stdout}");
+
+        // Options before `<TEMPLATE> <VERSION> <PROJECT>` produce the exact same bytes.
+        let (exit, reordered, stderr) = run(&[
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("preview"),
+            OsStr::new("--locale"),
+            OsStr::new("fr"),
+            OsStr::new("--data"),
+            path.as_os_str(),
+            OsStr::new("appointment-reminder"),
+            OsStr::new("1"),
+            directory.as_os_str(),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+        assert_eq!(reordered.as_bytes(), expected.as_slice());
+
+        // `--package` and `--runtime-config` remain equivalent alternatives.
+        let installed = root.path().join("installed");
+        let (exit, _, stderr) = run(&[
+            OsStr::new("package"),
+            directory.as_os_str(),
+            OsStr::new("--output"),
+            installed.as_os_str(),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+        let (exit, from_package, stderr) = run(&[
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("preview"),
+            OsStr::new("--package"),
+            installed.as_os_str(),
+            OsStr::new("appointment-reminder"),
+            OsStr::new("1"),
+            OsStr::new("--locale"),
+            OsStr::new("fr"),
+            OsStr::new("--data"),
+            path.as_os_str(),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+        assert_eq!(from_package.as_bytes(), expected.as_slice());
+
+        let canonical_root = std::fs::canonicalize(root.path()).unwrap();
+        let canonical_installed = std::fs::canonicalize(&installed).unwrap();
+        let runtime_path = canonical_root.join("runtime-preview.yaml");
+        let runtime_text = std::fs::read_to_string(directory.join("runtime.example.yaml"))
+            .unwrap()
+            .replace(
+                "root: /srv/registry-messaging/package",
+                &format!("root: {}", canonical_installed.display()),
+            )
+            .replace(
+                "root: /run/secrets/registry-messaging",
+                &format!("root: {}", canonical_root.join("secrets").display()),
+            )
+            .replace(
+                "path: /var/lib/registry-messaging/audit.ndjson",
+                &format!("path: {}", canonical_root.join("audit.ndjson").display()),
+            );
+        std::fs::write(&runtime_path, runtime_text).unwrap();
+        let (exit, from_runtime, stderr) = run(&[
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("preview"),
+            OsStr::new("--runtime-config"),
+            runtime_path.as_os_str(),
+            OsStr::new("appointment-reminder"),
+            OsStr::new("1"),
+            OsStr::new("--locale"),
+            OsStr::new("fr"),
+            OsStr::new("--data"),
+            path.as_os_str(),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{stderr}");
+        assert_eq!(from_runtime.as_bytes(), expected.as_slice());
+
+        // Combining positional PROJECT with --package or --runtime-config, or
+        // omitting all three, is a usage error.
+        for refused in [
+            vec![
+                OsStr::new("preview"),
+                OsStr::new("--package"),
+                installed.as_os_str(),
+                OsStr::new("appointment-reminder"),
+                OsStr::new("1"),
+                directory.as_os_str(),
+                OsStr::new("--locale"),
+                OsStr::new("fr"),
+                OsStr::new("--data"),
+                path.as_os_str(),
+            ],
+            vec![
+                OsStr::new("preview"),
+                OsStr::new("--runtime-config"),
+                runtime_path.as_os_str(),
+                OsStr::new("appointment-reminder"),
+                OsStr::new("1"),
+                directory.as_os_str(),
+                OsStr::new("--locale"),
+                OsStr::new("fr"),
+                OsStr::new("--data"),
+                path.as_os_str(),
+            ],
+            vec![
+                OsStr::new("preview"),
+                OsStr::new("appointment-reminder"),
+                OsStr::new("1"),
+                OsStr::new("--locale"),
+                OsStr::new("fr"),
+                OsStr::new("--data"),
+                path.as_os_str(),
+            ],
+        ] {
+            let (exit, report) = json_run(&refused);
+            assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{report}");
+            assert_eq!(report["diagnostics"][0]["code"], "usage.invalid");
+        }
     }
 
     #[test]

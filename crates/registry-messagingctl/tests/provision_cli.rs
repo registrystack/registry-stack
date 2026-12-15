@@ -434,3 +434,23 @@ fn a_runtime_file_that_does_not_load_is_refused_before_any_database_work() {
         "{report:#}"
     );
 }
+
+#[test]
+fn print_sql_refuses_the_retired_database_plaintext_key() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    registry_platform_provision::test_support::assert_print_sql_refuses_retired_database_plaintext_key(
+        Path::new(&runtime),
+        &[MIGRATION_PASSWORD, RUNTIME_PASSWORD],
+        || {
+            ctl(&[
+                "--format",
+                "json",
+                "provision",
+                "--runtime-config",
+                &runtime,
+                "--print-sql",
+            ])
+        },
+    );
+}

@@ -62,7 +62,7 @@ fn public_commands_resolve_posture_at_dispatch() {
             "--print-sql",
         ],
         &["lifecycle"],
-        &["api", "/health", "--project", "/unused/project"],
+        &["api", "/health", "/unused/project"],
         &["connection", "check", "--file", "/unused/connections.yaml"],
     ];
     let cases = [

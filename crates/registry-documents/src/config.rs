@@ -24,7 +24,7 @@ use registry_platform_config::{
     ConfigBlockError, DeclaredPosture, DevelopmentClass, DevelopmentSetting, DevelopmentWitness,
     FoundExplicitSetting, Gated, JwksSource, MandateCheckConfig, OidcClientsConfig, Posture,
     PostureReport, PostureSource, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
-    RuntimeFileCheck, SecretResolver, DEFAULT_STAND_IN,
+    RuntimeFileCheck, SecretResolver, DEFAULT_STAND_IN, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 pub use registry_platform_config::{
     AdmittedClients, AttachmentVerifierConfig, AuditKeyConfig, DatabaseConfig,
@@ -102,6 +102,7 @@ const DOCUMENTS_REMOVED_KEYS: &[RemovedKey] = &[
         path: "authentication.oidc.scopeClaim",
         replacement: "declare it under authentication.oidc.issuers.ISSUER_ID",
     },
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 ];
 
 /// The JSON Pointer of the `issuers` member.
@@ -3213,17 +3214,47 @@ pub(crate) mod tests {
 
     #[test]
     fn runtime_refuses_the_retired_plaintext_key() {
+        let canary = "SYNTHETIC_PLAINTEXT_CANARY";
+        let anchor = "  migrationUrlRef: secret:file/migration-database-url\n";
         let text = STARTER_RUNTIME.replace(
-            "  migrationUrlRef: secret:file/migration-database-url\n",
-            "  migrationUrlRef: secret:file/migration-database-url\n  testOnlyPlaintext: true\n",
+            anchor,
+            &format!("{anchor}  transport: loopback-plaintext\n  testOnlyPlaintext: {canary}\n"),
         );
         assert_ne!(text, STARTER_RUNTIME);
-        let RuntimeConfigError::Load(error) = parse(&text).unwrap_err() else {
+        let error = parse(&text).unwrap_err();
+        let rendered = format!("{error:?} {error}");
+        assert!(
+            !rendered.contains(canary),
+            "canary leaked in rendered error"
+        );
+        assert!(
+            error.to_string().contains("database.transport"),
+            "missing database.transport guidance in rendered error"
+        );
+        let RuntimeConfigError::Load(load) = error else {
             panic!("the shared reader must refuse the retired member");
         };
-        let diagnostic = error.deciding_diagnostic();
-        assert_eq!(diagnostic.code, "config.unknown-key");
-        assert_eq!(diagnostic.path, "/database/testOnlyPlaintext");
+        let diagnostic = load
+            .diagnostics()
+            .iter()
+            .find(|finding| finding.path == "/database/testOnlyPlaintext")
+            .expect("retired key diagnostic");
+        assert_eq!(diagnostic.code, "config.removed-key");
+        assert!(
+            diagnostic
+                .source
+                .as_ref()
+                .is_some_and(|source| source.line.is_some() && source.column.is_some()),
+            "missing source location"
+        );
+        assert!(
+            diagnostic.suggested_action.contains("database.transport"),
+            "missing database.transport guidance"
+        );
+        assert!(
+            !diagnostic.message.contains(canary) && !diagnostic.suggested_action.contains(canary),
+            "canary leaked in diagnostic"
+        );
     }
 
     /// The starter document with its audit block replaced by one writing to

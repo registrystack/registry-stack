@@ -93,5 +93,5 @@ holds the current contract for each construct.
 ```
 adapterctl check products/adapter/fixtures/source-shapes/second-target-profile/project.yaml \
   --profile products/adapter/fixtures/source-shapes/second-target-profile/profile.yaml \
-  --runtime products/adapter/fixtures/source-shapes/second-target-profile/runtime.yaml
+  --runtime-config products/adapter/fixtures/source-shapes/second-target-profile/runtime.yaml
 ```

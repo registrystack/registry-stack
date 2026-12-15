@@ -1,11 +1,11 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/runtime/runtime.v1alpha1.schema.json
 #
 # Bad-corpus member adapter.runtime.insecure-origin, runtime half: checked with
-# --runtime runtime.yaml. The runtime binding must be refused with
+# --runtime-config runtime.yaml. The runtime binding must be refused with
 # exactly adapter.runtime.insecure-origin. The runtime binding carries the defect.
 #
 # Refuse with:
-#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.runtime.insecure-origin/project.yaml --runtime runtime.yaml
+#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.runtime.insecure-origin/project.yaml --runtime-config runtime.yaml
 apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
 id: case-deployment

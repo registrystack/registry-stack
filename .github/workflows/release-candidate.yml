@@ -2331,7 +2331,7 @@ jobs:
             "candidate/bundle-root/messagingctl-${{ needs.validate.outputs.tag }}-linux-amd64" \
               init "${messaging_project}"
             "candidate/bundle-root/messagingctl-${{ needs.validate.outputs.tag }}-linux-amd64" \
-              check --project "${messaging_project}"
+              check "${messaging_project}"
             "candidate/bundle-root/messagingctl-${{ needs.validate.outputs.tag }}-linux-amd64" \
               package "${messaging_project}" --output "${messaging_project}-installed"
             "candidate/bundle-root/messagingctl-${{ needs.validate.outputs.tag }}-linux-amd64" \

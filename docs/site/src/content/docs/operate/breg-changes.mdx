@@ -175,6 +175,12 @@ bregctl apply --runtime-config /etc/breg/runtime.yaml --package /srv/registry/bu
 Then update `package.root` in `runtime.yaml`, run `bregctl verify`, and restart `breg` (running
 servers return `503` on `/ready` and reads once the database moves forward).
 
+`--operator-reference` is optional on `bregctl apply` and must follow the shared identifier grammar
+in [operator references across BReg commands](../breg/#operator-references-across-breg-commands).
+`--backup` stays separate. BReg stores a supplied reference only as an activation-scoped keyed hash
+(`operatorReference` in `breg-activation-audit/v1` and `operator_reference_hash` in the ledger), so
+read the original reference from your external change or ticket record.
+
 Operational checks before and after `apply`:
 
 - Destructive migrations require `--backup <backupBindingPath>=<binding-file>` pointing to a fresh
@@ -245,6 +251,10 @@ it according to that assessment. You cannot undo this transition.
 bregctl migration reconcile --runtime-config /etc/breg/runtime.yaml \
   --package /srv/registry/build-3/package --operator-reference change-2026-015 --apply
 ```
+
+`--operator-reference` is required on `migration reconcile`, uses the shared identifier grammar in
+[operator references across BReg commands](../breg/#operator-references-across-breg-commands), and
+is recorded only as a keyed hash under `operatorReference` in `breg-migration-reconcile-audit/v3`.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/migration_reconcile.rs;
     crates/registry-bregctl/src/reconcile_lifecycle.rs;
@@ -380,6 +390,11 @@ chmod 600 erase-history.json
 bregctl field-encryption erase-history --runtime-config /etc/breg/runtime.yaml \
   --request-file /srv/registry/private/erase-history.json
 ```
+
+`operatorReference` follows the shared identifier grammar in
+[operator references across BReg commands](../breg/#operator-references-across-breg-commands).
+`reason` stays separate free bounded text. Both are audited only as keyed hashes under
+`operatorReference` and `reasonReference`.
 
 See [Monitor and recover](../breg-monitor/#troubleshooting) for remaining diagnostic codes.
 

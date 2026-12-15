@@ -21,12 +21,36 @@ fn root_command_metadata_states_the_human_default() {
 
 #[test]
 fn version_matches_the_shared_build_identity() {
-    let version = run(&["--version"]);
-    assert!(version.status.success());
-    assert_eq!(
-        String::from_utf8(version.stdout).unwrap(),
-        format!("rstack {}\n", registry_platform_buildinfo::DISPLAY_VERSION)
-    );
+    let expected = format!("rstack {}\n", registry_platform_buildinfo::DISPLAY_VERSION);
+    let invocations: [&[&str]; 4] = [
+        &["--version"],
+        &["-V"],
+        &["--format", "json", "--version"],
+        &["--format=json", "--version"],
+    ];
+    for arguments in invocations {
+        let version = run(arguments);
+        assert_eq!(
+            version.status.code(),
+            Some(0),
+            "rstack {} failed with {:?}: stdout={} stderr={}",
+            arguments.join(" "),
+            version.status.code(),
+            String::from_utf8_lossy(&version.stdout),
+            String::from_utf8_lossy(&version.stderr)
+        );
+        assert!(
+            version.stderr.is_empty(),
+            "rstack {} wrote stderr: {}",
+            arguments.join(" "),
+            String::from_utf8_lossy(&version.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(version.stdout).expect("rstack version output is UTF-8"),
+            expected,
+            "arguments: {arguments:?}"
+        );
+    }
 }
 
 #[test]
@@ -381,4 +405,100 @@ fn closed_report_output_is_an_operational_failure() {
             .unwrap()
             .contains("cannot write"));
     }
+}
+
+#[test]
+fn update_uses_dry_run_without_preview_alias_and_preserves_generator_flags() {
+    let command = registry_rstack::command();
+    let update = command
+        .get_subcommands()
+        .find(|sub| sub.get_name() == "update")
+        .expect("update subcommand");
+    let dry_run = update
+        .get_arguments()
+        .find(|arg| arg.get_long() == Some("dry-run"))
+        .expect("update --dry-run option");
+    assert!(dry_run.get_all_aliases().is_none_or(|a| a.is_empty()));
+    assert!(update.get_arguments().all(|arg| {
+        arg.get_long() != Some("preview")
+            && !arg
+                .get_all_aliases()
+                .is_some_and(|a| a.contains(&"preview"))
+    }));
+
+    for (args, present, absent) in [
+        (
+            &["update", "--help"][..],
+            &["--dry-run"][..],
+            &["--preview"][..],
+        ),
+        (
+            &["service", "access-report", "--help"],
+            &["--write", "--check"],
+            &[],
+        ),
+    ] {
+        let out = run(args);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(present.iter().all(|f| text.contains(f)), "{text}");
+        assert!(absent.iter().all(|f| !text.contains(f)), "{text}");
+    }
+
+    let old_human = run(&["update", "--release", "v0.60.0", "--preview"]);
+    assert_eq!(old_human.status.code(), Some(2), "{old_human:?}");
+    assert!(old_human.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&old_human.stderr).contains("--preview"));
+
+    let scratch = tempfile::tempdir().unwrap();
+    let (root, bin) = (scratch.path().join("absent"), scratch.path().join("bin"));
+    let (root_s, bin_s) = (root.to_str().unwrap(), bin.to_str().unwrap());
+    let cases = [
+        (
+            vec![
+                "--format",
+                "json",
+                "update",
+                "--release",
+                "v0.60.0",
+                "--preview",
+            ],
+            2,
+            "usage",
+            "--preview",
+        ),
+        (
+            vec![
+                "--install-root",
+                root_s,
+                "--bin-dir",
+                bin_s,
+                "--format",
+                "json",
+                "update",
+                "--release",
+                "v0.60.0",
+                "--dry-run",
+            ],
+            1,
+            "domain",
+            "no installation is selected",
+        ),
+    ];
+    for (args, code, class, needle) in cases {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["schema_version"], "registry.rstack.error.v1");
+        assert_eq!(report["error"]["class"], class);
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(needle),
+            "{report}"
+        );
+    }
+    assert!(!root.exists() && !bin.exists());
 }

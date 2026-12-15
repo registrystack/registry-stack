@@ -122,7 +122,8 @@ pub struct UseConnectionArgs {
     /// Local name of the connection to select for the project.
     pub name: String,
     /// Project directory, or a descendant from which the exact product root is found.
-    #[arg(long)]
+    /// Defaults to the current directory.
+    #[arg(value_name = "PROJECT")]
     pub project: Option<PathBuf>,
 }
 
@@ -333,16 +334,25 @@ pub fn run_connection_check(
     path: &Path,
     json_output: bool,
     deny_warnings: bool,
+    version: &str,
 ) -> Result<u8, ApiError> {
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    write_connection_check(path, json_output, deny_warnings, &mut stdout, &mut stderr)
+    write_connection_check(
+        path,
+        json_output,
+        deny_warnings,
+        version,
+        &mut stdout,
+        &mut stderr,
+    )
 }
 
 fn write_connection_check(
     path: &Path,
     json_output: bool,
     deny_warnings: bool,
+    version: &str,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> Result<u8, ApiError> {
@@ -385,6 +395,7 @@ fn write_connection_check(
             },
             api_version: CONNECTION_CHECK_REPORT_API_VERSION.to_owned(),
             kind: CONNECTION_CHECK_REPORT_KIND.to_owned(),
+            version: version.to_owned(),
             files_checked: report.files_checked().unwrap_or(0),
             errors: report.error_count(),
             warnings: report.warning_count(),
@@ -415,6 +426,7 @@ pub struct PlatformCliConnectionCheckReport {
     status: ConnectionCheckStatus,
     api_version: String,
     kind: String,
+    version: String,
     files_checked: usize,
     errors: usize,
     warnings: usize,
@@ -1244,6 +1256,24 @@ mod tests {
 
     #[test]
     fn structured_connection_check_preserves_diagnostics_without_scalar_values() {
+        const FIXTURE_VERSION: &str = "0.60.0-fixture";
+        let assert_version = |stdout: &[u8], report: &serde_json::Value| {
+            let text = std::str::from_utf8(stdout).unwrap();
+            assert_eq!(
+                report.get("version").and_then(serde_json::Value::as_str),
+                Some(FIXTURE_VERSION),
+                "CFG-DIAG-4 requires connection check JSON to report the supplied binary version"
+            );
+            let kind_pos = text.find("\"kind\"").expect("report carries kind");
+            let version_pos = text.find("\"version\"").expect("report carries version");
+            let files_pos = text
+                .find("\"filesChecked\"")
+                .expect("report carries filesChecked");
+            assert!(
+                kind_pos < version_pos && version_pos < files_pos,
+                "CFG-DIAG-4 places version directly after kind"
+            );
+        };
         let temporary = TempDir::new().unwrap();
         let valid = temporary.path().join("valid.yaml");
         fs::write(
@@ -1255,7 +1285,15 @@ mod tests {
         .unwrap();
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let exit = write_connection_check(&valid, true, false, &mut stdout, &mut stderr).unwrap();
+        let exit = write_connection_check(
+            &valid,
+            true,
+            false,
+            FIXTURE_VERSION,
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
         assert_eq!(exit, 0);
         assert!(stderr.is_empty());
         let report: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
@@ -1264,6 +1302,7 @@ mod tests {
         assert_eq!(report["status"], "complete");
         assert_eq!(report["apiVersion"], CONNECTION_CHECK_REPORT_API_VERSION);
         assert_eq!(report["kind"], CONNECTION_CHECK_REPORT_KIND);
+        assert_version(&stdout, &report);
         assert_eq!(report["filesChecked"], 1);
         assert_eq!(report["diagnostics"], serde_json::json!([]));
 
@@ -1276,7 +1315,15 @@ mod tests {
         )
         .unwrap();
         stdout.clear();
-        let exit = write_connection_check(&invalid, true, false, &mut stdout, &mut stderr).unwrap();
+        let exit = write_connection_check(
+            &invalid,
+            true,
+            false,
+            FIXTURE_VERSION,
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
         assert_eq!(exit, 1);
         assert!(stderr.is_empty());
         let text = std::str::from_utf8(&stdout).unwrap();
@@ -1284,6 +1331,7 @@ mod tests {
         let report: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(report["ok"], false);
         assert_eq!(report["status"], "domain-refusal");
+        assert_version(&stdout, &report);
         assert_eq!(report["errors"], 1);
         assert_eq!(report["diagnostics"][0]["code"], "config.unknown-key");
         assert_eq!(
@@ -1293,12 +1341,21 @@ mod tests {
 
         let missing = temporary.path().join("missing-file-name-canary.yaml");
         stdout.clear();
-        let exit = write_connection_check(&missing, true, false, &mut stdout, &mut stderr).unwrap();
+        let exit = write_connection_check(
+            &missing,
+            true,
+            false,
+            FIXTURE_VERSION,
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
         assert_eq!(exit, 3);
         assert!(stderr.is_empty());
         let report: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
         assert_eq!(report["ok"], false);
         assert_eq!(report["status"], "operational-failure");
+        assert_version(&stdout, &report);
         assert_eq!(report["filesChecked"], 0);
         assert_eq!(report["errors"], 1);
         assert_eq!(
@@ -1314,9 +1371,15 @@ mod tests {
             .unwrap()
             .contains("missing-file-name-canary"));
 
-        let human_error =
-            write_connection_check(&missing, false, false, &mut Vec::new(), &mut Vec::new())
-                .expect_err("human output preserves the existing operational error path");
+        let human_error = write_connection_check(
+            &missing,
+            false,
+            false,
+            FIXTURE_VERSION,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .expect_err("human output preserves the existing operational error path");
         assert_eq!(human_error.exit_code(), 3);
     }
 

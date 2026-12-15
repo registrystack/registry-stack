@@ -89,6 +89,12 @@ bregctl import-authority open \
 bregctl import-authority list --runtime-config /etc/breg/runtime.yaml
 ```
 
+`--operator-reference` is required on `open` and `close` and must follow the [shared operator reference grammar](../breg/#operator-references-across-breg-commands).
+`--reason` stays separate free bounded text.
+CLI reports omit both values, so read the original reference from your external change or ticket record.
+`open` persists both hashes in `registry_internal.registry_import_authorities` and writes them to `breg-import-authority-audit/v2`.
+`close` writes its hashes only to `breg-import-authority-audit/v2`.
+
 A Record type allows at most one open window, and each window allows at most one `open` or `blocked` run at a time.
 Windows end when exhausted, closed (`bregctl import-authority close --authority-id <id>`), expired (schedule `bregctl import-authority close-expired` to record expiries), or superseded by a package activation.
 Every chunk rechecks the window: if it ends mid-load, committed chunks stay and the run becomes `blocked` (cancel the blocked run if the window is still valid, or open a new window and import only uncommitted lines under a new checkpoint).

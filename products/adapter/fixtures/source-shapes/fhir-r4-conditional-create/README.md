@@ -98,5 +98,5 @@ each construct.
 ```
 adapterctl check products/adapter/fixtures/source-shapes/fhir-r4-conditional-create/project.yaml \
   --profile products/adapter/profiles/breg-records/profile.yaml \
-  --runtime products/adapter/fixtures/source-shapes/fhir-r4-conditional-create/runtime.yaml
+  --runtime-config products/adapter/fixtures/source-shapes/fhir-r4-conditional-create/runtime.yaml
 ```

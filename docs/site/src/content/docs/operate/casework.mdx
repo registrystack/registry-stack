@@ -202,7 +202,33 @@ Startup, `plan`, and `apply` refuse a database activated in another posture, whi
 To change posture, apply to a fresh database.
 
 `plan` writes nothing and reports `appliesUnattended`: only an already-current activation (`casework.activation.already-active`) sets `appliesUnattended: true`, while any package, schema, task-template, or role-mode change lists `unattendedReasons` requiring a human operator (note `plan` does not inspect the migration credential itself, so confirm the migration credential still connects as ledger owner before unattended deploys).
-`--operator-reference` is stored as a keyed hash, while `--backup-reference` is plain text (exclude personal data).
+
+`--operator-reference` is optional on `caseworkctl apply` and identifies the change or approval record behind the activation.
+Values must be 1 to 64 ASCII characters starting with an ASCII letter or digit, followed only by ASCII letters, digits, `.`, `_`, `:`, `/`, `#`, or `-`, with no spaces, control characters, or trimming.
+A value outside that grammar exits `2` during argument parsing without repeating the rejected value, before loading the runtime file or connecting to PostgreSQL.
+If a script passed a spaced value such as `--operator-reference "change 1234"`, replace it with `--operator-reference CHANGE-1234` and keep any description in your change record.
+
+Casework stores a supplied `--operator-reference` only as an activation-scoped keyed hash (`operatorReferenceHash`) in the activation ledger, `caseworkctl` activation and `status` history reports, and the `casework-activation-audit/v1` journal.
+Each activation keys the hash with the audit key and scopes it by `activationId`, so the same reference produces a different hash on each activation.
+Omitting the flag records `null`.
+The ledger, reports, and audit journal never store the original text, so read the original reference from your external change, ticket, or approval record.
+Existing activation ledger rows and audit entries remain intact and readable.
+
+`--backup-reference` stays separate from `--operator-reference`.
+Repeat it up to 16 times per activation, with each value 1 to 512 bytes and free of control characters.
+Spaces are allowed.
+Casework stores backup references as clear text in the ledger and `status` reports (`backupReferences`), so use snapshot identifiers without personal data.
+
+{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
+    MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
+    crates/registry-casework/src/activation.rs, validate_operator_reference(),
+    validate_backup_reference(), MAX_OPERATOR_REFERENCE_BYTES, MAX_BACKUP_REFERENCES,
+    MAX_BACKUP_REFERENCE_BYTES, OPERATOR_REFERENCE_HASH_CLASS, and ACTIVATION_AUDIT_SCHEMA;
+    crates/registry-caseworkctl/src/lib.rs, parse_operator_reference();
+    crates/registry-caseworkctl/src/operator_tests.rs,
+    apply_refuses_invalid_operator_reference_at_usage_before_config_load and
+    apply_accepts_shared_operator_references_unmodified_and_spaced_backups;
+    crates/registry-platform-activation/src/lib.rs, Activation. */}
 
 If `apply` returns `casework.activation.applied-unaudited`, the database committed without audit: repair audit, inspect `status`, and record recovery.
 If the runtime role hits `casework.activation.ledger-unreadable`, rerun `apply` (or `provision` if `USAGE` on `public` was lost).

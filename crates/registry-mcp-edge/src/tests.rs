@@ -10,9 +10,11 @@ use std::{
 use async_trait::async_trait;
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use registry_platform_httpsec::TraceContext;
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{json, Map, Value};
 use url::Url;
+use uuid::Uuid;
 
 use crate::{
     AccessTokenAlgorithm, AuditOptions, AuthorizationError, AuthorizationFactory, CallerContext,
@@ -97,6 +99,7 @@ impl Provider for EmptyCatalogProvider {
         &self,
         _caller: &VerifiedCaller,
         _authorization: ProviderAuthorization,
+        _trace: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure> {
         Ok(Vec::new())
     }
@@ -128,6 +131,7 @@ impl Provider for FailingCatalogProvider {
         &self,
         _caller: &VerifiedCaller,
         _authorization: ProviderAuthorization,
+        _trace: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure> {
         Err(self.failure.clone())
     }
@@ -184,6 +188,7 @@ impl Provider for StubProvider {
         &self,
         _caller: &VerifiedCaller,
         _authorization: ProviderAuthorization,
+        _trace: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let schema = || {
@@ -314,8 +319,10 @@ async fn call_is_audited_before_dispatch_and_before_release() {
         "principal-pseudonym"
     );
     assert_eq!(entries[0]["record"]["clientPseudonym"], "client-pseudonym");
+    assert!(entries[0]["record"].get("traceId").is_none());
     assert_eq!(entries[1]["phase"], "response");
     assert_eq!(entries[1]["record"]["outcome"], "ok");
+    assert!(entries[1]["record"].get("traceId").is_none());
 }
 
 #[tokio::test]
@@ -494,6 +501,125 @@ async fn malformed_failure_with_unknown_effect_remains_unfinished() {
     let entries = buffer.entries();
     assert_eq!(entries[1]["record"]["outcome"], "unfinished");
     assert_eq!(entries[1]["record"]["reason"], "effect-unknown");
+}
+
+struct BlockingProvider {
+    entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+#[async_trait]
+impl Provider for BlockingProvider {
+    fn resolve_tool(&self, public_name: &str) -> Option<ResolvedTool> {
+        (public_name == "read_bounded").then(|| {
+            ResolvedTool::new("read_bounded", "stub", "read", "v1").expect("static tool identity")
+        })
+    }
+
+    async fn list_tools(
+        &self,
+        _caller: &VerifiedCaller,
+        _authorization: ProviderAuthorization,
+        _trace: Option<&TraceContext>,
+    ) -> Result<Vec<Tool>, ProviderFailure> {
+        Ok(Vec::new())
+    }
+
+    async fn invoke(
+        &self,
+        _caller: &VerifiedCaller,
+        _authorization: ProviderAuthorization,
+        invocation: Invocation<'_>,
+    ) -> ProviderOutcome {
+        assert!(!invocation.request_id.is_nil());
+        if let Some(entered) = self.entered.lock().expect("entered lock").take() {
+            let _ = entered.send(());
+        }
+        std::future::pending::<()>().await;
+        unreachable!("pending future never resolves")
+    }
+}
+
+#[tokio::test]
+async fn call_with_trace_preserves_durability_request_id_and_cancelled_unfinished() {
+    const TRACE: &str = "0123456789abcdef0123456789abcdef";
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "traceparent",
+        format!("00-{TRACE}-deadbeefcafebabe-01")
+            .parse()
+            .expect("header"),
+    );
+    let trace = TraceContext::from_inbound(&headers).expect("trace");
+
+    // Audit begin failure still refuses before provider I/O even with a trace ID.
+    let begin_provider = Arc::new(StubProvider::successful());
+    let begin_core = core(
+        Arc::clone(&begin_provider),
+        ToolAuditLog::refusing_after_for_test(0),
+    );
+    let begin_result = begin_core
+        .call_with_trace(&caller(), "read_bounded", None, Some(trace.clone()))
+        .await;
+    assert_eq!(begin_result.is_error, Some(true));
+    assert_eq!(
+        begin_result.structured_content.unwrap()["error"]["code"],
+        "service-unavailable"
+    );
+    assert_eq!(begin_provider.calls(), 0);
+
+    // Terminal audit failure still suppresses the provider result even with a trace ID.
+    let end_provider = Arc::new(StubProvider::successful());
+    let end_core = core(
+        Arc::clone(&end_provider),
+        ToolAuditLog::refusing_after_for_test(1),
+    );
+    let end_result = end_core
+        .call_with_trace(&caller(), "read_bounded", None, Some(trace.clone()))
+        .await;
+    assert_eq!(end_result.is_error, Some(true));
+    assert_eq!(
+        end_result.structured_content.unwrap()["error"]["code"],
+        "service-unavailable"
+    );
+    assert_eq!(end_provider.calls(), 1);
+
+    // A cancelled in-flight tool call writes the detached unfinished response with the same traceId.
+    let buffer = Buffer::default();
+    let writer = AuditWriter::from_line_sink(
+        Box::new(buffer.clone()),
+        registry_platform_config::Posture::Production,
+    );
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let binding = ProviderBinding::new(
+        Arc::new(BlockingProvider {
+            entered: Mutex::new(Some(entered_tx)),
+        }),
+        Arc::new(delegation()),
+        ["read_bounded".to_owned()],
+    )
+    .expect("provider binding");
+    let cancelling_core = gateway([binding], ToolAuditLog::new(writer.clone()));
+    let caller = caller();
+    {
+        let call = cancelling_core.call_with_trace(&caller, "read_bounded", None, Some(trace));
+        tokio::pin!(call);
+        tokio::select! {
+            _ = &mut call => panic!("blocking provider should not finish"),
+            entered = entered_rx => entered.expect("provider reached"),
+        }
+    }
+    writer.wait_for_detached_entries();
+
+    let entries = buffer.entries();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["phase"], "request");
+    assert_eq!(entries[1]["phase"], "response");
+    assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+    assert!(Uuid::parse_str(entries[0]["correlation"].as_str().expect("correlation")).is_ok());
+    assert_eq!(entries[0]["record"]["traceId"], TRACE);
+    assert_eq!(entries[1]["record"]["traceId"], TRACE);
+    assert_eq!(entries[1]["record"]["outcome"], "unfinished");
+    assert!(entries[1]["record"].get("reason").is_none());
 }
 
 #[tokio::test]

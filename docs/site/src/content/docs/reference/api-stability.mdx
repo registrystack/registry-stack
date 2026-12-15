@@ -18,9 +18,10 @@ Use this page to decide which Registry Stack surfaces you can build on across re
 Registry Stack 1.0 ships as one release under `vMAJOR.MINOR.PATCH` covering Base Registry Engine (BReg), Registry Evidence, Registry Casework, Registry Coordinator, Registry Discovery, and Registry Manifest (independent Discovery releases wait until after 1.0).
 
 - **Across 1.x**: patches never break covered surfaces. Minors may remove HTTP or configuration surfaces deprecated in an earlier minor. Removing deprecated SDK methods requires a major release (Node and Python SDKs version one package per language, so breaking any promised namespace requires a major bump).
-- **Before 1.0**: breaking changes require a minor release, a `BREAKING:` note, and concrete migration steps. Patches stay compatible.
+- **Before 1.0**: breaking changes require a minor release, a `BREAKING:` note, concrete migration steps, and, from `v0.60.0`, a breaking entry in the release manifest. Patches stay compatible.
 
 {/* Evidence: release/units.yaml; release/scripts/release_distribution.py;
+    release/scripts/registry-release, warnings_errors and WARNINGS_SCHEMA_MINIMUM_VERSION;
     crates/registry-discovery/Cargo.toml; crates/registry-discoveryctl/Cargo.toml. */}
 
 ## Promised products
@@ -67,37 +68,55 @@ A member of a promised SDK namespace that calls an [experimental surface](#exper
 
 ## Experimental surfaces
 
-These surfaces stay outside the 1.0 promise, keep `v1alpha1` format identifiers where versioned, and may change or be removed in any minor release without deprecation (Beta surfaces ship in numbered releases and follow the pre-1.0 `BREAKING:` note rule, nothing further):
+These surfaces stay outside the 1.0 promise, keep `v1alpha1` format identifiers where versioned, and may change or be removed in any minor release without deprecation (Beta surfaces ship in numbered releases and follow the pre-1.0 rule in [Versioning](#versioning): a `BREAKING:` note and, from `v0.60.0`, a breaking entry in the release manifest, nothing further):
 
-- **Products and services**: Registry Scheduling, Registry Messaging, Registry Render (client packages held out of releases), Registry Document Store (Beta from `v0.57.0`), `registry-session` (binary from `v0.51.0`, image from `v0.52.0`), `breg-mcp`, `breg-review`, and `evidence-oid4vci`.
-- **SDK and authoring**: `scheduling`, `messaging`, `render`, `record`, and `auth` SDK namespaces, plus `service.yaml`, `dev.yaml`, and `dev-journeys.yaml`.
+- **Products and services**: Registry Scheduling, Registry Messaging, Registry Render (client packages held out of releases), Registry Document Store (Beta from `v0.57.0`), `registry-session` (binary from `v0.51.0`, image from `v0.52.0`, including its `PlatformSessionRuntimeConfig` runtime file, `PlatformSessionRouteInventory` route inventory, and check routes), `breg-mcp`, `breg-review`, and `evidence-oid4vci`.
+  - Registry Adapter: the `adapter` facade, `adapterctl` CLI, `adapter-job` ingestion-job host, optional payment host, their HTTP contracts, and the Adapter configuration and contract formats (project, profile, pack, mapping, preview expectations, fixture, runtime, effective contract, ingestion job and job runtime, and payment connection, provider pack, and provider fixture files).
+  - `registry-mcp`, the source-built configurable MCP gateway over explicit product and Adapter bindings, including its `PlatformMcpRuntimeConfig` runtime file and routes.
+  - `evidence-oid4vp`, the wallet-facing OpenID4VP verifier beside Registry Evidence, including its configuration, routes, problem codes, and command-line flags.
+- **SDK and authoring**: `scheduling`, `messaging`, `render`, `record`, and `auth` SDK namespaces, plus `service.yaml`, `dev.yaml`, and `dev-journeys.yaml`, together with the hosted function formats: `access-report.json` (`RStackAccessReport`), `function-caller.yaml` (`RStackFunctionCaller`), and deployment function `connections.yaml` (`PlatformConnectionsConfig`) with its `PlatformConnectionsCheckReport` check report.
 - **Product extensions**:
   - Discovery 0.60 `dcat-jsonld` and `dsp-2025-1` profiles, `contracts`/`dsp` settings, `discoveryctl dsp-dataset`, and `/v1/participants`, `/v1/catalog`, `/v1/catalog.jsonld`, `/v1/operations`.
   - BReg `/v1/statistics/` and `statisticalDatasets`, `/v1/gis`, and `evidence::resolve` in governed Actions (`evidenceProviders`, action `evidence`).
+  - BReg ODRL export from `bregctl generate odrl`: `policies.jsonld`, `coverage.json` (`BRegOdrlCoverage`), and the `profile.jsonld` local profile.
   - Evidence `POST /v1/public-check` (`registry.evidence.public-check/v1alpha1`, `publicCheck` config).
   - Casework `scheduling` task-grant bounds.
-  - Coordinator operations calling Messaging (`messaging.submit-message/v1`) or Scheduling (all 10 `scheduling.*` operations). The other 14 catalogue operations (BReg, Casework, external HTTP, evaluation) are promised.
+  - Coordinator operations calling an experimental product or host: Messaging (`messaging.submit-message/v1`), Scheduling (all 10 `scheduling.*` operations), the Registry Adapter payment host (`payments.request-collection/v1`, `payments.read-collection/v1`, `payments.record-receipt/v1`, `payments.request-disbursement/v1`, `payments.read-disbursement/v1`, and `payments.record-provider-confirmation/v1`), and the Functions host (`service.invoke-function/v1`). The catalogue operations that call BReg, Casework, an external HTTP service, or the evaluation host are promised.
 
 Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers) when upgrading from earlier `v1alpha1` formats. Historical `registry-discovery-v1alpha1` profile resources stay available for offline validation.
 
 {/* Evidence: crates/registry-breg/src/api/statistics.rs; crates/registry-breg/src/api/gis.rs;
-    products/platform/config-formats.yaml, rstack/service, rstack/dev and rstack/journeys;
+    crates/registry-breg/src/odrl_export.rs, COVERAGE_API_VERSION;
+    products/platform/config-formats.yaml, rstack/service, rstack/dev, rstack/journeys,
+    rstack/access-report, rstack/function-caller, platform/connections,
+    platform/connections-check-report, platform/mcp-runtime, platform/session-runtime,
+    platform/session-route-inventory, evidence/oid4vp-runtime, breg/odrl-coverage,
+    adapter/project, adapter/payments and adapter/job-runtime;
+    crates/registry-mcp/README.md, PlatformMcpRuntimeConfig;
+    products/evidence/generated/registry-evidence-oid4vp.openapi.json;
     crates/registry-casework-core/src/task_grant.rs, TaskGrantBounds;
     crates/registry-breg/src/action_handler.rs, compile_source_for_action;
     crates/registry-breg/src/immediate_actions.rs;
     products/breg/contracts/definition-of-done.yaml, BREG-V1-ACTION-EVIDENCE-TRIAL;
     products/discovery/README.md, the published registry-discovery-v1alpha1 profile resources;
     crates/registry-discovery-profile/src/lib.rs, PROFILE_ID;
-    release/scripts/release_roster.py, RENDER_CLIENT_FIRST_RELEASE, DOCUMENTS_FIRST_RELEASE, SESSION_FIRST_RELEASE;
+    release/scripts/release_roster.py, RENDER_CLIENT_FIRST_RELEASE, DOCUMENTS_FIRST_RELEASE, SESSION_FIRST_RELEASE,
+    SESSION_IMAGE_FIRST_RELEASE, ADAPTER_FIRST_RELEASE, EVIDENCE_OID4VP_FIRST_RELEASE;
     crates/registry-stack-client/src/lib.rs, record, auth and render;
-    products/coordinator/generated/operations/catalog.json, the product of each operation. */}
+    products/coordinator/generated/operations/catalog.json, the product of each operation
+    including service.invoke-function/v1;
+    crates/registry-coordinator/src/operations.rs, InvokeServiceFunction;
+    crates/registry-coordinator/src/external_http.rs, ServiceFunctionConfig;
+    crates/registry-coordinator/src/runtime.rs, ConnectionConfig::ServiceFunction. */}
 
 ## Outside the promise
 
 - **Best effort** (may change in a minor release with a release note and no deprecation window): `*ctl` JSON output and audit record schemas.
 - **Uncovered**: workspace Rust library crates (`publish = false`, pin by tag or commit), database internals, human-readable CLI text, log lines, and any surface not named on this page.
+- **Deployment packaging in the source tree**: the reference Helm chart, the K3s bootstrap, and the operator scripts under `deploy/`. Release tags carry this source tree, and no packaged chart is published with a release. Its values, templates, and scripts can change in any release with no deprecation period. See the [chart tested scope](https://github.com/registrystack/registry-stack/blob/main/deploy/helm/registry-stack/README.md#tested-scope) and [GH#497](https://github.com/registrystack/registry-stack/issues/497).
 
-{/* Evidence: crates/registry-stack-client/Cargo.toml, publish = false. */}
+{/* Evidence: crates/registry-stack-client/Cargo.toml, publish = false;
+    deploy/helm/registry-stack/README.md; deploy/README.md. */}
 
 ## Breaking changes, deprecation, and compatibility
 
@@ -162,9 +181,12 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
 - **Evidence contracts**: `products/evidence/scripts/check-contracts.sh` and `check-config-key-paths.sh` enforce byte-level parity on frozen artifacts and config docs.
 - **Manifest**: schema and renderer tests pin deterministic artifacts.
 - **Forward state rehearsal**: `release/scripts/rehearse-upgrade.py` (floor `v0.59.0`) rehearses Evidence, Messaging, and BReg upgrades from the newest published predecessor on every release-manifest PR (or same-build when no predecessor from the floor is published). Casework, Scheduling, and Coordinator state transitions require separate verification.
+- **Release manifests**: from `v0.60.0`, `registry-release validate` checks structured `warnings` entries in the release manifest. Each breaking entry names its affected products, surface, migration steps, confirmation commands, and a `###` heading under `## Compatibility and upgrade` in the release note. Configuration entries also require a before-and-after example. For each product changelog, validation checks the matching version section when present, or `Unreleased` when that section is absent. If any selected section carries a `- BREAKING:` line, validation refuses a manifest with no breaking entry. The check does not match every changelog line or release-note heading one-to-one.
 
 {/* Evidence: CONTRIBUTING.md, predecessor readability and the v0.40.0 exception;
     .github/workflows/release-upgrade-rehearsal.yml;
+    release/scripts/registry-release, warnings_errors, WARNINGS_SCHEMA_MINIMUM_VERSION,
+    _check_breaking_notes_headings, and _check_breaking_changelogs;
     release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR, check_forward_path(), select_from_tag(),
     check_floor_is_current(), select_products(), main(), fetch_release(), rehearse_evidence(),
     evidence_snapshot(), evidence_history(), verify_evidence_audit(), verify_evidence_jws(),

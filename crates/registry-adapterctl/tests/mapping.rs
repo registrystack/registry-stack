@@ -124,6 +124,11 @@ fn run_json(arguments: &[&str]) -> (ExitCode, Value, Vec<u8>) {
         .take(3)
         .collect::<Vec<_>>();
     assert_eq!(head, ["ok", "command", "status"], "{text}");
+    assert_eq!(
+        report["version"],
+        registry_platform_buildinfo::DISPLAY_VERSION,
+        "{text}"
+    );
     (exit, report, stderr)
 }
 
@@ -2096,11 +2101,11 @@ fn job_check_warns_when_the_destination_mapping_drifts_from_its_model() {
             "check",
             pack.as_str(),
             job.as_str(),
-            "--runtime",
+            "--runtime-config",
             runtime.as_str(),
             "--profile",
             profile.as_str(),
-            "--project",
+            "--project-file",
             project.as_str(),
         ];
         arguments.extend_from_slice(extra);
@@ -2137,11 +2142,11 @@ fn job_check_warns_when_the_destination_mapping_drifts_from_its_model() {
         "check",
         &pack,
         &job,
-        "--runtime",
+        "--runtime-config",
         &runtime,
         "--profile",
         &profile,
-        "--project",
+        "--project-file",
         &project,
     ]);
     assert_eq!(exit, ExitCode::SUCCESS, "{text}");
@@ -2223,11 +2228,11 @@ fn job_check_warns_when_a_generated_pack_script_drifts_from_its_model() {
             "check",
             pack.as_str(),
             job.as_str(),
-            "--runtime",
+            "--runtime-config",
             runtime.as_str(),
             "--profile",
             profile.as_str(),
-            "--project",
+            "--project-file",
             project.as_str(),
         ];
         arguments.extend_from_slice(extra);
@@ -2304,11 +2309,11 @@ fn job_check_in(root: &tempfile::TempDir, extra: &[&str]) -> (ExitCode, Value, V
         "check",
         pack.as_str(),
         job.as_str(),
-        "--runtime",
+        "--runtime-config",
         runtime.as_str(),
         "--profile",
         profile.as_str(),
-        "--project",
+        "--project-file",
         project.as_str(),
     ];
     arguments.extend_from_slice(extra);

@@ -8,7 +8,7 @@ use registry_payment_protocol::{
     ProviderConfirmation, ReadCollection, ReadDisbursement, RecordProviderConfirmation,
     RecordReceipt, RegistryReceipt, RequestCollection, RequestDisbursement,
 };
-use registry_platform_httpsec::response_trace_id;
+use registry_platform_httpsec::{response_trace_id, TraceContext};
 use registry_platform_httputil::client::{
     build_client, classify_keyed_attempt, read_failure_kind, retry_keyed_mutation,
     send_failure_kind, BearerToken, KeyedMutationAttempt, OutboundOptions, RetryAfter,
@@ -39,6 +39,7 @@ pub struct PaymentComplete<T> {
 }
 
 pub struct PaymentClient {
+    trace: Option<TraceContext>,
     peer_policy: PeerPolicy,
     http: reqwest::Client,
     base_url: ServiceBaseUrl,
@@ -60,6 +61,22 @@ impl fmt::Debug for PaymentClient {
 }
 
 impl PaymentClient {
+    /// Scope Payment calls and resends to one inbound request.
+    /// Forward only the validated `traceparent`. Pass `None` to clear the context.
+    /// The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            trace: trace.cloned(),
+            peer_policy: self.peer_policy,
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            connection: self.connection.clone(),
+            maximum_response_bytes: self.maximum_response_bytes,
+            maximum_mutation_retries: self.maximum_mutation_retries,
+        }
+    }
+
     pub fn new(config: PaymentClientConfig) -> Result<Self, PaymentClientError> {
         let base_url = config.validate()?;
         let http = build_client(OutboundOptions {
@@ -70,6 +87,7 @@ impl PaymentClient {
         })
         .map_err(|_| PaymentClientError::configuration("the HTTP client could not be built"))?;
         Ok(Self {
+            trace: None,
             peer_policy: config.peer_policy,
             http,
             base_url,
@@ -379,7 +397,15 @@ impl PaymentClient {
         Ok(PaymentComplete { value, trace_id })
     }
 
-    async fn send(&self, request: reqwest::RequestBuilder) -> Result<Response, PaymentClientError> {
+    async fn send(
+        &self,
+        mut request: reqwest::RequestBuilder,
+    ) -> Result<Response, PaymentClientError> {
+        if let Some(trace) = &self.trace {
+            let mut headers = reqwest::header::HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
+        }
         let response = request
             .send()
             .await

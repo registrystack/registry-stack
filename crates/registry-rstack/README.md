@@ -40,7 +40,7 @@ authenticate the publisher.
 rstack --format json components list
 rstack --format json doctor
 rstack install casework
-rstack update --release vX.Y.Z --preview
+rstack update --release vX.Y.Z --dry-run
 rstack update --release vX.Y.Z
 rstack uninstall casework
 rstack cleanup
@@ -50,9 +50,10 @@ rstack uninstall --all
 `--format` is `human` or `json`, and defaults to `human` even when output is
 piped. An explicit report format reaches finite product report actions.
 Artifact and foreground-service commands reject an inapplicable report format
-and keep their output streams unchanged. `--preview`
+and keep their output streams unchanged. `--dry-run`
 checks an exact update and reports its component and download changes without
-activation. An exact downgrade is refused. Updating or changing components
+activation, reporting `dryRun: true` in JSON output (`dryRun: false` on a
+default update). An exact downgrade is refused. Updating or changing components
 activates a complete new generation; an invocation already using the previous
 one holds a lease until it exits. `cleanup` removes only inactive owned
 generations whose leases have ended. `uninstall --all` removes the managed
@@ -79,10 +80,14 @@ rstack breg api /v1/records/contacts --connection pilot
 ```
 
 A one-off request names the service with `--url` and a header file such as the
-one `rstack dev token RUN --as PERSON` writes. The guided connection setup saves a remote endpoint and
-credential references once. `connection use NAME` selects a default for the
-current product project, including calls from its subdirectories; explicit
-connection names also work outside a project.
+one `rstack dev token RUN --as PERSON` writes. The guided connection setup saves
+a remote endpoint and credential references once. In the seven product CLIs that
+expose these commands (`breg`, `casework`, `coordinator`, `discovery`,
+`evidence`, `messaging`, and `scheduling`), `connection use NAME [PROJECT]`
+binds a project's saved default connection and `api PATH [PROJECT]` uses it.
+Omitting `PROJECT` starts the product-marker search in the current directory and
+walks ancestor directories. On `api`, explicit `--url` or `--connection` skips
+project lookup and works outside a project.
 
 `api` defaults to GET, or POST with `--input FILE` (`-` reads stdin). It
 writes the HTTP response bytes directly; `--output`, `--include`, `--accept`,

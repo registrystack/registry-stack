@@ -438,9 +438,26 @@ def install_client_tarballs(packages: ClientTarballs, scratch: Path) -> ClientDi
     return installed
 
 
+def _release_version(product_version: str) -> tuple[int, int, int]:
+    return release_roster.parse_version(product_version.partition("-")[0])
+
+
 def _catalog_format_version(product_version: str) -> str:
-    release_version = release_roster.parse_version(product_version.partition("-")[0])
-    return "v1" if release_version >= DISCOVERY_V1_FIRST_RELEASE else "v1alpha1"
+    return (
+        "v1"
+        if _release_version(product_version) >= DISCOVERY_V1_FIRST_RELEASE
+        else "v1alpha1"
+    )
+
+
+def _project_args(product_version: str, project: Path) -> tuple[str, ...]:
+    """Return the discoveryctl project arguments for ``product_version``."""
+    if (
+        _release_version(product_version)
+        < release_roster.DISCOVERY_POSITIONAL_PROJECT_INTRODUCED
+    ):
+        return ("--project", str(project))
+    return (str(project),)
 
 
 def _catalog_response(format_version: str) -> tuple[str, bytes]:
@@ -616,12 +633,12 @@ def run_smoke(args: argparse.Namespace) -> dict[str, object]:
             )
             _write_project(project, catalog_url, format_version)
             package = scratch / "package"
+            project_args = _project_args(product_version, project)
             project_report = _run_checked(
                 [
                     str(discoveryctl),
                     "check",
-                    "--project",
-                    str(project),
+                    *project_args,
                     "--format",
                     "json",
                 ],
@@ -636,8 +653,7 @@ def run_smoke(args: argparse.Namespace) -> dict[str, object]:
                 [
                     str(discoveryctl),
                     "package",
-                    "--project",
-                    str(project),
+                    *project_args,
                     "--output",
                     str(package),
                     "--revision",

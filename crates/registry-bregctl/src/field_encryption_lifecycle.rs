@@ -25,7 +25,9 @@ use registry_breg::field_encryption_backfill::{
     FieldEncryptionBackfillTimeouts, FieldEncryptionHistoryErasureError,
     FieldEncryptionHistoryErasureOutcome, FieldEncryptionHistoryErasureRequest,
 };
-use registry_breg::migration::AppliedFieldEncryptionKeySource;
+use registry_breg::migration::{
+    operator_reference_is_well_formed, AppliedFieldEncryptionKeySource,
+};
 use registry_breg::migration_plan::ReviewedMigrationStepDescriptor;
 use registry_breg::package::{load_package, PackageError};
 use registry_breg::postgres::RegistryLockKey;
@@ -310,7 +312,8 @@ fn parse_erase_request_bytes(
         .map_err(|_| FieldEncryptionEraseHistoryLifecycleError::RequestDocument)?;
     let request: RawFieldEncryptionEraseRequest = serde_json::from_value(value)
         .map_err(|_| FieldEncryptionEraseHistoryLifecycleError::RequestDocument)?;
-    if request.operator_reference.is_empty() || request.reason.is_empty() {
+    if !operator_reference_is_well_formed(&request.operator_reference) || request.reason.is_empty()
+    {
         return Err(FieldEncryptionEraseHistoryLifecycleError::RequestDocument);
     }
     Ok(request)
@@ -381,6 +384,76 @@ mod tests {
             }"#,
         )
         .is_err());
+    }
+
+    #[test]
+    fn erase_request_file_enforces_shared_operator_reference_grammar() {
+        use crate::operator_reference_fixtures::{
+            invalid_operator_references, max_valid_operator_reference,
+        };
+
+        const CANARY: &str = "field-enc-cli-canary-6c4d";
+        const FREE_TEXT_REASON: &str = "erase pre-flip plaintext history; ticket #42 with free text and more than 64 bytes of context";
+        assert!(FREE_TEXT_REASON.len() > 64);
+
+        let max_valid = max_valid_operator_reference();
+        let invalid_cases = invalid_operator_references(CANARY);
+        let request_bytes = |operator_reference: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "operatorReference": operator_reference,
+                "reason": FREE_TEXT_REASON,
+            }))
+            .expect("request serializes")
+        };
+        let assert_refused = |invalid: &str, error: FieldEncryptionEraseHistoryLifecycleError| {
+            assert!(
+                matches!(
+                    error,
+                    FieldEncryptionEraseHistoryLifecycleError::RequestDocument
+                ),
+                "{invalid:?}: {error:?}"
+            );
+            assert!(!format!("{error:?}").contains(CANARY), "{error:?}");
+        };
+
+        let parsed = parse_erase_request_bytes(&request_bytes(&max_valid))
+            .expect("64-char punctuation operator reference and free-text reason parse");
+        assert_eq!(parsed.operator_reference, max_valid);
+        assert_eq!(parsed.reason, FREE_TEXT_REASON);
+
+        for invalid in &invalid_cases {
+            let Err(error) = parse_erase_request_bytes(&request_bytes(invalid)) else {
+                panic!("invalid operator reference was accepted: {invalid:?}");
+            };
+            assert_refused(invalid, error);
+        }
+
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+        {
+            let fixture = crate::operator_reference_fixtures::RequestFileFixture::new();
+            let run_with = |operator_reference: &str| {
+                fixture.write_owner_only(&request_bytes(operator_reference));
+                run_erase_history(
+                    crate::DEFAULT_POSTURE,
+                    FieldEncryptionEraseHistoryLifecycleRequest {
+                        runtime_config: &fixture.missing_config,
+                        request_file: &fixture.request_file,
+                    },
+                )
+            };
+
+            assert!(matches!(
+                run_with(&max_valid),
+                Err(FieldEncryptionEraseHistoryLifecycleError::RuntimeConfig(_))
+            ));
+            for invalid in &invalid_cases {
+                assert_refused(
+                    invalid,
+                    run_with(invalid)
+                        .expect_err("invalid operator reference is refused before runtime config"),
+                );
+            }
+        }
     }
 
     #[cfg(unix)]

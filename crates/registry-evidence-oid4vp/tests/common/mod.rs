@@ -497,6 +497,58 @@ rateLimits:
     pub fn audit_journal(&self) -> String {
         std::fs::read_to_string(&self.audit_path).unwrap_or_default()
     }
+
+    pub fn audit_entries(&self) -> Vec<serde_json::Value> {
+        self.audit_journal()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("each audit entry is JSON"))
+            .collect()
+    }
+}
+
+pub fn assert_audit_trace_pair(
+    entries: &[serde_json::Value],
+    operation: &str,
+    expected_outcome: &str,
+    expected_audit_ref: &str,
+    expected_trace_id: &str,
+    forbidden: &[&str],
+) {
+    assert_eq!(entries.len(), 2, "expected one request/response audit pair");
+    assert_eq!(entries[0]["phase"], "request");
+    assert_eq!(entries[1]["phase"], "response");
+    assert_eq!(entries[0]["record"]["outcome"], "attempted");
+    assert_eq!(entries[1]["record"]["outcome"], expected_outcome);
+    for entry in entries {
+        assert_eq!(entry["correlation"], expected_audit_ref);
+        let record = entry["record"].as_object().expect("audit record is object");
+        assert_eq!(
+            record.get("operation").and_then(serde_json::Value::as_str),
+            Some(operation)
+        );
+        assert_eq!(
+            record.get("traceId").and_then(serde_json::Value::as_str),
+            Some(expected_trace_id),
+            "{operation} audit traceId must match the HTTP response traceparent"
+        );
+        assert!(record.keys().all(|key| matches!(
+            key.as_str(),
+            "operation"
+                | "outcome"
+                | "policy"
+                | "category"
+                | "clientPseudonym"
+                | "subjectPseudonym"
+                | "traceId"
+        )));
+        let serialized = entry.to_string();
+        for fragment in forbidden {
+            assert!(
+                !serialized.contains(fragment),
+                "{operation} audit entry must not retain forbidden trace fragment"
+            );
+        }
+    }
 }
 
 pub fn bearer(token: &str) -> String {

@@ -80,7 +80,7 @@ test('states each header, schema, check, and stability as the registry records i
   );
   assert.equal(
     formats.get('messaging/runtime').check,
-    'messagingctl check --project <project> --runtime-config <file>',
+    'messagingctl check <project> --runtime-config <file>',
   );
   for (const format of formats.values()) {
     assert.ok(['promised', 'experimental', 'unpromised'].includes(format.stability), format.id);

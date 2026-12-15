@@ -94,7 +94,7 @@ def run_package(binary, directory, url, posture, *, proxy=None):
         for key in ("NO_PROXY", "no_proxy"):
             env.pop(key, None)
     result = subprocess.run(
-        [binary, "package", "--project", project, "--output", output, "--posture", posture],
+        [binary, "package", project, "--output", output, "--posture", posture],
         capture_output=True, text=True, timeout=30, env=env,
     )
     return result, output
@@ -153,7 +153,7 @@ def spelling_cases(binary, directory):
     ):
         project = project_for(directory / label, url)
         result = subprocess.run(
-            [binary, "check", "--project", project, "--posture", "development", "--format", "json"],
+            [binary, "check", project, "--posture", "development", "--format", "json"],
             capture_output=True, text=True, timeout=10,
         )
         assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)

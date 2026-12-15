@@ -1102,6 +1102,22 @@ def messaging_uses_issuer_set(release: tuple[int, int, int] | None) -> bool:
     return release is None or release >= release_roster.MESSAGING_ISSUER_SET_INTRODUCED
 
 
+# Earlier Messaging releases require `--project` for `messagingctl check`; from
+# `release_roster.MESSAGING_POSITIONAL_PROJECT_INTRODUCED` onward `PROJECT` is
+# positional (CFG-CLI-1).
+def messaging_check_project_args(
+    release: tuple[int, int, int] | None, project: Path
+) -> tuple[str, ...]:
+    """The `messagingctl check` arguments for an editable project on `release`;
+    None is a build of this source."""
+    if (
+        release is not None
+        and release < release_roster.MESSAGING_POSITIONAL_PROJECT_INTRODUCED
+    ):
+        return ("--project", str(project))
+    return (str(project),)
+
+
 MESSAGING_ISSUER = "https://issuer.upgrade-rehearsal.invalid"
 MESSAGING_AUDIENCE = "urn:upgrade-rehearsal:messaging"
 MESSAGING_KID = "upgrade-rehearsal-messaging-rsa"
@@ -1199,7 +1215,7 @@ class Messaging:
 
     def author(self, side: Side) -> None:
         side.run("messagingctl", "init", str(self.project))
-        side.run("messagingctl", "check", "--project", str(self.project))
+        side.run("messagingctl", "check", *messaging_check_project_args(side.release, self.project))
         side.run("messagingctl", "package", str(self.project), "--output", str(self.package))
         side.run("messagingctl", "check", "--package", str(self.package))
         issuer = {
@@ -1263,7 +1279,7 @@ class Messaging:
             return None
         dump_yaml(manifest, project)
         package = self.work / "package-map-form"
-        side.run("messagingctl", "check", "--project", str(self.project))
+        side.run("messagingctl", "check", *messaging_check_project_args(side.release, self.project))
         built = side.run_json("messagingctl", "--format", "json", "package", str(self.project),
                               "--output", str(package))
         digest = built.get("projectDigest") if isinstance(built, dict) else None

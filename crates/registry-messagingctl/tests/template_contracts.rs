@@ -43,8 +43,6 @@ fn generate_templates_exports_deterministic_checked_contracts_without_changing_t
         "--format=json",
         "package",
         path(&project),
-        "--output",
-        path(&temporary.path().join("unused-before")),
         "--dry-run",
     ]));
 
@@ -53,12 +51,12 @@ fn generate_templates_exports_deterministic_checked_contracts_without_changing_t
         "--format=json",
         "generate",
         "templates",
-        "--project",
         path(&project),
         "--output",
         path(&first),
     ]));
     assert_eq!(first_report["command"], "generate templates");
+    assert_eq!(first_report["project"], path(&project));
     assert_eq!(first_report["output"], path(&first));
     assert_eq!(first_report["templates"], 2);
 
@@ -66,10 +64,9 @@ fn generate_templates_exports_deterministic_checked_contracts_without_changing_t
     success(&[
         "generate",
         "templates",
-        "--project",
-        path(&project),
         "--output",
         path(&second),
+        path(&project),
     ]);
 
     let first_bytes = std::fs::read(&first).unwrap();
@@ -112,8 +109,6 @@ fn generate_templates_exports_deterministic_checked_contracts_without_changing_t
         "--format=json",
         "package",
         path(&project),
-        "--output",
-        path(&temporary.path().join("unused-after")),
         "--dry-run",
     ]));
     assert_eq!(before["projectDigest"], after["projectDigest"]);
@@ -136,7 +131,6 @@ fn generate_templates_is_create_only() {
         "--format=json",
         "generate",
         "templates",
-        "--project",
         path(&project),
         "--output",
         path(&output),
@@ -145,4 +139,32 @@ fn generate_templates_is_create_only() {
     let report = json_stdout(&refused);
     assert_eq!(report["diagnostics"][0]["code"], "output.exists");
     assert_eq!(std::fs::read(&output).unwrap(), b"keep this");
+}
+
+#[test]
+fn generate_templates_refuses_retired_project_flag() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = temporary.path().join("project");
+    success(&["init", path(&project)]);
+    let output = temporary.path().join("contracts.json");
+
+    let refused = messagingctl(&[
+        "--format=json",
+        "generate",
+        "templates",
+        "--project",
+        path(&project),
+        "--output",
+        path(&output),
+    ]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(refused.stderr.is_empty());
+    let report = json_stdout(&refused);
+    assert_eq!(report["command"], "usage");
+    assert_eq!(report["status"], "usage-error");
+    assert_eq!(report["diagnostics"][0]["code"], "usage.invalid");
+    let message = report["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("--project"), "{message}");
+    assert!(!message.contains(path(&project)), "{message}");
+    assert!(!output.exists());
 }

@@ -116,6 +116,48 @@ async fn a_token_for_another_audience_is_refused_before_any_exchange() {
 }
 
 #[tokio::test]
+async fn registry_requests_follow_the_current_list_or_call_trace() {
+    let harness = Harness::start(Limits::default()).await;
+    let token = harness.token(CITIZEN_A);
+    let client = reqwest::Client::new();
+    for (parent, body, paths) in [
+        (
+            "00-11111111111111111111111111111111-1234567890abcdef-01",
+            json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"}),
+            &["/v1/registry"][..],
+        ),
+        (
+            "00-22222222222222222222222222222222-fedcba0987654321-00",
+            json!({"jsonrpc":"2.0", "id":2, "method":"tools/call",
+                "params":{"name":"get_my_details", "arguments":{}}}),
+            &["/v1/registry", "/v1/records/person-addresses"][..],
+        ),
+    ] {
+        let before = harness.registry.seen().len();
+        let response = client
+            .post(&harness.resource)
+            .bearer_auth(&token)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("traceparent", parent)
+            .header("tracestate", "vendor=fixture")
+            .json(&body)
+            .send()
+            .await
+            .expect("the gateway answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        response.bytes().await.expect("complete MCP response");
+        let seen = harness.registry.seen();
+        let requests = &seen[before..];
+        assert_eq!(requests.len(), paths.len());
+        for (request, path) in requests.iter().zip(paths) {
+            assert_eq!(request.path, *path);
+            assert_eq!(request.traceparents, [parent]);
+            assert!(!request.has_tracestate);
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_tool_listing_never_offers_the_target_or_owner() {
     let harness = Harness::start(Limits::default()).await;
     let client = connect(&harness.resource, &harness.token(CITIZEN_A)).await;

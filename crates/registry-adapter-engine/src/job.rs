@@ -338,10 +338,19 @@ pub fn compile_job_in_posture(
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<JobProgram, JobError> {
     let pack_directory = artifact_directory(pack_path)?;
+    let missing = |file: &str| {
+        job_error(vec![job_finding(
+            "adapter.artifact.refused",
+            ADAPTER_JOB_KIND,
+            "",
+            &format!("no {file} beside the pack"),
+            "Place profile.yaml and project.yaml beside the pack, or pass --profile FILE and --project-file FILE.",
+        )])
+    };
     let profile_path = artifact_path(None, &pack_directory, "profile.yaml", "--profile")
-        .map_err(|error| artifact_error(LoadError::Runtime(error.to_string())))?;
-    let project_path = artifact_path(None, &pack_directory, "project.yaml", "--project")
-        .map_err(|error| artifact_error(LoadError::Runtime(error.to_string())))?;
+        .map_err(|_| missing("profile.yaml"))?;
+    let project_path = artifact_path(None, &pack_directory, "project.yaml", "--project-file")
+        .map_err(|_| missing("project.yaml"))?;
     compile_job_with_in_posture(
         pack_path,
         job_path,
@@ -2275,6 +2284,86 @@ mod tests {
                 "action": "register-household",
                 "input": {"household": {"id": "HH-1"}}
             })
+        );
+    }
+
+    #[test]
+    fn implicit_beside_pack_lookup_names_paired_flags_without_raw_paths() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/adapter/fixtures/corpus/base-job");
+        let files = [
+            "pack.yaml",
+            "job.yaml",
+            "job-runtime.yaml",
+            "profile.yaml",
+            "project.yaml",
+        ];
+
+        for missing in ["profile.yaml", "project.yaml"] {
+            let dir = tempfile::tempdir().expect("temp job directory");
+            for file in files {
+                if file != missing {
+                    std::fs::copy(base.join(file), dir.path().join(file)).expect("copy fixture");
+                }
+            }
+            let error = compile_job_in_posture(
+                &dir.path().join("pack.yaml"),
+                &dir.path().join("job.yaml"),
+                &dir.path().join("job-runtime.yaml"),
+                crate::job_sources::PRODUCTION,
+            )
+            .expect_err("missing implicit artifact must refuse");
+            assert_eq!(error.diagnostics.len(), 1);
+            let diagnostic = &error.diagnostics[0];
+            assert_eq!(diagnostic.code, "adapter.artifact.refused");
+            assert_eq!(diagnostic.artifact.as_deref(), Some(ADAPTER_JOB_KIND));
+            assert_eq!(diagnostic.path, "");
+            assert!(
+                diagnostic.message.contains(missing),
+                "message must name the missing implicit artifact"
+            );
+            assert!(
+                !diagnostic.message.contains("--project "),
+                "message must not mention retired --project flag"
+            );
+            assert!(
+                diagnostic.suggested_action.contains("--profile"),
+                "suggested action must name --profile"
+            );
+            assert!(
+                diagnostic.suggested_action.contains("--project-file"),
+                "suggested action must name --project-file"
+            );
+            assert!(
+                !diagnostic.suggested_action.contains("--project "),
+                "suggested action must not mention retired --project flag"
+            );
+            let dir_str = dir.path().to_str().unwrap();
+            assert!(
+                !diagnostic.message.contains(dir_str)
+                    && !diagnostic.suggested_action.contains(dir_str),
+                "diagnostic must not leak raw filesystem paths"
+            );
+        }
+
+        let empty = tempfile::tempdir().expect("empty directory");
+        let unreadable = compile_job_in_posture(
+            &empty.path().join("missing-pack.yaml"),
+            &empty.path().join("job.yaml"),
+            &empty.path().join("job-runtime.yaml"),
+            crate::job_sources::PRODUCTION,
+        )
+        .expect_err("unreadable pack must refuse");
+        assert_eq!(unreadable.diagnostics.len(), 1);
+        assert_eq!(
+            unreadable.diagnostics[0].code,
+            "adapter.artifact.unreadable"
+        );
+        assert!(
+            !unreadable.diagnostics[0]
+                .message
+                .contains(empty.path().to_str().unwrap()),
+            "unreadable diagnostic must not leak raw filesystem paths"
         );
     }
 }

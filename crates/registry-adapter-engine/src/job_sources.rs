@@ -263,10 +263,11 @@ pub(crate) const PRODUCTION: registry_platform_config::DeclaredPosture =
 impl JobRuntimeConfig {
     /// Read the job runtime document through the platform runtime
     /// loader: its own envelope (`AdapterJobRuntimeConfig`, never the
-    /// facade's `AdapterRuntimeConfig`), the retired keys the facade
-    /// document also refuses, then this document's own member
-    /// discipline. The one reader the compile path and the job host
-    /// share.
+    /// facade's `AdapterRuntimeConfig`), the job runtime's retired keys
+    /// (`ADAPTER_REMOVED_KEYS`: the shared endpoint keys and job-only
+    /// `store` keys, never the facade's `database` or OIDC keys), then
+    /// this document's own member discipline. The one reader the compile
+    /// path and the job host share.
     ///
     /// # Errors
     ///

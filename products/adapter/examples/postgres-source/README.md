@@ -66,9 +66,9 @@ From the repository root:
 ```sh
 cargo run --locked -p registry-adapterctl -- job check products/adapter/examples/postgres-source/pack.yaml \
   products/adapter/examples/postgres-source/job.yaml \
-  --runtime products/adapter/examples/postgres-source/job-runtime.example.yaml \
+  --runtime-config products/adapter/examples/postgres-source/job-runtime.example.yaml \
   --profile products/adapter/examples/postgres-source/profile.yaml \
-  --project products/adapter/examples/postgres-source/project.yaml
+  --project-file products/adapter/examples/postgres-source/project.yaml
 ```
 
 The check compiles the job offline. It opens no database connection and

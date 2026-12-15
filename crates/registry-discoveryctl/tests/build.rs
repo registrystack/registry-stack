@@ -807,7 +807,7 @@ async fn package_requires_declared_development_for_a_loopback_catalog() {
         let command = |flags: &[&str]| {
             std::process::Command::new(binary)
                 .env_remove("REGISTRY_STACK_POSTURE")
-                .args(["package", "--project"])
+                .arg("package")
                 .arg(&root)
                 .arg("--output")
                 .arg(&output)
@@ -815,6 +815,22 @@ async fn package_requires_declared_development_for_a_loopback_catalog() {
                 .output()
                 .unwrap()
         };
+        let retired_project = std::process::Command::new(binary)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["package", "--project"])
+            .arg(&root)
+            .arg("--output")
+            .arg(&output)
+            .args(["--posture", "development"])
+            .output()
+            .unwrap();
+        assert_eq!(retired_project.status.code(), Some(2));
+        let retired_project_stderr = String::from_utf8(retired_project.stderr).unwrap();
+        assert!(
+            retired_project_stderr.contains("discovery.usage.invalid-arguments"),
+            "{retired_project_stderr}"
+        );
+        assert!(!output.exists());
         for flags in [&[][..], &["--posture", "production"][..]] {
             let result = command(flags);
             assert_eq!(result.status.code(), Some(1));

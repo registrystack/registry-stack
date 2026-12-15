@@ -4,7 +4,7 @@
 //!
 //! This crate owns the `adapterctl` binary. Its commands: `check`, the
 //! offline check over authored artifacts (project, profile, pack, fixtures,
-//! and with `--runtime` the runtime config); `job check`, the offline
+//! and with `--runtime-config` the runtime config); `job check`, the offline
 //! compile of one ingestion job; `provision`, the creation of the roles and the database the runtime file names; `job lock`, the job's pin rewriter; `mapping check`, `mapping generate`, and
 //! `mapping preview`, the checks, script generator, and offline preview of
 //! an `AdapterMapping` model; `project lock`, the pin rewriter; `schemas`, the generator and drift gate of the Adapter format
@@ -49,7 +49,9 @@ use report::{
 #[command(
     name = "adapterctl",
     version = registry_platform_buildinfo::DISPLAY_VERSION,
-    about = "Registry Stack Adapter authoring and operator tooling"
+    about = "Registry Stack Adapter authoring and operator tooling",
+    long_about = "Registry Stack Adapter authoring and operator tooling.\n\n\
+Registry Adapter keeps no activation ledger and has no package activation step, so `adapterctl` has no `status` subcommand. Validate authored files with a runtime file offline using `adapterctl check <PROJECT> --runtime-config <FILE>` or `adapterctl job check <PACK> <JOB> --runtime-config <FILE>` (passing paired `--profile <FILE>` and `--project-file <FILE>` when outside the pack). Query `/ready` on the running `adapter serve` listener to confirm local readiness and declared posture. The ingestion job host (`adapter-job`) exposes `/ready` only during `adapter-job pass --loop` with the `job-hook` feature and `hookIngress` configured. One-shot runs and interval-only loops open no `/ready` listener."
 )]
 struct Cli {
     /// Emit the selected command's report in this format.
@@ -106,6 +108,15 @@ enum OutputFormat {
 
 /// Entry point behind the thin `main.rs`, so tests can run it in process.
 pub fn main_entry() -> ExitCode {
+    registry_cli_report::install_panic_hook(
+        registry_cli_report::Identity {
+            binary: "adapterctl",
+            api_version: report::ADAPTER_CTL_REPORT_API_VERSION,
+            kind: report::ADAPTER_CTL_REPORT_KIND,
+            version: registry_platform_buildinfo::DISPLAY_VERSION,
+        },
+        registry_cli_report::json_requested(std::env::args_os()),
+    );
     main_entry_from(
         std::env::args_os(),
         &mut std::io::stdout().lock(),
@@ -1130,6 +1141,7 @@ fn render_human(report: &Value, checked: &Report, stdout: &mut dyn io::Write) ->
                     | "diagnostics"
                     | "apiVersion"
                     | "kind"
+                    | "version"
                     | "filesChecked"
                     | "nextStep"
             ) || own.contains(&key.as_str())
@@ -1270,8 +1282,13 @@ pub fn command() -> clap::Command {
 
 #[cfg(test)]
 mod tests {
-    use super::refused;
+    use super::{command, main_entry, main_entry_from, refused, report, Cli, Command};
+    use clap::Parser;
     use registry_platform_yaml::Diagnostic;
+    use serde_json::Value;
+    use std::io::Write as _;
+    use std::path::PathBuf;
+    use std::process::{Command as ProcessCommand, ExitCode};
 
     #[test]
     fn deny_warnings_refuses_a_warning_only_when_asked() {
@@ -1291,5 +1308,331 @@ mod tests {
             "Remove the key.",
         );
         assert!(refused(&[warning, error], false));
+    }
+
+    #[test]
+    fn check_and_verify_parsers_accept_runtime_config_and_refuse_retired_flags() {
+        let checked = Cli::try_parse_from([
+            "adapterctl",
+            "check",
+            "project.yaml",
+            "--runtime-config",
+            "runtime.yaml",
+            "--environment",
+        ])
+        .expect("check parses --runtime-config with --environment");
+        let Command::Check(check_args) = checked.command else {
+            panic!("expected check command");
+        };
+        assert_eq!(check_args.runtime, Some(PathBuf::from("runtime.yaml")));
+        assert!(check_args.environment);
+
+        let verified = Cli::try_parse_from([
+            "adapterctl",
+            "verify",
+            "--live",
+            "project.yaml",
+            "--runtime-config",
+            "runtime.yaml",
+        ])
+        .expect("verify --live parses --runtime-config");
+        let Command::Verify(verify_args) = verified.command else {
+            panic!("expected verify command");
+        };
+        assert_eq!(verify_args.runtime, PathBuf::from("runtime.yaml"));
+        assert!(verify_args.live);
+
+        for (argv, kind, message) in [
+            (
+                &[
+                    "adapterctl",
+                    "check",
+                    "project.yaml",
+                    "--runtime",
+                    "runtime.yaml",
+                ][..],
+                clap::error::ErrorKind::UnknownArgument,
+                "unexpected argument --runtime",
+            ),
+            (
+                &["adapterctl", "check", "project.yaml", "--environment"][..],
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "missing required argument --runtime-config",
+            ),
+            (
+                &[
+                    "adapterctl",
+                    "verify",
+                    "--live",
+                    "project.yaml",
+                    "--runtime",
+                    "runtime.yaml",
+                ][..],
+                clap::error::ErrorKind::UnknownArgument,
+                "unexpected argument --runtime",
+            ),
+            (
+                &["adapterctl", "verify", "--live", "project.yaml"][..],
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "missing required argument --runtime-config",
+            ),
+        ] {
+            let err = Cli::try_parse_from(argv).expect_err("invalid or retired flags must refuse");
+            assert_eq!(err.kind(), kind);
+            assert_eq!(report::usage_message(&err), message);
+        }
+
+        let root = command();
+        let job_check = root
+            .find_subcommand("job")
+            .expect("job subcommand")
+            .find_subcommand("check")
+            .expect("job check subcommand");
+        for subcommand in [
+            root.find_subcommand("check").expect("check subcommand"),
+            job_check,
+            root.find_subcommand("verify").expect("verify subcommand"),
+        ] {
+            for arg in subcommand.get_arguments() {
+                assert_ne!(arg.get_long(), Some("runtime"));
+                assert_ne!(arg.get_long(), Some("project"));
+                assert!(!arg
+                    .get_all_aliases()
+                    .into_iter()
+                    .flatten()
+                    .any(|alias| alias == "runtime" || alias == "project"));
+            }
+        }
+    }
+
+    #[test]
+    fn version_is_plain_text_in_both_modes_and_usage_json_carries_version() {
+        let expected_version = format!(
+            "adapterctl {}\n",
+            registry_platform_buildinfo::DISPLAY_VERSION
+        );
+        for argv in [
+            &["adapterctl", "--version"][..],
+            &["adapterctl", "--format", "json", "--version"][..],
+            &["adapterctl", "--format=json", "--version"][..],
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = main_entry_from(argv, &mut stdout, &mut stderr);
+            assert_eq!(exit, ExitCode::SUCCESS);
+            assert!(stderr.is_empty());
+            assert_eq!(String::from_utf8(stdout).unwrap(), expected_version);
+        }
+
+        let sentinel = "sentinel-usage-7f3a9c";
+        let missing = format!("/nonexistent/{sentinel}.yaml");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = main_entry_from(
+            [
+                "adapterctl",
+                "--format=json",
+                "check",
+                "project.yaml",
+                "--runtime",
+                &missing,
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(stderr.is_empty());
+        let text = String::from_utf8(stdout).unwrap();
+        assert!(!text.contains(sentinel));
+        let report: Value = serde_json::from_str(&text).unwrap();
+        let keys = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("  \""))
+            .filter_map(|line| line.split_once('"').map(|(key, _)| key))
+            .take(6)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            ["ok", "command", "status", "apiVersion", "kind", "version"]
+        );
+        assert_eq!(
+            report["version"],
+            registry_platform_buildinfo::DISPLAY_VERSION
+        );
+        assert_eq!(report["status"], "usage-error");
+        assert_eq!(
+            report["diagnostics"][0]["message"],
+            "unexpected argument --runtime"
+        );
+    }
+
+    #[test]
+    fn cfg_cli_4_help_explains_no_status_checks_and_readiness() {
+        assert!(
+            command().find_subcommand("status").is_none(),
+            "adapterctl must not expose a status subcommand"
+        );
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = main_entry_from(["adapterctl", "--help"], &mut stdout, &mut stderr);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(stderr.is_empty());
+        let help = String::from_utf8(stdout).unwrap();
+
+        for needle in [
+            "no activation ledger",
+            "no `status` subcommand",
+            "adapterctl check <PROJECT> --runtime-config <FILE>",
+            "adapterctl job check <PACK> <JOB> --runtime-config <FILE>",
+            "paired `--profile <FILE>` and `--project-file <FILE>`",
+            "/ready",
+            "adapter serve",
+            "adapter-job pass --loop",
+            "job-hook",
+            "hookIngress",
+            "interval-only loops open no `/ready` listener",
+        ] {
+            assert!(
+                help.contains(needle),
+                "expected `{needle}` in adapterctl --help:\n{help}"
+            );
+        }
+        assert!(
+            !help.contains("payments check <FILE>"),
+            "adapterctl --help must not suggest unqualified payments check without --provider-pack:\n{help}"
+        );
+    }
+
+    fn run_test_child(
+        test_name: &str,
+        child_env: &str,
+        extra_args: &[&str],
+    ) -> (Option<i32>, String, String) {
+        let output = ProcessCommand::new(std::env::current_exe().expect("test binary path"))
+            .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+            .args(extra_args)
+            .env(child_env, "1")
+            .env("RUST_BACKTRACE", "1")
+            .output()
+            .expect("spawn isolated test child");
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).expect("child stdout UTF-8"),
+            String::from_utf8(output.stderr).expect("child stderr UTF-8"),
+        )
+    }
+
+    #[test]
+    fn main_entry_installs_value_free_panic_hook() {
+        const CHILD_ENV: &str = "ADAPTERCTL_TEST_PANIC_HOOK_CHILD";
+        const BOUNDARY: &str = "---adapterctl-panic-hook-boundary---";
+        const PANIC_SENTINEL: &str = "adapterctl-private-panic-sentinel-9e4b2c";
+
+        if std::env::var_os(CHILD_ENV).is_some() {
+            assert_eq!(main_entry(), ExitCode::from(report::USAGE_EXIT));
+            writeln!(std::io::stdout().lock(), "{BOUNDARY}").expect("write stdout boundary");
+            std::io::stdout().flush().expect("flush stdout boundary");
+            writeln!(std::io::stderr().lock(), "{BOUNDARY}").expect("write stderr boundary");
+            std::io::stderr().flush().expect("flush stderr boundary");
+            panic!("{PANIC_SENTINEL}");
+        }
+
+        let boundary_line = format!("{BOUNDARY}\n");
+        for (label, extra_args, expect_json) in [
+            ("human", &[][..], false),
+            ("json equals", &["--skip", "--format=json"][..], true),
+            ("json separate", &["--skip", "--format", "json"][..], true),
+        ] {
+            let (code, stdout, stderr) = run_test_child(
+                "tests::main_entry_installs_value_free_panic_hook",
+                CHILD_ENV,
+                extra_args,
+            );
+            assert_eq!(code, Some(3), "{label}");
+            assert!(!stdout.contains(PANIC_SENTINEL), "{label}");
+            assert!(!stderr.contains(PANIC_SENTINEL), "{label}");
+
+            let (_, stdout_after) = stdout
+                .split_once(&boundary_line)
+                .unwrap_or_else(|| panic!("{label}: missing stdout boundary"));
+            let (_, stderr_after) = stderr
+                .split_once(&boundary_line)
+                .unwrap_or_else(|| panic!("{label}: missing stderr boundary"));
+
+            for forbidden in ["lib.rs", "panicked at", "stack backtrace"] {
+                assert!(!stdout_after.contains(forbidden), "{label}: {forbidden}");
+                assert!(!stderr_after.contains(forbidden), "{label}: {forbidden}");
+            }
+
+            if expect_json {
+                assert!(stderr_after.is_empty(), "{label}");
+                let parsed: Value = serde_json::from_str(stdout_after)
+                    .unwrap_or_else(|err| panic!("{label}: invalid JSON: {err}"));
+                assert_eq!(parsed["ok"], false, "{label}");
+                assert_eq!(parsed["command"], "internal", "{label}");
+                assert_eq!(parsed["status"], "operational-failure", "{label}");
+                assert_eq!(
+                    parsed["apiVersion"],
+                    report::ADAPTER_CTL_REPORT_API_VERSION,
+                    "{label}"
+                );
+                assert_eq!(parsed["kind"], report::ADAPTER_CTL_REPORT_KIND, "{label}");
+                assert_eq!(
+                    parsed["version"],
+                    registry_platform_buildinfo::DISPLAY_VERSION,
+                    "{label}"
+                );
+                assert_eq!(
+                    parsed["diagnostics"][0]["code"], "adapterctl.internal-error",
+                    "{label}"
+                );
+            } else {
+                assert!(stdout_after.is_empty(), "{label}");
+                assert!(
+                    stderr_after.contains("error[adapterctl.internal-error]"),
+                    "{label}"
+                );
+                assert!(stderr_after.contains("next:"), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn main_entry_from_does_not_install_a_global_panic_hook() {
+        const CHILD_ENV: &str = "ADAPTERCTL_TEST_MAIN_ENTRY_FROM_CHILD";
+        const CHILD_RAN: &str = "---adapterctl-main-entry-from-ran---";
+
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let caller_hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = std::sync::Arc::clone(&caller_hook_ran);
+            std::panic::set_hook(Box::new(move |_| {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }));
+            for argv in [
+                &["adapterctl", "--version"][..],
+                &["adapterctl", "--format=json", "--version"][..],
+            ] {
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                assert_eq!(
+                    main_entry_from(argv, &mut stdout, &mut stderr),
+                    ExitCode::SUCCESS
+                );
+            }
+            assert!(std::panic::catch_unwind(|| panic!("library-caller-panic")).is_err());
+            assert!(caller_hook_ran.load(std::sync::atomic::Ordering::SeqCst));
+            writeln!(std::io::stdout().lock(), "{CHILD_RAN}").expect("write child marker");
+            return;
+        }
+
+        let (code, stdout, stderr) = run_test_child(
+            "tests::main_entry_from_does_not_install_a_global_panic_hook",
+            CHILD_ENV,
+            &[],
+        );
+        assert_eq!(code, Some(0));
+        assert!(stdout.contains(CHILD_RAN));
+        assert!(stderr.is_empty());
     }
 }

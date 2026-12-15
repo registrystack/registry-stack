@@ -110,6 +110,39 @@ An unreachable, timed-out, or unavailable upstream or local dependency returns `
 - **Other products:** see [BReg problem documents](../breg-api/#problem-documents), [Casework API](../apis/registry-casework/#problems), [Coordinator API](../apis/registry-coordinator/#problem-documents-and-codes), [Document Store API](../apis/registry-documents/#errors-and-current-limits), [Messaging API](../apis/registry-messaging/#problem-codes), and [Scheduling API](../apis/registry-scheduling/#problem-codes).
 - **Retired Relay codes:** Registry Relay was retired in v0.39.0 (see the [Relay retirement decision](../../decisions/registry-relay-retirement-2026-10-03/)).
 
+## Runtime configuration file codes
+
+For shared path, ownership, file-safety, and availability failures before YAML decoding, the
+runtime loader reports one of three `platform.runtime-config.*` codes. A file larger than 1 MiB is
+refused before decoding with `yaml.too-large` instead. Ownership and write-bit refusals
+(`platform.runtime-config.unsafe-file`) name the failing file or ancestor entry and suggest a
+`chown` or `chmod` command. By contrast, `platform.runtime-config.path`, other `unsafe-file`
+refusals (such as symbolic links, non-regular files, or a file changed during reading), and
+`platform.runtime-config.unavailable` report the configured runtime file path without naming a
+specific path component or ancestor entry. None of these diagnostics repeat configured values. See
+[how a runtime reads its file](../configuration-files/#how-a-runtime-reads-its-file) for the
+complete path, ownership, posture, and Registry Evidence read-only rules.
+
+| Code | Meaning | Fix |
+| --- | --- | --- |
+| `platform.runtime-config.path` | The configured path is empty, relative, longer than 4096 bytes, or contains a `.` or `..` segment. | Pass an absolute, lexically normalised path to the runtime file. |
+| `platform.runtime-config.unsafe-file` | The path uses a symbolic link, is not a regular file, changed during reading, lacks Unix ownership, or fails the owner or write-permission rule. | Use a regular file without symbolic links, `chown` to `root` or the runtime user, and clear `o-w` plus `g-w` in production. |
+| `platform.runtime-config.unavailable` | The runtime file or an ancestor directory does not exist or cannot be read by the runtime user. | Confirm that the file exists and that the runtime user can traverse its ancestors and read it. |
+
+When startup refuses a container bind mount or Kubernetes ConfigMap with
+`platform.runtime-config.unsafe-file`, fix the source file, directory, or staging layout. Follow
+[fix a mounted configuration file at the source](../configuration-files/#fix-a-mounted-configuration-file-at-the-source)
+instead of loosening permissions or running a production service in development posture.
+
+{/* Evidence: crates/registry-platform-config/src/loader.rs, CODE_PATH, CODE_UNSAFE_FILE,
+    UNAVAILABLE_CODE, CODE_TOO_LARGE, out_of_bounds, validate_absolute_lexical_path,
+    reject_symlink_components, require_trusted_entry, read_bounded;
+    crates/registry-platform-config/src/loader_tests.rs, a_relative_or_unnormal_path_is_refused,
+    a_symbolic_link_anywhere_in_the_path_is_refused,
+    a_directory_missing_file_empty_file_or_oversized_file_is_refused,
+    trusted_runtime_path_refuses_a_writable_ancestor,
+    trusted_ownership_refuses_a_foreign_owner_in_both_postures. */}
+
 ## Secret file codes
 
 Refused secret files carry one of these value-free `platform.secret-file.*` codes (development posture warns and loads on `world-readable`, `group-access`, and `mode-bits`).

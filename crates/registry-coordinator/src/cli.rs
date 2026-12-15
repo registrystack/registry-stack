@@ -1771,6 +1771,7 @@ pub async fn run() -> std::process::ExitCode {
                     &args.file,
                     matches!(format, Format::Json),
                     args.deny_warnings,
+                    registry_platform_buildinfo::DISPLAY_VERSION,
                 ) {
                     Ok(code) => std::process::ExitCode::from(code),
                     Err(error) => {

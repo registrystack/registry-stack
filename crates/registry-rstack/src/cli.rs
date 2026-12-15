@@ -151,7 +151,7 @@ enum Command {
         release: String,
         /// Check the target release and report changes without activation.
         #[arg(long)]
-        preview: bool,
+        dry_run: bool,
     },
     /// Remove one or more installed components.
     ///
@@ -1195,13 +1195,13 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
             }
         }
         Some(Command::Doctor) => doctor(&cli, format)?,
-        Some(Command::Update { release, preview }) => {
-            let report = install::update(&manager_options(&cli)?, release, *preview)
+        Some(Command::Update { release, dry_run }) => {
+            let report = install::update(&manager_options(&cli)?, release, *dry_run)
                 .map_err(manager_failure)?;
             match format {
                 ReportFormat::Human => reportln!(
                     "{} {} to {} with {} component(s), {} bytes to download{}",
-                    if report.preview {
+                    if report.dry_run {
                         "Preview update from"
                     } else if report.activated {
                         "Updated from"

@@ -10,6 +10,7 @@ use registry_mcp_edge::{
     EffectCertainty, Invocation, Provider, ProviderAuthorization, ProviderFailure, ProviderOutcome,
     ResolvedTool, VerifiedCaller,
 };
+use registry_platform_httpsec::TraceContext;
 use registry_platform_httputil::{client::TokenProvider, PeerPolicy};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde::Deserialize;
@@ -119,10 +120,10 @@ impl CaseworkProvider {
             Some(source_profile) => auth.with_source_profile(source_profile),
             None => auth,
         };
+        let client = self.client.with_trace_context(invocation.trace);
         match selected {
             Selection::List(cursor) => {
-                let response = self
-                    .client
+                let response = client
                     .delegated_review_tasks(auth, cursor, self.options.page_size)
                     .await
                     .map_err(|error| casework_failure(&error))?;
@@ -130,8 +131,7 @@ impl CaseworkProvider {
                     .map_err(|_| static_casework_failure(CaseworkFailureClass::Protocol))
             }
             Selection::Context(task_id) => {
-                let response = self
-                    .client
+                let response = client
                     .delegated_review_task_context(auth, task_id)
                     .await
                     .map_err(|error| casework_failure(&error))?;
@@ -406,6 +406,7 @@ impl Provider for CaseworkProvider {
         &self,
         _caller: &VerifiedCaller,
         _authorization: ProviderAuthorization,
+        _trace: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure> {
         let uuid_schema = json!({"type":"string","format":"uuid","minLength":36,"maxLength":36});
         let definitions = [
@@ -466,6 +467,7 @@ mod tests {
 
     const TRACE_ID: &str = "0123456789abcdef0123456789abcdef";
     const TRACEPARENT: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    const CONTEXT_PARENT: &str = "00-33333333333333333333333333333333-fedcba0987654321-00";
 
     #[derive(Clone, Default)]
     struct LogCapture(Arc<Mutex<Vec<u8>>>);
@@ -494,6 +496,11 @@ mod tests {
         request_headers: HeaderMap,
     ) -> Response {
         requests.fetch_add(1, Ordering::SeqCst);
+        assert!(request_headers
+            .get_all("traceparent")
+            .iter()
+            .eq([CONTEXT_PARENT]));
+        assert!(!request_headers.contains_key("tracestate"));
         assert_eq!(
             request_headers
                 .get("registry-casework-delegated-reader")
@@ -612,6 +619,11 @@ mod tests {
         let authorization = factory.authorization(&caller).expect("authorization");
         let tool = provider.resolve_tool(TASK_CONTEXT).expect("context tool");
         let arguments = Map::from_iter([("taskId".to_owned(), json!(Uuid::new_v4()))]);
+        let mut headers = HeaderMap::new();
+        headers.insert("traceparent", HeaderValue::from_static(CONTEXT_PARENT));
+        headers.insert("tracestate", HeaderValue::from_static("vendor=fixture"));
+        let trace =
+            registry_platform_httpsec::TraceContext::from_inbound(&headers).expect("context trace");
 
         let outcome = provider
             .invoke(
@@ -621,6 +633,7 @@ mod tests {
                     request_id: Uuid::new_v4(),
                     tool: &tool,
                     arguments: Some(&arguments),
+                    trace: Some(&trace),
                 },
             )
             .await;

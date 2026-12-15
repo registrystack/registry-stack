@@ -765,6 +765,14 @@ entries:
       - {file: crates/registry-evidence-oid4vci/src/service.rs, name: loading_refuses_a_weak_audit_key_without_rendering_it}
       - {file: crates/registry-evidence-oid4vci/tests/state_machine_recovery.rs, name: post_claim_evidence_failures_are_terminal_and_never_restore_the_token}
       - {file: crates/registry-evidence-oid4vci/tests/state_machine_recovery.rs, name: a_post_claim_timeout_is_terminal_and_never_restores_the_token}
+      - {file: crates/registry-evidence-oid4vci/tests/audit_attribution.rs, name: offer_and_delivery_audit_records_optional_trace_id_on_both_halves_including_refused_and_unfinished}
+      - {file: crates/registry-evidence-oid4vci/src/service.rs, name: audited_offer_and_credential_requests_record_valid_inbound_trace_id}
+      - {file: crates/registry-evidence-oid4vci/src/service.rs, name: inbound_trace_id_does_not_bleed_between_offer_and_credential_requests}
+      - {file: crates/registry-evidence-oid4vci/src/service.rs, name: audited_offer_and_credential_refusals_record_valid_inbound_trace_id}
+      - {file: crates/registry-evidence-oid4vci/src/service.rs, name: malformed_absent_and_duplicate_traceparent_headers_omit_trace_id_without_fallback}
+      - {file: crates/registry-evidence-oid4vci/src/service.rs, name: timed_out_audited_offer_and_credential_requests_record_unfinished_with_inbound_trace_id}
+      - {file: crates/registry-evidence-oid4vci/tests/draft13_profile.rs, name: draft13_audited_offer_and_credential_record_valid_inbound_trace_id_without_bleed}
+      - {file: crates/registry-evidence-oid4vci/tests/draft13_profile.rs, name: draft13_refused_and_invalid_traceparent_requests_keep_trace_boundaries}
   - id: sec-oid4vci-code-single-use
     tests:
       - {file: crates/registry-evidence-oid4vci/src/service.rs, name: a_pre_authorized_code_is_redeemable_once}
@@ -926,6 +934,9 @@ entries:
       - {file: crates/registry-evidence-oid4vp/tests/certificate_expiry_log.rs, name: certificate_expiry_logs_one_warning_without_certificate_content}
       - {file: crates/registry-evidence-oid4vp/tests/endpoints.rs, name: protected_session_routes_refuse_party_headers_in_production_and_development}
       - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: read_refuses_acting_for_headers_without_consuming_the_presentation_and_preserves_wallet_responses}
+      - {file: crates/registry-evidence-oid4vp/src/audit.rs, name: trace_id_is_optional_and_carried_on_completed_and_unfinished_pairs}
+      - {file: crates/registry-evidence-oid4vp/tests/trace.rs, name: audited_requests_record_the_responses_effective_trace_without_bleed}
+      - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: wallet_responses_and_evidence_reads_audit_each_requests_response_trace}
   - id: sec-public-check-gated-and-headerless
     tests:
       - {file: crates/registry-evidence/src/public_check_tests.rs, name: an_unactivated_check_answers_exactly_as_an_unknown_route}

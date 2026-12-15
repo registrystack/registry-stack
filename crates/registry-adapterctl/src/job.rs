@@ -71,9 +71,9 @@ pub struct JobCheckArgs {
     #[arg(value_name = "JOB")]
     pub job: PathBuf,
 
-    /// The operator runtime config; defaults to `job-runtime.yaml` beside
-    /// the pack.
-    #[arg(long, value_name = "FILE")]
+    /// Runtime configuration file supplied by the operator. Defaults to
+    /// `job-runtime.yaml` beside the pack.
+    #[arg(long = "runtime-config", value_name = "FILE")]
     pub runtime: Option<PathBuf>,
     /// The facade profile the workspace checks run over; defaults to
     /// `profile.yaml` beside the pack.
@@ -81,7 +81,7 @@ pub struct JobCheckArgs {
     pub profile: Option<PathBuf>,
     /// The project whose workspace checks the runtime stands on;
     /// defaults to `project.yaml` beside the pack.
-    #[arg(long, value_name = "FILE", requires = "profile")]
+    #[arg(long = "project-file", value_name = "FILE", requires = "profile")]
     pub project: Option<PathBuf>,
 
     /// Exit 1 when a warning is reported.
@@ -163,10 +163,10 @@ pub(crate) fn run(
         // arguments by hand still gets a refusal, never a guess.
         _ => {
             return Err(JobCheckFailure::Io {
-                path: "--profile --project".to_owned(),
+                path: "--profile --project-file".to_owned(),
                 source: std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    "--profile and --project stand together; pass both or neither",
+                    "--profile and --project-file stand together; pass both or neither",
                 ),
             })
         }
@@ -629,22 +629,131 @@ mod tests {
         Harness::try_parse_from(argv)
     }
 
-    /// The profile and the project stand together: one without the other
-    /// is a usage error at the parser, never a missing-file failure.
+    /// The profile and the project file stand together: one without the
+    /// other is a usage error at the parser, never a missing-file failure,
+    /// and the retired `--runtime` and `--project` flags are refused.
     #[test]
     fn the_profile_and_the_project_are_passed_together() {
         assert!(parse(&[]).is_ok(), "neither reads both beside the pack");
-        assert!(parse(&["--profile", "p.yaml", "--project", "q.yaml"]).is_ok());
-        let alone = parse(&["--profile", "p.yaml"]).expect_err("a profile alone refuses");
-        assert_eq!(
-            alone.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-        let alone = parse(&["--project", "q.yaml"]).expect_err("a project alone refuses");
-        assert_eq!(
-            alone.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
+        let parsed = parse(&[
+            "--runtime-config",
+            "r.yaml",
+            "--profile",
+            "p.yaml",
+            "--project-file",
+            "q.yaml",
+        ])
+        .expect("paired flags and --runtime-config parse");
+        assert_eq!(parsed.args.runtime, Some(PathBuf::from("r.yaml")));
+        assert_eq!(parsed.args.profile, Some(PathBuf::from("p.yaml")));
+        assert_eq!(parsed.args.project, Some(PathBuf::from("q.yaml")));
+
+        for (extra, kind, message) in [
+            (
+                &["--profile", "p.yaml"][..],
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "missing required argument --project-file",
+            ),
+            (
+                &["--project-file", "q.yaml"][..],
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "missing required argument --profile",
+            ),
+            (
+                &["--runtime", "r.yaml"][..],
+                clap::error::ErrorKind::UnknownArgument,
+                "unexpected argument --runtime",
+            ),
+            (
+                &["--profile", "p.yaml", "--project", "q.yaml"][..],
+                clap::error::ErrorKind::UnknownArgument,
+                "unexpected argument --project",
+            ),
+        ] {
+            let err = parse(extra).expect_err("invalid or retired flags must refuse");
+            assert_eq!(err.kind(), kind);
+            assert_eq!(crate::report::usage_message(&err), message);
+        }
+    }
+
+    /// A missing `profile.yaml` or `project.yaml` beside the pack refuses
+    /// through the engine without leaking paths or suggesting `--project`.
+    #[test]
+    fn missing_profile_or_project_beside_pack_points_at_paired_flags() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/adapter/fixtures/corpus/base-job");
+        let files = [
+            "pack.yaml",
+            "job.yaml",
+            "job-runtime.yaml",
+            "profile.yaml",
+            "project.yaml",
+        ];
+        for missing in ["profile.yaml", "project.yaml"] {
+            let dir = tempfile::tempdir().unwrap();
+            for file in files {
+                if file != missing {
+                    std::fs::copy(base.join(file), dir.path().join(file)).unwrap();
+                }
+            }
+            let args = JobCheckArgs {
+                posture: None,
+                pack: dir.path().join("pack.yaml"),
+                job: dir.path().join("job.yaml"),
+                runtime: Some(dir.path().join("job-runtime.yaml")),
+                profile: None,
+                project: None,
+                deny_warnings: false,
+            };
+            let Err(JobCheckFailure::Refused { diagnostics }) = run(
+                &args,
+                crate::check_posture(Some("production"), false).unwrap(),
+            ) else {
+                panic!("expected refusal for missing implicit artifact beside pack");
+            };
+            assert_eq!(diagnostics.len(), 1);
+            let diagnostic = &diagnostics[0];
+            assert_eq!(diagnostic.code, "adapter.artifact.refused");
+            assert_eq!(
+                diagnostic.artifact.as_deref(),
+                Some(registry_adapter_core::ADAPTER_JOB_KIND)
+            );
+            assert!(diagnostic.message.contains(missing));
+            assert!(!diagnostic.message.contains("--project "));
+            assert!(diagnostic.suggested_action.contains("--profile"));
+            assert!(diagnostic.suggested_action.contains("--project-file"));
+            assert!(!diagnostic.suggested_action.contains("--project "));
+            let dir_str = dir.path().to_str().unwrap();
+            assert!(
+                !diagnostic.message.contains(dir_str)
+                    && !diagnostic.suggested_action.contains(dir_str),
+                "diagnostic must not leak raw filesystem paths"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            base.join("job-runtime.yaml"),
+            dir.path().join("job-runtime.yaml"),
+        )
+        .unwrap();
+        let args = JobCheckArgs {
+            posture: None,
+            pack: dir.path().join("missing-pack.yaml"),
+            job: dir.path().join("job.yaml"),
+            runtime: Some(dir.path().join("job-runtime.yaml")),
+            profile: None,
+            project: None,
+            deny_warnings: false,
+        };
+        let Err(JobCheckFailure::Refused { diagnostics }) = run(
+            &args,
+            crate::check_posture(Some("production"), false).unwrap(),
+        ) else {
+            panic!("expected refusal for missing pack");
+        };
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "adapter.artifact.unreadable");
     }
 
     /// The report counts every file the check opened: the pack, the job,

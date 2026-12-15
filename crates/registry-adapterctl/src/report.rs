@@ -5,7 +5,8 @@
 //!
 //! A report is one JSON object on standard output. It opens with `ok`,
 //! `command`, and `status`, in that order, then names its own format with
-//! `apiVersion` and `kind`, followed by the command's own camelCase members.
+//! `apiVersion` and `kind` and the binary's displayed `version`, followed by
+//! the command's own camelCase members.
 //! `ok` is true exactly when the process exits zero;
 //! `status` names what happened. A report that is not ok carries a non-empty
 //! `diagnostics` array whose entries each name a `suggestedAction`.
@@ -37,6 +38,8 @@ const FORMAT: [(&str, &str); 2] = [
     ("apiVersion", ADAPTER_CTL_REPORT_API_VERSION),
     ("kind", ADAPTER_CTL_REPORT_KIND),
 ];
+/// The member that names the binary's displayed version, written after [`FORMAT`].
+const VERSION: &str = "version";
 
 /// The status a failure envelope carries for each exit class.
 pub(crate) fn failure_status(exit: u8) -> &'static str {
@@ -167,8 +170,8 @@ pub(crate) fn write(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()
 }
 
 /// Serialize the top-level object with the envelope members first, whatever
-/// order the underlying map keeps. The format members are always the
-/// report's own, so a command never writes them.
+/// order the underlying map keeps. The format and version members are always
+/// the report's own, so a command never writes or overrides them.
 struct Ordered<'a>(&'a Value);
 
 impl Serialize for Ordered<'_> {
@@ -176,13 +179,15 @@ impl Serialize for Ordered<'_> {
         let Value::Object(members) = self.0 else {
             return self.0.serialize(serializer);
         };
-        let named = |key: &str| HEAD.contains(&key) || FORMAT.iter().any(|(name, _)| *name == key);
+        let named = |key: &str| {
+            HEAD.contains(&key) || FORMAT.iter().any(|(name, _)| *name == key) || key == VERSION
+        };
         let own = members.keys().filter(|key| !named(key)).count();
         let head = HEAD
             .iter()
             .filter(|key| members.contains_key(**key))
             .count();
-        let mut map = serializer.serialize_map(Some(head + FORMAT.len() + own))?;
+        let mut map = serializer.serialize_map(Some(head + FORMAT.len() + 1 + own))?;
         for key in HEAD {
             if let Some(value) = members.get(key) {
                 map.serialize_entry(key, value)?;
@@ -191,6 +196,7 @@ impl Serialize for Ordered<'_> {
         for (key, value) in FORMAT {
             map.serialize_entry(key, value)?;
         }
+        map.serialize_entry(VERSION, registry_platform_buildinfo::DISPLAY_VERSION)?;
         let settings_after_posture = members.get("command").and_then(Value::as_str)
             == Some("check")
             && members.contains_key("posture");
@@ -290,34 +296,49 @@ mod tests {
         )
         .unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(
-            text.starts_with(concat!(
-                "{\n  \"ok\": true,\n  \"command\": \"check\",\n  \"status\": \"complete\",\n",
+        let expected = format!(
+            concat!(
+                "{{\n  \"ok\": true,\n  \"command\": \"check\",\n  \"status\": \"complete\",\n",
                 "  \"apiVersion\": \"id.registrystack.org/formats/adapter/ctl-report/v1alpha1\",\n",
-                "  \"kind\": \"AdapterCtlReport\",\n  \"alpha\": 1\n}"
-            )),
-            "{text}"
+                "  \"kind\": \"AdapterCtlReport\",\n  \"version\": \"{version}\",\n  \"alpha\": 1\n}}"
+            ),
+            version = registry_platform_buildinfo::DISPLAY_VERSION
         );
+        assert!(text.starts_with(&expected), "{text}");
     }
 
     #[test]
     fn a_command_cannot_rename_the_report_format() {
         let mut out = Vec::new();
         write(
-            &json!({"ok": true, "command": "check", "status": "complete", "kind": "Other", "apiVersion": "other/v1"}),
+            &json!({
+                "ok": true,
+                "command": "check",
+                "status": "complete",
+                "kind": "Other",
+                "apiVersion": "other/v1",
+                "version": "0.0.0-spoofed"
+            }),
             &mut out,
         )
         .unwrap();
         let report: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(report["apiVersion"], ADAPTER_CTL_REPORT_API_VERSION);
         assert_eq!(report["kind"], ADAPTER_CTL_REPORT_KIND);
+        assert_eq!(
+            report["version"],
+            registry_platform_buildinfo::DISPLAY_VERSION
+        );
         let example: Value = serde_json::from_slice(include_bytes!(
             "../../../products/adapter/examples/formats/ctl-report.json"
         ))
         .unwrap();
         assert_eq!(example["apiVersion"], report["apiVersion"]);
         assert_eq!(example["kind"], report["kind"]);
-        assert_eq!(report.as_object().unwrap().len(), 5);
+        assert!(example["version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty()));
+        assert_eq!(report.as_object().unwrap().len(), 6);
     }
 
     #[test]

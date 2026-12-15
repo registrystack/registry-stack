@@ -59,7 +59,7 @@ use registry_platform_config::describe_secret_failure;
 use registry_platform_crypto::PublicJwk;
 use registry_platform_httpsec::{
     normalize_framework_rejection, request_body_limit, security_headers, CspBuilder,
-    FrameworkRejection,
+    FrameworkRejection, TraceContext,
 };
 use registry_platform_ratelimit::token_bucket::{
     TokenBucketConfig, TokenBucketError, TokenBucketLimiter,
@@ -805,8 +805,12 @@ async fn ready(State(service): State<Arc<DeliveryService>>) -> Response {
 /// Every entry is derived from what Evidence publishes. When discovery cannot
 /// be read, this answers that the metadata is unavailable rather than serving a
 /// stale or empty catalog as though it were the answer.
-async fn issuer_metadata(State(service): State<Arc<DeliveryService>>) -> Response {
-    match service.issuer.catalog().await {
+async fn issuer_metadata(
+    State(service): State<Arc<DeliveryService>>,
+    headers: HeaderMap,
+) -> Response {
+    let trace = inbound_trace(&headers);
+    match service.issuer.catalog_with_trace(trace.as_ref()).await {
         Ok(catalog) => value_response(StatusCode::OK, &catalog.issuer_metadata(&service.config)),
         Err(error) => issuance_response(&service, &error),
     }
@@ -902,7 +906,8 @@ async fn create_offer_for(
         );
     };
 
-    let catalog = match service.issuer.catalog().await {
+    let trace = inbound_trace(&headers);
+    let catalog = match service.issuer.catalog_with_trace(trace.as_ref()).await {
         Ok(catalog) => catalog,
         Err(error) => return issuance_response(&service, &error),
     };
@@ -952,7 +957,11 @@ async fn create_offer_for(
     );
     let offer_audit = match service
         .audit
-        .begin_offer_creation(&exchange_id, &authorized)
+        .begin_offer_creation(
+            &exchange_id,
+            &authorized,
+            trace.as_ref().map(|t| &t.trace_id),
+        )
         .await
     {
         Ok(audit) => audit,
@@ -1176,9 +1185,10 @@ async fn credential(
     // The token is spent, so the exchange owes a delivery record before
     // anything else can outlast the request bound. Store bookkeeping follows
     // off the request path: the periodic cleanup sweeps expired entries.
+    let trace = inbound_trace(&headers);
     let delivery_audit = match service
         .audit
-        .begin_credential_delivery(prepared.exchange_id())
+        .begin_credential_delivery(prepared.exchange_id(), trace.as_ref().map(|t| &t.trace_id))
         .await
     {
         Ok(audit) => audit,
@@ -1311,7 +1321,11 @@ async fn credential(
     // One request, carrying every key that was proved together: one
     // authorization decision and one source acquisition behind however many
     // credentials the wallet asked for.
-    let credentials = match service.issuer.issue(offered.into_spec(holder_keys)).await {
+    let credentials = match service
+        .issuer
+        .issue_with_trace(offered.into_spec(holder_keys), trace.as_ref())
+        .await
+    {
         Ok(credentials) => credentials,
         Err(error) => {
             let outcome = credential_issuance_audit_outcome(&error);
@@ -1597,6 +1611,13 @@ async fn authorize_offer(
             }
         }
     })
+}
+
+/// Extract one validated inbound W3C Trace Context v0 header without
+/// synthesizing a fallback trace. The identifier is request-local correlation
+/// only and never grants authority or enters exchange state.
+fn inbound_trace(headers: &HeaderMap) -> Option<TraceContext> {
+    TraceContext::from_inbound(headers)
 }
 
 /// The bearer credential a request presented, or the check its header failed:
@@ -2053,13 +2074,20 @@ mod tests {
     }
 
     fn test_audit_with(sink: Box<dyn Write + Send>) -> Arc<DeliveryAudit> {
-        Arc::new(
+        test_audit_handle(sink).0
+    }
+
+    fn test_audit_handle(sink: Box<dyn Write + Send>) -> (Arc<DeliveryAudit>, AuditWriter) {
+        let writer =
+            AuditWriter::from_line_sink(sink, registry_platform_config::Posture::Development);
+        let audit = Arc::new(
             DeliveryAudit::with_writer(
-                AuditWriter::from_line_sink(sink, registry_platform_config::Posture::Development),
+                writer.clone(),
                 b"0123456789abcdef0123456789abcdef".to_vec(),
             )
             .expect("the test audit profile is valid"),
-        )
+        );
+        (audit, writer)
     }
 
     #[derive(Clone, Default)]
@@ -2658,6 +2686,869 @@ mod tests {
         assert!(issuer.requests().is_empty());
         let entries = captured.audit_entries();
         assert_eq!(entries[3]["record"]["outcome"], "proof_refused");
+    }
+
+    fn assert_no_trace_headers(response: &axum_test::TestResponse) {
+        assert!(response.maybe_header("traceparent").is_none());
+        assert!(response.maybe_header("tracestate").is_none());
+    }
+
+    fn assert_audit_pair(
+        pair: &[Value],
+        operation: &str,
+        terminal_outcome: &str,
+        expected_trace: Option<&str>,
+    ) -> String {
+        assert_eq!(
+            pair.len(),
+            2,
+            "{operation}/{terminal_outcome}: expected request and response pair"
+        );
+        let correlation = pair[0]["correlation"]
+            .as_str()
+            .expect("audit entry carries opaque correlation")
+            .to_owned();
+        assert_eq!(pair[1]["correlation"], correlation);
+        assert_eq!(pair[0]["phase"], "request");
+        assert_eq!(pair[1]["phase"], "response");
+        assert_eq!(pair[0]["record"]["operation"], operation);
+        assert_eq!(pair[0]["record"]["outcome"], "attempted");
+        assert_eq!(pair[1]["record"]["operation"], operation);
+        assert_eq!(pair[1]["record"]["outcome"], terminal_outcome);
+        for entry in pair {
+            let record = entry["record"].as_object().expect("record object");
+            assert_eq!(
+                record.get("traceId").and_then(Value::as_str),
+                expected_trace,
+                "{operation}/{terminal_outcome}: unexpected traceId"
+            );
+            if expected_trace.is_none() {
+                assert!(
+                    !record.contains_key("traceId"),
+                    "{operation}/{terminal_outcome}: traceId must be omitted"
+                );
+            }
+            assert!(
+                record.keys().all(|key| matches!(
+                    key.as_str(),
+                    "operation" | "outcome" | "clientPseudonym" | "subjectPseudonym" | "traceId"
+                )),
+                "{operation}/{terminal_outcome}: unexpected audit record field"
+            );
+        }
+        correlation
+    }
+
+    fn assert_audit_excludes(entries: &[Value], forbidden: &[(&str, &str)]) {
+        let rendered = serde_json::to_string(entries).expect("audit renders");
+        for (label, needle) in forbidden {
+            assert!(!rendered.contains(needle), "audit exposed {label}");
+        }
+    }
+
+    async fn post_traced_offer(
+        server: &TestServer,
+        traceparents: &[&str],
+        tracestate: Option<&str>,
+    ) -> axum_test::TestResponse {
+        let mut request = server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {OFFER_TOKEN}"));
+        for value in traceparents {
+            request = request.add_header("traceparent", *value);
+        }
+        if let Some(state) = tracestate {
+            request = request.add_header("tracestate", state);
+        }
+        let response = request.json(&offer_body(false)).await;
+        assert_no_trace_headers(&response);
+        response
+    }
+
+    async fn redeem_code_for_token(
+        server: &TestServer,
+        code: &str,
+        traceparent: Option<&str>,
+        tracestate: Option<&str>,
+    ) -> String {
+        let mut request = server.post(TOKEN_PATH);
+        if let Some(value) = traceparent {
+            request = request.add_header("traceparent", value);
+        }
+        if let Some(state) = tracestate {
+            request = request.add_header("tracestate", state);
+        }
+        let granted = request.form(&token_form(code, None)).await;
+        assert_eq!(granted.status_code(), StatusCode::OK);
+        assert_no_trace_headers(&granted);
+        granted.json::<Value>()["access_token"]
+            .as_str()
+            .expect("the token response carries an access token")
+            .to_owned()
+    }
+
+    async fn valid_proof_for(server: &TestServer, key: &str) -> String {
+        let nonce = minted_nonce(server).await;
+        proof_jwt(key, "https://wallet.example.org", &nonce, now())
+    }
+
+    async fn post_traced_credential(
+        server: &TestServer,
+        token: &str,
+        proof: &str,
+        traceparents: &[&str],
+        tracestate: Option<&str>,
+    ) -> axum_test::TestResponse {
+        let mut request = server
+            .post(CREDENTIAL_PATH)
+            .add_header("authorization", format!("Bearer {token}"));
+        for value in traceparents {
+            request = request.add_header("traceparent", *value);
+        }
+        if let Some(state) = tracestate {
+            request = request.add_header("tracestate", state);
+        }
+        let response = request
+            .json(&json!({
+                "credential_configuration_id": CONFIGURATION_ID,
+                "proofs": {"jwt": [proof]},
+            }))
+            .await;
+        assert_no_trace_headers(&response);
+        response
+    }
+
+    mod trace_forwarding {
+        use super::*;
+        use crate::draft13 as draft;
+        use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
+
+        const CATALOG: &str = "00-1234567890abcdef1234567890abcdef-abcdef0123456789-01";
+        const OFFER: &str = "00-0123456789abcdef0123456789abcdef-1122334455667788-01";
+        const DELIVERY: &str = "00-fedcba9876543210fedcba9876543210-8877665544332211-00";
+        const UNTRACED: &[&[&str]] = &[&[], &["malformed"], &[OFFER, DELIVERY]];
+
+        struct Call {
+            path: String,
+            parents: Vec<HeaderValue>,
+            has_state: bool,
+        }
+
+        struct Calls(std::sync::mpsc::Receiver<Call>);
+
+        impl Calls {
+            fn assert_one(&self, path: &str, expected: Option<&str>) {
+                let call = self.0.try_recv().expect("an Evidence call");
+                assert_eq!(call.path, path);
+                assert!(!call.has_state);
+                let mut values = call.parents.iter();
+                assert_eq!(
+                    values.next().map(HeaderValue::as_bytes),
+                    expected.map(str::as_bytes),
+                    "{path}"
+                );
+                assert!(values.next().is_none());
+                assert!(self.0.try_recv().is_err(), "unexpected extra Evidence call");
+            }
+        }
+
+        async fn record(
+            State(calls): State<std::sync::mpsc::Sender<Call>>,
+            request: Request<Body>,
+            next: Next,
+        ) -> Response {
+            let headers = request.headers();
+            let call = Call {
+                path: request.uri().path().to_owned(),
+                parents: headers.get_all("traceparent").iter().cloned().collect(),
+                has_state: headers.contains_key("tracestate"),
+            };
+            if call.path != "/oauth2/token" || !call.parents.is_empty() || call.has_state {
+                calls.send(call).unwrap();
+            }
+            next.run(request).await
+        }
+
+        fn server() -> (TestServer, TestServer, Calls) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let evidence = TestServer::builder()
+                .http_transport()
+                .build(crate::issuer::tests::evidence_app().layer(from_fn_with_state(tx, record)));
+            let mut config = crate::config::tests::valid_config();
+            config.draft13_profile = true;
+            config.posture = PostureReport::new(DeclaredPosture {
+                posture: Posture::Development,
+                source: PostureSource::Flag,
+            });
+            let origin = evidence
+                .server_address()
+                .unwrap()
+                .origin()
+                .ascii_serialization();
+            config.evidence.base_url = origin.clone();
+            config.token_client.token_endpoint = format!("{origin}/oauth2/token");
+            config.token_client.client_assertion_audience = origin;
+            let issuer = EvidenceIssuer::new(&config, &private_jwk("delivery-client")).unwrap();
+            let service = DeliveryService::with_halves(
+                config,
+                Arc::new(StubAuthorizer {
+                    accepted: OFFER_TOKEN.to_owned(),
+                }),
+                Arc::new(issuer),
+                test_audit(),
+            );
+            (
+                TestServer::new(build_app(Arc::new(service))),
+                evidence,
+                Calls(rx),
+            )
+        }
+
+        async fn send(
+            mut request: axum_test::TestRequest,
+            parents: &[&str],
+            status: StatusCode,
+        ) -> Value {
+            for parent in parents {
+                request = request.add_header("traceparent", *parent);
+            }
+            let response = request.add_header("tracestate", "vendor=canary").await;
+            assert_eq!(response.status_code(), status);
+            assert_no_trace_headers(&response);
+            let body = response.json::<Value>();
+            assert!(body.get("traceId").is_none());
+            body
+        }
+
+        fn offer(server: &TestServer, path: &str) -> axum_test::TestRequest {
+            server
+                .post(path)
+                .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+                .json(&offer_body(false))
+        }
+
+        async fn catalog_miss(path: &str, parents: &[&str], expected: Option<&str>) {
+            let (wallet, _evidence, calls) = server();
+            if matches!(path, OFFERS_PATH | draft::OFFERS_PATH) {
+                send(offer(&wallet, path), parents, StatusCode::CREATED).await;
+            } else {
+                send(wallet.get(path), parents, StatusCode::OK).await;
+            }
+            calls.assert_one("/v1/evidence-definitions", expected);
+            send(
+                wallet.get(ISSUER_METADATA_PATH),
+                &[DELIVERY],
+                StatusCode::OK,
+            )
+            .await;
+            assert!(calls.0.try_recv().is_err(), "cache hit must not rediscover");
+        }
+
+        async fn check_discovery(path: &str, trace: &str) {
+            for parents in UNTRACED {
+                catalog_miss(path, parents, None).await;
+            }
+            catalog_miss(path, &[trace], Some(trace)).await;
+        }
+
+        #[tokio::test]
+        async fn final_metadata_catalog_miss() {
+            check_discovery(ISSUER_METADATA_PATH, CATALOG).await;
+        }
+
+        #[tokio::test]
+        async fn draft13_metadata_catalog_miss() {
+            check_discovery(draft::ISSUER_METADATA_PATH, CATALOG).await;
+        }
+
+        #[tokio::test]
+        async fn final_offer_catalog_miss() {
+            check_discovery(OFFERS_PATH, OFFER).await;
+        }
+
+        #[tokio::test]
+        async fn draft13_offer_catalog_miss() {
+            check_discovery(draft::OFFERS_PATH, OFFER).await;
+        }
+
+        async fn deliver(wallet: &TestServer, profile: Profile, parents: &[&str]) {
+            let (offers, token, credential) = match profile {
+                Profile::Final => (OFFERS_PATH, TOKEN_PATH, CREDENTIAL_PATH),
+                Profile::Draft13 => (
+                    draft::OFFERS_PATH,
+                    draft::TOKEN_PATH,
+                    draft::CREDENTIAL_PATH,
+                ),
+            };
+            let created = send(offer(wallet, offers), &[OFFER], StatusCode::CREATED).await;
+            let grant = send(
+                wallet
+                    .post(token)
+                    .form(&token_form(&offered_code(&created), None)),
+                &[],
+                StatusCode::OK,
+            )
+            .await;
+            let key = private_jwk("delivery-holder");
+            let body = match profile {
+                Profile::Final => json!({
+                    "credential_configuration_id": CONFIGURATION_ID,
+                    "proofs": {"jwt": [valid_proof_for(wallet, &key).await]},
+                }),
+                Profile::Draft13 => {
+                    let audience = created["credentialOffer"]["credential_issuer"]
+                        .as_str()
+                        .unwrap();
+                    let proof =
+                        proof_jwt(&key, audience, grant["c_nonce"].as_str().unwrap(), now());
+                    json!({
+                        "format": "dc+sd-jwt",
+                        "vct": "urn:example:evidence-type:holder-bound",
+                        "proof": {"proof_type": "jwt", "jwt": proof},
+                    })
+                }
+            };
+            let token = grant["access_token"].as_str().unwrap();
+            send(
+                wallet
+                    .post(credential)
+                    .add_header("authorization", format!("Bearer {token}"))
+                    .json(&body),
+                parents,
+                StatusCode::OK,
+            )
+            .await;
+        }
+
+        async fn check_delivery(profile: Profile) {
+            let (wallet, _evidence, calls) = server();
+            send(wallet.get(ISSUER_METADATA_PATH), &[], StatusCode::OK).await;
+            calls.assert_one("/v1/evidence-definitions", None);
+            deliver(&wallet, profile, &[DELIVERY]).await;
+            calls.assert_one("/v1/evidence", Some(DELIVERY));
+            for parents in UNTRACED {
+                deliver(&wallet, profile, parents).await;
+                calls.assert_one("/v1/evidence", None);
+            }
+        }
+
+        #[tokio::test]
+        async fn final_delivery_uses_only_the_current_request() {
+            check_delivery(Profile::Final).await;
+        }
+
+        #[tokio::test]
+        async fn draft13_delivery_uses_only_the_current_request() {
+            check_delivery(Profile::Draft13).await;
+        }
+
+        #[tokio::test]
+        async fn cached_discovery_does_not_contaminate_overlapping_deliveries() {
+            let (wallet, _evidence, calls) = server();
+            send(
+                wallet.get(draft::ISSUER_METADATA_PATH),
+                &[CATALOG],
+                StatusCode::OK,
+            )
+            .await;
+            calls.assert_one("/v1/evidence-definitions", Some(CATALOG));
+            tokio::join!(
+                deliver(&wallet, Profile::Final, &[DELIVERY]),
+                deliver(&wallet, Profile::Draft13, &[]),
+            );
+            let mut observed = calls
+                .0
+                .try_iter()
+                .map(|call| {
+                    assert_eq!(call.path, "/v1/evidence");
+                    assert!(!call.has_state);
+                    call.parents
+                })
+                .collect::<Vec<_>>();
+            observed.sort_by_key(Vec::len);
+            assert_eq!(observed, [vec![], vec![HeaderValue::from_static(DELIVERY)]]);
+        }
+    }
+
+    #[tokio::test]
+    async fn audited_offer_and_credential_requests_record_valid_inbound_trace_id() {
+        const OFFER_TRACE: &str = "0123456789abcdef0123456789abcdef";
+        const OFFER_SPAN: &str = "1122334455667788";
+        const TOKEN_TRACE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const NONCE_TRACE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const DELIVERY_TRACE: &str = "fedcba9876543210fedcba9876543210";
+        const DELIVERY_SPAN: &str = "8877665544332211";
+
+        let offer_tp = format!("00-{OFFER_TRACE}-{OFFER_SPAN}-01");
+        let token_tp = format!("00-{TOKEN_TRACE}-1234567890abcdef-01");
+        let nonce_tp = format!("00-{NONCE_TRACE}-1234567890abcdef-01");
+        let delivery_tp = format!("00-{DELIVERY_TRACE}-{DELIVERY_SPAN}-01");
+
+        let directory = canonical_tempdir();
+        let captured = TestLogBuffer::default();
+        let (service, issuer) = wired_service_over_with_audit(
+            load_deployment(directory.path()),
+            test_audit_with(Box::new(captured.clone())),
+        );
+        let server = TestServer::new(build_app(service));
+
+        let created =
+            post_traced_offer(&server, &[offer_tp.as_str()], Some("vendor=offer-canary")).await;
+        assert_eq!(created.status_code(), StatusCode::CREATED);
+        let code = offered_code(&created.json());
+
+        // Unaudited /token and /nonce emit no audit entries and return no trace headers.
+        let token = redeem_code_for_token(
+            &server,
+            &code,
+            Some(token_tp.as_str()),
+            Some("vendor=token-canary"),
+        )
+        .await;
+        let nonce_response = server
+            .post(NONCE_PATH)
+            .add_header("traceparent", nonce_tp.as_str())
+            .add_header("tracestate", "vendor=nonce-canary")
+            .await;
+        assert_eq!(nonce_response.status_code(), StatusCode::OK);
+        assert_no_trace_headers(&nonce_response);
+        let nonce = nonce_response.json::<Value>()["c_nonce"]
+            .as_str()
+            .expect("nonce")
+            .to_owned();
+        assert_eq!(captured.audit_entries().len(), 2);
+
+        let key = private_jwk("traced-delivery");
+        let proof = proof_jwt(&key, "https://wallet.example.org", &nonce, now());
+        let delivered = post_traced_credential(
+            &server,
+            &token,
+            &proof,
+            &[delivery_tp.as_str()],
+            Some("vendor=delivery-canary"),
+        )
+        .await;
+        assert_eq!(delivered.status_code(), StatusCode::OK);
+        assert_eq!(issuer.requests().len(), 1);
+
+        let entries = captured.audit_entries();
+        assert_eq!(entries.len(), 4);
+        let offer_corr = assert_audit_pair(
+            &entries[0..2],
+            "offer_creation",
+            "created",
+            Some(OFFER_TRACE),
+        );
+        let delivery_corr = assert_audit_pair(
+            &entries[2..4],
+            "credential_delivery",
+            "released",
+            Some(DELIVERY_TRACE),
+        );
+        assert_eq!(offer_corr, delivery_corr);
+        assert_ne!(offer_corr, OFFER_TRACE);
+        assert_ne!(offer_corr, DELIVERY_TRACE);
+
+        assert_audit_excludes(
+            &entries,
+            &[
+                ("offer-span", OFFER_SPAN),
+                ("delivery-span", DELIVERY_SPAN),
+                ("token-trace", TOKEN_TRACE),
+                ("nonce-trace", NONCE_TRACE),
+                ("offer-raw-traceparent", offer_tp.as_str()),
+                ("delivery-raw-traceparent", delivery_tp.as_str()),
+                ("offer-tracestate", "vendor=offer-canary"),
+                ("delivery-tracestate", "vendor=delivery-canary"),
+                ("token-tracestate", "vendor=token-canary"),
+                ("nonce-tracestate", "vendor=nonce-canary"),
+                ("client-canary", "adopter-front-end"),
+                ("subject-canary", OFFER_SUBJECT),
+                ("selector-canary", SELECTOR_VALUE),
+                ("configuration-id", CONFIGURATION_ID),
+                ("credential-canary", "signed.credential"),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn inbound_trace_id_does_not_bleed_between_offer_and_credential_requests() {
+        const OFFER_TRACE: &str = "11111111111111111111111111111111";
+        const DELIVERY_TRACE: &str = "22222222222222222222222222222222";
+        const CASES: &[(&str, Option<&str>, Option<&str>)] = &[
+            ("traced-offer-untraced-delivery", Some(OFFER_TRACE), None),
+            ("untraced-offer-traced-delivery", None, Some(DELIVERY_TRACE)),
+        ];
+
+        let directory = canonical_tempdir();
+        let captured = TestLogBuffer::default();
+        let (service, _issuer) = wired_service_over_with_audit(
+            load_deployment(directory.path()),
+            test_audit_with(Box::new(captured.clone())),
+        );
+        let server = TestServer::new(build_app(service));
+        let key = private_jwk("no-bleed");
+
+        for (label, offer_trace, delivery_trace) in CASES {
+            let before = captured.audit_entries().len();
+            let offer_tp = offer_trace.map(|id| format!("00-{id}-1122334455667788-01"));
+            let delivery_tp = delivery_trace.map(|id| format!("00-{id}-8877665544332211-01"));
+            let offer_headers = offer_tp.as_deref();
+            let delivery_headers = delivery_tp.as_deref();
+
+            let created = post_traced_offer(&server, offer_headers.as_slice(), None).await;
+            assert_eq!(created.status_code(), StatusCode::CREATED, "{label}");
+            let code = offered_code(&created.json());
+            let token = redeem_code_for_token(&server, &code, None, None).await;
+            let proof = valid_proof_for(&server, &key).await;
+            let delivered =
+                post_traced_credential(&server, &token, &proof, delivery_headers.as_slice(), None)
+                    .await;
+            assert_eq!(delivered.status_code(), StatusCode::OK, "{label}");
+
+            let entries = captured.audit_entries();
+            assert_eq!(entries.len(), before + 4, "{label}");
+            let offer_corr = assert_audit_pair(
+                &entries[before..before + 2],
+                "offer_creation",
+                "created",
+                *offer_trace,
+            );
+            let delivery_corr = assert_audit_pair(
+                &entries[before + 2..before + 4],
+                "credential_delivery",
+                "released",
+                *delivery_trace,
+            );
+            assert_eq!(offer_corr, delivery_corr, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn audited_offer_and_credential_refusals_record_valid_inbound_trace_id() {
+        const PROOF_REFUSED_TRACE: &str = "33333333333333333333333333333333";
+        const EVIDENCE_REFUSED_TRACE: &str = "44444444444444444444444444444444";
+        const OFFER_REFUSED_TRACE: &str = "55555555555555555555555555555555";
+        const UNAUDITED_TRACE: &str = "66666666666666666666666666666666";
+
+        let proof_refused_tp = format!("00-{PROOF_REFUSED_TRACE}-8877665544332211-01");
+        let evidence_refused_tp = format!("00-{EVIDENCE_REFUSED_TRACE}-8877665544332211-01");
+        let offer_refused_tp = format!("00-{OFFER_REFUSED_TRACE}-1122334455667788-01");
+        let unaudited_tp = format!("00-{UNAUDITED_TRACE}-1122334455667788-01");
+
+        let directory = canonical_tempdir();
+        let captured = TestLogBuffer::default();
+        let (service, _issuer) = wired_service_over_with_audit(
+            load_deployment(directory.path()),
+            test_audit_with(Box::new(captured.clone())),
+        );
+        let server = TestServer::new(build_app(service));
+
+        // 1. Post-claim proof refusal carries inbound traceId and keeps token spent.
+        let token = access_token(&server).await;
+        let refused = post_traced_credential(
+            &server,
+            &token,
+            "not-a-proof",
+            &[proof_refused_tp.as_str()],
+            None,
+        )
+        .await;
+        assert_eq!(refused.status_code(), StatusCode::BAD_REQUEST);
+        let retried = post_traced_credential(
+            &server,
+            &token,
+            "not-a-proof",
+            &[unaudited_tp.as_str()],
+            None,
+        )
+        .await;
+        assert_eq!(retried.status_code(), StatusCode::UNAUTHORIZED);
+        let entries = captured.audit_entries();
+        assert_eq!(entries.len(), 4);
+        assert_audit_pair(
+            &entries[2..4],
+            "credential_delivery",
+            "proof_refused",
+            Some(PROOF_REFUSED_TRACE),
+        );
+
+        // 2. Unaudited refusals emit no audit entries even with valid traceparent.
+        let before = captured.audit_entries().len();
+        let unauth_offer = server
+            .post(OFFERS_PATH)
+            .add_header("traceparent", unaudited_tp.as_str())
+            .json(&offer_body(false))
+            .await;
+        assert_eq!(unauth_offer.status_code(), StatusCode::UNAUTHORIZED);
+        assert_no_trace_headers(&unauth_offer);
+        let bad_offer = server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+            .add_header("traceparent", unaudited_tp.as_str())
+            .json(&json!({"credentialConfigurationId": "urn:example:unknown", "subjects": []}))
+            .await;
+        assert_eq!(bad_offer.status_code(), StatusCode::BAD_REQUEST);
+        assert_no_trace_headers(&bad_offer);
+        assert_eq!(captured.audit_entries().len(), before);
+        assert_audit_excludes(
+            &captured.audit_entries(),
+            &[("unaudited-trace", UNAUDITED_TRACE)],
+        );
+
+        // 3. Post-claim Evidence refusal carries inbound traceId on both halves.
+        let evidence_captured = TestLogBuffer::default();
+        let refusing_service = Arc::new(DeliveryService::with_halves(
+            load_deployment(directory.path()),
+            Arc::new(StubAuthorizer {
+                accepted: OFFER_TOKEN.to_owned(),
+            }),
+            Arc::new(RefusingIssuer {
+                inner: RecordingIssuer::new(),
+                catalog_refused: false,
+            }),
+            test_audit_with(Box::new(evidence_captured.clone())),
+        ));
+        let refusing_server = TestServer::new(build_app(refusing_service));
+        let token = access_token(&refusing_server).await;
+        let key = private_jwk("refusing-delivery");
+        let proof = valid_proof_for(&refusing_server, &key).await;
+        let refused = post_traced_credential(
+            &refusing_server,
+            &token,
+            &proof,
+            &[evidence_refused_tp.as_str()],
+            None,
+        )
+        .await;
+        assert_eq!(refused.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused.json::<Value>()["error"],
+            "credential_request_denied"
+        );
+        let entries = evidence_captured.audit_entries();
+        assert_eq!(entries.len(), 4);
+        assert_audit_pair(
+            &entries[2..4],
+            "credential_delivery",
+            "evidence_refused",
+            Some(EVIDENCE_REFUSED_TRACE),
+        );
+
+        // 4. Audited offer refusal on store saturation carries inbound traceId on both halves.
+        let saturated_captured = TestLogBuffer::default();
+        let (saturated_server, _service, _issuer) = late_service_refusing(
+            Late::Count,
+            Some((Late::Offer, || StoreError::Saturated)),
+            test_audit_with(Box::new(saturated_captured.clone())),
+        );
+        let refused_offer =
+            post_traced_offer(&saturated_server, &[offer_refused_tp.as_str()], None).await;
+        assert_eq!(refused_offer.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+        let entries = saturated_captured.audit_entries();
+        assert_eq!(entries.len(), 2);
+        assert_audit_pair(
+            &entries[0..2],
+            "offer_creation",
+            "refused",
+            Some(OFFER_REFUSED_TRACE),
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_absent_and_duplicate_traceparent_headers_omit_trace_id_without_fallback() {
+        const VALID_FIRST: &str = "00-0123456789abcdef0123456789abcdef-1122334455667788-01";
+        const VALID_SECOND: &str = "00-fedcba9876543210fedcba9876543210-8877665544332211-00";
+        const CASES: &[(&str, &[&str])] = &[
+            ("absent", &[]),
+            ("malformed-text", &["not-a-traceparent"]),
+            (
+                "malformed-zero-trace",
+                &["00-00000000000000000000000000000000-1122334455667788-01"],
+            ),
+            (
+                "malformed-uppercase",
+                &["00-0123456789ABCDEF0123456789abcdef-1122334455667788-01"],
+            ),
+            (
+                "malformed-version",
+                &["01-0123456789abcdef0123456789abcdef-1122334455667788-01"],
+            ),
+            ("duplicate-valid", &[VALID_FIRST, VALID_SECOND]),
+            ("duplicate-mixed", &[VALID_FIRST, "not-a-traceparent"]),
+        ];
+
+        let directory = canonical_tempdir();
+        let captured = TestLogBuffer::default();
+        let (service, _issuer) = wired_service_over_with_audit(
+            load_deployment(directory.path()),
+            test_audit_with(Box::new(captured.clone())),
+        );
+        let server = TestServer::new(build_app(service));
+        let key = private_jwk("invalid-traceparent");
+
+        for (label, header_values) in CASES {
+            let before = captured.audit_entries().len();
+
+            let created =
+                post_traced_offer(&server, header_values, Some("vendor=invalid-case-canary")).await;
+            assert_eq!(created.status_code(), StatusCode::CREATED, "{label}");
+            let code = offered_code(&created.json());
+            let token = redeem_code_for_token(&server, &code, None, None).await;
+            let proof = valid_proof_for(&server, &key).await;
+
+            let delivered = post_traced_credential(
+                &server,
+                &token,
+                &proof,
+                header_values,
+                Some("vendor=invalid-case-canary"),
+            )
+            .await;
+            assert_eq!(delivered.status_code(), StatusCode::OK, "{label}");
+
+            let refused_token = access_token(&server).await;
+            let refused = post_traced_credential(
+                &server,
+                &refused_token,
+                "not-a-proof",
+                header_values,
+                Some("vendor=invalid-case-canary"),
+            )
+            .await;
+            assert_eq!(refused.status_code(), StatusCode::BAD_REQUEST, "{label}");
+
+            let entries = captured.audit_entries();
+            assert_eq!(entries.len(), before + 8, "{label}");
+            assert_audit_pair(
+                &entries[before..before + 2],
+                "offer_creation",
+                "created",
+                None,
+            );
+            assert_audit_pair(
+                &entries[before + 2..before + 4],
+                "credential_delivery",
+                "released",
+                None,
+            );
+            assert_audit_pair(
+                &entries[before + 4..before + 6],
+                "offer_creation",
+                "created",
+                None,
+            );
+            assert_audit_pair(
+                &entries[before + 6..before + 8],
+                "credential_delivery",
+                "proof_refused",
+                None,
+            );
+        }
+
+        assert_audit_excludes(
+            &captured.audit_entries(),
+            &[
+                ("first-duplicate-trace", "0123456789abcdef0123456789abcdef"),
+                ("second-duplicate-trace", "fedcba9876543210fedcba9876543210"),
+                ("malformed-traceparent", "not-a-traceparent"),
+                ("invalid-case-tracestate", "vendor=invalid-case-canary"),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn timed_out_audited_offer_and_credential_requests_record_unfinished_with_inbound_trace_id(
+    ) {
+        struct SlowIssuer {
+            inner: RecordingIssuer,
+        }
+
+        #[async_trait]
+        impl CredentialIssuer for SlowIssuer {
+            async fn catalog(&self) -> Result<Arc<CredentialCatalog>, IssuanceError> {
+                self.inner.catalog().await
+            }
+
+            async fn issue(
+                &self,
+                _spec: HolderBoundRequestSpec,
+            ) -> Result<Vec<String>, IssuanceError> {
+                tokio::time::sleep(LATE_BY).await;
+                Ok(vec![signed_credential(0)])
+            }
+        }
+
+        const OFFER_UNFINISHED_TRACE: &str = "77777777777777777777777777777777";
+        const DELIVERY_UNFINISHED_TRACE: &str = "88888888888888888888888888888888";
+        let offer_tp = format!("00-{OFFER_UNFINISHED_TRACE}-1122334455667788-01");
+        let delivery_tp = format!("00-{DELIVERY_UNFINISHED_TRACE}-8877665544332211-01");
+
+        // 1. Timed-out offer creation records unfinished with inbound traceId.
+        let offer_captured = TestLogBuffer::default();
+        let (offer_audit, offer_writer) = test_audit_handle(Box::new(offer_captured.clone()));
+        let (offer_server, _service, _issuer) = late_service_with_audit(Late::Offer, offer_audit);
+        let timed_out_offer = post_traced_offer(&offer_server, &[offer_tp.as_str()], None).await;
+        assert_eq!(timed_out_offer.status_code(), StatusCode::REQUEST_TIMEOUT);
+        offer_writer.wait_for_detached_entries();
+        assert_audit_pair(
+            &offer_captured.audit_entries(),
+            "offer_creation",
+            "unfinished",
+            Some(OFFER_UNFINISHED_TRACE),
+        );
+
+        // 2. Timed-out post-claim credential delivery records unfinished with inbound traceId
+        //    and leaves the access token spent.
+        let directory = canonical_tempdir();
+        let mut config = load_deployment(directory.path());
+        config.listener.request_timeout_milliseconds = LATE_STORE_TIMEOUT;
+        let delivery_captured = TestLogBuffer::default();
+        let (delivery_audit, delivery_writer) =
+            test_audit_handle(Box::new(delivery_captured.clone()));
+        let delivery_service = Arc::new(DeliveryService::with_halves(
+            config,
+            Arc::new(StubAuthorizer {
+                accepted: OFFER_TOKEN.to_owned(),
+            }),
+            Arc::new(SlowIssuer {
+                inner: RecordingIssuer::new(),
+            }),
+            delivery_audit,
+        ));
+        let delivery_server = TestServer::new(build_app(delivery_service));
+        let token = access_token(&delivery_server).await;
+        let key = private_jwk("unfinished-delivery");
+        let proof = valid_proof_for(&delivery_server, &key).await;
+
+        let timed_out_delivery = post_traced_credential(
+            &delivery_server,
+            &token,
+            &proof,
+            &[delivery_tp.as_str()],
+            None,
+        )
+        .await;
+        assert_eq!(timed_out_delivery.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            timed_out_delivery.json::<Value>()["error"],
+            "credential_request_denied"
+        );
+
+        // Token remains spent; retrying returns 401 and adds no audit entry.
+        let retried = post_traced_credential(&delivery_server, &token, &proof, &[], None).await;
+        assert_eq!(retried.status_code(), StatusCode::UNAUTHORIZED);
+
+        delivery_writer.wait_for_detached_entries();
+        let delivery_entries = delivery_captured.audit_entries();
+        assert_eq!(delivery_entries.len(), 4);
+        assert_audit_pair(&delivery_entries[0..2], "offer_creation", "created", None);
+        assert_audit_pair(
+            &delivery_entries[2..4],
+            "credential_delivery",
+            "unfinished",
+            Some(DELIVERY_UNFINISHED_TRACE),
+        );
     }
 
     #[tokio::test]
@@ -5176,6 +6067,7 @@ mod tests {
             if let Some(error) = self.refusal(Late::Offer) {
                 return Err(error);
             }
+            self.answer_late(Late::Offer).await;
             self.inner
                 .remember_offer(code, transaction_code, generation, prepared, now)
                 .await

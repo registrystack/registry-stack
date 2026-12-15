@@ -15,9 +15,10 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use registry_breg_client::{BRegIdempotencyKey, BRegProblemCode};
+use registry_breg_client::{BRegIdempotencyKey, BRegProblemCode, BaseRegistryClient};
+use registry_platform_httpsec::TraceContext;
 
-use crate::journal::{Action, Operation, Outcome};
+use crate::journal::{inbound_trace_id, Action, Operation, Outcome};
 use crate::registry::{self, Profile, Refusal, Review};
 use crate::session::{random_token, tokens_match, Current, View};
 use crate::signin::single_valued;
@@ -85,19 +86,30 @@ fn profile(app: &App) -> Profile<'_> {
 }
 
 /// Record the request before protected registry I/O starts.
-async fn begin_audit(
+/// Scope the registry client to the same request, including any conflict reload.
+async fn begin_review(
     app: &App,
     caller: &Caller<'_>,
     action: Action,
     request_id: &str,
-) -> Result<Operation, Response> {
-    app.journal
-        .begin(action, Some(&caller.session.citizen), Some(request_id))
+    headers: &HeaderMap,
+) -> Result<(Operation, BaseRegistryClient), Response> {
+    let trace = TraceContext::from_inbound(headers);
+    let registry = caller.session.registry.with_trace_context(trace.as_ref());
+    let operation = app
+        .journal
+        .begin(
+            action,
+            Some(&caller.session.citizen),
+            Some(request_id),
+            trace.map(|context| context.trace_id),
+        )
         .await
         .map_err(|error| {
             tracing::error!(%error, "an action request could not be audited");
             app.problem(Problem::AuditUnavailable)
-        })
+        })?;
+    Ok((operation, registry))
 }
 
 /// Record a known terminal outcome before releasing its answer.
@@ -208,11 +220,12 @@ pub(crate) async fn review(
         Ok(admitted) => admitted,
         Err(response) => return response,
     };
-    let operation = match begin_audit(&app, &caller, Action::Read, &request_id).await {
-        Ok(operation) => operation,
-        Err(response) => return response,
-    };
-    let review = match registry::load(&caller.session.registry, &profile(&app), &request_id).await {
+    let (operation, registry) =
+        match begin_review(&app, &caller, Action::Read, &request_id, &headers).await {
+            Ok(started) => started,
+            Err(response) => return response,
+        };
+    let review = match registry::load(&registry, &profile(&app), &request_id).await {
         Ok(review) => review,
         Err(refusal) => {
             return refused(&app, &caller, Action::Read, &request_id, operation, refusal).await;
@@ -287,13 +300,14 @@ pub(crate) async fn submit(
     if let Err(response) = check_csrf(&app, &form, &caller.session) {
         return response;
     }
-    let operation = match begin_audit(&app, &caller, Action::Submit, &request_id).await {
-        Ok(operation) => operation,
-        Err(response) => return response,
-    };
+    let (operation, registry) =
+        match begin_review(&app, &caller, Action::Submit, &request_id, &headers).await {
+            Ok(started) => started,
+            Err(response) => return response,
+        };
     // The same reads as the page: the draft, then its target. A draft naming
     // a record this person may not read ends here, before any submit.
-    let review = match registry::load(&caller.session.registry, &profile(&app), &request_id).await {
+    let review = match registry::load(&registry, &profile(&app), &request_id).await {
         Ok(review) => review,
         Err(refusal) => {
             return refused(
@@ -332,11 +346,7 @@ pub(crate) async fn submit(
     };
     // The saved attempt is immutable. Current Get authority and promoted
     // submit recovery authority must still bind it before an exact retry.
-    let attempt = match caller
-        .session
-        .registry
-        .recover_proposal(&review.proposal, &view.attempt)
-    {
+    let attempt = match registry.recover_proposal(&review.proposal, &view.attempt) {
         Ok(attempt) => attempt,
         Err(_) => {
             if let Err(response) = finish_audit(&app, operation, Outcome::Refused).await {
@@ -353,7 +363,7 @@ pub(crate) async fn submit(
             .unwrap_or_else(|response| response);
         }
     };
-    let outcome = caller.session.registry.execute_proposal(&attempt).await;
+    let outcome = registry.execute_proposal(&attempt).await;
     match outcome {
         Ok(_) => {
             if let Err(error) = operation.finish(Outcome::Ok, None).await {
@@ -376,23 +386,20 @@ pub(crate) async fn submit(
                 // stale. Reloading now renders the confirmation the person
                 // would actually be agreeing to, instead of one that has
                 // already changed and would only conflict again.
-                let fresh =
-                    match registry::load(&caller.session.registry, &profile(&app), &request_id)
-                        .await
-                    {
-                        Ok(fresh) => fresh,
-                        Err(refusal) => {
-                            return refused(
-                                &app,
-                                &caller,
-                                Action::Submit,
-                                &request_id,
-                                operation,
-                                refusal,
-                            )
-                            .await;
-                        }
-                    };
+                let fresh = match registry::load(&registry, &profile(&app), &request_id).await {
+                    Ok(fresh) => fresh,
+                    Err(refusal) => {
+                        return refused(
+                            &app,
+                            &caller,
+                            Action::Submit,
+                            &request_id,
+                            operation,
+                            refusal,
+                        )
+                        .await;
+                    }
+                };
                 if let Err(response) = finish_audit(&app, operation, Outcome::Refused).await {
                     return response;
                 }
@@ -482,7 +489,12 @@ pub(crate) async fn sign_out(
     }
     let operation = match app
         .journal
-        .begin(Action::SignOut, Some(&session.citizen), None)
+        .begin(
+            Action::SignOut,
+            Some(&session.citizen),
+            None,
+            inbound_trace_id(&headers),
+        )
         .await
     {
         Ok(operation) => operation,

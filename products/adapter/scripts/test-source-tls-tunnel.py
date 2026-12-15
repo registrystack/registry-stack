@@ -171,7 +171,7 @@ audit:
             "verify",
             "--live",
             str(project / "project.yaml"),
-            "--runtime",
+            "--runtime-config",
             str(runtime),
         ],
         env={**os.environ, "VERIFY_LIVE_USER": USER, "VERIFY_LIVE_PASS": PASSWORD},

@@ -51,7 +51,7 @@ bash "discovery-${tag:?set tag to the release tag}-install.sh"
 Production refuses loopback origins:
 
 ```sh test-exit="1"
-discoveryctl check --project discovery-project --posture production
+discoveryctl check discovery-project --posture production
 ```
 
 ```text test-expect
@@ -80,8 +80,7 @@ python3 products/discovery/tutorial/publication_server.py \
 Packaging never overwrites an existing directory:
 
 ```sh test-exit="1"
-discoveryctl package \
-  --project discovery-project \
+discoveryctl package discovery-project \
   --output discovery-project/package \
   --posture development
 ```
@@ -94,8 +93,7 @@ Package into a new directory with `--revision 2`, stop the publication server (`
 verify the compiled index:
 
 ```sh
-discoveryctl package \
-  --project discovery-project \
+discoveryctl package discovery-project \
   --output discovery-project/package-2 \
   --posture development \
   --revision 2
@@ -201,7 +199,16 @@ full-export limit before listening, serves plain unauthenticated HTTP (terminate
 keep paths absolute without symlinks), and loads new revisions only on restart. Discovery has no
 audit journal. Development responses carry `Registry-Posture: development`.
 
-{/* Evidence: crates/registry-discovery/src/startup.rs. */}
+Discovery keeps no activation ledger and has no package activation step, so `discoveryctl` has no
+`status` subcommand. Validate the runtime file and its configured package offline with
+`discoveryctl check --runtime-config <FILE>`. Query `/ready` on the running `discovery` process to
+confirm that it loaded the index and serves with its declared posture. `/ready` reports readiness
+and posture, not a package digest or activation history.
+
+{/* Evidence: crates/registry-discovery/src/startup.rs;
+    crates/registry-discovery/src/server.rs, READY_ROUTE, ready();
+    crates/registry-discoveryctl/src/lib.rs, Command,
+    cfg_cli_4_help_explains_runtime_config_check_and_ready. */}
 
 ## Add a DCAT or DSP catalogue
 

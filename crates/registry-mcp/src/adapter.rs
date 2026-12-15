@@ -7,6 +7,7 @@ use registry_mcp_edge::{
     ResolvedTool, VerifiedCaller,
 };
 use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_httpsec::TraceContext;
 use registry_platform_httputil::{
     client::{read_failure_kind, ServiceBaseUrl, TokenProvider, TransportKind},
     read_bounded,
@@ -1049,6 +1050,7 @@ impl AdapterProvider {
         &self,
         authorization: &ProviderAuthorization,
         mut request: Request,
+        trace: Option<&TraceContext>,
     ) -> Result<reqwest::Response, ProviderFailure> {
         let token = authorization
             .bearer_token()
@@ -1060,6 +1062,9 @@ impl AdapterProvider {
         request
             .headers_mut()
             .insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        if let Some(trace) = trace {
+            trace.apply(request.headers_mut());
+        }
         self.client
             .execute(request)
             .await
@@ -1069,13 +1074,14 @@ impl AdapterProvider {
     async fn current_contract(
         &self,
         authorization: &ProviderAuthorization,
+        trace: Option<&TraceContext>,
     ) -> Result<(), ProviderFailure> {
         let url = self
             .base
             .join(CONTRACT_PATH)
             .map_err(|_| adapter_failure(AdapterFailureClass::ProtocolInvalid, None, None))?;
         let response = self
-            .send(authorization, Request::new(Method::GET, url))
+            .send(authorization, Request::new(Method::GET, url), trace)
             .await?;
         let request_id = adapter_request_id(response.headers());
         let (_, bytes) = response_bytes(
@@ -1175,7 +1181,7 @@ impl AdapterProvider {
         request
             .headers_mut()
             .insert("x-registry-adapter-contract", digest);
-        let response = self.send(&authorization, request).await?;
+        let response = self.send(&authorization, request, invocation.trace).await?;
         let status = response.status();
         let trace = adapter_request_id(response.headers()).ok_or_else(|| {
             adapter_failure(AdapterFailureClass::ProtocolInvalid, Some(status), None)
@@ -1373,8 +1379,9 @@ impl Provider for AdapterProvider {
         &self,
         _caller: &VerifiedCaller,
         authorization: ProviderAuthorization,
+        trace: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure> {
-        self.current_contract(&authorization).await?;
+        self.current_contract(&authorization, trace).await?;
         Ok(self.bindings.iter().map(|(name, binding)| {
             let operation = &self.contract.operations[&binding.operation];
             let mut tool = Tool::new(name.clone(), binding.description.clone(), input_schema(operation).as_object().expect("object input schema").clone())

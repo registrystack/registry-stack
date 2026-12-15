@@ -332,8 +332,29 @@ fn raw_api_accepts_a_regular_token_file_and_request_body_from_standard_input() {
     assert!(output.stderr.is_empty(), "{output:?}");
 }
 
+fn binary_version() -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "bregctl --version succeeded");
+    assert!(
+        output.stderr.is_empty(),
+        "bregctl --version wrote no stderr"
+    );
+    let line = String::from_utf8(output.stdout).unwrap();
+    let version = line
+        .strip_prefix("bregctl ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .expect("bregctl --version prints `bregctl <version>\\n`");
+    assert!(!version.trim().is_empty());
+    version.to_owned()
+}
+
 #[test]
 fn connection_check_reports_positioned_configuration_errors_as_json() {
+    let expected_version = binary_version();
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("connections.yaml");
     std::fs::write(
@@ -351,6 +372,11 @@ fn connection_check_reports_positioned_configuration_errors_as_json() {
     assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["kind"], "PlatformCliConnectionCheckReport");
+    assert_eq!(
+        report.get("version").and_then(serde_json::Value::as_str),
+        Some(expected_version.as_str()),
+        "CFG-DIAG-4 requires connection check JSON to report the binary version"
+    );
     assert_eq!(report["diagnostics"][0]["code"], "config.unknown-key");
     assert_eq!(report["diagnostics"][0]["source"]["line"], 3);
     assert!(!String::from_utf8_lossy(&output.stdout).contains("private-value-canary"));

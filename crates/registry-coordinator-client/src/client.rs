@@ -3,7 +3,7 @@ use std::fmt;
 
 use crate::PeerPolicy;
 use registry_platform_canonical_json::parse_json_strict;
-use registry_platform_httpsec::{response_trace_id, ProblemDocument};
+use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
     build_client, classify_keyed_attempt, read_failure_kind, retry_keyed_mutation,
     send_failure_kind, KeyedMutationAttempt, OutboundOptions, RetryAfter, ServiceBaseUrl,
@@ -55,6 +55,7 @@ pub struct CoordinatorComplete<T> {
 }
 
 pub struct CoordinatorClient {
+    trace: Option<TraceContext>,
     peer_policy: PeerPolicy,
     http: reqwest::Client,
     base_url: ServiceBaseUrl,
@@ -73,6 +74,21 @@ impl fmt::Debug for CoordinatorClient {
 }
 
 impl CoordinatorClient {
+    /// Scope Coordinator calls and admission resends to one inbound request.
+    /// Forward only the validated `traceparent`. Pass `None` to clear the context.
+    /// The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        Self {
+            trace: trace.cloned(),
+            peer_policy: self.peer_policy,
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            maximum_response_bytes: self.maximum_response_bytes,
+            maximum_mutation_retries: self.maximum_mutation_retries,
+        }
+    }
+
     pub fn new(config: CoordinatorClientConfig) -> Result<Self, Error> {
         let base_url = config.validate()?;
         let http = build_client(OutboundOptions {
@@ -83,6 +99,7 @@ impl CoordinatorClient {
         })
         .map_err(|_| Error::configuration("the HTTP client could not be built"))?;
         Ok(Self {
+            trace: None,
             peer_policy: config.peer_policy,
             http,
             base_url,
@@ -416,7 +433,12 @@ impl CoordinatorClient {
         Ok(request)
     }
 
-    async fn send(&self, request: RequestBuilder) -> Result<Response, Error> {
+    async fn send(&self, mut request: RequestBuilder) -> Result<Response, Error> {
+        if let Some(trace) = &self.trace {
+            let mut headers = HeaderMap::new();
+            trace.apply(&mut headers);
+            request = request.headers(headers);
+        }
         let response = request.send().await.map_err(|e| Error::Transport {
             kind: send_failure_kind(&e),
         })?;

@@ -12,9 +12,11 @@ with the same layout, which is how the test is shown to fail on a broken copy.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import importlib.util
+import io
 import json
 import os
 import re
@@ -25,6 +27,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -937,6 +940,141 @@ time.sleep(8)
                 cell, = summary["cells"]
                 self.assertEqual(cell["productionRefusals"], count)
                 self.assertEqual(cell["total"]["refusalsMet"], count)
+
+
+class AdapterCheckCallers(unittest.TestCase):
+    """Offline argv regressions for the three platform `adapterctl check` callers."""
+
+    def test_own_provider_step_issuer_uses_runtime_config_for_adapter_check(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        match = re.search(r"^step_issuer\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(match, "own-provider.sh has no step_issuer")
+        driver = (
+            match.group(0)
+            + "\njourney_count() { :; }\n"
+            + "write_keycloak_recipe() { :; }\n"
+            + "journey_pass() { :; }\n"
+            + 'reader_command() { while [[ $# -gt 0 && "$1" != -- ]]; do shift; done; shift; printf "%s\\0" "$@"; }\n'
+            + 'ISSUER_KIND=keycloak CELL_OVER=0 TOOL_BIN="$1" PROJECT="$2" JOURNEY_ROOT="$3" RUNTIME_FILE="$4"\n'
+            + "step_issuer adapter\n"
+        )
+        result = subprocess.run(
+            [
+                "bash", "-euo", "pipefail", "-c", driver, "own-provider-adapter",
+                "/fixture/bin/adapterctl", "/fixture/project", "/fixture/repo", "/fixture/runtime.yaml",
+            ],
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+        argv = result.stdout.split("\0")[:-1]
+        self.assertEqual(argv[0], "/fixture/bin/adapterctl")
+        check_index = argv.index("check")
+        self.assertEqual(argv[check_index + 1], "/fixture/project/project.yaml")
+        self.assertNotIn("--runtime", argv)
+        self.assertNotIn("--project", argv)
+        runtime_index = argv.index("--runtime-config")
+        self.assertEqual(argv[runtime_index + 1], "/fixture/runtime.yaml")
+        self.assertEqual(argv[argv.index("--pack") + 1], "/fixture/project/pack.yaml")
+        self.assertEqual(
+            argv[argv.index("--profile") + 1],
+            "/fixture/repo/products/adapter/profiles/breg-records/profile.yaml",
+        )
+
+    def test_promote_recipe_uses_runtime_config_for_adapter_check(self):
+        script = (TABLES / "promote.sh").read_text(encoding="utf-8")
+        match = re.search(r"^recipe\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(match, "promote.sh has no recipe")
+        with tempfile.TemporaryDirectory() as directory:
+            fake_bin = Path(directory)
+            fake_ctl = fake_bin / "adapterctl"
+            fake_ctl.write_text("#!/usr/bin/env bash\nprintf 'Usage: adapterctl check [OPTIONS] <PROJECT>\\n'\n", encoding="utf-8")
+            fake_ctl.chmod(0o700)
+            driver = (
+                match.group(0)
+                + '\nfield() { [[ "$1" == adapter && "$2" == binary ]] && printf "adapter\\n"; }\n'
+                + 'journey_bin() { printf -v "$2" "%s/%s" "$FAKE_BIN" "$1"; }\n'
+                + 'journey_harness_failure() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+                + 'PROJECT="$1" JOURNEY_ROOT="$2" RUNTIME_FILE="$3"\n'
+                + "recipe adapter\n"
+                + 'printf "CHECK\\0"; printf "%s\\0" "${CHECK_COMMAND[@]}"\n'
+                + 'printf "SERVE\\0"; printf "%s\\0" "${SERVE_COMMAND[@]}"\n'
+            )
+            result = subprocess.run(
+                [
+                    "bash", "-euo", "pipefail", "-c", driver, "promote-adapter-recipe",
+                    "/fixture/project", "/fixture/repo", "/fixture/runtime.yaml",
+                ],
+                env={**os.environ, "FAKE_BIN": str(fake_bin)},
+                capture_output=True, text=True, check=True, timeout=5,
+            )
+            tokens = result.stdout.split("\0")[:-1]
+            serve_marker = tokens.index("SERVE")
+            check_argv = tokens[1:serve_marker]
+            serve_argv = tokens[serve_marker + 1:]
+            self.assertEqual(check_argv[0], str(fake_ctl))
+            check_index = check_argv.index("check")
+            self.assertEqual(check_argv[check_index + 1], "/fixture/project/project.yaml")
+            self.assertNotIn("--runtime", check_argv)
+            self.assertNotIn("--project", check_argv)
+            self.assertEqual(check_argv[check_argv.index("--runtime-config") + 1], "/fixture/runtime.yaml")
+            # Server runtime flags stay intact on `adapter serve`.
+            self.assertEqual(serve_argv[0], str(fake_bin / "adapter"))
+            self.assertEqual(serve_argv[1], "serve")
+            self.assertEqual(serve_argv[serve_argv.index("--runtime-config") + 1], "/fixture/runtime.yaml")
+            self.assertEqual(serve_argv[serve_argv.index("--project") + 1], "/fixture/project")
+
+    def test_rstack_dev_production_refusal_uses_runtime_config_for_adapter_check(self):
+        script_path = REPO / "products/platform/scripts/test-rstack-dev.py"
+        spec = importlib.util.spec_from_file_location("test_rstack_dev_adapter_argv", script_path)
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            checkout = root / "project"
+            runtime = root / "runs" / "run-1" / "adapter-runtime.yaml"
+            captured: list[tuple] = []
+
+            def fake_command(*args, **_kwargs):
+                captured.append(args)
+                if "--posture" in args:
+                    return subprocess.CompletedProcess(args, 0, stdout=b"{}", stderr=b"")
+                payload = json.dumps({
+                    "diagnostics": [{
+                        "code": "platform.posture.test-issuer",
+                        "path": "/oidc/issuers/main/jwksSource",
+                        "severity": "error",
+                    }],
+                }).encode("utf-8")
+                return subprocess.CompletedProcess(args, 1, stdout=payload, stderr=b"")
+
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(module, "checked", return_value=b""),
+                mock.patch.object(module, "dev", return_value={"runtimeConfigs": {"adapter": str(runtime)}}),
+                mock.patch.object(module, "command", side_effect=fake_command),
+                mock.patch.object(module, "verify_package_posture"),
+                mock.patch.object(module, "live_runs", return_value=[]),
+                mock.patch.object(module, "remove_project_volume"),
+                contextlib.redirect_stdout(stdout),
+            ):
+                module.verify_production_refusal(root, bin_dir, "adapter")
+
+            self.assertEqual(len(captured), 2)
+            prod_argv, dev_argv = captured
+            self.assertEqual(prod_argv[0], bin_dir / "adapterctl")
+            self.assertEqual(prod_argv[1], "check")
+            self.assertEqual(prod_argv[2], checkout)
+            self.assertNotIn("--runtime", prod_argv)
+            self.assertNotIn("--project", prod_argv)
+            self.assertEqual(prod_argv[prod_argv.index("--runtime-config") + 1], runtime)
+            self.assertEqual(prod_argv[prod_argv.index("--format") + 1], "json")
+            self.assertEqual(dev_argv, (*prod_argv, "--posture", "development"))
+            self.assertIn(
+                "adapter refused platform.posture.test-issuer at /oidc/issuers/main/jwksSource",
+                stdout.getvalue(),
+            )
 
 
 class LoggedStage(unittest.TestCase):

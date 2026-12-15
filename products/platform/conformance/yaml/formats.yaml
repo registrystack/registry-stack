@@ -36,6 +36,8 @@ formats:
     project: products/casework/examples/multi-stage-routing-clocks
   casework/runtime:
     init: {command: "caseworkctl init --template standalone-decision {directory}", file: runtime.example.yaml}
+    removedKeys:
+      - /database/testOnlyPlaintext
     retiredApiVersions:
       - id.registrystack.org/formats/casework/runtime/v1alpha1
       - registry.registrystack.org/casework-runtime/v1alpha1
@@ -47,6 +49,8 @@ formats:
     init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: fixtures/counter-stations.yaml}
   scheduling/runtime:
     init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: runtime.example.yaml}
+    removedKeys:
+      - /database/testOnlyPlaintext
 
   messaging/project:
     project: products/messaging/examples/starter
@@ -62,6 +66,8 @@ formats:
   messaging/runtime:
     project: products/messaging/examples/starter
     init: {command: "messagingctl init {directory}", file: runtime.example.yaml}
+    removedKeys:
+      - /database/testOnlyPlaintext
 
   discovery/origins:
     retiredApiVersions:
@@ -137,6 +143,9 @@ formats:
     retiredApiVersions:
       - id.registrystack.org/formats/evidence/runtime/v1alpha1
       - registry.registrystack.org/evidence-runtime/v1alpha1
+  evidence/store-provision:
+    removedKeys:
+      - /database/testOnlyPlaintext
 
   # The command each product documents for starting a project, and the file
   # of the format it writes there (CFG-SCHEMA-7: its first line is the schema
@@ -148,6 +157,8 @@ formats:
       - registry.registrystack.org/v1alpha1
   breg/runtime:
     init: {command: "bregctl init {directory}", file: runtime.example.yaml}
+    removedKeys:
+      - /database/testOnlyPlaintext
     retiredApiVersions:
       - id.registrystack.org/formats/breg/runtime/v1alpha1
       - registry.registrystack.org/breg-runtime/v1alpha1
@@ -162,6 +173,8 @@ formats:
     init: {command: "documentsctl init {directory}", file: documents.yaml}
   documents/runtime:
     init: {command: "documentsctl init {directory}", file: runtime.example.yaml}
+    removedKeys:
+      - /database/testOnlyPlaintext
   # Coordinator checks the staged three-file portable project. Its init output
   # carries the same project and runtime envelopes the readers accept.
   coordinator/project:
@@ -180,6 +193,8 @@ formats:
       - id.registrystack.org/formats/coordinator/project/v1alpha1
   coordinator/runtime:
     init: {command: "coordinatorctl init {directory}", file: runtime.yaml}
+    removedKeys:
+      - /database/testOnlyPlaintext
     retiredApiVersions:
       - id.registrystack.org/formats/coordinator/runtime/v1alpha1
   coordinator/fixture:
@@ -259,19 +274,18 @@ formats:
         from: products/adapter/examples/kobotoolbox-job/job-runtime.example.yaml
         set:
           /endpoints/0/credential/tokenRef: secret:env/REGISTRY_CONFORMANCE_VALUE
-  adapter/job-runtime:
-    copies:
-      pack: {from: products/adapter/packs/kobotoolbox}
-    set:
-      /endpoints/0/credential/tokenRef: secret:env/REGISTRY_CONFORMANCE_VALUE
   adapter/runtime:
     project: products/adapter/examples/dhis2-tracker
     copies:
       profile: {from: products/adapter/profiles/breg-records}
       pack: {from: products/adapter/packs/dhis2-tracker}
       fixtures: {from: products/adapter/fixtures/dhis2-tracker}
+    removedKeys:
+      - /database/testOnlyPlaintext
   adapter/job-runtime:
     copies:
       pack: {from: products/adapter/packs/kobotoolbox}
     set:
       /endpoints/0/credential/tokenRef: secret:env/REGISTRY_CONFORMANCE_VALUE
+    removedKeys:
+      - /store/testOnlyPlaintext

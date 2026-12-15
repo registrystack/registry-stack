@@ -182,16 +182,20 @@ fn print_sql_connects_to_nothing_and_prints_no_password() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains(MIGRATION_PASSWORD));
 }
 
-#[test]
-fn print_sql_with_a_global_json_format_reports_without_executing() {
+fn offline_deployment() -> Deployment {
     let (migration, runtime) = offline_urls();
-    let deployment = deployment(&DatabaseUrls {
+    deployment(&DatabaseUrls {
         migration: &migration,
         runtime: &runtime,
         ca_pem: None,
         plaintext: false,
         bind: "127.0.0.1:8100",
-    });
+    })
+}
+
+#[test]
+fn print_sql_with_a_global_json_format_reports_without_executing() {
+    let deployment = offline_deployment();
     let output = ctl(&[
         "--format",
         "json",
@@ -781,5 +785,25 @@ fn print_sql_requires_development_for_unrestricted_clients() {
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn print_sql_refuses_the_retired_database_plaintext_key() {
+    let deployment = offline_deployment();
+    let runtime_path = deployment.runtime.to_str().unwrap();
+    registry_platform_provision::test_support::assert_print_sql_refuses_retired_database_plaintext_key(
+        &deployment.runtime,
+        &[MIGRATION_PASSWORD, RUNTIME_PASSWORD],
+        || {
+            ctl(&[
+                "--format",
+                "json",
+                "provision",
+                "--runtime-config",
+                runtime_path,
+                "--print-sql",
+            ])
+        },
     );
 }

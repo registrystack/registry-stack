@@ -87,6 +87,10 @@ Held record or batch responses that could replay erased revisions become tombsto
 Applied Proposals keep their state and replayable apply receipt (without field values), while erased revisions drop from `resultLinks`.
 To remove a Proposal's frozen values and files too, run [erase Proposal detail](#erase-proposal-detail) separately.
 
+`operatorReference` in the request file must follow the shared identifier grammar in [operator references across BReg commands](../breg/#operator-references-across-breg-commands).
+`reason` stays separate free bounded text.
+Both values are recorded only as keyed hashes under `operatorReference` and `reasonReference` in `breg-history-erasure-audit/v4`, so read the original reference from your external change or ticket record.
+
 Snapshot references at or after the earliest erased commit become unavailable (and erasing a record's baseline invalidates all snapshot coverage).
 Successor activation still proceeds when the only coverage gap is a committed erasure (any other gap fails with `apply.history.coverage-incomplete` until rebaselined).
 
@@ -136,6 +140,7 @@ bregctl history rebaseline \
 
 Time rebaseline on a restored scratch copy first (allow at least 2x) and size `operationalTimeouts.migrationLockMilliseconds` and `migrationStatementMilliseconds` accordingly.
 A second run fails with `history.rebaseline.coverage.complete`.
+`operatorReference` follows the shared identifier grammar in [operator references across BReg commands](../breg/#operator-references-across-breg-commands) and is recorded only as a keyed hash under `operatorReference` in `breg-history-rebaseline-audit/v3`.
 If a live row was altered outside BReg's write path, rebaseline refuses with `history.rebaseline.live-rows.unverified` (inspect suspected records via `GET /v1/records/{route}/{recordId}/revisions`).
 
 {/* Evidence: crates/registry-breg/src/history_rebaseline.rs, CoverageComplete and set_force_row_security;

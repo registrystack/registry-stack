@@ -18,6 +18,7 @@ use crate::job::MAXIMUM_JOB_RESPONSE_BYTES;
 use registry_platform_config::{
     CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientList,
     DatabaseConfig, ListenerConfig, MetricsListenerConfig, RemovedKey, SecretProvidersConfig,
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 use registry_platform_yaml::{
     BoundedU64, ExternalId, LocalId, SecretReference, UniqueIdList, UniqueList, Url,
@@ -286,13 +287,25 @@ const REMOVED_ENDPOINT_CA_BUNDLE: RemovedKey = RemovedKey {
                   caBundleFile is the absolute path of the bundle file.",
 };
 
-/// The keys the runtime configuration no longer accepts, each with what
-/// replaced it (CFG-CHANGE-2).
-pub const ADAPTER_REMOVED_KEYS: &[RemovedKey] = &[REMOVED_ENDPOINT_CA_BUNDLE];
+const REMOVED_STORE_TEST_ONLY_PLAINTEXT: RemovedKey = RemovedKey {
+    path: "store.testOnlyPlaintext",
+    replacement: "Remove `store.testOnlyPlaintext`. Omit `store.transport` (or set it to \
+                  `verified-tls`) for the verified TLS default, or set `store.transport` to \
+                  `loopback-plaintext` for loopback or Unix-socket connections.",
+};
 
-/// The moved runtime members and their issuer entry locations.
+/// The keys the job runtime configuration no longer accepts, each with what
+/// replaced it (CFG-CHANGE-2).
+pub const ADAPTER_REMOVED_KEYS: &[RemovedKey] = &[
+    REMOVED_ENDPOINT_CA_BUNDLE,
+    REMOVED_STORE_TEST_ONLY_PLAINTEXT,
+];
+
+/// The keys the facade runtime configuration no longer accepts, each with what
+/// replaced it (CFG-CHANGE-2).
 pub const ADAPTER_FACADE_REMOVED_KEYS: &[RemovedKey] = &[
     REMOVED_ENDPOINT_CA_BUNDLE,
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
     RemovedKey {
         path: "oidc.issuer",
         replacement: "Declare it under oidc.issuers.ISSUER_ID.",
@@ -652,18 +665,21 @@ pub fn record_endpoint_posture(
 }
 
 #[test]
-fn the_facade_removed_keys_include_the_job_and_facade_only_keys() {
-    for removed in ADAPTER_REMOVED_KEYS {
-        assert!(ADAPTER_FACADE_REMOVED_KEYS.contains(removed), "{removed:?}");
-    }
-    let facade_only: Vec<_> = ADAPTER_FACADE_REMOVED_KEYS
+fn removed_key_tables_partition_shared_job_and_facade_keys() {
+    let job_paths: Vec<_> = ADAPTER_REMOVED_KEYS.iter().map(|key| key.path).collect();
+    let facade_paths: Vec<_> = ADAPTER_FACADE_REMOVED_KEYS
         .iter()
-        .filter(|key| !ADAPTER_REMOVED_KEYS.contains(key))
         .map(|key| key.path)
         .collect();
     assert_eq!(
-        facade_only,
+        job_paths,
+        ["endpoints.*.caBundleRef", "store.testOnlyPlaintext"]
+    );
+    assert_eq!(
+        facade_paths,
         [
+            "endpoints.*.caBundleRef",
+            "database.testOnlyPlaintext",
             "oidc.issuer",
             "oidc.audience",
             "oidc.jwksSource",
@@ -671,6 +687,39 @@ fn the_facade_removed_keys_include_the_job_and_facade_only_keys() {
             "allowedClients",
         ]
     );
+    assert!(
+        ADAPTER_REMOVED_KEYS.contains(&REMOVED_ENDPOINT_CA_BUNDLE)
+            && ADAPTER_FACADE_REMOVED_KEYS.contains(&REMOVED_ENDPOINT_CA_BUNDLE),
+        "shared endpoints.*.caBundleRef rule must remain in both removed-key tables"
+    );
+    assert!(
+        ADAPTER_FACADE_REMOVED_KEYS.contains(&REMOVED_DATABASE_TEST_ONLY_PLAINTEXT),
+        "facade removed keys must reuse the shared database.testOnlyPlaintext rule"
+    );
+    for (table, path, expected_transport, forbidden_prefix) in [
+        (
+            ADAPTER_REMOVED_KEYS,
+            "store.testOnlyPlaintext",
+            "store.transport",
+            "database.",
+        ),
+        (
+            ADAPTER_FACADE_REMOVED_KEYS,
+            "database.testOnlyPlaintext",
+            "database.transport",
+            "store.",
+        ),
+    ] {
+        let entry = table
+            .iter()
+            .find(|key| key.path == path)
+            .unwrap_or_else(|| panic!("missing removed key {path}"));
+        assert!(
+            entry.replacement.contains(expected_transport)
+                && !entry.replacement.contains(forbidden_prefix),
+            "{path} must name {expected_transport} without mislabeling {forbidden_prefix}"
+        );
+    }
 }
 
 #[cfg(test)]

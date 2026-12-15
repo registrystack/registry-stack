@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/runtime/runtime.v1alpha1.schema.json
 #
 # Bad-corpus member adapter.runtime.invalid-origin, runtime half: checked with
-# --runtime runtime.yaml. The runtime binding must be refused with
+# --runtime-config runtime.yaml. The runtime binding must be refused with
 # exactly adapter.runtime.invalid-origin. The runtime binding carries the defect: the
 # bound origin carries a query.
 #
 # Refuse with:
-#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.runtime.invalid-origin/project.yaml --runtime runtime.yaml
+#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.runtime.invalid-origin/project.yaml --runtime-config runtime.yaml
 apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
 id: case-deployment

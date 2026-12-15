@@ -6,8 +6,8 @@ pub use registry_platform_loopback as loopback;
 
 pub use bearer::bearer_challenge;
 pub use client::{
-    response_trace_id, ProblemDocument, ProblemDocumentError, ResponseTraceError, TraceId,
-    TraceIdError,
+    response_trace_id, ProblemDocument, ProblemDocumentError, ResponseTraceError, TraceContext,
+    TraceId, TraceIdError,
 };
 
 #[cfg(feature = "server")]

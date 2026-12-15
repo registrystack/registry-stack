@@ -11,7 +11,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
-use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceId};
+use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext, TraceId};
 use registry_platform_httputil::client::{
     classify_keyed_attempt, retry_keyed_mutation, BearerToken, KeyedMutationAttempt, RetryAfter,
     TokenError, TokenProvider,
@@ -216,6 +216,19 @@ impl BaseRegistryClient {
             transport: self.transport.clone(),
             caller: Caller::Stated(statement),
         })
+    }
+
+    /// Scope BReg exchanges and their keyed resends to one inbound request.
+    /// Forward the validated `traceparent` for correlation without `tracestate`.
+    /// Pass `None` to clear the context. The original client is unchanged.
+    #[must_use]
+    pub fn with_trace_context(&self, trace: Option<&TraceContext>) -> Self {
+        let mut transport = self.transport.clone();
+        transport.trace = trace.cloned();
+        Self {
+            config: self.config.clone(),
+            transport,
+        }
     }
 
     /// Return a caller-scoped client that presents `token` on authenticated

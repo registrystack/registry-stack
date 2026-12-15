@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use async_trait::async_trait;
+use registry_platform_httpsec::TraceContext;
 use rmcp::model::Tool;
 use serde_json::{json, Map, Value};
 
@@ -185,6 +186,8 @@ pub struct Invocation<'a> {
     pub request_id: uuid::Uuid,
     pub tool: &'a ResolvedTool,
     pub arguments: Option<&'a Map<String, Value>>,
+    /// Validated inbound context for synchronous product calls during this invocation.
+    pub trace: Option<&'a TraceContext>,
 }
 
 /// Product-specific catalog and invocation behind the shared MCP edge.
@@ -194,10 +197,12 @@ pub trait Provider: Send + Sync {
     fn resolve_tool(&self, public_name: &str) -> Option<ResolvedTool>;
 
     /// Return the caller-filtered catalog. The edge applies the static binding ceiling again.
+    /// The optional trace belongs only to product calls made for this catalog request.
     async fn list_tools(
         &self,
         caller: &VerifiedCaller,
         authorization: ProviderAuthorization,
+        trace: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure>;
 
     /// Invoke one tool whose identity the binding already resolved.

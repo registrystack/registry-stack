@@ -1,12 +1,28 @@
 # Deploy Registry Stack with Helm
 
-This folder is a public reference. It is not a supported product and has not been checked for production use. Release tags carry it with the rest of the source tree, but no packaged chart is published as a release artifact.
+This folder is a reference. It shows one way to run Registry Stack on a single
+K3s server.
+
+It is outside the Registry Stack 1.0 compatibility promise. Release tags carry
+this folder in the source tree, and no packaged chart is published as a release
+artifact. Its values, templates, and scripts can change in any release with no
+deprecation period. See the chart README for
+[what CI tests and does not test](helm/registry-stack/README.md#tested-scope)
+and
+[what a supported Kubernetes profile requires](helm/registry-stack/README.md#what-a-supported-kubernetes-profile-requires)
+([GH#497](https://github.com/registrystack/registry-stack/issues/497)). If your
+institution requires Kubernetes, treat this chart as a starting point that you
+own and rehearse install, upgrade, backup, restore, and node failure on your
+own infrastructure before relying on it. For a first deployment, start from the
+[Compose reference host](examples/business-registration/README.md), which Stack
+release candidates that ship `registry-session` run against in the
+`reference-host` workflow job.
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-The chart's `appVersion` gives the reference product image and tool versions. Read it with `helm show chart deploy/helm/registry-stack | yq -r '.appVersion'` from the repository root. Authenticate that release's manifest using the [release verification procedure](../release/VERIFY.md), then use the product image digests it lists. The local BReg values include the reference release's BReg digest. Use this checkout for the chart, preparation scripts and reference host image build. Local checks verified the reference manifest and native Session CLI. Full deployment with the complete reference release image and tool set is still unverified. For a source build, use the tools and product images from the same commit, push each image to a registry your cluster can pull from, and set its repository and digest in the values. Record the chart revision and the image digests with the installation.
+The chart's `appVersion` gives the reference product image and tool versions. Read it with `helm show chart deploy/helm/registry-stack | yq -r '.appVersion'` from the repository root. Authenticate that release's manifest using the [release verification procedure](../release/VERIFY.md), then use the product image digests it lists. The local BReg values include the reference release's BReg digest. Use this checkout for the chart, preparation scripts, and reference host image build. Full deployment with a release's published images and tools on the chart is not tested in CI. See [Tested scope](helm/registry-stack/README.md#tested-scope). For a source build, use the tools and product images from the same commit, push each image to a registry your cluster can pull from, and set its repository and digest in the values. Record the chart revision and the image digests with the installation.
 
-The deployment commands use Python 3.11 or newer. Both supported Ubuntu releases provide a suitable Python version. Helm 4 is the only supported Helm version. The install section installs it.
+The deployment commands use Python 3.11 or newer. Both Ubuntu releases provide a suitable Python version. The chart and scripts are tested with Helm 4 only. The install section installs a pinned Helm 4 binary.
 
 ## Plan one installation
 
@@ -355,7 +371,7 @@ cluster a distinct Session Pod loopback relay port in the command and values.
 Both routes reach the same application Service port 9200. Its relay forwards
 to the page host on the application Pod's loopback at port 8200. For a single
 page cluster, omit the second entry in both places. If the service has product
-routes, the chart supports served `breg` and `casework` targets. Set a distinct
+routes, the chart accepts served `breg` and `casework` targets. Set a distinct
 Session relay port for each such route and enable the target workload.
 
 Create the release namespace before provisioning claims. Archive the bundle
@@ -448,7 +464,7 @@ to sign-in. Sign in with an authorised account and check the page and its assets
 
 Use [Generate and review a Helm service bundle](#generate-and-review-a-helm-service-bundle) to prepare the files for this installation.
 
-This walkthrough adds the business-registration service project (the [Compose reference host](examples/business-registration/README.md)'s project) to the single server: Registry Session and its gateway as the public front, and the page and function host behind it. The chart's [Session, gateway and application input contract](helm/registry-stack/README.md#session-gateway-and-application-input-contract) defines each input. The CI job `deploy/helm/registry-stack/tests/cluster/run-one-host.sh` is a serving smoke for these values: on a throwaway cluster it serves the project through Session, its gateway and the host, and probes signed-out refusals, the sign-in redirect and function egress on K3s with NetworkPolicy enabled. It provisions the BReg database roles outside the chart. Then `stack_operator.py` installs the release, which runs the BReg plan, initial apply, status and doctor Jobs, and the run checks status, stops the release and reopens it with `install` before it probes. It then runs a chart-only Helm upgrade with the original values and checks that `install` and `stop` refuse the stale bundle while retaining the resulting Helm revision. The chart contract tests render every operator Job from these one-host values, including the successor plan and apply. The examples use the namespace and release `directory`, the public origin `https://apply.example.org` and the issuer `https://identity.example.org`.
+This walkthrough adds the business-registration service project (the [Compose reference host](examples/business-registration/README.md)'s project) to the single server: Registry Session and its gateway as the public front, and the page and function host behind it. The chart's [Session, gateway and application input contract](helm/registry-stack/README.md#session-gateway-and-application-input-contract) defines each input. The path-gated `chart-cluster` CI job runs `deploy/helm/registry-stack/tests/cluster/run-one-host.sh` as a serving smoke on a disposable single-node K3s cluster in k3d (Traefik disabled) with CI-profile binaries built from the same commit. ThunderID and PostgreSQL run in Compose outside the cluster, where BReg and Casework databases are provisioned. `stack_operator.py` installs the release (running the BReg plan, initial apply, status, and doctor Jobs), checks status, stops the release, and reopens it with `install`. Through `kubectl port-forward`, the run probes signed-out refusals, the sign-in redirect, a browser business-registration and Casework review-door journey, and function egress (`prove-egress.sh`) with NetworkPolicy enabled. It then runs a chart-only Helm upgrade with unchanged values and checks that `install` and `stop` refuse the stale bundle while retaining the Helm revision, which is distinct from a release-to-release upgrade. The chart contract tests render every operator Job from these one-host values, including the successor plan and apply. See [Tested scope](helm/registry-stack/README.md#tested-scope) for exact triggers and limitations. The examples use the namespace and release `directory`, the public origin `https://apply.example.org` and the issuer `https://identity.example.org`.
 
 Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
 

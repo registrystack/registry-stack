@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use registry_platform_audit::AuditWriter;
+use registry_platform_audit::{AuditWriter, OperatorReference};
 use registry_platform_config::SecretResolver;
 use registry_scheduling::audit::{with_event_id, SchedulingAudit};
 use registry_scheduling::config::RuntimeConfig;
@@ -36,32 +36,30 @@ use uuid::Uuid;
 
 /// The keyed-hash class of an operator reference.
 const OPERATOR_REFERENCE_CLASS: &str = "scheduling-operator-reference-v1";
-/// The bounds of the operator text apply records.
+/// The bounds of the `--backup` references apply records.
 pub(crate) const MAX_OPERATOR_TEXT_BYTES: usize = 256;
 pub(crate) const MAX_BACKUP_REFERENCES: usize = 16;
 
-/// Parse one `--operator-reference` value: non-empty, bounded, and free of
-/// control characters.
+/// Parse one `--operator-reference` value under the shared grammar,
+/// preserving the accepted text unchanged. The reason names the flag and
+/// never the value, since a usage error repeats it.
 pub(crate) fn parse_operator_reference(value: &str) -> Result<String, String> {
-    bounded_operator_text("--operator-reference", value)
+    OperatorReference::parse(value)
+        .map(|reference| reference.as_str().to_owned())
+        .map_err(|error| format!("--operator-reference: {error}"))
 }
 
-/// Parse one `--backup` value under the same bounds as
-/// `--operator-reference`.
-pub(crate) fn parse_backup_reference(value: &str) -> Result<String, String> {
-    bounded_operator_text("--backup", value)
-}
-
+/// Parse one `--backup` value: 1 to 256 bytes, free of control characters.
 /// The reasons name the flag and never the value, since a usage error
 /// repeats them.
-fn bounded_operator_text(flag: &str, value: &str) -> Result<String, String> {
+pub(crate) fn parse_backup_reference(value: &str) -> Result<String, String> {
     if value.is_empty() || value.len() > MAX_OPERATOR_TEXT_BYTES {
         return Err(format!(
-            "{flag} must be between 1 and {MAX_OPERATOR_TEXT_BYTES} bytes"
+            "--backup must be between 1 and {MAX_OPERATOR_TEXT_BYTES} bytes"
         ));
     }
     if value.chars().any(char::is_control) {
-        return Err(format!("{flag} must not contain control characters"));
+        return Err("--backup must not contain control characters".to_owned());
     }
     Ok(value.to_owned())
 }
@@ -425,6 +423,10 @@ fn apply_audited(
     sink: Option<Box<dyn io::Write + Send>>,
     declared: DeclaredPosture,
 ) -> Result<Value> {
+    let operator_reference = operator_reference
+        .map(parse_operator_reference)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
     let loaded = load(config_path, declared)?;
     let runtime_store = connect_runtime(&loaded)?;
     let store = PostgresStore::connect_migration(
@@ -476,6 +478,7 @@ fn apply_audited(
     };
     let activation_id = Uuid::new_v4();
     let operator_reference_hash = operator_reference
+        .as_deref()
         .map(|reference| {
             hasher.audit_reference_hash(
                 OPERATOR_REFERENCE_CLASS,
@@ -652,14 +655,158 @@ pub fn status(config_path: &Path, declared: DeclaredPosture) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+    use registry_platform_audit::InvalidOperatorReference;
+    use registry_scheduling::config::DEFAULT_POSTURE;
+
     use super::*;
+
+    fn max_operator_ref() -> String {
+        let value = format!(
+            "A.b_c:d/e#f-{}",
+            "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - 12)
+        );
+        assert_eq!(value.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS);
+        value
+    }
+
+    fn too_long_operator_ref() -> String {
+        let value = format!("A{}", "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS));
+        assert_eq!(value.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+        value
+    }
+
+    fn assert_operator_refusal(case: &str, message: &str, leak: Option<&str>) {
+        let guidance = InvalidOperatorReference.to_string();
+        assert!(
+            message.contains("--operator-reference") && message.contains(&guidance),
+            "{case}"
+        );
+        if let Some(token) = leak {
+            assert!(!message.contains(token), "leaked value: {case}");
+        }
+    }
 
     #[test]
     fn operator_text_is_bounded_and_printable() {
-        assert_eq!(parse_operator_reference("change 42").unwrap(), "change 42");
-        assert!(parse_operator_reference("").is_err());
-        assert!(parse_backup_reference(&"x".repeat(MAX_OPERATOR_TEXT_BYTES + 1)).is_err());
-        assert!(parse_backup_reference("line\nbreak").is_err());
+        let max_operator = max_operator_ref();
+        for (case, value) in [
+            ("1-lower", "a"),
+            ("1-digit", "7"),
+            ("1-upper", "Z"),
+            ("punctuation", "a.b_c:d/e#f-g"),
+            ("64-char", max_operator.as_str()),
+        ] {
+            assert!(
+                parse_operator_reference(value).as_deref() == Ok(value),
+                "{case}"
+            );
+        }
+
+        let too_long = too_long_operator_ref();
+        for (case, value) in [
+            ("blank", ""),
+            ("65-char", too_long.as_str()),
+            ("lead-dot", ".CHG-42"),
+            ("lead-underscore", "_CHG-42"),
+            ("lead-colon", ":CHG-42"),
+            ("lead-slash", "/CHG-42"),
+            ("lead-hash", "#CHG-42"),
+            ("lead-hyphen", "-CHG-42"),
+            ("space", "change 42"),
+            ("lead-space", " CHG-42"),
+            ("trail-space", "CHG-42 "),
+            ("lead-tab", "\tCHG-42"),
+            ("trail-tab", "CHG-42\t"),
+            ("newline", "change\n42"),
+            ("cr", "CHG-42\r"),
+            ("nul", "CHG\u{0}42"),
+            ("non-ascii-trail", "CHG-é"),
+            ("non-ascii-lead", "Ö1"),
+            ("non-ascii-zwsp", "CHG-42\u{200b}"),
+            ("disallowed-punct", "CHG@42"),
+        ] {
+            let Err(error) = parse_operator_reference(value) else {
+                panic!("expected refusal: {case}");
+            };
+            assert_operator_refusal(case, &error, (!value.is_empty()).then_some(value));
+        }
+
+        // Backup references keep their 1..=256 byte non-control bounds and accept spaces.
+        let max_backup = "x".repeat(MAX_OPERATOR_TEXT_BYTES);
+        let too_long_backup = "x".repeat(MAX_OPERATOR_TEXT_BYTES + 1);
+        for (case, value) in [("space", "change 42"), ("256-byte", max_backup.as_str())] {
+            assert!(
+                parse_backup_reference(value).as_deref() == Ok(value),
+                "{case}"
+            );
+        }
+        for (case, value) in [
+            ("blank", ""),
+            ("257-byte", too_long_backup.as_str()),
+            ("control", "line\nbreak"),
+        ] {
+            assert!(parse_backup_reference(value).is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn apply_refuses_invalid_operator_reference_before_loading_config() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let missing = root.path().join("missing-runtime.yaml");
+        let canary = "apply-canary-8e4c1b";
+        let spaced = format!("change {canary}");
+        let too_long = too_long_operator_ref();
+        let guidance = InvalidOperatorReference.to_string();
+
+        for (case, value, leak) in [
+            ("blank", "", None),
+            ("space", spaced.as_str(), Some(canary)),
+            ("lead-hyphen", "-CHG-42", Some("-CHG-42")),
+            ("65-char", too_long.as_str(), Some(too_long.as_str())),
+            ("control", "CHG\n42", Some("CHG\n42")),
+            ("non-ascii", "CHG-é", Some("CHG-é")),
+        ] {
+            let Err(error) = apply(&missing, Some(value), &[], DEFAULT_POSTURE) else {
+                panic!("expected refusal: {case}");
+            };
+            assert!(
+                !error.chain().any(|cause| cause.is::<io::Error>()),
+                "{case}"
+            );
+            let rendered = format!("{error:#}");
+            assert!(
+                !rendered.contains("resolving the Scheduling runtime configuration"),
+                "{case}"
+            );
+            assert_operator_refusal(case, &rendered, leak);
+        }
+
+        // Absent or valid operator references pass validation and hit missing-file load.
+        let max_valid = max_operator_ref();
+        for (case, value) in [
+            ("absent", None),
+            ("short", Some("CHG-42")),
+            ("64-char", Some(max_valid.as_str())),
+        ] {
+            let Err(error) = apply(&missing, value, &[], DEFAULT_POSTURE) else {
+                panic!("expected missing-file error: {case}");
+            };
+            assert!(
+                error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+                }),
+                "{case}"
+            );
+            let rendered = format!("{error:#}");
+            assert!(
+                rendered.contains("resolving the Scheduling runtime configuration")
+                    && !rendered.contains(&guidance),
+                "{case}"
+            );
+        }
     }
 
     #[test]

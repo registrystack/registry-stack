@@ -1461,7 +1461,7 @@ step_issuer() {
 	adapter)
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT/project.yaml" \
 			--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml" \
-			--pack "$PROJECT/pack.yaml" --runtime "$RUNTIME_FILE"
+			--pack "$PROJECT/pack.yaml" --runtime-config "$RUNTIME_FILE"
 		;;
 	evidence)
 		# The check and package commands resolve their matching runtime as a child.

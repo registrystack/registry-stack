@@ -710,3 +710,67 @@ fn payments_check_pack_ignores_posture_environment() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[test]
+fn payments_check_pack_emits_pack_version_beside_cli_version_without_collision() {
+    let directory = tempfile::tempdir().unwrap();
+    let (synthetic_pack, synthetic_digest) =
+        write_simulator_provider_pack(directory.path(), "provider-alpha");
+    let fixture_pack = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/packs/payment-simulator/pack.yaml");
+    let fixture_digest =
+        registry_platform_config::sha256_uri(&std::fs::read(&fixture_pack).unwrap());
+
+    for (pack, expected_id, expected_digest) in [
+        (&synthetic_pack, "provider-alpha", synthetic_digest),
+        (&fixture_pack, "payment-simulator", fixture_digest),
+    ] {
+        let (code, report) = run_json(vec![
+            "adapterctl".into(),
+            "--format=json".into(),
+            "payments".into(),
+            "check-pack".into(),
+            pack.display().to_string(),
+        ]);
+        assert_eq!(code, ExitCode::SUCCESS, "check-pack should succeed");
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["command"], "payments check-pack");
+        assert_eq!(report["status"], "complete");
+        assert_eq!(
+            report["version"],
+            registry_platform_buildinfo::DISPLAY_VERSION
+        );
+        assert_eq!(report["packId"], expected_id);
+        assert_eq!(report["packVersion"], "1");
+        assert_ne!(
+            report["version"], report["packVersion"],
+            "CLI version and packVersion must remain distinct"
+        );
+        assert_eq!(report["capabilities"], json!(["collection"]));
+        assert_eq!(report["digest"], expected_digest);
+        assert_eq!(report["diagnostics"], json!([]));
+    }
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = registry_adapterctl::main_entry_from(
+        [
+            "adapterctl",
+            "payments",
+            "check-pack",
+            synthetic_pack.to_str().unwrap(),
+        ],
+        &mut stdout,
+        &mut stderr,
+    );
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert!(stderr.is_empty(), "human check-pack stderr must be empty");
+    let human = String::from_utf8(stdout).unwrap();
+    assert!(human.contains("payments check-pack completed."));
+    assert!(human.contains("packId: provider-alpha\n"));
+    assert!(human.contains("packVersion: 1\n"));
+    assert!(
+        !human.contains(registry_platform_buildinfo::DISPLAY_VERSION),
+        "human output must not inject the JSON envelope CLI version"
+    );
+}

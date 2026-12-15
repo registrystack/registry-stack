@@ -73,7 +73,8 @@ pub struct UpdateReport {
     pub components: Vec<String>,
     pub added_components: Vec<String>,
     pub download_bytes: u64,
-    pub preview: bool,
+    #[serde(rename = "dryRun")]
+    pub dry_run: bool,
     pub activated: bool,
 }
 
@@ -396,11 +397,11 @@ pub fn install(
 pub fn update(
     options: &ManagerOptions,
     release: &str,
-    preview: bool,
+    dry_run: bool,
 ) -> Result<UpdateReport, ManagerError> {
     parse_release_version(release).map_err(ManagerError::domain)?;
     let store = GenerationStore::new(&options.install_root, &options.bin_dir);
-    if preview {
+    if dry_run {
         let current = store.acquire_current().map_err(manager_current_error)?;
         let active = read_active_release(current.path())?;
         let plan = prepare_update(&active, release, options.asset_dir.clone())?;
@@ -416,7 +417,7 @@ pub fn update(
             } else {
                 plan.download_bytes
             },
-            preview: true,
+            dry_run: true,
             activated: false,
         });
     }
@@ -436,7 +437,7 @@ pub fn update(
             components: plan.components,
             added_components: Vec::new(),
             download_bytes: 0,
-            preview: false,
+            dry_run: false,
             activated: false,
         });
     }
@@ -508,7 +509,7 @@ pub fn update(
         components: plan.components,
         added_components: plan.added_components,
         download_bytes: plan.download_bytes,
-        preview: false,
+        dry_run: false,
         activated: true,
     })
 }

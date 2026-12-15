@@ -8,14 +8,15 @@ use std::sync::{atomic::Ordering, Arc};
 
 use axum::http::StatusCode;
 use axum_test::{TestResponse, TestServer};
-use common::{bearer, Harness, Options, HOST, READ_SCOPE};
+use common::{assert_audit_trace_pair, bearer, Harness, Options, HOST, READ_SCOPE};
 use registry_evidence_oid4vp::{
     metrics::Event,
     response::Submission,
     service::{build_app, VerifierService},
-    session::{Clock, Prior},
+    session::{audit_ref, Clock, Prior},
 };
 use registry_platform_crypto::jwe::{encrypt_compact_ecdh_es_for_tests, JweEnc};
+use registry_platform_httpsec::response_trace_id;
 use registry_platform_testing::assert_json_absent_strings;
 use serde_json::{json, Map, Value};
 
@@ -854,6 +855,7 @@ async fn held_presentation_bytes_are_bounded_across_the_store() {
 
     // One byte more is refused: 503, retryable, and the session stays pending.
     let over = start(&harness, &server, &service, "national-id", "user-1").await;
+    let before_refusal = harness.audit_entries().len();
     let refused = post_response(
         &server,
         &over.request_id,
@@ -861,6 +863,10 @@ async fn held_presentation_bytes_are_bounded_across_the_store() {
     )
     .await;
     refused.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+    let refusal_trace = response_trace_id(refused.headers())
+        .unwrap()
+        .as_str()
+        .to_owned();
     assert!(refused.maybe_header("retry-after").is_some());
     assert_eq!(
         refused.json::<Value>(),
@@ -874,10 +880,16 @@ async fn held_presentation_bytes_are_bounded_across_the_store() {
         .await;
     assert_eq!(pending.json::<Value>()["status"], "pending");
 
-    // The refusal is audited, without the presentation.
-    let journal = harness.audit_journal();
-    assert!(journal.contains("response_refusal"), "{journal}");
-    assert!(journal.contains("held_presentation_budget"), "{journal}");
+    // The refusal is audited under the 503 response trace, without the presentation.
+    let refusal_entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &refusal_entries[before_refusal..],
+        "response_refusal",
+        "held_presentation_budget",
+        &audit_ref(&over.reference),
+        &refusal_trace,
+        &["traceparent", "tracestate"],
+    );
 
     // A wallet error holds no presentation, so it is not refused.
     let failed = start(&harness, &server, &service, "national-id", "user-1").await;
@@ -1942,4 +1954,276 @@ async fn read_refuses_acting_for_headers_without_consuming_the_presentation_and_
         payload["vp_token"]
     );
     assert_eq!(service.store().held_presentation_bytes(), 0);
+}
+
+#[tokio::test]
+async fn wallet_responses_and_evidence_reads_audit_each_requests_response_trace() {
+    const TRACE_A: &str = "0123456789abcdef0123456789abcdef";
+    const TRACE_B: &str = "fedcba9876543210fedcba9876543210";
+    const TRACE_C: &str = "11112222333344445555666677778888";
+    const SPAN: &str = "1122334455667788";
+    const CANARY: &str = "vendor=wallet-trace-canary";
+
+    let harness = Harness::new(&Options::default()).await;
+    let (server, service) = harness.server().await;
+    let issuer = harness.idp.issuer();
+    let evidence_token = harness.evidence_token();
+
+    let exchange = start(&harness, &server, &service, "national-id", "user-1").await;
+    let session_ref = audit_ref(&exchange.reference);
+    let create_trace = harness.audit_entries()[0]["record"]["traceId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Refused wallet response (absent traceparent -> generated fallback).
+    let before = harness.audit_entries().len();
+    let bad_jwe = seal(
+        &exchange,
+        &national_id_payload(&exchange),
+        JweEnc::A128Gcm,
+        Some("bad-kid"),
+    );
+    let refused = post_response(&server, &exchange.request_id, &bad_jwe).await;
+    assert_refused(&refused);
+    let refusal_trace = response_trace_id(refused.headers())
+        .unwrap()
+        .as_str()
+        .to_owned();
+    assert_ne!(refusal_trace, create_trace);
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "response_refusal",
+        "decryption",
+        &session_ref,
+        &refusal_trace,
+        &[
+            CANARY,
+            &create_trace,
+            PID_VALUE,
+            "traceparent",
+            "tracestate",
+        ],
+    );
+
+    // Accepted wallet response (malformed traceparent + tracestate -> generated fallback).
+    let before = entries.len();
+    let good_jwe = seal_to_session(&exchange, &national_id_payload(&exchange));
+    let accepted = server
+        .post(&format!("/v1/responses/{}", exchange.request_id))
+        .content_type("application/x-www-form-urlencoded")
+        .add_header("traceparent", "malformed-trace")
+        .add_header("tracestate", CANARY)
+        .bytes(format!("response={good_jwe}").into())
+        .await;
+    accepted.assert_status_ok();
+    assert!(accepted.maybe_header("tracestate").is_none());
+    let accept_trace = response_trace_id(accepted.headers())
+        .unwrap()
+        .as_str()
+        .to_owned();
+    assert_ne!(accept_trace, create_trace);
+    assert_ne!(accept_trace, refusal_trace);
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "response_acceptance",
+        "accepted",
+        &session_ref,
+        &accept_trace,
+        &[
+            CANARY,
+            "malformed-trace",
+            &create_trace,
+            &refusal_trace,
+            PID_VALUE,
+            "traceparent",
+            "tracestate",
+        ],
+    );
+
+    // Identical retry succeeds without adding an audit entry.
+    let count_before_retry = entries.len();
+    post_response(&server, &exchange.request_id, &good_jwe)
+        .await
+        .assert_status_ok();
+    assert_eq!(harness.audit_entries().len(), count_before_retry);
+
+    // Foreign Evidence read (valid inbound trace) does not consume.
+    let before = harness.audit_entries().len();
+    let header_a = format!("00-{TRACE_A}-{SPAN}-01");
+    let foreign = server
+        .post("/v1/presentations/read")
+        .add_header("authorization", bearer(&evidence_token))
+        .add_header("traceparent", header_a.as_str())
+        .add_header("tracestate", CANARY)
+        .json(&json!({
+            "reference": exchange.reference,
+            "principal": {"issuer": issuer, "subject": "user-2"},
+        }))
+        .await;
+    foreign.assert_status_not_found();
+    assert_eq!(
+        response_trace_id(foreign.headers()).unwrap().as_str(),
+        TRACE_A
+    );
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "evidence_read",
+        "principal_mismatch",
+        &session_ref,
+        TRACE_A,
+        &[
+            CANARY,
+            SPAN,
+            &header_a,
+            &accept_trace,
+            "traceparent",
+            "tracestate",
+        ],
+    );
+    assert!(service.store().held_presentation_bytes() > 0);
+
+    // Valid Evidence read (duplicated inbound trace -> generated fallback) consumes and releases bytes.
+    let before = entries.len();
+    let header_b = format!("00-{TRACE_B}-{SPAN}-01");
+    let delivered = server
+        .post("/v1/presentations/read")
+        .add_header("authorization", bearer(&evidence_token))
+        .add_header("traceparent", header_a.as_str())
+        .add_header("traceparent", header_b.as_str())
+        .add_header("tracestate", CANARY)
+        .json(&json!({
+            "reference": exchange.reference,
+            "principal": {"issuer": issuer, "subject": "user-1"},
+        }))
+        .await;
+    delivered.assert_status_ok();
+    assert!(delivered.maybe_header("tracestate").is_none());
+    let deliver_trace = response_trace_id(delivered.headers())
+        .unwrap()
+        .as_str()
+        .to_owned();
+    assert_ne!(deliver_trace, TRACE_A);
+    assert_ne!(deliver_trace, TRACE_B);
+    assert_ne!(deliver_trace, accept_trace);
+    assert_eq!(service.store().held_presentation_bytes(), 0);
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "evidence_read",
+        "delivered_and_consumed",
+        &session_ref,
+        &deliver_trace,
+        &[
+            CANARY,
+            TRACE_A,
+            TRACE_B,
+            SPAN,
+            PID_VALUE,
+            "traceparent",
+            "tracestate",
+        ],
+    );
+
+    // Post-consumption read (valid inbound trace C) answers 404 and records trace C.
+    let before = entries.len();
+    let header_c = format!("00-{TRACE_C}-{SPAN}-01");
+    let gone = server
+        .post("/v1/presentations/read")
+        .add_header("authorization", bearer(&evidence_token))
+        .add_header("traceparent", header_c.as_str())
+        .json(&json!({
+            "reference": exchange.reference,
+            "principal": {"issuer": issuer, "subject": "user-1"},
+        }))
+        .await;
+    gone.assert_status_not_found();
+    assert_eq!(response_trace_id(gone.headers()).unwrap().as_str(), TRACE_C);
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "evidence_read",
+        "not_found",
+        &session_ref,
+        TRACE_C,
+        &[SPAN, &header_c, &deliver_trace, "traceparent", "tracestate"],
+    );
+
+    // Wallet error (valid inbound trace B) and its consuming 422 read (absent trace -> fallback).
+    let failed = start(&harness, &server, &service, "national-id", "user-1").await;
+    let failed_ref = audit_ref(&failed.reference);
+    let before = harness.audit_entries().len();
+    let error_jwe = seal_to_session(
+        &failed,
+        &json!({
+            "error": "access_denied",
+            "error_description": PID_VALUE,
+            "state": failed.state,
+        }),
+    );
+    let wallet_err = server
+        .post(&format!("/v1/responses/{}", failed.request_id))
+        .content_type("application/x-www-form-urlencoded")
+        .add_header("traceparent", header_b.as_str())
+        .add_header("tracestate", CANARY)
+        .bytes(format!("response={error_jwe}").into())
+        .await;
+    wallet_err.assert_status_ok();
+    assert_eq!(
+        response_trace_id(wallet_err.headers()).unwrap().as_str(),
+        TRACE_B
+    );
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "wallet_error",
+        "access_denied",
+        &failed_ref,
+        TRACE_B,
+        &[
+            CANARY,
+            SPAN,
+            &header_b,
+            PID_VALUE,
+            "traceparent",
+            "tracestate",
+        ],
+    );
+
+    let before = entries.len();
+    let failed_read = read(
+        &server,
+        &evidence_token,
+        &failed.reference,
+        &issuer,
+        "user-1",
+    )
+    .await;
+    failed_read.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let failed_read_trace = response_trace_id(failed_read.headers())
+        .unwrap()
+        .as_str()
+        .to_owned();
+    assert_ne!(failed_read_trace, TRACE_B);
+    let entries = harness.audit_entries();
+    assert_audit_trace_pair(
+        &entries[before..],
+        "evidence_read",
+        "failed_and_consumed",
+        &failed_ref,
+        &failed_read_trace,
+        &[TRACE_B, PID_VALUE, "traceparent", "tracestate"],
+    );
+    read(
+        &server,
+        &evidence_token,
+        &failed.reference,
+        &issuer,
+        "user-1",
+    )
+    .await
+    .assert_status_not_found();
 }

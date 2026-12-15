@@ -21,7 +21,7 @@ Registry Stack ships pre-1.0 (`v0.x`) releases without a hosted service or SLA: 
 Check the [release page](https://github.com/registrystack/registry-stack/releases) for exact per-version installers, binaries, client packages, and image digests:
 
 - **Supported binaries and clients**: Linux GNU binaries require glibc 2.34 or newer (installers reject musl/Alpine and older glibc, and test-launch verified binaries before switching active versions). Python wheels target `manylinux_2_17` (no `musllinux`). Container images are `linux/amd64` only (arm64 hosts need emulation). macOS executables target arm64. No Windows, Intel macOS, musl, Homebrew, `cargo binstall`, apt/apk/yum, Nix, winget, or Scoop packages are published.
-- **No released orchestrator packaging**: releases publish no Helm chart, Compose bundle, Kubernetes operator, or hosted service (the repository keeps an unsupported reference K3s Helm chart, and the Base Registry Engine (BReg) quickstart binds loopback only).
+- **No released orchestrator packaging**: releases publish no Helm chart, Compose bundle, Kubernetes operator, or hosted service (release tags carry a reference Helm chart in the source tree for a single-server K3s installation, outside the [1.0 compatibility promise](../../reference/api-stability/#outside-the-promise), and the Base Registry Engine (BReg) quickstart binds loopback only). See the [chart tested scope](https://github.com/registrystack/registry-stack/blob/main/deploy/helm/registry-stack/README.md#tested-scope) for what CI runs and [GH#497](https://github.com/registrystack/registry-stack/issues/497) for a supported Kubernetes profile.
 
 {/* Evidence: release/scripts/release_candidate.py, _release_payload_inventory and _candidate_image_names;
     release/scripts/release_roster.py; release/glibc-floor.env;
@@ -29,7 +29,8 @@ Check the [release page](https://github.com/registrystack/registry-stack/release
     crates/registry-evidencectl/install.sh; crates/registry-scheduling/install.sh;
     crates/registry-adapter/install.sh; release/scripts/macos_fips_packaging.py;
     crates/registry-stack-client-node/npm/linux-arm64-gnu/package.json;
-    crates/registry-rstack-dev/src/docker.rs, container_name. */}
+    crates/registry-rstack-dev/src/docker.rs, container_name;
+    deploy/helm/registry-stack/README.md. */}
 
 ## Where each product states its limits
 

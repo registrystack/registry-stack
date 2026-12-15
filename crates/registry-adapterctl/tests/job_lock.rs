@@ -64,6 +64,11 @@ fn run_json(arguments: &[&str]) -> (ExitCode, Value) {
         report["ok"] == json!(true),
         "ok must track the exit code: {report}"
     );
+    assert_eq!(
+        report["version"],
+        registry_platform_buildinfo::DISPLAY_VERSION,
+        "{report}"
+    );
     (exit, report)
 }
 
@@ -98,11 +103,11 @@ fn job_check(root: &tempfile::TempDir, extra: &[&str]) -> (ExitCode, Value) {
         "check",
         pack.as_str(),
         job.as_str(),
-        "--runtime",
+        "--runtime-config",
         runtime.as_str(),
         "--profile",
         profile.as_str(),
-        "--project",
+        "--project-file",
         project.as_str(),
     ];
     arguments.extend_from_slice(extra);

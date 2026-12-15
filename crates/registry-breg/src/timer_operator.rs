@@ -13,12 +13,12 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::audit::RegistryAudit;
+use crate::migration::operator_reference_is_well_formed;
 
 pub const DEFAULT_TIMER_LIST_LIMIT: u16 = 50;
 /// Fixed upper bound enforced by the CLI before it opens deployment configuration.
 pub const MAXIMUM_TIMER_LIST_LIMIT: u16 = 200;
 const MAX_TIMER_CURSOR_BYTES: usize = 256;
-const MAX_OPERATOR_REFERENCE_BYTES: usize = 512;
 const MAX_REASON_BYTES: usize = 1024;
 const TIMER_CURSOR_VERSION: u8 = 1;
 const TIMER_OPERATOR_AUDIT_SCHEMA: &str = "breg-timer-operator-audit/v1";
@@ -556,7 +556,8 @@ impl TimerOperatorAuditContext {
         request: &ValidatedTimerRetry,
     ) -> Result<Self, TimerOperatorError> {
         let mut context = Self::new(
-            service,
+            service.audit.profile(),
+            &service.activation_id,
             "breg.timer.retry",
             &request.operator_reference,
             &request.reason,
@@ -575,7 +576,8 @@ impl TimerOperatorAuditContext {
         request: &ValidatedTimerControlChange,
     ) -> Result<Self, TimerOperatorError> {
         let mut context = Self::new(
-            service,
+            service.audit.profile(),
+            &service.activation_id,
             operation.operation_id(),
             &request.operator_reference,
             &request.reason,
@@ -585,17 +587,18 @@ impl TimerOperatorAuditContext {
     }
 
     fn new(
-        service: &TimerOperatorService,
+        audit_profile: &AuditProfile,
+        activation_id: &str,
         operation: &'static str,
         operator_reference: &str,
         reason: &str,
     ) -> Result<Self, TimerOperatorError> {
         let correlation = Uuid::new_v4().hyphenated().to_string();
         let mut context = Self {
-            audit_profile: service.audit.profile().clone(),
+            audit_profile: audit_profile.clone(),
             correlation,
             operation,
-            activation_id: service.activation_id.clone(),
+            activation_id: activation_id.to_owned(),
             operator_reference: String::new(),
             reason_reference: String::new(),
             occurrence_reference: None,
@@ -942,10 +945,11 @@ pub struct ValidatedTimerRetry {
 
 impl TimerRetryRequest<'_> {
     pub fn validate(&self) -> Result<ValidatedTimerRetry, TimerOperatorError> {
-        if self.expected_attempt_count > i32::MAX as u32 {
+        if self.expected_attempt_count > i32::MAX as u32
+            || !operator_reference_is_well_formed(self.operator_reference)
+        {
             return Err(TimerOperatorError::OperationRefused);
         }
-        validate_operator_text(self.operator_reference, MAX_OPERATOR_REFERENCE_BYTES)?;
         validate_operator_text(self.reason, MAX_REASON_BYTES)?;
         Ok(ValidatedTimerRetry {
             occurrence_id: self.occurrence_id,
@@ -971,10 +975,11 @@ pub struct ValidatedTimerControlChange {
 
 impl TimerControlRequest<'_> {
     pub fn validate(&self) -> Result<ValidatedTimerControlChange, TimerOperatorError> {
-        if self.expected_control_epoch < 1 {
+        if self.expected_control_epoch < 1
+            || !operator_reference_is_well_formed(self.operator_reference)
+        {
             return Err(TimerOperatorError::OperationRefused);
         }
-        validate_operator_text(self.operator_reference, MAX_OPERATOR_REFERENCE_BYTES)?;
         validate_operator_text(self.reason, MAX_REASON_BYTES)?;
         Ok(ValidatedTimerControlChange {
             expected_control_epoch: self.expected_control_epoch,
@@ -1146,6 +1151,146 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn retry_and_control_enforce_shared_operator_reference_grammar() {
+        use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+        use crate::migration::tests::{invalid_operator_references, max_valid_operator_reference};
+
+        const CANARY: &str = "timer-lib-canary-4b2c";
+        const FREE_TEXT_REASON: &str = "retry after transient key-service outage; café ticket #42 with free text and more than 64 bytes of context";
+        assert!(FREE_TEXT_REASON.len() > MAXIMUM_OPERATOR_REFERENCE_CHARS);
+
+        let occurrence_id = Uuid::from_u128(1);
+        let max_valid = max_valid_operator_reference();
+        let mut max_reason = FREE_TEXT_REASON.to_owned();
+        max_reason.push_str(&"x".repeat(MAX_REASON_BYTES - max_reason.len()));
+        assert_eq!(max_reason.len(), MAX_REASON_BYTES);
+
+        let validate_both = |operator_reference, reason| {
+            let retry = TimerRetryRequest {
+                occurrence_id,
+                expected_attempt_count: 0,
+                operator_reference,
+                reason,
+            }
+            .validate();
+            let control = TimerControlRequest {
+                expected_control_epoch: 1,
+                operator_reference,
+                reason,
+            }
+            .validate();
+            (retry, control)
+        };
+
+        for (operator_reference, reason) in [
+            ("a", FREE_TEXT_REASON),
+            ("Z", FREE_TEXT_REASON),
+            ("7", FREE_TEXT_REASON),
+            ("A.b_c:d/e#f-g", FREE_TEXT_REASON),
+            (max_valid.as_str(), max_reason.as_str()),
+        ] {
+            let (retry, control) = validate_both(operator_reference, reason);
+            let retry = retry.expect("valid retry request passes");
+            assert_eq!(retry.operator_reference, operator_reference);
+            assert_eq!(retry.reason, reason);
+
+            let control = control.expect("valid control request passes");
+            assert_eq!(control.operator_reference, operator_reference);
+            assert_eq!(control.reason, reason);
+        }
+
+        let mut invalid_references = invalid_operator_references(CANARY);
+        invalid_references.extend([
+            format!("{CANARY} "),
+            format!(".{CANARY}"),
+            format!("{CANARY}@1"),
+        ]);
+        for invalid in &invalid_references {
+            let (retry, control) = validate_both(invalid, FREE_TEXT_REASON);
+            for error in [
+                retry.expect_err("invalid retry operator reference is refused"),
+                control.expect_err("invalid control operator reference is refused"),
+            ] {
+                assert_eq!(error, TimerOperatorError::OperationRefused, "{invalid:?}");
+                assert_eq!(error.problem_code(), "timer.operation.refused");
+                let rendered = format!("{error:?} {error}");
+                assert!(!rendered.contains(CANARY), "{rendered}");
+            }
+        }
+
+        let over_reason = "r".repeat(MAX_REASON_BYTES + 1);
+        for invalid_reason in ["", "line\nbreak", over_reason.as_str()] {
+            let (retry, control) = validate_both(max_valid.as_str(), invalid_reason);
+            assert_eq!(
+                retry,
+                Err(TimerOperatorError::OperationRefused),
+                "{invalid_reason:?}"
+            );
+            assert_eq!(
+                control,
+                Err(TimerOperatorError::OperationRefused),
+                "{invalid_reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn timer_operator_audit_context_preserves_keyed_activation_scoped_operator_hash() {
+        use crate::migration::tests::MaintenanceFixture;
+
+        const VALUE: &str = "Ops.2026_12:inc/4#42-A";
+        const REASON: &str = "retry after transient key-service outage; ticket #42";
+
+        let fixture = MaintenanceFixture::new("timer", 0x61);
+        let build = |activation_id: &str, operator_reference: &str, reason: &str| {
+            TimerOperatorAuditContext::new(
+                fixture.keyed_audit.profile(),
+                activation_id,
+                "breg.timer.retry",
+                operator_reference,
+                reason,
+            )
+            .expect("timer audit context hashes")
+        };
+
+        let first = build(&fixture.first.activation_id, VALUE, REASON);
+        assert_eq!(
+            first.operator_reference,
+            fixture.expected_hash(TIMER_OPERATOR_REFERENCE_DOMAIN, VALUE)
+        );
+        assert_eq!(
+            first.reason_reference,
+            fixture.expected_hash(TIMER_OPERATOR_REASON_DOMAIN, REASON)
+        );
+        assert!(
+            first.operator_reference.starts_with("hmac-sha256:")
+                && !first.operator_reference.contains(VALUE)
+        );
+        assert_ne!(
+            first.operator_reference,
+            build(&fixture.second.activation_id, VALUE, REASON).operator_reference
+        );
+        assert_ne!(
+            first.operator_reference,
+            build(
+                &fixture.first.activation_id,
+                &VALUE.to_ascii_lowercase(),
+                REASON
+            )
+            .operator_reference
+        );
+        let same_text = build(&fixture.first.activation_id, VALUE, VALUE);
+        assert_ne!(same_text.operator_reference, same_text.reason_reference);
+
+        let entry = first.record("request", "started", Value::Null);
+        assert_eq!(entry["operatorReference"], first.operator_reference);
+        assert_eq!(entry["reasonReference"], first.reason_reference);
+        let rendered = entry.to_string();
+        assert!(!rendered.contains(VALUE) && !rendered.contains(REASON));
     }
 
     #[test]

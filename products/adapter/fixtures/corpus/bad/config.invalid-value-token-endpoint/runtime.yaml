@@ -1,11 +1,11 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/runtime/runtime.v1alpha1.schema.json
 #
 # Bad-corpus member config.invalid-value-token-endpoint, runtime half: checked with
-# --runtime runtime.yaml. The runtime binding must be refused with
+# --runtime-config runtime.yaml. The runtime binding must be refused with
 # exactly config.invalid-value-token-endpoint. The runtime binding carries the defect.
 #
 # Refuse with:
-#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/config.invalid-value-token-endpoint/project.yaml --runtime runtime.yaml
+#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/config.invalid-value-token-endpoint/project.yaml --runtime-config runtime.yaml
 apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
 id: case-deployment

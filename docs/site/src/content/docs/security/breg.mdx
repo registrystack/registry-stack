@@ -404,7 +404,7 @@ The [mandate check](../../reference/mandate-checks/) lets a service ask whether 
 Residuals reference these obligations by number. Runtime files for BReg, `breg-mcp`, and `breg-review` follow [How a runtime reads its file](../../reference/configuration-files/#how-a-runtime-reads-its-file), and secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
 1. **Run split database roles in production.** Startup refuses runtime roles with superuser, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, database/schema `CREATE`, `TRIGGER`, object ownership, migration-role membership, or write access to the ledger/state (`BREG-RES-02`).
-2. **Ship audit to append-only storage.** Ship `file` or `stdout` streams (including activation audit) off-host before `retentionDays` prunes them. A crash between commit and response audit leaves an unmatched request entry while revision history keeps the change.
+2. **Ship audit to append-only storage.** Ship `file` or `stdout` streams (including activation audit) off-host before `retentionDays` prunes them. A crash between commit and response audit leaves an unmatched request entry while revision history keeps the change. BReg operator commands store supplied operator references only as activation-scoped keyed hashes under `operatorReference`, so keep the original identifier in your external change or ticket record as described in [operator references across BReg commands](../../operate/breg/#operator-references-across-breg-commands).
 3. **Treat every restore as a security event.** Fence the original, run `bregctl instance-claim adopt --acknowledge-original-retired` before serving (raises claim epoch, supersedes open import authorities, holds Record timers), re-run post-backup erasures and discards, reopen only needed import authorities, and explicitly resume timers ([restore steps](../../operate/advanced/back-up-and-restore/#restore-base-registry-engine)).
 4. **Pin reviewed package digests.** Pass `--expected-digest` to `bregctl plan`/`apply` and set `package.expectedDigest`. Verify cross-organisation package provenance (for example via cosign) externally.
 5. **Rehearse migrations on restored copies.** Built-in rehearsal runs over empty tables without checking PostgreSQL major versions. Destructive migrations require backup evidence at most 31 days old.
@@ -447,6 +447,8 @@ Residuals reference these obligations by number. Runtime files for BReg, `breg-m
     PublicOrigin::parse, insecure_http_startup_diagnostic, InvalidMetricsListener, MetricsListenerConfig, review_client_respects_the_runtime_posture;
     crates/registry-platform-audit/src/writer.rs, MAX_AUDIT_RETAIN_DAYS;
     crates/registry-breg/src/audit.rs, terminal_entry, begin_attempt();
+    crates/registry-breg/src/migration.rs, operator_reference_is_well_formed() and
+    operator_reference_hash_preserves_keyed_activation_scoped_hash;
     crates/registry-breg/src/instance_claim.rs, adopt_in;
     crates/registry-breg/src/import_authority.rs, supersede_every_open;
     crates/registry-bregctl/src/lib.rs, acknowledge_original_retired, parse_expected_digest, ExternalProjectionCommand;

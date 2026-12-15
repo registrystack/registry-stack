@@ -1672,9 +1672,10 @@ class MessagingUpgradeTest(unittest.TestCase):
                 with self.assertRaisesRegex(Error, named):
                     MODULE.messaging_collections_as_maps({"providers": entries})
 
-    def rewrite(self, project: dict[str, Any], built: dict[str, Any]
+    def rewrite(self, project: dict[str, Any], built: dict[str, Any],
+                release: tuple[int, int, int] | None = None
                 ) -> tuple[str | None, Any, Any, dict[str, Any], dict[str, Any]]:
-        """Run rewrite_in_map_form over `project` with a faked new side whose
+        """Run rewrite_in_map_form over `project` with a faked side whose
         package report is `built`. Returns its result, the side, the
         Messaging object, and the project and runtime documents it left."""
         with tempfile.TemporaryDirectory() as directory, \
@@ -1688,7 +1689,7 @@ class MessagingUpgradeTest(unittest.TestCase):
             dump_json(messaging.project / "messaging.yaml", project)
             dump_json(messaging.runtime, {"package": {"root": str(messaging.package)},
                                           "identity": {"databaseId": "rehearsal"}})
-            side = unittest.mock.Mock()
+            side = unittest.mock.Mock(release=release)
             side.run_json.return_value = built
             self.printed = io.StringIO()
             try:
@@ -1710,7 +1711,7 @@ class MessagingUpgradeTest(unittest.TestCase):
                                    "identity": {"databaseId": "rehearsal"}})
         self.assertEqual(messaging.package, rebuilt)
         self.assertEqual(side.run.call_args_list, [
-            unittest.mock.call("messagingctl", "check", "--project", str(self.root / "project")),
+            unittest.mock.call("messagingctl", "check", str(self.root / "project")),
             unittest.mock.call("messagingctl", "check", "--package", str(rebuilt))])
         side.run_json.assert_called_once_with(
             "messagingctl", "--format", "json", "package", str(self.root / "project"),
@@ -1807,6 +1808,51 @@ class MessagingUpgradeTest(unittest.TestCase):
         self.assertEqual(written.pop("trustedRootCertificateRef"), reference)
         self.assertEqual(upgraded.pop("caBundleRef"), reference)
         self.assertEqual(written, upgraded)
+
+    def test_each_side_checks_an_editable_messaging_project_with_its_release_grammar(self) -> None:
+        project = Path("/tmp/messaging-project")
+        for release, expected in (
+            ((0, 59, 0), ("--project", str(project))),
+            ((0, 60, 0), (str(project),)),
+            (None, (str(project),)),
+        ):
+            with self.subTest(release=release):
+                self.assertEqual(
+                    MODULE.messaging_check_project_args(release, project),
+                    expected,
+                )
+
+    def test_author_preserves_project_flag_on_previous_release_and_uses_positional_on_current(self) -> None:
+        cases = (
+            ((0, 59, 0), ("--project",)),
+            ((0, 60, 0), ()),
+            (None, ()),
+        )
+        for release, project_prefix in cases:
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                messaging = self.messaging(root)
+                messaging.project, messaging.package = root / "project", root / "package"
+                messaging.secrets, messaging.audit, messaging.port = root, root, 1
+                side = unittest.mock.Mock(release=release)
+                with unittest.mock.patch.object(MODULE, "dump_yaml"):
+                    messaging.author(side)
+                self.assertEqual(side.run.call_args_list, [
+                    unittest.mock.call("messagingctl", "init", str(messaging.project)),
+                    unittest.mock.call("messagingctl", "check", *project_prefix, str(messaging.project)),
+                    unittest.mock.call("messagingctl", "package", str(messaging.project),
+                                       "--output", str(messaging.package)),
+                    unittest.mock.call("messagingctl", "check", "--package", str(messaging.package)),
+                ])
+
+    def test_rewrite_preserves_project_flag_when_run_with_previous_release_side(self) -> None:
+        _result, side, _messaging, _project, _runtime = self.rewrite(
+            self.LIST_FORM, {"ok": True, "projectDigest": self.REBUILT}, release=(0, 59, 0))
+        rebuilt = self.root / "package-map-form"
+        self.assertEqual(side.run.call_args_list, [
+            unittest.mock.call("messagingctl", "check", "--project", str(self.root / "project")),
+            unittest.mock.call("messagingctl", "check", "--package", str(rebuilt)),
+        ])
 
 
 # JSON is YAML, so the runtime document round-trips without PyYAML.

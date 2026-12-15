@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use registry_platform_audit::{AuditEntry, AuditRequest};
+use registry_platform_audit::{AuditEntry, AuditRequest, OperatorReference};
 use registry_platform_config::Posture;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -45,7 +45,6 @@ const MAX_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_STATEMENT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 pub(crate) const MAX_BACKUP_AGE_SECONDS: u64 = 31 * 24 * 60 * 60;
 const MAX_BACKUP_BINDING_BYTES: u64 = 64 * 1024;
-const MAX_OPERATOR_REFERENCE_BYTES: usize = 512;
 const ACTIVATION_AUDIT_OPERATION_ID: &str = "breg.activation";
 /// The audit schema of each activation's request and response entries.
 pub const ACTIVATION_AUDIT_SCHEMA: &str = "breg-activation-audit/v1";
@@ -234,8 +233,9 @@ pub enum MigrationError {
     /// the activation's request entry.
     #[error("the audit refused the activation's request entry")]
     ActivationAuditUnavailable,
-    /// The operator reference is empty, longer than 512 bytes, or carries a
-    /// control character, or the audit profile derives no keyed hash to
+    /// The operator reference does not match the shared `OperatorReference`
+    /// grammar (1 to 64 ASCII letters, digits, and `. _ : / # -`, starting with
+    /// a letter or a digit), or the audit profile derives no keyed hash to
     /// record it under.
     #[error("the operator reference is refused")]
     OperatorReference,
@@ -2652,13 +2652,13 @@ fn predecessor_baselines_match(
         && target.queries == verified.queries
 }
 
-/// Whether an operator reference is one to 512 bytes without a control
-/// character, the shape an activation records a keyed hash of.
+/// Whether an operator reference matches the shared `OperatorReference`
+/// grammar (1 to 64 ASCII letters, digits, and `. _ : / # -`, starting with
+/// a letter or a digit), the shape an activation or migration reconciliation
+/// records a keyed hash of.
 #[must_use]
 pub fn operator_reference_is_well_formed(reference: &str) -> bool {
-    !reference.is_empty()
-        && reference.len() <= MAX_OPERATOR_REFERENCE_BYTES
-        && !reference.chars().any(char::is_control)
+    OperatorReference::parse(reference).is_ok()
 }
 
 /// The binding paths an apply of this plan requires backup evidence for, in
@@ -2869,7 +2869,7 @@ fn verify_backup_digest(mut file: File, binding: &ExternalBackupBinding) -> Resu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use crate::model::{
@@ -3144,5 +3144,190 @@ mod tests {
             Err(MigrationError::BackupEvidence)
         );
         assert!(pair_backup_evidence(&required, &[]).is_err());
+    }
+
+    pub(crate) struct MaintenanceFixture {
+        pub(crate) first: ExpectedRegistryIdentity,
+        pub(crate) second: ExpectedRegistryIdentity,
+        pub(crate) migration_role: SqlIdentifier,
+        pub(crate) lock_key: RegistryLockKey,
+        pub(crate) timeouts: crate::history_maintenance::HistoryMaintenanceTimeouts,
+        pub(crate) registry: crate::model::CompiledRegistry,
+        profile: registry_platform_audit::AuditProfile,
+        pub(crate) keyed_audit: RegistryAudit,
+        pub(crate) unkeyed_audit: RegistryAudit,
+    }
+
+    impl MaintenanceFixture {
+        pub(crate) fn new(prefix: &str, key_byte: u8) -> Self {
+            let identity = |activation_id: uuid::Uuid| ExpectedRegistryIdentity {
+                package_id: format!("{prefix}-test-registry"),
+                database_id: format!("{prefix}-test-db"),
+                package_digest: format!("sha256:{}", "a".repeat(64)),
+                activation_id: activation_id.to_string(),
+                schema_fingerprint: format!("sha256:{}", "b".repeat(64)),
+            };
+            let first = identity(uuid::Uuid::from_u128(1));
+            let second = identity(uuid::Uuid::from_u128(2));
+            let migration_role = SqlIdentifier::parse("breg_migration").expect("migration role");
+            let lock_key = RegistryLockKey::derive(&first.package_id).expect("lock key");
+            let timeouts = crate::history_maintenance::HistoryMaintenanceTimeouts::new(
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            )
+            .expect("timeouts");
+            let registry = crate::external_refresh_config::tests::example_registry();
+            let profile = registry_platform_audit::AuditProfile::production_from_secret_bytes(
+                vec![key_byte; 32].into(),
+            )
+            .expect("keyed audit profile");
+            let (keyed_audit, _) = crate::audit::test_support::capturing(profile.clone());
+            let (unkeyed_audit, _) = crate::audit::test_support::capturing(
+                registry_platform_audit::AuditProfile::unkeyed_dev_only(),
+            );
+            Self {
+                first,
+                second,
+                migration_role,
+                lock_key,
+                timeouts,
+                registry,
+                profile,
+                keyed_audit,
+                unkeyed_audit,
+            }
+        }
+
+        pub(crate) fn expected_hash(&self, domain: &str, value: &str) -> String {
+            self.profile
+                .key_hasher()
+                .audit_reference_hash(domain, &self.first.activation_id, value)
+                .expect("expected reference hash derives")
+        }
+    }
+
+    pub(crate) fn max_valid_operator_reference() -> String {
+        use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+        let value = format!(
+            "A.b_c:d/e#f-{}",
+            "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - 12)
+        );
+        assert_eq!(value.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS);
+        value
+    }
+
+    pub(crate) fn invalid_operator_references(canary: &str) -> Vec<String> {
+        use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+        let over_max = format!(
+            "A{canary}{}",
+            "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - canary.len())
+        );
+        assert_eq!(over_max.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+        vec![
+            String::new(),
+            over_max,
+            "r".repeat(512),
+            format!("change {canary}"),
+            format!(" {canary}"),
+            format!("-{canary}"),
+            format!("{canary}-é"),
+            format!("{canary}\n1"),
+            format!("{canary}\r1"),
+            format!("{canary}\t1"),
+            format!("{canary}\u{0}1"),
+        ]
+    }
+
+    #[test]
+    fn operator_reference_is_well_formed_enforces_shared_grammar() {
+        use registry_platform_audit::{
+            operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS, OperatorReference,
+        };
+
+        let max_valid = max_valid_operator_reference();
+        for valid in [
+            "a",
+            "Z",
+            "7",
+            "A.b_c:d/e#f-g",
+            "OPS-1042",
+            "INC_2026.12#3",
+            max_valid.as_str(),
+        ] {
+            assert!(
+                OperatorReference::parse(valid).is_ok() && operator_reference_is_well_formed(valid),
+                "{valid:?}"
+            );
+        }
+
+        let too_long = format!("A{}", "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS));
+        let old_max = "r".repeat(512);
+        assert_eq!(too_long.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+        for invalid in [
+            "",
+            too_long.as_str(),
+            old_max.as_str(),
+            "change 42",
+            " OPS-1042",
+            "OPS-1042 ",
+            ".OPS-1",
+            "_OPS-1",
+            ":OPS-1",
+            "/OPS-1",
+            "#OPS-1",
+            "-OPS-1",
+            "OPS@1",
+            "OPS,1",
+            "OPS;1",
+            "OPS+1",
+            "OPS-é",
+            "Ö1",
+            "OPS-1\u{200b}",
+            "OPS\t1",
+            "OPS-1\n",
+            "OPS-1\r",
+            "OPS\u{0}1",
+        ] {
+            assert!(
+                OperatorReference::parse(invalid).is_err()
+                    && !operator_reference_is_well_formed(invalid),
+                "{invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn operator_reference_hash_preserves_keyed_activation_scoped_hash() {
+        use registry_platform_audit::AuditProfile;
+
+        let profile = AuditProfile::production_from_secret_bytes(vec![7; 32].into())
+            .expect("the activation audit key is valid");
+        let (audit, _capture) = crate::audit::test_support::capturing(profile.clone());
+        let first = uuid::Uuid::from_u128(1);
+        let second = uuid::Uuid::from_u128(2);
+        let value = "Ops.2026_12:inc/1#42-A";
+
+        let hashed = operator_reference_hash(&audit, first, value).expect("the reference hashes");
+        let expected = profile
+            .key_hasher()
+            .audit_reference_hash(
+                "breg-activation-operator-reference-v1",
+                &first.to_string(),
+                value,
+            )
+            .expect("the expected hash derives");
+        assert_eq!(hashed, expected);
+        assert!(hashed.starts_with("hmac-sha256:") && !hashed.contains(value));
+        assert_ne!(
+            hashed,
+            operator_reference_hash(&audit, second, value).expect("second activation hashes")
+        );
+        assert_ne!(
+            hashed,
+            operator_reference_hash(&audit, first, &value.to_ascii_lowercase())
+                .expect("case-different reference hashes")
+        );
     }
 }

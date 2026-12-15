@@ -246,6 +246,59 @@ Waiting for the catalogue cache to expire cannot replace this cutover.
     crates/registry-evidence-oid4vci/src/issuer.rs, CATALOG_LIFETIME;
     products/evidence/contracts/oid4vci-profile.yaml, honest_limits. */}
 
+### Correlate audit entries
+
+The delivery service audits two operations as paired `request` and `response` entries, including
+refused and `unfinished` entries when a request stops early:
+
+- Validated, authorised offer creation on `POST /offers` and, when `draft13Profile` is configured,
+  `POST /protocol/oid4vci/draft-13/offers`.
+- Post-claim credential delivery on `POST /credential` and, when `draft13Profile` is configured,
+  `POST /protocol/oid4vci/draft-13/credential`.
+
+Unauthenticated or malformed offer refusals, token exchanges, unknown codes or tokens, and `/nonce`
+requests write no audit entries, even with a valid `traceparent` header.
+
+When an audited request carries one valid W3C Trace Context v0 `traceparent`, both audit halves
+record its trace identifier in `record.traceId`.
+To match an audited HTTP call to its journal pair, filter the journal by `record.traceId` using
+the trace identifier your caller sent.
+When `traceparent` is absent, malformed, or repeated, the service omits `record.traceId`.
+The delivery service never creates a fallback trace identifier and never returns `traceparent` or
+`tracestate` headers.
+Direct non-HTTP callers of `DeliveryAudit` can also omit `traceId`.
+
+Keep the delivery service's identifiers separate when you investigate an exchange:
+
+- `record.traceId` is request-local correlation for one HTTP call.
+  It does not carry from offer creation to credential delivery, never enters exchange state, grants
+  no authority, and adds no audit read route.
+- `correlation` holds the server-generated random opaque exchange identifier.
+  Use it to join the offer-creation pair to the credential-delivery pair for one exchange.
+- `clientPseudonym` and `subjectPseudonym` are keyed hashes derived from `audit.hashKeyRef`.
+  They stay separate from both `correlation` and `record.traceId`.
+
+Audit entries never record codes, tokens, nonces, proofs, holder keys, credentials, selectors,
+configuration identifiers, or raw actor identities.
+They also never record span identifiers, `tracestate`, or raw `traceparent` headers.
+
+{/* Evidence: products/evidence/contracts/oid4vci-profile.yaml, delivery_audit,
+    draft13_compatibility_profile;
+    crates/registry-evidence-oid4vci/src/audit.rs, DeliveryAudit, begin_offer_creation,
+    begin_credential_delivery, audit_record;
+    crates/registry-evidence-oid4vci/src/service.rs, inbound_trace,
+    audited_offer_and_credential_requests_record_valid_inbound_trace_id,
+    inbound_trace_id_does_not_bleed_between_offer_and_credential_requests,
+    audited_offer_and_credential_refusals_record_valid_inbound_trace_id,
+    malformed_absent_and_duplicate_traceparent_headers_omit_trace_id_without_fallback,
+    timed_out_audited_offer_and_credential_requests_record_unfinished_with_inbound_trace_id;
+    crates/registry-evidence-oid4vci/src/service/draft13.rs, create_offer, credential;
+    crates/registry-evidence-oid4vci/tests/audit_attribution.rs,
+    offer_and_delivery_audit_records_optional_trace_id_on_both_halves_including_refused_and_unfinished;
+    crates/registry-evidence-oid4vci/tests/draft13_profile.rs,
+    draft13_audited_offer_and_credential_record_valid_inbound_trace_id_without_bleed,
+    draft13_refused_and_invalid_traceparent_requests_keep_trace_boundaries. */}
+
 ## Limits, proofs, and signed payload
 
 Requests larger than `listener.maximumRequestBytes` (default 16,384, range 1,024 to 1,048,576) or malformed requests return `{"error", "error_description"}` JSON rather than plain text.

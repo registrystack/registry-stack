@@ -97,7 +97,7 @@ alternatives:
 Check the project in development to accept its loopback catalogue URL. Production catalogues use HTTPS URLs on non-loopback hosts.
 
 ```sh
-rstack discovery check --project discovery-project --posture development
+rstack discovery check discovery-project --posture development
 ```
 
 ```text test-expect
@@ -128,8 +128,7 @@ python3 products/discovery/tutorial/publication_server.py \
 Back in the first shell, package the index:
 
 ```sh
-rstack discovery package \
-  --project discovery-project \
+rstack discovery package discovery-project \
   --output discovery-project/package \
   --posture development
 ```

@@ -1197,6 +1197,24 @@ class PublicReleaseVerifierTest(TestCase):
             )
             validate_web.assert_not_called()
 
+    def test_verify_module_refuses_missing_gh_or_cosign_before_tag_lookup(self) -> None:
+        for missing_tool in ("gh", "cosign"):
+            with (
+                self.subTest(missing=missing_tool),
+                mock.patch.object(
+                    self.module.shutil,
+                    "which",
+                    side_effect=lambda name, absent=missing_tool: None if name == absent else f"/usr/bin/{name}",
+                ),
+                mock.patch.object(self.module, "resolve_annotated_tag") as resolve_tag,
+                self.assertRaisesRegex(
+                    self.module.PublicReleaseError,
+                    f"public verification requires {missing_tool} on PATH",
+                ),
+            ):
+                self.module.verify(repo=Path("/tmp"), repository="registrystack/registry-stack", tag="v0.31.1")
+            resolve_tag.assert_not_called()
+
 
 if __name__ == "__main__":
     main()

@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/runtime/runtime.v1alpha1.schema.json
 #
 # Bad-corpus member adapter.runtime.unknown-trust-profile, runtime half: checked with
-# --runtime runtime.yaml. The runtime binding must be refused with
+# --runtime-config runtime.yaml. The runtime binding must be refused with
 # exactly adapter.runtime.unknown-trust-profile. The runtime binding carries the defect:
 # its tlsTrustProfile names a profile no outboundTls block declares.
 #
 # Refuse with:
-#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.runtime.unknown-trust-profile/project.yaml --runtime runtime.yaml
+#   target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.runtime.unknown-trust-profile/project.yaml --runtime-config runtime.yaml
 apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
 id: case-deployment

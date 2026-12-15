@@ -377,3 +377,23 @@ fn a_missing_ca_bundle_secret_is_refused_without_a_password() {
         "/database/caBundleRef",
     );
 }
+
+#[test]
+fn print_sql_refuses_the_retired_database_plaintext_key() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    registry_platform_provision::test_support::assert_print_sql_refuses_retired_database_plaintext_key(
+        Path::new(&runtime),
+        &[MIGRATION_PASSWORD, RUNTIME_PASSWORD],
+        || {
+            ctl(&[
+                "--format",
+                "json",
+                "provision",
+                "--runtime-config",
+                &runtime,
+                "--print-sql",
+            ])
+        },
+    );
+}

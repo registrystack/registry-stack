@@ -73,7 +73,7 @@ const SOURCE_REVISION: &str = "migration-source-revision";
 /// database stalled behind another test's forced checkpoint, which has held a
 /// small catalog query past five seconds.
 const APPLY_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
-const RECONCILE_OPERATOR_CANARY: &str = "operator secret must not enter reconciliation audit";
+const RECONCILE_OPERATOR_CANARY: &str = "RECONCILE-OP-CANARY.2026_12:inc/1#1";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys:
@@ -2115,7 +2115,11 @@ async fn assert_activation_posture(database: &TestDatabase, expected: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_an_operator_reference_is_recorded_only_as_its_keyed_hash() {
-    const REFERENCE: &str = "change ticket that must not reach the ledger";
+    const REFERENCE: &str = "CHG-LEDGER.2026_12:ops/1#0123456789abcdef0123456789abcdef0123456";
+    assert_eq!(
+        REFERENCE.len(),
+        registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS
+    );
     let (database, initial) = initial_package_database().await;
     let active = apply_verified_package(
         request(&database, &initial, ApplyPrecondition::InitialActivation)
@@ -2153,8 +2157,8 @@ async fn real_postgres_an_operator_reference_is_recorded_only_as_its_keyed_hash(
 /// the one the ledger keeps, as the audit of the attempt that applies it does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_a_resumed_activation_keeps_its_roles_and_records_its_operator_reference() {
-    const FIRST: &str = "change ticket of the interrupted attempt";
-    const RESUMED: &str = "change ticket of the resumed attempt";
+    const FIRST: &str = "CHG-INTERRUPTED.2026_12:attempt/1#a";
+    const RESUMED: &str = "CHG-RESUMED.2026_12:attempt/2#b";
     let database = TestDatabase::create(1).await;
     database
         .admin
@@ -2439,21 +2443,42 @@ async fn empty_proposal_compatibility_inventory(
     inventory
 }
 
+fn invalid_operator_reference_cases(canary: &str) -> Vec<String> {
+    use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+    let over_max = format!(
+        "A{canary}{}",
+        "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - canary.len())
+    );
+    assert_eq!(over_max.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+    vec![
+        String::new(),
+        over_max,
+        "r".repeat(513),
+        "line one\nline two".to_owned(),
+        format!("change {canary}"),
+        format!(" {canary}"),
+        format!("-{canary}"),
+        format!("{canary}-é"),
+    ]
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_a_refused_operator_reference_leaves_the_database_unactivated() {
+    const CANARY: &str = "apply-op-canary-9f2a";
     let (database, initial) = initial_package_database().await;
-    let too_long = "r".repeat(513);
-    for (reference, audit) in [
-        ("", database.activation_audit()),
-        (too_long.as_str(), database.activation_audit()),
-        ("line one\nline two", database.activation_audit()),
-        (
-            "change-1",
-            database
-                .activation_audit_capture()
-                .audit(AuditProfile::unkeyed_dev_only()),
-        ),
-    ] {
+    let invalid_cases = invalid_operator_reference_cases(CANARY);
+    let mut attempts = invalid_cases
+        .iter()
+        .map(|value| (value.as_str(), database.activation_audit()))
+        .collect::<Vec<_>>();
+    attempts.push((
+        "change-1",
+        database
+            .activation_audit_capture()
+            .audit(AuditProfile::unkeyed_dev_only()),
+    ));
+    for (reference, audit) in attempts {
         let refused = apply_verified_package(
             ApplyVerifiedPackageRequest::new(
                 &database.migration_config,
@@ -2468,7 +2493,12 @@ async fn real_postgres_a_refused_operator_reference_leaves_the_database_unactiva
         )
         .await
         .expect_err("the operator reference is refused");
-        assert!(matches!(refused, MigrationError::OperatorReference));
+        assert!(
+            matches!(refused, MigrationError::OperatorReference),
+            "{reference:?}: {refused:?}"
+        );
+        let rendered = format!("{refused:?} {refused}");
+        assert!(!rendered.contains(CANARY), "{rendered}");
     }
     let ledger = database
         .admin
@@ -2485,12 +2515,92 @@ async fn real_postgres_a_refused_operator_reference_leaves_the_database_unactiva
     assert!(database.activation_audit_entries().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_reconciliation_refuses_invalid_operator_reference_before_database_work() {
+    use registry_platform_audit::operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS;
+
+    const CANARY: &str = "reconcile-op-canary-4b1c";
+    let (database, initial) = initial_package_database().await;
+    let mut current = target_identity(&initial);
+    current.package_digest = format!("sha256:{}", "0".repeat(64));
+    let current_catalog = ExpectedManagedCatalog::compiled(initial.registry());
+    let keyed_profile = AuditProfile::production_from_secret_bytes(vec![0x63; 32].into())
+        .expect("test owns a keyed audit profile");
+    let keyed_audit = database.audit(keyed_profile.clone());
+    let unkeyed_profile = AuditProfile::unkeyed_dev_only();
+    let unkeyed_audit = database.audit(unkeyed_profile.clone());
+    let reconcile_timeouts = ReconcileTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+        .expect("test timeouts are bounded");
+
+    let max_valid = format!(
+        "A.b_c:d/e#f-{}",
+        "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - 12)
+    );
+    assert_eq!(max_valid.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS);
+    let invalid_cases = invalid_operator_reference_cases(CANARY);
+    let keyed_audits = [
+        ReconcileAudit::Assess(&keyed_profile),
+        ReconcileAudit::Execute(&keyed_audit),
+    ];
+    let mut attempts = vec![
+        (
+            "change-1",
+            ReconcileAudit::Assess(&unkeyed_profile),
+            ReconcileError::InvalidInput,
+        ),
+        (
+            "change-1",
+            ReconcileAudit::Execute(&unkeyed_audit),
+            ReconcileError::InvalidInput,
+        ),
+    ];
+    for audit in keyed_audits {
+        attempts.push((max_valid.as_str(), audit, ReconcileError::PackageBinding));
+        for value in &invalid_cases {
+            attempts.push((value.as_str(), audit, ReconcileError::InvalidInput));
+        }
+    }
+
+    for (reference, audit, expected) in attempts {
+        let error = reconcile_failed_migration(ReconcileRequest {
+            proposal_activation_compatibility_inventory: None,
+            config: &database.migration_config,
+            target_package: &initial,
+            current: &current,
+            current_catalog: ReconcileActiveCatalog::Compiled(&current_catalog),
+            migration_role: &database.migration_role,
+            runtime_role: &database.runtime_role,
+            timeouts: reconcile_timeouts,
+            audit,
+            operator_reference: reference,
+        })
+        .await
+        .expect_err("reconcile stops at validation or successor binding");
+        assert_eq!(error, expected, "{reference:?}");
+        assert!(!format!("{error:?} {error}").contains(CANARY));
+    }
+    let ledger = database
+        .admin
+        .query_one(
+            "SELECT to_regclass('registry_internal.registry_migrations') IS NULL",
+            &[],
+        )
+        .await
+        .expect("the catalog reads");
+    assert!(
+        ledger.get::<_, bool>(0),
+        "no refused reconcile creates the ledger"
+    );
+    assert!(database.audit_entries().is_empty());
+    database.cleanup().await;
+}
+
 /// Each activation records its request before the terminal work and its
 /// applied response once the activation commits, both under its activation
 /// id. The operator's reference appears only as its keyed hash.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_each_activation_audits_its_request_and_its_applied_response() {
-    const REFERENCE: &str = "change ticket that must not reach the activation audit";
+    const REFERENCE: &str = "CHG-AUDIT.2026_12:ops/2#activation-canary";
     let (database, package) = initial_package_database().await;
     let initial = apply_verified_package(
         request(&database, &package, ApplyPrecondition::InitialActivation)

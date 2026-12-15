@@ -125,6 +125,8 @@ rstack casework apply --runtime-config "$next" --posture development --operator-
 ```
 
 The ledger now names `package-2` as active, with the run's package as its predecessor.
+`--operator-reference` is optional and follows the shared 1 to 64 character ASCII identifier
+grammar documented in [Deploy Registry Casework](../casework/#plan-apply-and-serve).
 Applying it again is refused, because there is nothing left to apply:
 
 ```sh test-exit="1"
@@ -139,6 +141,7 @@ error[casework.activation.already-active] runtime.yaml:/package
 ```
 
 {/* Evidence: crates/registry-casework/src/activation.rs, apply_activation() and already-active;
+    crates/registry-caseworkctl/src/lib.rs, parse_operator_reference();
     crates/registry-caseworkctl/src/project.rs, apply(). */}
 
 ## Read the activation history
@@ -151,7 +154,13 @@ rstack casework status --runtime-config "$next" --posture development
 {"roleMode": "split"}
 ```
 
-`history` lists every activation in order, with `package-2` active. Split role mode means the runtime's database login cannot write
+`history` lists every activation in order, with `package-2` active.
+The entry for the activation you applied with `tutorial-change-1` records an activation-scoped
+keyed hash in `operatorReferenceHash`, so you read the original identifier from your change
+record.
+An activation applied without `--operator-reference` has no hash and reports
+`operatorReferenceHash` as `null`.
+Split role mode means the runtime's database login cannot write
 the ledger, as in a deployment. The run's migration login does.
 
 The run's runtime is still serving the package it started with: a running process never
@@ -159,6 +168,7 @@ rereads the ledger, and it would go on admitting work under the old package. Tha
 deployment stops the predecessor before apply and starts the successor straight after.
 
 {/* Evidence: crates/registry-caseworkctl/src/project.rs, status();
+    crates/registry-platform-activation/src/lib.rs, Activation;
     crates/registry-casework/src/service.rs, ready();
     crates/registry-casework/src/runtime.rs, serve_from_path() and check_pinned_work(). */}
 

@@ -19,7 +19,15 @@ binding. Those claims must not be logged or returned.
 
 Providers own product contracts, target binding, schemas, revisions,
 idempotency, effect interpretation, and recovery. The edge distinguishes no
-effect, confirmed effects, and unknown outcomes for audit release. Tool listing is private with a zero TTL, and every provider catalog is
+effect, confirmed effects, and unknown outcomes for audit release. When an HTTP
+tool call carries one valid W3C Trace Context v0 `traceparent` header, both its
+`request` and `response` audit entries (including `refused` and `unfinished`)
+record the trace identifier as `record.traceId`. Absent, duplicated, or
+malformed headers omit it. The listener generates no
+fallback trace, returns no `traceparent` or `tracestate` headers, persists no
+span identifiers or raw trace headers, and stores no trace state on callers.
+Catalog reads pass the context to providers without a tool-call audit event.
+Tool listing is private with a zero TTL, and every provider catalog is
 intersected with the binding's static allowlist.
 
 Product wrappers own runtime configuration, secret resolution, key-source
@@ -27,3 +35,19 @@ network policy, provider construction, audit schema identity, and public
 errors. The existing BReg wrapper can retain its configuration and audit names
 while using this edge; the configurable cross-product runtime can register its
 own format and bind several independently authorized providers.
+
+## Upgrade a Rust provider
+
+Depend directly on `registry-platform-httpsec` from the same source revision
+as the edge. Import `registry_platform_httpsec::TraceContext` from that crate.
+
+- Add `trace: Option<&TraceContext>` after `authorization` in each async
+  `Provider::list_tools` implementation. Pass the context as the last argument
+  in direct calls, or pass `None` without inbound context.
+- `Invocation<'a>` adds `pub trace: Option<&'a TraceContext>`. Set `trace`
+  in every literal, using `trace: None` without context. Bind `trace` or use `..` in exhaustive
+  patterns. The signature of `Provider::invoke` stays the same.
+
+Use the context only for synchronous calls during that request. It grants no
+authority. Keep `Invocation::request_id` as the gateway's local audit correlation.
+Public `GatewayCore::list_tools` and `GatewayCore::call` still supply `None`.

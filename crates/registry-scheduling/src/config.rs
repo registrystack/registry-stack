@@ -23,7 +23,7 @@ use registry_platform_config::{
     MetricsBindError, OidcClientsConfig, PackageDigestMismatch, PackageError, PackageErrorKind,
     PackageLimits, Posture, PostureReport, PostureSource, PrivateRanges, RemovedKey,
     RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretReference, SecretResolver,
-    VerifiedPackage, DEFAULT_STAND_IN,
+    VerifiedPackage, DEFAULT_STAND_IN, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
@@ -168,6 +168,7 @@ pub const SCHEDULING_REMOVED_KEYS: &[RemovedKey] = &[
         path: "taskGrantStatus.*.caseworkResource",
         replacement: "Rename caseworkResource to statusResource in each taskGrantStatus entry",
     },
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 ];
 
 /// The apiVersions an earlier Scheduling runtime configuration carried, each
@@ -5069,33 +5070,78 @@ holdPolicy:
         document["database"]["testOnlyPlaintext"] = serde_json::json!(canary);
         let error = RuntimeConfig::load(write_operator(root.path(), document), DEFAULT_POSTURE)
             .unwrap_err();
+        assert!(
+            !format!("{error:?} {error}").contains(canary),
+            "canary leaked in rendered error"
+        );
+        assert_eq!(error.code(), "config.removed-key");
         assert_eq!(error.pointer(), "/database/testOnlyPlaintext");
+        assert!(
+            error.suggested_action().contains("database.transport"),
+            "missing database.transport guidance"
+        );
         let RuntimeConfigError::Load(load) = &error else {
-            panic!("a reader refusal: {error}");
+            panic!("a reader refusal");
         };
+        let retired = load
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.path == "/database/testOnlyPlaintext")
+            .expect("retired key diagnostic");
+        assert_eq!(retired.code, "config.removed-key");
+        assert!(
+            retired
+                .source
+                .as_ref()
+                .is_some_and(|source| source.line.is_some() && source.column.is_some()),
+            "missing source location"
+        );
         for diagnostic in load.diagnostics() {
-            assert!(!diagnostic.message.contains(canary), "{diagnostic:?}");
+            assert!(
+                !diagnostic.message.contains(canary),
+                "canary leaked in diagnostic message"
+            );
             assert!(
                 !diagnostic.suggested_action.contains(canary),
-                "{diagnostic:?}"
+                "canary leaked in diagnostic suggested action"
             );
         }
-        assert!(!error.to_string().contains(canary));
     }
 
     #[test]
     fn runtime_refuses_the_retired_plaintext_key() {
         let root = canonical_tempdir();
         let (_, mut document) = development(root.path());
+        document["database"]["transport"] = serde_json::json!("loopback-plaintext");
         document["database"]["testOnlyPlaintext"] = serde_json::json!(true);
         let error = RuntimeConfig::load(write_operator(root.path(), document), DEFAULT_POSTURE)
             .unwrap_err();
         assert_eq!(
             refusal(&error),
             (
-                "config.unknown-key".to_owned(),
+                "config.removed-key".to_owned(),
                 "/database/testOnlyPlaintext".to_owned()
             )
+        );
+        assert!(
+            error.suggested_action().contains("database.transport"),
+            "missing database.transport guidance"
+        );
+        let RuntimeConfigError::Load(load) = &error else {
+            panic!("expected a reader refusal");
+        };
+        let diagnostic = load
+            .diagnostics()
+            .iter()
+            .find(|finding| finding.path == "/database/testOnlyPlaintext")
+            .expect("retired key diagnostic");
+        assert_eq!(diagnostic.code, "config.removed-key");
+        assert!(
+            diagnostic
+                .source
+                .as_ref()
+                .is_some_and(|source| source.line.is_some() && source.column.is_some()),
+            "missing source location"
         );
     }
 

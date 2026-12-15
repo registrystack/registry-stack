@@ -21,6 +21,7 @@ use registry_platform_config::{
     PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
     SecretReference, SecretResolver, SettingOrigin, UrlHookDestinationConfig, VerifiedPackage,
     DEFAULT_STAND_IN, MAX_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS, MIN_HOOK_ATTEMPT_TIMEOUT_MILLISECONDS,
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
@@ -148,6 +149,7 @@ pub const CASEWORK_REMOVED_KEYS: &[RemovedKey] = &[
         path: "package.expectedPolicyDigest",
         replacement: "Write package.expectedDigest, the digest `caseworkctl package` reports.",
     },
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 ];
 const MAXIMUM_PACKAGE_FILE_BYTES: usize = 1024 * 1024;
 /// The largest `audit.rotateBytes` the shared audit writer accepts.
@@ -2958,16 +2960,30 @@ mod tests {
     fn runtime_refuses_the_retired_plaintext_key() {
         let root = tempfile::tempdir().unwrap();
         let mut value = operator_value(root.path(), root.path());
-        value["database"]["testOnlyPlaintext"] = json!(true);
+        value["database"]["transport"] = json!("loopback-plaintext");
+        value["database"]["testOnlyPlaintext"] = json!(false);
         let path = write_operator(&value, root.path());
-        let error = RuntimeConfig::loader(TEST_POSTURE)
-            .load::<RuntimeConfig>(&path)
-            .unwrap_err();
-        assert!(error
-            .diagnostics()
+        let error = RuntimeConfig::load_file(&path, TEST_POSTURE).unwrap_err();
+        assert_eq!(error.code(), "config.removed-key");
+        assert_eq!(error.pointer(), "/database/testOnlyPlaintext");
+        assert!(
+            error.suggested_action().contains("database.transport"),
+            "missing database.transport guidance"
+        );
+        let diagnostic = error
+            .load_diagnostics()
+            .expect("load diagnostics")
             .iter()
-            .any(|finding| finding.code == "config.unknown-key"
-                && finding.path == "/database/testOnlyPlaintext"));
+            .find(|finding| finding.path == "/database/testOnlyPlaintext")
+            .expect("retired key diagnostic");
+        assert_eq!(diagnostic.code, "config.removed-key");
+        assert!(
+            diagnostic
+                .source
+                .as_ref()
+                .is_some_and(|source| source.line.is_some() && source.column.is_some()),
+            "missing source location"
+        );
     }
 
     /// Resolve the verifier of a runtime file whose static key set is `document`.

@@ -19,6 +19,7 @@ use registry_platform_config::{
     AccessTokenType, DeclaredPosture, Posture, PostureReport, PostureSource,
 };
 use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk};
+use registry_platform_httpsec::TraceContext;
 use registry_platform_httputil::{client::StaticToken, FetchUrlPolicy};
 use registry_platform_oidc::{parse_static_jwks, DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use rmcp::model::Tool;
@@ -56,6 +57,7 @@ impl Provider for UnusedProvider {
         &self,
         _: &VerifiedCaller,
         _: ProviderAuthorization,
+        _: Option<&TraceContext>,
     ) -> Result<Vec<Tool>, ProviderFailure> {
         Ok(Vec::new())
     }

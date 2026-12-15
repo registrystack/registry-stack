@@ -481,3 +481,19 @@ fn assert_provision_posture_refusal(global: &str, local: &str, code: &str) {
     assert_eq!(output.status.code(), Some(2), "{report}");
     assert_eq!(report["diagnostics"][0]["code"], code, "{report}");
 }
+
+#[test]
+fn print_sql_refuses_the_retired_database_plaintext_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = runtime_file(directory.path());
+    registry_platform_provision::test_support::assert_print_sql_refuses_retired_database_plaintext_key(
+        &runtime,
+        &[
+            MIGRATION_PASSWORD,
+            RUNTIME_PASSWORD,
+            "admin-password-canary",
+            "postgres://",
+        ],
+        || provision(&runtime, &["--print-sql", "--format", "json"]),
+    );
+}

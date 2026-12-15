@@ -5,6 +5,10 @@
 use super::*;
 use std::path::Path;
 
+use registry_platform_audit::{
+    operator_reason::MAXIMUM_OPERATOR_REFERENCE_CHARS, InvalidOperatorReference,
+};
+
 fn invoke(arguments: impl IntoIterator<Item = OsString>) -> (ExitCode, Value) {
     let mut args = vec![
         OsString::from("messagingctl"),
@@ -91,7 +95,6 @@ fn api_and_connection_commands_are_exposed() {
         "messagingctl",
         "api",
         "/ready",
-        "--project",
         "project",
         "--url",
         "http://127.0.0.1:9",
@@ -168,11 +171,7 @@ fn project_check_accepts_an_exact_warning_without_weakening_deny_warnings() {
     )
     .unwrap();
 
-    let (exit, report) = invoke(arguments(&[
-        "check",
-        "--project",
-        project.to_str().unwrap(),
-    ]));
+    let (exit, report) = invoke(arguments(&["check", project.to_str().unwrap()]));
     assert_eq!(exit, ExitCode::SUCCESS, "{report}");
     let warning = report["diagnostics"]
         .as_array()
@@ -187,7 +186,6 @@ fn project_check_accepts_an_exact_warning_without_weakening_deny_warnings() {
 
     let (exit, denied) = invoke(arguments(&[
         "check",
-        "--project",
         project.to_str().unwrap(),
         "--deny-warnings",
     ]));
@@ -204,7 +202,6 @@ fn project_check_accepts_an_exact_warning_without_weakening_deny_warnings() {
     .unwrap();
     let (exit, accepted) = invoke(arguments(&[
         "check",
-        "--project",
         project.to_str().unwrap(),
         "--deny-warnings",
     ]));
@@ -238,11 +235,7 @@ fn combined_project_and_runtime_refusal_keeps_an_accepted_project_warning() {
     );
     std::fs::write(&path, &source).unwrap();
 
-    let (exit, report) = invoke(arguments(&[
-        "check",
-        "--project",
-        project.to_str().unwrap(),
-    ]));
+    let (exit, report) = invoke(arguments(&["check", project.to_str().unwrap()]));
     assert_eq!(exit, ExitCode::SUCCESS, "{report}");
     let warning = report["diagnostics"]
         .as_array()
@@ -271,7 +264,6 @@ fn combined_project_and_runtime_refusal_keeps_an_accepted_project_warning() {
     let missing_runtime = root.join("missing-runtime.yaml");
     let (exit, refused) = invoke(arguments(&[
         "check",
-        "--project",
         project.to_str().unwrap(),
         "--runtime-config",
         missing_runtime.to_str().unwrap(),
@@ -338,12 +330,17 @@ fn every_public_json_report_opens_with_the_envelope() {
 
     let mut runs = vec![
         path_arguments(&["init"], &project),
-        path_arguments(&["check", "--project"], &project),
+        path_arguments(&["check"], &project),
         path_arguments(&["check", "--runtime-config"], &missing),
         {
             let mut all = path_arguments(&["package"], &project);
+            all.push(OsString::from("--dry-run"));
+            all
+        },
+        {
+            let mut all = path_arguments(&["package"], &project);
             all.push(OsString::from("--output"));
-            all.push(root.join("installed").into_os_string());
+            all.push(root.join("combined").into_os_string());
             all.push(OsString::from("--dry-run"));
             all
         },
@@ -354,8 +351,8 @@ fn every_public_json_report_opens_with_the_envelope() {
             all
         },
         {
-            let mut all = path_arguments(&["preview", "--project"], &project);
-            all.extend(arguments(&["appointment-reminder", "1", "--locale", "de"]));
+            let mut all = path_arguments(&["preview", "appointment-reminder", "1"], &project);
+            all.extend(arguments(&["--locale", "de"]));
             all.push(OsString::from("--data"));
             all.push(data.clone().into_os_string());
             all
@@ -387,13 +384,11 @@ fn a_successful_preview_is_the_route_body_and_its_refusal_is_enveloped() {
             OsString::from("messagingctl"),
             OsString::from("--format=json"),
         ];
-        args.extend(path_arguments(&["preview", "--project"], &project));
-        args.extend(arguments(&[
-            "appointment-reminder",
-            "1",
-            "--locale",
-            locale,
-        ]));
+        args.extend(path_arguments(
+            &["preview", "appointment-reminder", "1"],
+            &project,
+        ));
+        args.extend(arguments(&["--locale", locale]));
         args.push(OsString::from("--data"));
         args.push(data.clone().into_os_string());
         let mut stdout = Vec::new();
@@ -431,20 +426,20 @@ fn every_report_names_its_command_and_status() {
         (&init["command"], &init["status"]),
         (&json!("init"), &json!("complete"))
     );
-    let (_, check) = invoke(path_arguments(&["check", "--project"], &project));
+    let (_, check) = invoke(path_arguments(&["check"], &project));
     assert_eq!(
         (&check["command"], &check["status"]),
         (&json!("check"), &json!("complete"))
     );
     let mut package = path_arguments(&["package"], &project);
-    package.push(OsString::from("--output"));
-    package.push(root.join("installed").into_os_string());
     package.push(OsString::from("--dry-run"));
     let (_, package) = invoke(package);
     assert_eq!(
         (&package["command"], &package["status"]),
         (&json!("package"), &json!("complete"))
     );
+    assert_eq!(package["dryRun"], true);
+    assert!(package.get("output").is_none(), "{package}");
 
     for (command, arguments) in database_commands(&missing) {
         let (exit, report) = invoke(arguments);
@@ -483,30 +478,74 @@ fn a_failure_without_its_own_report_is_named_by_its_exit_class() {
 }
 
 #[test]
-fn check_given_a_directory_as_a_bare_argument_suggests_the_options_that_take_one() {
+fn the_retired_project_flag_is_refused_and_positional_project_is_accepted() {
     let (_guard, root) = workspace();
-    let (exit, report) = invoke(path_arguments(&["check"], &root));
-    assert_eq!(exit, ExitCode::from(USAGE_EXIT));
-    let message = report["diagnostics"][0]["message"].as_str().unwrap();
-    assert!(
-        message.contains("did you mean `--project <dir>` or `--package <dir>`?"),
-        "{message}"
-    );
-    assert!(
-        !message.contains(root.to_str().unwrap()),
-        "the directory is not repeated: {message}"
-    );
+    let (project, data) = starter(&root);
+    let output = root.join("contracts.json");
 
-    // A bare word that is not a directory gets no suggestion.
-    let (exit, report) = invoke(path_arguments(&["check"], &root.join("absent")));
-    assert_eq!(exit, ExitCode::from(USAGE_EXIT));
-    let message = report["diagnostics"][0]["message"].as_str().unwrap();
-    assert!(!message.contains("did you mean"), "{message}");
+    // Positional PROJECT is accepted on check.
+    let (exit, report) = invoke(path_arguments(&["check"], &project));
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["command"], "check");
+    assert_eq!(report["project"], json!(project));
 
-    // Other commands keep the plain message.
-    let (exit, report) = invoke(path_arguments(&["plan"], &root));
-    assert_eq!(exit, ExitCode::from(USAGE_EXIT));
+    // Retired --project flag is refused with exit 2 on check, preview, and
+    // generate templates, without repeating the path or suggesting --project.
+    let retired_cases: [Vec<OsString>; 3] = [
+        path_arguments(&["check", "--project"], &project),
+        {
+            let mut all = path_arguments(&["preview", "--project"], &project);
+            all.extend(arguments(&["appointment-reminder", "1", "--locale", "en"]));
+            all.push(OsString::from("--data"));
+            all.push(data.clone().into_os_string());
+            all
+        },
+        {
+            let mut all = path_arguments(&["generate", "templates", "--project"], &project);
+            all.push(OsString::from("--output"));
+            all.push(output.clone().into_os_string());
+            all
+        },
+    ];
+    for case in retired_cases {
+        let (exit, report) = invoke(case.clone());
+        assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{report}");
+        assert_eq!(report["command"], "usage");
+        assert_eq!(report["status"], "usage-error");
+        assert_eq!(report["diagnostics"][0]["code"], "usage.invalid");
+        let message = report["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("unexpected argument --project"),
+            "{message}"
+        );
+        assert!(
+            !message.contains(project.to_str().unwrap()),
+            "the directory is not repeated: {message}"
+        );
+        assert!(!message.contains("did you mean"), "{message}");
+
+        let mut human_args = vec![OsString::from("messagingctl")];
+        human_args.extend(case);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = main_entry_from(human_args, &mut stdout, &mut stderr);
+        assert_eq!(exit, ExitCode::from(USAGE_EXIT));
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(stderr.contains("unexpected argument --project"), "{stderr}");
+        assert!(!stderr.contains(project.to_str().unwrap()), "{stderr}");
+        assert!(!stderr.contains("did you mean"), "{stderr}");
+    }
+    assert!(!output.exists());
+
+    // An extra bare directory argument is refused without repeating the path or
+    // suggesting the retired flag.
+    let mut extra = path_arguments(&["check"], &project);
+    extra.push(root.as_os_str().to_owned());
+    let (exit, report) = invoke(extra);
+    assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{report}");
     let message = report["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(!message.contains(root.to_str().unwrap()), "{message}");
     assert!(!message.contains("did you mean"), "{message}");
 }
 
@@ -558,7 +597,7 @@ fn a_usage_error_never_repeats_a_rejected_argument_value() {
             ],
             "--status",
         ),
-        (&["check", "--project", "project", &unknown], "--reason"),
+        (&["check", "project", &unknown], "--reason"),
     ];
     for (arguments, argument) in refusals {
         for format in ["human", "json"] {
@@ -714,4 +753,231 @@ fn every_artifact_word_a_refusal_names_is_kebab_case() {
     assert_eq!(word, "runtime-dependency");
     let (word, _) = guidance("a.code.without.an.entry", DOMAIN_REFUSAL_EXIT);
     assert_eq!(word, "messaging-package");
+}
+
+fn assert_apply_usage_refusal(
+    case: &str,
+    missing: &Path,
+    extra: &[&str],
+    reason: &str,
+    leak: Option<&str>,
+) {
+    let flag = "--operator-reference";
+    for format in ["human", "json"] {
+        let mut all = arguments(&["messagingctl", "--format", format]);
+        all.extend(path_arguments(&["apply", "--runtime-config"], missing));
+        all.extend(arguments(extra));
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = main_entry_from(all, &mut stdout, &mut stderr);
+        assert_eq!(exit, ExitCode::from(USAGE_EXIT), "{case} ({format})");
+        let text = if format == "human" {
+            assert!(stdout.is_empty(), "human stdout: {case}");
+            String::from_utf8_lossy(&stderr)
+        } else {
+            assert!(stderr.is_empty(), "json stderr: {case}");
+            String::from_utf8_lossy(&stdout)
+        };
+        assert!(
+            text.contains(flag)
+                && text.contains("--help")
+                && text.contains(reason)
+                && leak.is_none_or(|token| !text.contains(token)),
+            "{case} ({format})"
+        );
+        if format == "json" {
+            let Ok(report) = serde_json::from_slice::<Value>(&stdout) else {
+                panic!("invalid json: {case}");
+            };
+            let diag = &report["diagnostics"][0];
+            assert!(
+                text.starts_with(
+                    "{\n  \"ok\": false,\n  \"command\": \"usage\",\n  \"status\": \"usage-error\","
+                ) && diag["code"] == "usage.invalid"
+                    && diag["artifact"] == "command-arguments"
+                    && diag["path"] == "arguments"
+                    && diag["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains(flag) && m.contains(reason))
+                    && diag["suggestedAction"]
+                        .as_str()
+                        .is_some_and(|a| a.contains("--help")),
+                "usage json envelope: {case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn apply_accepts_shared_operator_references_unmodified_and_spaced_backups() {
+    let (_guard, root) = workspace();
+    let missing = root.join("missing.yaml");
+    let max_op = format!(
+        "A.b_c:d/e#f-{}",
+        "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - 12)
+    );
+    let backup = format!("snapshot {}", "x".repeat(256 - 9));
+    assert_eq!(
+        (max_op.len(), backup.len()),
+        (MAXIMUM_OPERATOR_REFERENCE_CHARS, 256)
+    );
+
+    for (case, operator) in [
+        ("absent", None),
+        ("1-lower", Some("a")),
+        ("1-digit", Some("7")),
+        ("1-upper", Some("Z")),
+        ("mixed-case-punctuation", Some("A.b_c:d/e#f-g")),
+        ("64-char", Some(max_op.as_str())),
+    ] {
+        let mut args = path_arguments(&["apply", "--runtime-config"], &missing);
+        args.extend(arguments(&["--backup", &backup]));
+        if let Some(value) = operator {
+            args.extend(arguments(&["--operator-reference", value]));
+        }
+        let Ok(Cli {
+            command: Command::Apply(parsed),
+            ..
+        }) = Cli::try_parse_from(
+            std::iter::once(OsString::from("messagingctl")).chain(args.iter().cloned()),
+        )
+        else {
+            panic!("expected valid apply parse: {case}");
+        };
+        assert!(
+            parsed.operator_reference.as_ref().map(AsRef::<str>::as_ref) == operator
+                && parsed.backups == [backup.as_str()],
+            "parsed apply args altered: {case}"
+        );
+        let (exit, report) = invoke(args);
+        assert_eq!(exit, ExitCode::from(OPERATIONAL_FAILURE_EXIT), "{case}");
+        assert_eq!(
+            (&report["command"], &report["status"]),
+            (&json!("apply"), &json!("operational-failure")),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn apply_refuses_invalid_operator_reference_at_usage_before_config_load() {
+    let (_guard, root) = workspace();
+    let missing = root.join("missing.yaml");
+    let guidance = InvalidOperatorReference.to_string();
+    let sentinel = "sentinel-7f3a9c";
+    let too_long = format!(
+        "A{sentinel}{}",
+        "9".repeat(MAXIMUM_OPERATOR_REFERENCE_CHARS - sentinel.len())
+    );
+    assert_eq!(too_long.len(), MAXIMUM_OPERATOR_REFERENCE_CHARS + 1);
+
+    let refuse = |case: &str, extra: &[&str], leak: Option<&str>| {
+        assert_apply_usage_refusal(case, &missing, extra, &guidance, leak);
+    };
+    for mark in ['.', '_', ':', '/', '#'] {
+        let value = format!("{mark}{sentinel}");
+        refuse(
+            &format!("lead-{mark}"),
+            &["--operator-reference", &value],
+            Some(sentinel),
+        );
+    }
+    refuse(
+        "lead-hyphen",
+        &[&format!("--operator-reference=-{sentinel}")],
+        Some(sentinel),
+    );
+    for (case, value) in [
+        ("blank", String::new()),
+        ("65-char", too_long),
+        ("internal-space", format!("change {sentinel}")),
+        ("lead-space", format!(" {sentinel}")),
+        ("trail-space", format!("{sentinel} ")),
+        ("lead-tab", format!("\t{sentinel}")),
+        ("trail-tab", format!("{sentinel}\t")),
+        ("newline", format!("{sentinel}\n42")),
+        ("cr", format!("{sentinel}\r")),
+        ("nul", format!("{sentinel}\u{0}42")),
+        ("non-ascii-trail", format!("{sentinel}-é")),
+        ("non-ascii-lead", "Ö1".to_owned()),
+        ("non-ascii-zwsp", format!("{sentinel}\u{200b}")),
+        ("disallowed-punct", format!("{sentinel}@42")),
+    ] {
+        let leak = value
+            .contains(sentinel)
+            .then_some(sentinel)
+            .or_else(|| (!value.is_empty()).then_some(value.as_str()));
+        refuse(case, &["--operator-reference", &value], leak);
+    }
+}
+
+#[test]
+fn retention_preview_and_apply_render_notice_only_on_human_preview_stderr() {
+    let preview_notice = "Preview only. Nothing was erased. Pass --apply to erase.";
+    let render = |applied: bool, format: OutputFormat| -> (ExitCode, String, String) {
+        let outcome = Outcome::new(
+            json!({
+                "ok": true,
+                "runtimeConfig": "/etc/messaging/runtime.yaml",
+                "before": "2026-09-01T00:00:00Z",
+                "applied": applied,
+                "payloads": 2,
+                "records": 1,
+                "submissionReceipts": 3,
+                "retention": {
+                    "payloadRetentionDays": 7,
+                    "recordRetentionDays": 90,
+                    "receiptRetentionDays": 30,
+                },
+            }),
+            View::Retention,
+        );
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = finish_with_posture(
+            &outcome,
+            "retention erase-expired",
+            format,
+            &mut stdout,
+            &mut stderr,
+            Some(registry_messaging::config::DEFAULT_POSTURE),
+        );
+        (
+            exit,
+            String::from_utf8(stdout).expect("utf-8 stdout"),
+            String::from_utf8(stderr).expect("utf-8 stderr"),
+        )
+    };
+
+    // Human preview: due counts on stdout with no apply hint on stdout, exact
+    // ordinary preview notice as the final line on stderr, exit 0 (CFG-CLI-2).
+    let (exit, stdout, stderr) = render(false, OutputFormat::Human);
+    assert_eq!(exit, ExitCode::SUCCESS);
+    assert_eq!(
+        stdout,
+        "before: 2026-09-01T00:00:00Z\npayloads due: 2\nrecords due: 1\nsubmission receipts due: 3\n"
+    );
+    assert_eq!(stderr.lines().last(), Some(preview_notice), "{stderr:?}");
+
+    // Human apply: erased counts on stdout and no preview notice on stdout or stderr.
+    let (exit, stdout, stderr) = render(true, OutputFormat::Human);
+    assert_eq!(exit, ExitCode::SUCCESS);
+    assert_eq!(
+        stdout,
+        "before: 2026-09-01T00:00:00Z\npayloads erased: 2\nrecords erased: 1\nsubmission receipts erased: 3\n"
+    );
+    assert!(stderr.is_empty(), "human apply wrote stderr: {stderr}");
+
+    // JSON preview and apply: standard envelope, matching applied flag, and empty stderr.
+    for applied in [false, true] {
+        let (exit, stdout, stderr) = render(applied, OutputFormat::Json);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(stderr.is_empty(), "JSON retention wrote stderr: {stderr}");
+        let report: Value = serde_json::from_str(&stdout).expect("valid JSON report");
+        assert_envelope(stdout.as_bytes(), &report, exit);
+        assert_eq!(report["command"], "retention erase-expired");
+        assert_eq!(report["status"], "complete");
+        assert_eq!(report["applied"], applied);
+        assert_eq!(report["payloads"], 2);
+        assert_eq!(report["records"], 1);
+        assert_eq!(report["submissionReceipts"], 3);
+    }
 }

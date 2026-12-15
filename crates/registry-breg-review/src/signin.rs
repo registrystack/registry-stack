@@ -19,7 +19,7 @@ use registry_platform_oidc::refuses_development_assertion;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::journal::{Action, Operation, Outcome};
+use crate::journal::{inbound_trace_id, Action, Operation, Outcome};
 use crate::session::{random_token, tokens_match, PendingSignIn, Replaced, Session, Store};
 use crate::{canonical_uuid, cookie, App, Problem};
 
@@ -215,7 +215,7 @@ async fn complete(
     // name. Every terminal outcome for a valid pending flow is audited.
     let operation = app
         .journal
-        .begin(Action::SignIn, None, None)
+        .begin(Action::SignIn, None, None, inbound_trace_id(headers))
         .await
         .map_err(|error| {
             tracing::error!(%error, "a sign-in request could not be audited");

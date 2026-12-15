@@ -551,32 +551,34 @@ fn check_pack(file: &PathBuf) -> PaymentCheck {
             };
         }
     };
-    let (value, checked) = match PaymentProviderPack::from_yaml_at(
-        file.display().to_string(),
-        &bytes,
-    ) {
-        Ok(pack)
-            if pack.validate().is_ok()
-                && (pack.connector != ConnectorKind::AdapterPaymentHttpV1
-                    || payment_fixtures::compile_mapped_pack(file, &pack, &bytes).is_ok()) =>
-        {
-            (
-                json!({"packId": pack.id, "version": pack.version, "capabilities": pack.capabilities,
-                "digest": registry_platform_config::sha256_uri(&bytes)}),
-                Report::new(vec![]),
-            )
-        }
-        Ok(_) => (
-            json!({}),
-            Report::new(vec![Diagnostic::error(
-                "adapter.payment.provider-pack-refused",
-                "",
-                "The payment provider pack was refused.",
-                "Check its id, version, connector and capabilities.",
-            )]),
-        ),
-        Err(report) => (json!({}), report),
-    };
+    let (value, checked) =
+        match PaymentProviderPack::from_yaml_at(file.display().to_string(), &bytes) {
+            Ok(pack)
+                if pack.validate().is_ok()
+                    && (pack.connector != ConnectorKind::AdapterPaymentHttpV1
+                        || payment_fixtures::compile_mapped_pack(file, &pack, &bytes).is_ok()) =>
+            {
+                (
+                    json!({
+                        "packId": pack.id,
+                        "packVersion": pack.version,
+                        "capabilities": pack.capabilities,
+                        "digest": registry_platform_config::sha256_uri(&bytes),
+                    }),
+                    Report::new(vec![]),
+                )
+            }
+            Ok(_) => (
+                json!({}),
+                Report::new(vec![Diagnostic::error(
+                    "adapter.payment.provider-pack-refused",
+                    "",
+                    "The payment provider pack was refused.",
+                    "Check its id, version, connector and capabilities.",
+                )]),
+            ),
+            Err(report) => (json!({}), report),
+        };
     PaymentCheck {
         value,
         checked,

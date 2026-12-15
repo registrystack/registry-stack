@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use registry_platform_httpsec::TraceContext;
 use rmcp::{
     model::{
         CacheScope, CallToolRequestParams, CallToolResponse, Implementation, InitializeResult,
@@ -33,6 +34,13 @@ fn verified_caller(context: &RequestContext<RoleServer>) -> Result<Arc<VerifiedC
         .ok_or_else(|| McpError::internal_error("the request carries no verified caller", None))
 }
 
+fn inbound_trace(context: &RequestContext<RoleServer>) -> Option<TraceContext> {
+    context
+        .extensions
+        .get::<http::request::Parts>()
+        .and_then(|parts| TraceContext::from_inbound(&parts.headers))
+}
+
 impl ServerHandler for GatewayHandler {
     fn get_info(&self) -> InitializeResult {
         let info = self.gateway.info();
@@ -50,9 +58,16 @@ impl ServerHandler for GatewayHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         let caller = verified_caller(&context)?;
-        let tools = self.gateway.list_tools(&caller).await.map_err(|error| {
-            McpError::internal_error("the service catalog is unavailable", Some(error.to_value()))
-        })?;
+        let tools = self
+            .gateway
+            .list_tools_with_trace(&caller, inbound_trace(&context))
+            .await
+            .map_err(|error| {
+                McpError::internal_error(
+                    "the service catalog is unavailable",
+                    Some(error.to_value()),
+                )
+            })?;
         Ok(ListToolsResult::with_all_items(tools)
             .with_cache_scope(CacheScope::Private)
             .with_ttl_ms(0))
@@ -67,9 +82,10 @@ impl ServerHandler for GatewayHandler {
             return Err(McpError::invalid_params("unknown tool", None));
         }
         let caller = verified_caller(&context)?;
+        let trace = inbound_trace(&context);
         Ok(self
             .gateway
-            .call(&caller, &request.name, request.arguments.as_ref())
+            .call_with_trace(&caller, &request.name, request.arguments.as_ref(), trace)
             .await
             .into())
     }

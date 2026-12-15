@@ -6,7 +6,7 @@ use registry_breg_client::BRegRecordOptions;
 use registry_platform_config::{
     DatabaseConfig, DeclaredPosture, DevelopmentWitness, Posture, PostureReport, PostureSource,
     RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvider,
-    SecretProvidersConfig, SecretReference,
+    SecretProvidersConfig, SecretReference, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 use registry_platform_httputil::{
     valid_resource_uri, valid_scope_token, validate_requested_scopes, ServiceBaseUrl,
@@ -92,6 +92,7 @@ const REMOVED_KEYS: &[RemovedKey] = &[
         path: "deployment.packages",
         replacement: "Write each package as deployment.workflows.WORKFLOW_ID.package with the same root and expectedDigest, keyed by the workflow id the package serves.",
     },
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 ];
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -2055,15 +2056,40 @@ mod loopback_tests {
     fn runtime_refuses_the_retired_plaintext_key() {
         let example =
             include_str!("../../../products/coordinator/examples/single-flow-runtime.yaml");
-        let document = example.replace("database:\n", "database:\n  testOnlyPlaintext: true\n");
+        let canary = "SYNTHETIC_PLAINTEXT_CANARY";
+        let document = example.replace(
+            "database:\n",
+            &format!("database:\n  testOnlyPlaintext: {canary}\n"),
+        );
+        assert_ne!(document, example);
         let error = RuntimeConfig::loader()
             .parse_str::<RuntimeConfig>(&document, |_| None)
             .unwrap_err();
-        assert!(error
+        assert!(
+            !format!("{error:?} {error}").contains(canary),
+            "canary leaked in rendered error"
+        );
+        let diagnostic = error
             .diagnostics()
             .iter()
-            .any(|finding| finding.code == "config.unknown-key"
-                && finding.path == "/database/testOnlyPlaintext"));
+            .find(|finding| finding.path == "/database/testOnlyPlaintext")
+            .expect("retired key diagnostic");
+        assert_eq!(diagnostic.code, "config.removed-key");
+        assert!(
+            diagnostic
+                .source
+                .as_ref()
+                .is_some_and(|source| source.line.is_some() && source.column.is_some()),
+            "missing source location"
+        );
+        assert!(
+            diagnostic.suggested_action.contains("database.transport"),
+            "missing database.transport guidance"
+        );
+        assert!(
+            !diagnostic.message.contains(canary) && !diagnostic.suggested_action.contains(canary),
+            "canary leaked in diagnostic"
+        );
     }
 
     #[test]
