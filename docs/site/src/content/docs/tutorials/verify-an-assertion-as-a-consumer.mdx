@@ -35,7 +35,7 @@ to be running.
 
 In the project directory, the application wrote three files, and a replay needs nothing else:
 
-```sh test-cwd="standalone"
+```sh test-cwd="age-check"
 ls adult-status.retained.json adult-status.response.jws adult-status.verified-at.txt
 ```
 
@@ -160,11 +160,11 @@ replayed means one of two things:
 
 ## Clean up
 
-If the run is still active, stop it from your `standalone` directory.
+If the run is still active, stop it from your `age-check` directory.
 Keep the project files for deployment.
 
-```sh test-cwd="standalone"
-rstack dev stop "<run-id>"
+```sh test-cwd="age-check"
+rstack dev stop
 ```
 
 ```text test-expect

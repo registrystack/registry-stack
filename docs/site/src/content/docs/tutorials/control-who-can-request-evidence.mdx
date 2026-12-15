@@ -34,9 +34,9 @@ You will send the same region request as both.
 
 Use the project from [the age check](../first-evidence-assertion/).
 If you followed [Return a governed value](../return-a-governed-value/), keep the same run.
-Work in the `standalone` directory and keep the test register running.
+Work in the `age-check` directory.
 
-```sh test-cwd="standalone"
+```sh test-cwd="age-check"
 export REGISTRY_STACK_POSTURE=development
 ```
 
@@ -139,13 +139,13 @@ The issuer derives each person's requester tag from the selected profile.
 
 ## Restart Evidence
 
-Stop the current run using the ID from `rstack dev start`.
+Stop the current run to load the changed access rules.
 
 ```sh
-rstack dev stop "<run-id>"
+rstack dev stop
 ```
 
-Start Evidence again to load the two profiles.
+Restart the project.
 
 ```sh
 rstack dev start .
@@ -273,8 +273,8 @@ The development response identifies the failed access-profile check. Production 
 
 ## Next
 
-Leave both services running to [check age from Python](../request-evidence-from-an-application/).
+Leave the project running to [check age from Python](../request-evidence-from-an-application/).
 Use the same `age-checker` that could not see the region.
 
 You can also [check a family relationship](../assert-a-role-bound-relationship/) with this project.
-To finish, run `rstack dev stop "<run-id>"` and press `Ctrl+C` in the test register's terminal.
+To finish, run `rstack dev stop`.

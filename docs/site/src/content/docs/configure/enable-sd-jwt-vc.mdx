@@ -21,9 +21,9 @@ tutorial_test:
 If you operate an Evidence project and one assertion definition must answer as an
 [SD-JWT VC](../../reference/glossary/#sd-jwt-vc), you decide two things once the representation is
 permitted: which values a holder may keep or drop, and whether the response is bound to the
-holder's key. You continue in `standalone`, the project from
-[Request evidence as an SD-JWT VC](../../tutorials/request-evidence-as-sd-jwt-vc/), with Registry Evidence
-stopped and its state cleaned.
+holder's key. You continue in `age-check`, the project from
+[Request evidence as an SD-JWT VC](../../tutorials/request-evidence-as-sd-jwt-vc/).
+If the project is running, stop it with `rstack dev stop` before changing the rules.
 
 ## What changes for callers
 
@@ -65,7 +65,7 @@ export REGISTRY_STACK_POSTURE=development
 
 `adult-status` declares `subjectBinding: audience-scoped`, and the project checks with no errors and one development warning for the local target:
 
-```sh test-cwd="standalone"
+```sh test-cwd="age-check"
 rstack evidence check . --target local-target.yaml
 ```
 

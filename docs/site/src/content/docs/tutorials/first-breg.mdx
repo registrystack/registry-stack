@@ -17,15 +17,14 @@ next: false
 ---
 
 Two district officers search the same contact directory in Base Registry Engine (BReg).
-One finds a name.
-The other sees an empty list.
-Run both searches to see why.
+Why does only one of them find a record?
 
-Allow about 15 minutes, plus download time.
-You'll need Docker running and a terminal.
-Use test data only.
+You'll need a terminal and Docker running.
+Allow five minutes, plus download time. Use test data only.
 
 ## Install Registry Stack
+
+This example requires Registry Stack 0.60 or later.
 
 Already have `rstack`? Run `rstack install breg` and [start the register](#start-the-register).
 
@@ -38,7 +37,7 @@ export PATH="$HOME/.local/bin:$PATH"
 rstack breg --version
 ```
 
-The last command prints the installed version.
+If you see an older version, select it in the docs version picker before you continue.
 The installer checks file hashes.
 To authenticate the publisher first, follow the [release verification guide](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and run the verified installer with `--asset-dir "$PWD" breg`.
 
@@ -47,99 +46,47 @@ To authenticate the publisher first, follow the [release verification guide](htt
 
 ## Start the register
 
-Create a contact directory and start it.
-
 ```sh
 rstack breg init contacts
 cd contacts
-rstack dev start .
+rstack dev start
 ```
 
-Docker may need to download PostgreSQL on the first run.
-When you see `Journey directory-contact passed`, BReg has added and read one contact in district `zone-a`.
-If the run fails, [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
+The example creates one contact in district `zone-a`.
+Docker may download PostgreSQL on the first run.
+If the register fails to start, check that Docker is running and [open the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
 
-Keep the output handy.
-You'll use the run ID and the address beside `breg`.
+## Search as each officer
 
-```text test-excerpt test-capture
-Run <run-id> ready
-  breg <breg-url>
-```
-
-## Search from district A
-
-Copy the line ending in `--as editor` from your terminal.
-It already includes your run ID.
+First, search as the officer in `zone-a`.
 
 ```sh
-rstack dev token "<run-id>" --as editor
+rstack breg list contacts --as editor
 ```
 
-The command prints the path to a file that lets you make requests as `editor`.
-
-```text test-excerpt test-capture
-  breg headers <editor-file>
-```
-
-Substitute your address and file path for `<breg-url>` and `<editor-file>`.
-Remove the angle brackets, but keep the quotes and the `@` before the path.
-Keep the file contents private.
+You should see **Example contact**.
+Now change only the officer.
 
 ```sh
-rstack breg api /v1/records/contacts \
-  --url "<breg-url>" \
-  --header "@<editor-file>"
+rstack breg list contacts --as foreign-editor
 ```
 
-Look for this contact in `items`.
+The second officer sees **no contacts**.
+Both officers have the same role, but `foreign-editor` works in `zone-b`.
 
-```json test-excerpt
-{
-  "domainData": {
-    "email": "contact@example.test",
-    "jurisdiction": "zone-a",
-    "name": "Example contact"
-  }
-}
-```
+Open `registry.yaml` and find `rowBoundaries`.
+The rule matches each contact's `jurisdiction` to the officer's district.
+An empty list tells the officer nothing about contacts in other districts.
 
-## Search from district B
-
-Copy the other login command from the startup output.
-
-```sh
-rstack dev token "<run-id>" --as foreign-editor
-```
-
-```text test-excerpt test-capture
-  breg headers <other-file>
-```
-
-Repeat the search with the second file.
-
-```sh
-rstack breg api /v1/records/contacts \
-  --url "<breg-url>" \
-  --header "@<other-file>"
-```
-
-```json test-excerpt
-{ "items": [] }
-```
-
-The contact still exists.
-Both officers have the same role, but the second works in `zone-b`.
-In `registry.yaml`, find `rowBoundaries`.
-That rule matches the contact's `jurisdiction` to the officer's district.
-
-{/* Evidence: crates/registry-bregctl/src/starters.rs; products/breg/examples/minimal/registry.yaml;
-    products/breg/examples/minimal/dev.yaml; products/breg/examples/minimal/dev-journeys.yaml;
-    crates/registry-rstack-dev/src/lib.rs, emit and token_from_report; crates/registry-cli-api/src/api.rs. */}
+{/* Evidence: products/breg/examples/minimal/registry.yaml, rowBoundaries;
+    products/breg/examples/minimal/dev.yaml, foreign-editor;
+    products/breg/examples/minimal/dev-journeys.yaml, directory-contact;
+    crates/registry-bregctl/src/lib.rs; crates/registry-rstack-dev/src/lib.rs. */}
 
 ## Stop or keep going
 
 Leave the register running to [change a contact's email](../change-a-registry-with-an-action/).
 
-If you're finished, run `rstack dev stop "<run-id>"`.
-Stopping keeps the local data and keys.
+If you're finished, run `rstack dev stop`.
+Your local data and keys stay on this machine.
+Run `rstack dev start` in `contacts` to pick up where you left off.

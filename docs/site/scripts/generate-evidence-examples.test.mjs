@@ -124,6 +124,7 @@ test('tutorial fact snapshots follow the standalone projection schema', async ()
     readFile(join(site, 'src/content/docs/tutorials/prove-an-evidence-project.mdx'), 'utf8'),
   ]);
 
-  assert.ok(firstAssertion.includes(`      Facts: ${factTypes}`));
+  assert.ok(proveProject.includes(`      Facts: ${factTypes}`));
+  assert.ok(firstAssertion.includes('birth date') && firstAssertion.includes('region'));
   assert.ok(proveProject.includes(`"note": "fact keys [${factKeys}]"`));
 });
