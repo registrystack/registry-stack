@@ -13,6 +13,24 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
+    "DisplayLogo": {
+      "additionalProperties": false,
+      "properties": {
+        "altText": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Plain text or translations in languages used by the accompanying label."
+        },
+        "uri": {
+          "$ref": "#/$defs/Url",
+          "description": "Public HTTPS URL without a user name or password. A query is allowed.",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "type": "object"
+    },
     "DisplayText": {
       "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
       "not": {
@@ -31,6 +49,39 @@
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
+    },
+    "LocalizedText": {
+      "oneOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            }
+          ],
+          "description": "Display text of 1 to 256 UTF-8 bytes.",
+          "maxLength": 256,
+          "minLength": 1
+        },
+        {
+          "additionalProperties": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/DisplayText"
+              }
+            ],
+            "description": "Display text of 1 to 256 UTF-8 bytes.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "maxProperties": 32,
+          "minProperties": 1,
+          "propertyNames": {
+            "maxLength": 35,
+            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+          },
+          "type": "object"
+        }
+      ]
     },
     "SecretReference": {
       "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
@@ -557,6 +608,21 @@
       ],
       "type": "object"
     },
+    "TargetIssuerDisplay": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "logo": {
+          "$ref": "#/$defs/DisplayLogo"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
     "TargetIssuerId": {
       "description": "An absolute Evidence issuer URI identifier, including URNs, within 512 Unicode characters and without whitespace or control characters. It names the signer and is never fetched; it is not an OIDC issuer or a network origin.",
       "format": "uri",
@@ -824,6 +890,10 @@
       "properties": {
         "issuer": {
           "$ref": "#/$defs/TargetIssuerId"
+        },
+        "issuerDisplay": {
+          "$ref": "#/$defs/TargetIssuerDisplay",
+          "description": "Public issuer name and optional logo for wallets."
         },
         "providerId": {
           "type": "string"

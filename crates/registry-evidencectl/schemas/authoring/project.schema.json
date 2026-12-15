@@ -44,6 +44,10 @@
           "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
         },
         "disclosureGuard": true,
+        "display": {
+          "$ref": "#/$defs/DefinitionDisplay",
+          "description": "Optional wallet presentation for this definition."
+        },
         "existenceDisclosure": {
           "default": "collapse-unresolved",
           "type": "string"
@@ -55,8 +59,8 @@
           "$ref": "#/$defs/GrantCeiling"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText",
-          "description": "Optional presentation label. Stable references use the identifier."
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Optional presentation label as plain text or translations by language tag.\nStable references use the identifier."
         },
         "observationTimezone": {
           "default": "UTC",
@@ -163,6 +167,42 @@
       ],
       "type": "object"
     },
+    "DefinitionDisplay": {
+      "additionalProperties": false,
+      "dependentRequired": {
+        "backgroundColor": [
+          "textColor"
+        ],
+        "textColor": [
+          "backgroundColor"
+        ]
+      },
+      "properties": {
+        "backgroundColor": {
+          "description": "Card background, paired with textColor.",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "type": "string"
+        },
+        "logo": {
+          "$ref": "#/$defs/DisplayLogo"
+        },
+        "order": {
+          "description": "List each preferred output once. Remaining outputs follow in name order.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "textColor": {
+          "description": "Card text, paired with backgroundColor.",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Derivation": {
       "additionalProperties": false,
       "properties": {
@@ -234,6 +274,24 @@
       "required": [
         "role",
         "alternatives"
+      ],
+      "type": "object"
+    },
+    "DisplayLogo": {
+      "additionalProperties": false,
+      "properties": {
+        "altText": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Plain text or translations in languages used by the accompanying label."
+        },
+        "uri": {
+          "$ref": "#/$defs/Url",
+          "description": "Public HTTPS URL without a user name or password. A query is allowed.",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"
+        }
+      },
+      "required": [
+        "uri"
       ],
       "type": "object"
     },
@@ -500,6 +558,39 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
+    "LocalizedText": {
+      "oneOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            }
+          ],
+          "description": "Display text of 1 to 256 UTF-8 bytes.",
+          "maxLength": 256,
+          "minLength": 1
+        },
+        {
+          "additionalProperties": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/DisplayText"
+              }
+            ],
+            "description": "Display text of 1 to 256 UTF-8 bytes.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "maxProperties": 32,
+          "minProperties": 1,
+          "propertyNames": {
+            "maxLength": 35,
+            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+          },
+          "type": "object"
+        }
+      ]
+    },
     "Output": {
       "additionalProperties": false,
       "properties": {
@@ -523,8 +614,8 @@
           "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
         },
         "label": {
-          "$ref": "#/$defs/DisplayText",
-          "description": "Optional presentation label. Stable references use the identifier."
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Optional presentation label as plain text or translations by language tag.\nStable references use the identifier."
         },
         "maximum": {
           "$ref": "#/$defs/OutputNumericBound"
@@ -931,6 +1022,13 @@
         "selectors"
       ],
       "type": "object"
+    },
+    "Url": {
+      "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
+      "type": "string"
     },
     "ValueOrigin": {
       "enum": [

@@ -45,9 +45,57 @@
         ],
         "type": "object"
       },
+      "ClaimDisplay": {
+        "additionalProperties": false,
+        "properties": {
+          "locale": {
+            "maxLength": 35,
+            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ClaimMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "display": {
+            "items": {
+              "$ref": "#/components/schemas/ClaimDisplay"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "display"
+        ],
+        "type": "object"
+      },
       "CredentialConfiguration": {
         "additionalProperties": false,
         "properties": {
+          "credential_metadata": {
+            "$ref": "#/components/schemas/CredentialMetadata"
+          },
           "credential_signing_alg_values_supported": {
             "maxItems": 1,
             "minItems": 1,
@@ -112,7 +160,46 @@
           "vct",
           "cryptographic_binding_methods_supported",
           "credential_signing_alg_values_supported",
-          "proof_types_supported"
+          "proof_types_supported",
+          "credential_metadata"
+        ],
+        "type": "object"
+      },
+      "CredentialDisplay": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "background_color": [
+            "text_color"
+          ],
+          "text_color": [
+            "background_color"
+          ]
+        },
+        "properties": {
+          "background_color": {
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "type": "string"
+          },
+          "locale": {
+            "maxLength": 35,
+            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+            "type": "string"
+          },
+          "logo": {
+            "$ref": "#/components/schemas/DisplayLogo"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "text_color": {
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -156,6 +243,14 @@
             "format": "uri",
             "type": "string"
           },
+          "display": {
+            "items": {
+              "$ref": "#/components/schemas/IssuerDisplay"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
           "nonce_endpoint": {
             "format": "uri",
             "type": "string"
@@ -167,6 +262,32 @@
           "nonce_endpoint",
           "authorization_servers",
           "credential_configurations_supported"
+        ],
+        "type": "object"
+      },
+      "CredentialMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/ClaimMetadata"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "display": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialDisplay"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "display",
+          "claims"
         ],
         "type": "object"
       },
@@ -259,6 +380,25 @@
         },
         "required": [
           "credentials"
+        ],
+        "type": "object"
+      },
+      "DisplayLogo": {
+        "additionalProperties": false,
+        "properties": {
+          "alt_text": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "uri": {
+            "format": "uri",
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri"
         ],
         "type": "object"
       },
@@ -581,6 +721,28 @@
         },
         "required": [
           "status"
+        ],
+        "type": "object"
+      },
+      "IssuerDisplay": {
+        "additionalProperties": false,
+        "properties": {
+          "locale": {
+            "maxLength": 35,
+            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+            "type": "string"
+          },
+          "logo": {
+            "$ref": "#/components/schemas/DisplayLogo"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
