@@ -957,7 +957,7 @@
             "default": 100,
             "format": "uint32",
             "maximum": 10000,
-            "minimum": 1,
+            "minimum": 2,
             "type": "integer"
           },
           "maximumConcurrentSourceReads": {
@@ -971,7 +971,7 @@
             "default": 25,
             "format": "uint32",
             "maximum": 10000,
-            "minimum": 1,
+            "minimum": 2,
             "type": "integer"
           },
           "pageDeadlineMilliseconds": {
@@ -2852,6 +2852,35 @@
               },
               "type": {
                 "const": "https://id.registrystack.org/problems/registry-casework/source/version-unavailable"
+              }
+            }
+          }
+        ]
+      },
+      "ProblemTaskGrantRequestInvalid": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "request.invalid"
+              },
+              "detail": {
+                "enum": [
+                  "The Casework request is invalid.",
+                  "The task grant assertion exceeds the 32768-byte exchange limit. Choose a template with fewer permissions, scopes or subject fields."
+                ]
+              },
+              "status": {
+                "const": 400
+              },
+              "title": {
+                "const": "Invalid request"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/request/invalid"
               }
             }
           }
@@ -5912,7 +5941,7 @@
             "type": "array"
           },
           "nextCursor": {
-            "description": "Pass unchanged with the same caller, profiles and queue. A cursor\nafter an undisclosed candidate is an opaque expiring scan checkpoint,\nnot a task identifier.",
+            "description": "Pass unchanged with the same caller, profiles and filters (queue,\nrequestId and state). A cursor after an undisclosed candidate is an\nopaque expiring scan checkpoint, not a task identifier.",
             "format": "uuid",
             "type": [
               "string",
@@ -19618,6 +19647,15 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SupervisoryReviewTaskState"
+            }
           }
         ],
         "responses": {
@@ -24630,7 +24668,7 @@
                       "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
                     },
                     {
-                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                      "$ref": "#/components/schemas/ProblemTaskGrantRequestInvalid"
                     },
                     {
                       "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
@@ -24644,6 +24682,19 @@
             },
             "description": "Problem: access-profile.ambiguous, request.invalid, source-profile.not-applicable, source-profile.required",
             "headers": {
+              "Registry-Casework-Validation-Path": {
+                "description": "Bounded value-free JSON path; present together with the validation reason.",
+                "schema": {
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              },
+              "Registry-Casework-Validation-Reason": {
+                "description": "Closed value-free validation category; present together with the validation path.",
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewValidationReason"
+                }
+              },
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"
               }

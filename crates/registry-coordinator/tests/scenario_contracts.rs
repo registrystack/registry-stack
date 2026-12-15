@@ -96,7 +96,7 @@ fn checked(cases: Vec<Value>) -> Value {
     let root = tempfile::tempdir().unwrap();
     project(root.path(), cases);
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args(["--format", "json", "check", "--project"])
+        .args(["--format", "json", "check"])
         .arg(root.path())
         .env_remove("COORDINATOR_TEST_DATABASE_URL")
         .output()

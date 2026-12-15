@@ -34,7 +34,8 @@ use super::{
 
 const MAX_CONTEXT_TEXT_BYTES: usize = 512;
 const MAX_ATTRIBUTES_BYTES: usize = 4096;
-const MAX_ASSERTION_BYTES: usize = 32 * 1024;
+/// Maximum size in bytes of the complete subject token presented for exchange.
+pub const MAX_ASSERTION_BYTES: usize = 32 * 1024;
 const MAX_ASSERTION_LIFETIME_SECONDS: i64 = 60;
 /// Longest any exchanged token remains cached, even when its verified outer
 /// context lasts longer or the token issuer states no lifetime.
@@ -1790,6 +1791,15 @@ mod tests {
                 "urn:ietf:params:oauth:grant-type:token-exchange",
             ]
         );
+    }
+
+    #[test]
+    fn signed_exchange_assertion_accepts_exactly_32_kib_but_no_more() {
+        assert!(SignedExchangeAssertion::new("a".repeat(32_768), 1).is_ok());
+        assert!(matches!(
+            SignedExchangeAssertion::new("a".repeat(32_769), 1),
+            Err(TokenError::Invalid { .. })
+        ));
     }
 
     #[test]

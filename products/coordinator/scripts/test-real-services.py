@@ -1233,7 +1233,7 @@ class Journey:
         coord_dir.mkdir(mode=0o700)
         shutil.copy2(Path(coordinator_project) / "workflow.yaml", coord_dir / "workflow.yaml")
         # Compile the original project so the compiler can resolve its referenced assets.
-        workflow_id = self.ctl("coordinatorctl", "explain", "--project", coordinator_project).get("workflow")
+        workflow_id = self.ctl("coordinatorctl", "explain", coordinator_project).get("workflow")
         if not isinstance(workflow_id, str) or not workflow_id:
             raise RuntimeError("coordinatorctl explain did not report a workflow ID")
         issuer = "https://dev-issuer.local.test"
@@ -2157,7 +2157,7 @@ class Journey:
                 bind_review_policy(bound_project, self.review_policy_binding)
                 project = bound_project
             package = self.root / f"coordinator-{flow_id}-package"
-            packaged = self.ctl("coordinatorctl", "package", "--project", project, "--output", package)
+            packaged = self.ctl("coordinatorctl", "package", project, "--output", package)
             workflows[flow_id] = {
                 "package": {"root": str(package), "expectedDigest": packaged["packageDigest"]},
                 "startingProfiles": ["coordinator-producer"],

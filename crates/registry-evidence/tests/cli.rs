@@ -3297,6 +3297,744 @@ async fn authority_activation_reports_why_the_companion_audit_is_unavailable() {
     drop(other);
 }
 
+fn verified_package_digest(bundle: &Path) -> String {
+    registry_platform_config::verify_package(
+        bundle,
+        &registry_evidence::bundle::evidence_package_limits(),
+        "evidencectl package",
+    )
+    .expect("staged bundle verifies")
+    .digest()
+    .to_owned()
+}
+
+fn parse_activated_line(output: &Output, expected_sequence: u64) -> (String, String) {
+    assert!(output.status.success(), "authority activation must succeed");
+    let stdout = String::from_utf8(output.stdout.clone()).expect("UTF-8 activation output");
+    let line = stdout.trim_end_matches('\n');
+    let mut parts = line.split(' ');
+    assert!(
+        parts.next() == Some("ACTIVATED"),
+        "expected ACTIVATED prefix"
+    );
+    let revision = parts.next().expect("activation revision").to_owned();
+    let digest = parts.next().expect("activation digest").to_owned();
+    let expected_seq = format!("sequence={expected_sequence}");
+    assert!(
+        parts.next() == Some(expected_seq.as_str()),
+        "unexpected activation sequence"
+    );
+    assert!(
+        parts.next().is_none(),
+        "unexpected trailing activation token"
+    );
+    (revision, digest)
+}
+
+const ZERO_DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+const AUTHORITY_STATE_UNAVAILABLE_GUIDANCE: &str =
+    "No target authority is active for this runtime: none was activated yet, or its store \
+     could not be read. Activate an authority, then run status again.";
+
+const AUTHORITY_UNAVAILABLE_STDERR: &str =
+    "evidence: target authority is unavailable; activate a valid authority document before startup\n";
+
+const ACTIVATION_SENSITIVE_VALUES: [&str; 6] = [
+    "statutory-caseworker-v1",
+    "fixture-agency",
+    "narrower-agency-canary",
+    "standalone-evidence",
+    "operator-reference-canary",
+    "activation-audit-key-canary-32-bytes",
+];
+
+fn activate_once(deployment: &Deployment, document: &Path) -> (String, String) {
+    let activated = parse_activated_line(&activate_authority(deployment, document), 1);
+    fs::remove_file(deployment.path("authority/authority.lock"))
+        .expect("remove activation lock file");
+    activated
+}
+
+fn invoke_with_runtime(
+    subcommand: &[&str],
+    cwd: Option<&Path>,
+    runtime: &Path,
+    posture: Option<&str>,
+) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_evidence"));
+    command.args(subcommand);
+    if let Some(posture) = posture {
+        command.args(["--posture", posture]);
+    }
+    command
+        .arg("--runtime-config")
+        .arg(runtime)
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .env_remove("REGISTRY_EVIDENCE_RUNTIME");
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command.output().expect("evidence command starts")
+}
+
+fn invoke_runtime_status(cwd: Option<&Path>, runtime: &Path, posture: Option<&str>) -> Output {
+    invoke_with_runtime(&["runtime-status"], cwd, runtime, posture)
+}
+
+fn assert_no_forbidden_text(text: &str, forbidden: &[&str], stream: &str) {
+    for value in forbidden {
+        assert!(
+            !text.contains(value),
+            "runtime-status {stream} leaked a forbidden value"
+        );
+    }
+}
+
+fn parse_runtime_status_json(output: &Output, forbidden: &[&str]) -> Value {
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        output.stderr.is_empty(),
+        "runtime-status stderr must be empty on success"
+    );
+    let stdout = String::from_utf8(output.stdout.clone()).expect("UTF-8 runtime-status stdout");
+    assert_no_forbidden_text(&stdout, forbidden, "stdout");
+    assert_eq!(
+        stdout.lines().count(),
+        1,
+        "runtime-status must emit one JSON line"
+    );
+    serde_json::from_str(&stdout).expect("runtime-status stdout must be JSON")
+}
+
+fn assert_runtime_status_failure(
+    output: &Output,
+    expected_exit: i32,
+    expected_fragments: &[&str],
+    forbidden: &[&str],
+) -> String {
+    assert_eq!(
+        output.status.code(),
+        Some(expected_exit),
+        "runtime-status exited with unexpected status class"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "runtime-status must emit no stdout on failure"
+    );
+    let stderr = String::from_utf8(output.stderr.clone()).expect("UTF-8 runtime-status stderr");
+    assert!(
+        !stderr.trim().is_empty(),
+        "runtime-status must emit diagnostic text on stderr"
+    );
+    assert_no_forbidden_text(&stderr, forbidden, "stderr");
+    for fragment in expected_fragments {
+        assert!(
+            stderr.contains(fragment),
+            "runtime-status stderr missed expected diagnostic"
+        );
+    }
+    stderr
+}
+
+fn assert_authority_history_lines(runtime: &Path, posture: Option<&str>, expected: &str) {
+    let output = invoke_with_runtime(&["authority", "history"], None, runtime, posture);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        output.stderr.is_empty(),
+        "authority history stderr must be empty on success"
+    );
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 history stdout");
+    assert!(
+        stdout == expected,
+        "authority history stdout did not match expected historical columns"
+    );
+}
+
+fn assert_authority_history_failure(runtime: &Path, expected_stderr: &str) {
+    let output = invoke_with_runtime(&["authority", "history"], None, runtime, None);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stdout.is_empty(),
+        "authority history stdout must be empty on failure"
+    );
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 history stderr");
+    assert!(
+        stderr == expected_stderr,
+        "authority history stderr did not match expected historical text"
+    );
+}
+
+fn write_sealed_runtime(path: &Path, contents: &str) {
+    if path.exists() {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).expect("unseal runtime");
+    }
+    fs::write(path, contents).expect("write runtime");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o444)).expect("seal runtime");
+}
+
+fn directory_entry_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("directory reads")
+        .map(|entry| {
+            entry
+                .expect("directory entry reads")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+struct ActivationSideEffectGuard<'a> {
+    deployment: &'a Deployment,
+    state_before: Vec<u8>,
+    activation_audit_before: Vec<u8>,
+    activated_at: Vec<String>,
+}
+
+impl<'a> ActivationSideEffectGuard<'a> {
+    fn capture(deployment: &'a Deployment) -> Self {
+        let state_before = fs::read(deployment.path("authority/authority-state.json"))
+            .expect("read authority-state.json");
+        let state_json: Value =
+            serde_json::from_slice(&state_before).expect("parse authority state");
+        let activated_at = state_json["activations"]
+            .as_array()
+            .expect("activations array")
+            .iter()
+            .map(|entry| {
+                entry["activatedAt"]
+                    .as_str()
+                    .expect("activation timestamp")
+                    .to_owned()
+            })
+            .collect();
+        let activation_audit_before =
+            fs::read(deployment.path("audit.activation.jsonl")).expect("read activation audit");
+        let guard = Self {
+            deployment,
+            state_before,
+            activation_audit_before,
+            activated_at,
+        };
+        guard.assert_unchanged();
+        guard
+    }
+
+    fn sensitive_values(&self) -> Vec<&str> {
+        self.activated_at
+            .iter()
+            .map(String::as_str)
+            .chain(ACTIVATION_SENSITIVE_VALUES)
+            .collect()
+    }
+
+    fn assert_unchanged(&self) {
+        assert!(
+            fs::read(self.deployment.path("authority/authority-state.json"))
+                .expect("re-read authority state")
+                == self.state_before,
+            "authority state changed during read-only inspection"
+        );
+        assert_eq!(
+            directory_entry_names(&self.deployment.path("authority")),
+            vec!["authority-state.json"]
+        );
+        assert!(
+            fs::read(self.deployment.path("audit.activation.jsonl"))
+                .expect("re-read activation audit")
+                == self.activation_audit_before,
+            "activation audit changed during read-only inspection"
+        );
+        assert!(!self.deployment.path("audit.jsonl").exists());
+    }
+}
+
+fn stage_two_real_activations() -> (Deployment, String, (String, String), (String, String)) {
+    let (deployment, document, mut authority) = stage_activation(false);
+    let package_digest = verified_package_digest(&deployment.path("bundle"));
+    let first = parse_activated_line(&activate_authority(&deployment, &document), 1);
+    for profile in authority["accessProfiles"]
+        .as_object_mut()
+        .expect("accessProfiles object")
+        .values_mut()
+    {
+        profile["requesterTags"] = json!(["narrower-agency-canary"]);
+    }
+    write_private_json(&document, &authority);
+    let second = parse_activated_line(&activate_authority(&deployment, &document), 2);
+    assert_ne!(first.0, second.0);
+    assert_ne!(first.1, second.1);
+    fs::remove_file(deployment.path("authority/authority.lock"))
+        .expect("remove activation lock file");
+    (deployment, package_digest, first, second)
+}
+
+#[test]
+fn runtime_status_is_hidden_from_help() {
+    for args in [&["--help"][..], &["help"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_evidence"))
+            .args(args)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env_remove("REGISTRY_EVIDENCE_RUNTIME")
+            .output()
+            .expect("evidence help starts");
+        assert_eq!(output.status.code(), Some(0));
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8 help stdout");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 help stderr");
+        assert!(!stdout.contains("runtime-status"));
+        assert!(!stderr.contains("runtime-status"));
+    }
+
+    let cli = registry_evidence::cli::command();
+    let subcommand = cli
+        .find_subcommand("runtime-status")
+        .expect("runtime-status subcommand exists");
+    assert!(subcommand.is_hide_set(), "runtime-status must stay hidden");
+    let runtime = subcommand
+        .get_arguments()
+        .find(|argument| argument.get_id() == "runtime_config")
+        .expect("runtime-status declares --runtime-config");
+    assert_eq!(runtime.get_long(), Some("runtime-config"));
+    assert_eq!(runtime.get_env(), None);
+    assert!(runtime.get_default_values().is_empty());
+    assert!(runtime.is_required_set());
+    let posture = subcommand
+        .get_arguments()
+        .find(|argument| argument.get_id() == "posture")
+        .expect("runtime-status declares --posture");
+    assert_eq!(posture.get_long(), Some("posture"));
+    assert!(!posture.is_required_set());
+}
+
+#[test]
+fn runtime_status_reports_unbound_verified_package_digest_without_side_effects() {
+    let production = Deployment::stage_production("adult-status");
+    production.seal();
+    let expected_digest = verified_package_digest(&production.path("bundle"));
+    let sums_before = fs::read(production.path("bundle/SHA256SUMS")).expect("read SHA256SUMS");
+    let root_text = production.root.path().display().to_string();
+
+    let report = parse_runtime_status_json(
+        &invoke_runtime_status(
+            Some(production.root.path()),
+            Path::new("runtime.yaml"),
+            None,
+        ),
+        &[
+            root_text.as_str(),
+            "runtime.yaml",
+            "SHA256SUMS",
+            "activatedAt",
+        ],
+    );
+    assert!(
+        report
+            == json!({
+                "authority": "unbound",
+                "packageDigest": expected_digest,
+            }),
+        "unbound production runtime-status JSON did not match expected shape"
+    );
+    assert!(
+        fs::read(production.path("bundle/SHA256SUMS")).expect("re-read SHA256SUMS") == sums_before,
+        "SHA256SUMS changed during read-only inspection"
+    );
+    assert!(!production.path("audit.jsonl").exists());
+    assert!(!production.path("audit.activation.jsonl").exists());
+    assert!(!production.path("authority").exists());
+    production.unseal();
+
+    let development = Deployment::stage("adult-status");
+    development.seal_and_pin();
+    let dev_digest = verified_package_digest(&development.path("bundle"));
+    let dev_root_text = development.root.path().display().to_string();
+    let dev_report = parse_runtime_status_json(
+        &invoke_runtime_status(None, &development.path("runtime.yaml"), Some("development")),
+        &[
+            dev_root_text.as_str(),
+            "runtime.yaml",
+            "SHA256SUMS",
+            "activatedAt",
+        ],
+    );
+    assert!(
+        dev_report
+            == json!({
+                "authority": "unbound",
+                "packageDigest": dev_digest,
+            }),
+        "unbound development runtime-status JSON did not match expected shape"
+    );
+    assert!(!development.path("audit.jsonl").exists());
+    assert!(!development.path("authority").exists());
+    development.unseal();
+}
+
+#[test]
+fn runtime_status_reports_bound_activations_and_active_binding_state() {
+    let (deployment, package_digest_v1, (rev1, dig1), (rev2, dig2)) = stage_two_real_activations();
+    let guard = ActivationSideEffectGuard::capture(&deployment);
+    let sums_before = fs::read(deployment.path("bundle/SHA256SUMS")).expect("read SHA256SUMS");
+    let expected_activations = json!([
+        {
+            "sequence": 1,
+            "revision": rev1,
+            "digest": dig1,
+            "packageDigest": package_digest_v1,
+        },
+        {
+            "sequence": 2,
+            "revision": rev2,
+            "digest": dig2,
+            "packageDigest": package_digest_v1,
+        }
+    ]);
+    let root_text = deployment.root.path().display().to_string();
+    let mut forbidden = vec![
+        root_text.as_str(),
+        "runtime.yaml",
+        "authority-state.json",
+        "activatedAt",
+    ];
+    forbidden.extend(guard.sensitive_values());
+
+    let assert_bound = |cwd: Option<&Path>, runtime: &Path, digest: &str, binds: bool| {
+        let report = parse_runtime_status_json(
+            &invoke_runtime_status(cwd, runtime, Some("development")),
+            &forbidden,
+        );
+        assert!(
+            report
+                == json!({
+                    "packageDigest": digest,
+                    "authority": "bound",
+                    "activeBindsPackage": binds,
+                    "activations": expected_activations,
+                }),
+            "bound runtime-status JSON did not match expected shape"
+        );
+    };
+
+    assert_bound(
+        Some(deployment.root.path()),
+        Path::new("runtime.yaml"),
+        &package_digest_v1,
+        true,
+    );
+    guard.assert_unchanged();
+    assert!(
+        fs::read(deployment.path("bundle/SHA256SUMS")).expect("re-read SHA256SUMS") == sums_before,
+        "SHA256SUMS changed during read-only inspection"
+    );
+
+    // Target mismatch flips activeBindsPackage to false while keeping status exit 0.
+    let runtime_path = deployment.path("runtime.yaml");
+    let original_runtime = fs::read_to_string(&runtime_path).expect("read runtime");
+    let other_target_runtime =
+        original_runtime.replacen("  target: local\n", "  target: other-target\n", 1);
+    assert!(
+        other_target_runtime != original_runtime,
+        "runtime must bind target local"
+    );
+    write_sealed_runtime(&runtime_path, &other_target_runtime);
+    assert_bound(None, &runtime_path, &package_digest_v1, false);
+
+    // Package mismatch reports the new verified package digest and activeBindsPackage: false.
+    write_sealed_runtime(&runtime_path, &original_runtime);
+    deployment.unseal();
+    deployment.replace(
+        "bundle/evidence.yaml",
+        "burstPerPrincipal: 16",
+        "burstPerPrincipal: 17",
+    );
+    deployment.seal();
+    let package_digest_v2 = verified_package_digest(&deployment.path("bundle"));
+    assert_ne!(package_digest_v1, package_digest_v2);
+    assert_bound(None, &runtime_path, &package_digest_v2, false);
+    guard.assert_unchanged();
+    deployment.unseal();
+}
+
+#[test]
+fn authority_history_preserves_exact_text_columns_before_and_after_package_removal() {
+    let (deployment, package_digest, (rev1, dig1), (rev2, dig2)) = stage_two_real_activations();
+    let guard = ActivationSideEffectGuard::capture(&deployment);
+    let expected = format!("1 {rev1} {dig1} {package_digest}\n2 {rev2} {dig2} {package_digest}\n");
+    let runtime_path = deployment.path("runtime.yaml");
+
+    assert_authority_history_lines(&runtime_path, None, &expected);
+
+    deployment.unseal();
+    fs::remove_dir_all(deployment.path("bundle")).expect("remove staged package");
+    assert!(!deployment.path("bundle").exists());
+
+    assert_authority_history_lines(&runtime_path, None, &expected);
+    guard.assert_unchanged();
+}
+
+#[test]
+fn runtime_status_reports_operational_failures_for_missing_runtime_and_package() {
+    let missing_dir = tempfile::tempdir().expect("temporary missing-runtime dir");
+    let missing_runtime = missing_dir.path().join("missing-runtime.yaml");
+    let missing_stderr = assert_runtime_status_failure(
+        &invoke_runtime_status(None, &missing_runtime, None),
+        3,
+        &[],
+        &[CANARY],
+    );
+    let missing_lower = missing_stderr.to_ascii_lowercase();
+    assert!(
+        missing_lower.contains("runtime")
+            && (missing_lower.contains("unavailable")
+                || missing_lower.contains("could not be read")
+                || missing_lower.contains("missing")
+                || missing_lower.contains("not found")),
+        "missing runtime failure must explain that the runtime file is unavailable"
+    );
+    assert_authority_history_failure(
+        &missing_runtime,
+        "evidence: runtime configuration is unavailable\n",
+    );
+
+    let (deployment, package_digest, (rev1, dig1), (rev2, dig2)) = stage_two_real_activations();
+    let guard = ActivationSideEffectGuard::capture(&deployment);
+    let forbidden = guard.sensitive_values();
+
+    deployment.unseal();
+    fs::remove_dir_all(deployment.path("bundle")).expect("remove staged package");
+    let runtime_path = deployment.path("runtime.yaml");
+    let runtime_text = fs::read_to_string(&runtime_path).expect("read runtime");
+    let root_line = format!("  root: {}", deployment.path("bundle").display());
+    let pinned_runtime = runtime_text.replacen(
+        &root_line,
+        &format!("{root_line}\n  expectedDigest: {package_digest}"),
+        1,
+    );
+    assert!(
+        pinned_runtime != runtime_text,
+        "runtime must carry package.root line"
+    );
+
+    // Missing package fails operationally both without and with package.expectedDigest:
+    // status never infers packageDigest from history or expectedDigest alone.
+    for contents in [&runtime_text, &pinned_runtime] {
+        write_sealed_runtime(&runtime_path, contents);
+        let stderr = assert_runtime_status_failure(
+            &invoke_runtime_status(None, &runtime_path, Some("development")),
+            3,
+            &["evidence authority history"],
+            &forbidden,
+        );
+        let lower = stderr.to_ascii_lowercase();
+        assert!(
+            lower.contains("package")
+                && (lower.contains("missing")
+                    || lower.contains("not there")
+                    || lower.contains("does not exist")
+                    || lower.contains("not found")
+                    || lower.contains("unavailable")),
+            "missing package failure must state that the package is not present"
+        );
+        guard.assert_unchanged();
+    }
+
+    assert_authority_history_lines(
+        &runtime_path,
+        None,
+        &format!("1 {rev1} {dig1} {package_digest}\n2 {rev2} {dig2} {package_digest}\n"),
+    );
+}
+
+#[test]
+fn runtime_status_reports_exact_guidance_for_absent_or_unreadable_authority_state() {
+    let (deployment, document, _) = stage_activation(false);
+    let runtime_path = deployment.path("runtime.yaml");
+    let authority_dir = deployment.path("authority");
+    assert!(!authority_dir.exists());
+
+    let assert_unavailable = |check_history: bool| {
+        assert_runtime_status_failure(
+            &invoke_runtime_status(None, &runtime_path, Some("development")),
+            3,
+            &[AUTHORITY_STATE_UNAVAILABLE_GUIDANCE],
+            &ACTIVATION_SENSITIVE_VALUES,
+        );
+        if check_history {
+            assert_authority_history_failure(&runtime_path, AUTHORITY_UNAVAILABLE_STDERR);
+        }
+    };
+
+    assert_unavailable(true);
+    assert!(!authority_dir.exists());
+    assert!(!deployment.path("audit.jsonl").exists());
+    assert!(!deployment.path("audit.activation.jsonl").exists());
+
+    fs::create_dir(&authority_dir).expect("create authority store dir");
+    fs::set_permissions(&authority_dir, fs::Permissions::from_mode(0o700))
+        .expect("set owner-only authority dir mode");
+    assert_unavailable(false);
+    assert!(directory_entry_names(&authority_dir).is_empty());
+
+    activate_once(&deployment, &document);
+    let state_path = authority_dir.join("authority-state.json");
+    if rustix::process::geteuid().as_raw() != 0 {
+        fs::set_permissions(&state_path, fs::Permissions::from_mode(0o000))
+            .expect("revoke authority state read permission");
+        assert_unavailable(true);
+        fs::set_permissions(&state_path, fs::Permissions::from_mode(0o600))
+            .expect("restore authority state mode");
+    }
+
+    deployment.unseal();
+}
+
+#[test]
+fn runtime_status_refuses_digest_mismatch_posture_and_invalid_runtime_file() {
+    let deployment = Deployment::stage_production("adult-status");
+    let runtime_path = deployment.path("runtime.yaml");
+    let original_runtime = fs::read_to_string(&runtime_path).expect("read runtime");
+    let root_line = format!("  root: {}", deployment.path("bundle").display());
+    deployment.seal();
+
+    let runtime_cases = [
+        (
+            "expectedDigest mismatch",
+            original_runtime.replacen(
+                &root_line,
+                &format!("{root_line}\n  expectedDigest: {ZERO_DIGEST}"),
+                1,
+            ),
+            "package.expectedDigest",
+        ),
+        (
+            "unknown runtime field",
+            format!("{original_runtime}unknownField: {CANARY}\n"),
+            "unknownField",
+        ),
+        (
+            "relative package.root",
+            original_runtime.replacen(&root_line, &format!("  root: relative/{CANARY}"), 1),
+            "package root must be an absolute path",
+        ),
+    ];
+    for (label, contents, expected_fragment) in runtime_cases {
+        assert!(contents != original_runtime, "{label} must mutate runtime");
+        write_sealed_runtime(&runtime_path, &contents);
+        assert_runtime_status_failure(
+            &invoke_runtime_status(None, &runtime_path, None),
+            1,
+            &[expected_fragment],
+            &[CANARY],
+        );
+    }
+    assert!(!deployment.path("audit.jsonl").exists());
+    assert!(!deployment.path("authority").exists());
+    deployment.unseal();
+
+    let (local, document, _) = stage_activation(false);
+    let local_runtime = local.path("runtime.yaml");
+    let package_digest = verified_package_digest(&local.path("bundle"));
+    let (rev1, dig1) = activate_once(&local, &document);
+
+    for posture in [None, Some("production")] {
+        assert_runtime_status_failure(
+            &invoke_runtime_status(None, &local_runtime, posture),
+            1,
+            &["evidence.posture.local-assurance", "/assuranceProfile"],
+            &ACTIVATION_SENSITIVE_VALUES,
+        );
+    }
+    assert_runtime_status_failure(
+        &invoke_runtime_status(None, &local_runtime, Some(CANARY)),
+        2,
+        &["platform.posture.invalid-value"],
+        &[CANARY],
+    );
+    assert_authority_history_lines(
+        &local_runtime,
+        Some("production"),
+        &format!("1 {rev1} {dig1} {package_digest}\n"),
+    );
+    local.unseal();
+}
+
+#[test]
+fn runtime_status_refuses_corrupt_state_and_unsafe_authority_store() {
+    const UNSAFE_STORAGE_MESSAGE: &str =
+        "target authority storage is invalid; use an owned directory with no group or world write access";
+    const INVALID_DOCUMENT_MESSAGE: &str =
+        "target authority document is invalid; check its envelope and complete grant tuples";
+
+    let (deployment, document, _) = stage_activation(false);
+    activate_once(&deployment, &document);
+    let authority_dir = deployment.path("authority");
+    let runtime_path = deployment.path("runtime.yaml");
+    let state_path = authority_dir.join("authority-state.json");
+    let valid_json: Value =
+        serde_json::from_slice(&fs::read(&state_path).expect("read authority-state.json"))
+            .expect("parse authority state");
+    let activated_at = valid_json["activations"][0]["activatedAt"]
+        .as_str()
+        .expect("activation timestamp")
+        .to_owned();
+    let mut forbidden = vec![CANARY, activated_at.as_str()];
+    forbidden.extend_from_slice(&ACTIVATION_SENSITIVE_VALUES);
+
+    let assert_refused = |runtime: &Path, expected_message: &str, check_history: bool| {
+        assert_runtime_status_failure(
+            &invoke_runtime_status(None, runtime, Some("development")),
+            1,
+            &[expected_message],
+            &forbidden,
+        );
+        if check_history {
+            assert_authority_history_failure(runtime, &format!("evidence: {expected_message}\n"));
+        }
+    };
+
+    for (path, unsafe_mode, safe_mode, check_history) in [
+        (&state_path, 0o666, 0o600, true),
+        (&authority_dir, 0o770, 0o700, false),
+    ] {
+        fs::set_permissions(path, fs::Permissions::from_mode(unsafe_mode))
+            .expect("widen authority store permissions");
+        assert_refused(&runtime_path, UNSAFE_STORAGE_MESSAGE, check_history);
+        fs::set_permissions(path, fs::Permissions::from_mode(safe_mode))
+            .expect("restore authority store permissions");
+    }
+
+    let alias_root = deployment.path("authority-link");
+    std::os::unix::fs::symlink(&authority_dir, &alias_root).expect("symlink authority store");
+    let runtime_text = fs::read_to_string(&runtime_path).expect("read runtime");
+    let symlink_runtime_text = runtime_text.replacen(
+        &format!("  root: {}\n", authority_dir.display()),
+        &format!("  root: {}\n", alias_root.display()),
+        1,
+    );
+    assert!(
+        symlink_runtime_text != runtime_text,
+        "symlink runtime must redirect authority.root"
+    );
+    let symlink_runtime = deployment.path("runtime-symlink-authority.yaml");
+    write_sealed_runtime(&symlink_runtime, &symlink_runtime_text);
+    assert_refused(&symlink_runtime, UNSAFE_STORAGE_MESSAGE, true);
+
+    let mut tampered = valid_json;
+    tampered["activations"][0]["authorityDigest"] = json!(ZERO_DIGEST);
+    write_private_json(&state_path, &tampered);
+    assert_refused(&runtime_path, INVALID_DOCUMENT_MESSAGE, false);
+
+    fs::write(&state_path, format!("{{\"broken\": \"{CANARY}\"")).expect("write corrupt state");
+    fs::set_permissions(&state_path, fs::Permissions::from_mode(0o600))
+        .expect("set owner-only state mode");
+    assert_refused(&runtime_path, INVALID_DOCUMENT_MESSAGE, true);
+    deployment.unseal();
+}
+
 /// Target grants are validated even when the project declares no fixtures.
 /// No runtime file, secret, signer, source or authority store is needed.
 #[test]

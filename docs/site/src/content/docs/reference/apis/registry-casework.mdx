@@ -82,6 +82,27 @@ package ([Deploy Registry Casework](../../../operate/casework/)).
     crates/registry-casework-core/src/model.rs, CaseworkActsAs;
     products/casework/generated/registry-casework.openapi.json. */}
 
+## Filter supervisory tasks
+
+On `GET /v1/review-tasks/supervision`, set the optional `state` query parameter to exactly one of `open`, `held`, or `decided`.
+Omit it for all states.
+Casework applies `state` together with any `queue` and `requestId` filters before pagination.
+It rechecks current supervision and source access and returns only tasks that still match.
+
+A page with `status` of `budget-exhausted` can be short or empty.
+Even a `complete` page can have a continuation.
+While `nextCursor` has a value, pass it unchanged as `cursor` with the same filters.
+Casework refuses a cursor if you change or remove the state filter.
+Start again without a cursor whenever you change filters.
+
+{/* Evidence: crates/registry-casework/src/http.rs, SupervisoryReviewTaskQuery;
+    crates/registry-casework/src/review.rs, supervisory_review_tasks_with_state, review_task_page, supervisory_review_task_rows;
+    crates/registry-casework/tests/review_http.rs,
+    supervisory_state_filter_retrieves_open_beyond_first_page_and_projects_held_and_decided_over_http,
+    supervisory_state_filter_combines_with_queue_and_request_id_and_binds_continuation_scope_over_http,
+    supervisory_state_filter_preserves_partial_page_continuations_and_refuses_state_changes_over_http,
+    supervisory_state_filter_enforces_current_access_removal_between_pages_over_http. */}
+
 ## Headers
 
 | Header | Sent on | Rule |

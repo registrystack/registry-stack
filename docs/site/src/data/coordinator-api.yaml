@@ -67,6 +67,6 @@
     - ['`POST`', '`/v1/release-restore-hold`', 'Bearer, `actsAs: operator` in `deployment.recoveryProfiles`', 'Release the restore hold once no held work is unresolved.']
     - ['`POST`', '`/v1/release-admission-hold`', 'Bearer, `actsAs: operator` in `deployment.recoveryProfiles`', 'Reopen admissions after a restore, with audited attestations.']
     - ['`POST`', '`/v1/complete-execution-recovery`', 'Bearer, `actsAs: operator` in `deployment.recoveryProfiles`', 'Attest complete execution history and prior fencing while the restore hold remains.']
-    - ['`POST`', '`/v1/retention`', 'Bearer, `actsAs: operator` in `deployment.recoveryProfiles`', 'Erase eligible terminal payloads that ended before a cutoff.']
+    - ['`POST`', '`/v1/retention`', 'Bearer, `actsAs: operator` in `deployment.recoveryProfiles`', 'Erase eligible terminal payloads that ended before a cutoff, or preview the eligible count with `dryRun: true`.']
     - ['`POST`', '`/v1/review-completions`', 'Standard Webhooks signature using the key selected by the recipient binding', 'Bring forward the next result read of a run waiting on that review request.']
     - ['`POST`', '`/v1/events/{workflowId}/{triggerId}`', 'Standard Webhooks signature using the key for the trigger URL', 'Admit one run per exact authenticated event and trigger; exact redelivery returns the same run.']

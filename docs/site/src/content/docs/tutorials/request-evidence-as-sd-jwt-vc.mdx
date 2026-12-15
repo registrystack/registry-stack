@@ -121,7 +121,7 @@ Name the representation with `--response-format`, send the SD-JWT VC media type,
 response:
 
 ```sh
-rstack evidence request prepare adult-status \
+rstack evidence request prepare --definition adult-status \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \

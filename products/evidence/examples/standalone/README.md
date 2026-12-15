@@ -38,7 +38,7 @@ evidencectl types . --language typescript --output .generated/evidence.ts
 ```
 
 To exercise definition discovery by itself, use a copy that includes
-`dev-discovery-journeys.yaml`. If you used `evidencectl init --starter`, copy
+`dev-discovery-journeys.yaml`. If you used `evidencectl init --template-dir`, copy
 that file from the standalone example. Set `journeyFile: dev-discovery-journeys.yaml`
 in the copy's `dev.yaml` and run `rstack dev start .` with the source stopped.
 `Journey discover-definitions passed` means the authorized caller received its
@@ -66,7 +66,7 @@ runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
 headers_for() {
   rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
-evidencectl request prepare adult-status \
+evidencectl request prepare --definition adult-status \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \

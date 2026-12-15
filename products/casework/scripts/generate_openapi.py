@@ -172,7 +172,9 @@ def query_parameters(kind: str, schemas: dict) -> list[dict]:
         return [parameter(name,"query",value,name in schema.get("required",[])) for name,value in schema["properties"].items()]
     properties={"cursor":{"type":"string","format":"uuid"},"limit":{"type":"integer","minimum":1,"maximum":100}}
     if kind in ("supervision","own-decisions"): properties["queue"]=bounded_identifier()
-    if kind=="supervision":properties["requestId"]={"type":"string","format":"uuid"}
+    if kind=="supervision":
+        properties["requestId"]={"type":"string","format":"uuid"}
+        properties["state"]=ref("SupervisoryReviewTaskState")
     return [parameter(name,"query",schema) for name,schema in properties.items()]
 
 def response(schema_name: str | None = None, description="Success") -> dict:
@@ -206,13 +208,18 @@ def problem_schemas(entries: list[dict]) -> dict:
             result[problem_component_name(entry["code"])]={"allOf":[ref("Problem"),{"properties":{"type":{"const":uri},"title":{"const":entry["title"]},"status":{"const":entry["httpStatuses"][0]},"detail":{"const":entry["description"]},"code":{"const":entry["code"]}}}]}
     return result
 
-def problem_responses(codes: set[str], catalog: dict) -> dict:
+def problem_responses(codes: set[str], catalog: dict, endpoint: Endpoint) -> dict:
     by_status={}
     for code in sorted(codes):
         entry=catalog[code];by_status.setdefault(entry["httpStatuses"][0],[]).append(entry)
     result={}
     for status,entries in sorted(by_status.items()):
-        variants=[ref(problem_component_name(entry["code"])) for entry in entries]
+        variants=[
+            ref("ProblemTaskGrantRequestInvalid")
+            if endpoint.body == "TaskApprovalRequest" and entry["code"] == "request.invalid"
+            else ref(problem_component_name(entry["code"]))
+            for entry in entries
+        ]
         value=response(description="Problem: "+", ".join(entry["code"] for entry in entries))
         value["content"]={"application/problem+json":{"schema":variants[0] if len(variants)==1 else {"oneOf":variants}}}
         if status==401:value["headers"]["WWW-Authenticate"]={"schema":{"const":"Bearer"}}
@@ -261,6 +268,12 @@ def document(contract: dict, wire: dict) -> dict:
     schemas=merge_wire_schemas(wire)
     schemas.update(problem_schemas(contract["entries"]))
     catalog={entry["code"]:entry for entry in contract["entries"]}
+    approval_invalid = copy.deepcopy(schemas["ProblemRequestInvalid"])
+    problem_properties(approval_invalid)["detail"] = {"enum": [
+        catalog["request.invalid"]["description"],
+        "The task grant assertion exceeds the 32768-byte exchange limit. Choose a template with fewer permissions, scopes or subject fields.",
+    ]}
+    schemas["ProblemTaskGrantRequestInvalid"] = approval_invalid
     rust={(op["method"],op["path"]):op for op in contract["operations"]}
     endpoints={(endpoint.method,endpoint.path):endpoint for endpoint in ENDPOINTS}
     if endpoints.keys()!=rust.keys():raise ValueError(f"Rust/OpenAPI operation inventory drifted: {sorted(endpoints.keys() ^ rust.keys())}")
@@ -303,7 +316,7 @@ def document(contract: dict, wire: dict) -> dict:
                 if status in responses:
                     responses[status]["headers"]["Registry-Review-Producer"] = {"description":"Authenticated trusted producer identity for this acceptance or exact recovery. Optional for compatibility with older providers; never a substitute for the submission digest.","schema":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$"}}
         codes=operation_problem_codes(op, contract["frameworkProblems"])
-        for status,value in problem_responses(codes,catalog).items():
+        for status,value in problem_responses(codes,catalog,endpoint).items():
             if status not in responses:responses[status]=value
             elif int(status) in (404,410):
                 responses[status]["description"] += " The response may also carry a problem document."
@@ -314,7 +327,7 @@ def document(contract: dict, wire: dict) -> dict:
             operation["requestBody"]={"required":True,"content":{"application/json":{"schema":ref(endpoint.body)}}}
         if endpoint.response and endpoint.response not in schemas:raise ValueError(f"missing Rust success DTO {endpoint.response}")
         if endpoint.idempotency:operation["description"]="Recovery repeats the exact request and caller-supplied idempotency key. Clients do not retry mutations implicitly."
-        if endpoint.body in ("ReviewCreateRequest","ReviewTaskDecisionRequest"):
+        if endpoint.body in ("ReviewCreateRequest","ReviewTaskDecisionRequest","TaskApprovalRequest"):
             headers=responses.get("400",{}).get("headers",{})
             prefix="Registry-Review" if endpoint.review else "Registry-Casework"
             headers[prefix+"-Validation-Path"]={"description":"Bounded value-free JSON path; present together with the validation reason.","schema":{"type":"string","maxLength":256}}

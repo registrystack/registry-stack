@@ -11,8 +11,8 @@ functions, deterministic fixtures and runtime template form one complete project
 From the repository root, run the offline authoring commands:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/delayed-follow-up --explain
-coordinatorctl test --project products/coordinator/examples/delayed-follow-up
+coordinatorctl check products/coordinator/examples/delayed-follow-up --explain
+coordinatorctl test products/coordinator/examples/delayed-follow-up
 ```
 
 The `due` step waits until the input's `sendAfter`. Then:

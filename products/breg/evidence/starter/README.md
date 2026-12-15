@@ -1,7 +1,7 @@
 # BReg assertion authoring fragment
 
 This directory is an authoring fragment, not a complete EvidenceProject and not
-an `evidencectl init --starter` input. First initialize `../offline-starter` and
+an `evidencectl init --template-dir` input. First initialize `../offline-starter` and
 import the explicit registry's Source as described in the parent README.
 
 Copy `functions/` and `fixtures/` into the editable project's corresponding

@@ -759,8 +759,8 @@ pub fn workflows_digest(config: &DeploymentConfig) -> Result<String> {
         .ok_or_else(|| fail("pin every package digest under deployment.workflows"))?;
     Ok(set_digest(digests))
 }
-/// Verify every pinned package and confirm its workflow id is a valid `LocalId`
-/// matching its `deployment.workflows` map key.
+/// Verify every pinned package and confirm its workflow id matches its
+/// `deployment.workflows` map key. Snapshot restore already requires `LocalId`.
 pub fn load_workflows(config: &DeploymentConfig) -> Result<Workflows> {
     if config.workflows.is_empty() {
         return Err(config_fail(
@@ -774,18 +774,6 @@ pub fn load_workflows(config: &DeploymentConfig) -> Result<Workflows> {
         let package = load_package(&entry.package)
             .map_err(|error| error.at("runtime.yaml", field.clone()))?;
         let workflow = package.definition.workflow.id.clone();
-        if LocalId::new(workflow.as_str()).is_err() {
-            return Err(CoordinatorError::new(
-                "coordinator.workflow.package-mismatch",
-                format!(
-                    "package workflow id `{workflow}` is not a valid local identifier and cannot match deployment.workflows.{key}"
-                ),
-            )
-            .at("runtime.yaml", field)
-            .suggest(format!(
-                "Change the workflow project's project.id to `{key}` (a lowercase letter followed by up to 63 lowercase letters, digits, hyphens or underscores), repackage it, and pin the new digest."
-            )));
-        }
         if workflow != key.as_str() {
             return Err(CoordinatorError::new(
                 "coordinator.workflow.package-mismatch",
@@ -864,7 +852,7 @@ fn passing_scenarios(definition: &Definition, workflow: &Document, path: &Path) 
             "{failed} of {} fixture cases failed, so nothing was packaged",
             cases.len()
         ),
-        "Correct the findings that follow, run `coordinatorctl test --project DIR` until every fixture passes, then package again.",
+        "Correct the findings that follow, run `coordinatorctl test DIR` until every fixture passes, then package again.",
     );
     refusal.source = Some(Source {
         file: path.display().to_string(),

@@ -159,7 +159,9 @@ pub enum OfferError {
     UnknownConfiguration,
     #[error("the offered subjects do not match the credential configuration")]
     SubjectMismatch,
-    #[error("a selector value is not one the credential configuration declares")]
+    #[error(
+        "the selector values do not fit the bounds this credential configuration publishes (fields, per-field bounds, maximumAggregateBytes)"
+    )]
     SelectorMismatch,
 }
 
@@ -493,6 +495,87 @@ mod tests {
                     Err(OfferError::SelectorMismatch)
                 ),
                 "{label} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn offered_request_refuses_values_over_the_aggregate_ceiling() {
+        let (catalog, mut configuration) = configuration();
+        configuration.subjects[0].selector.maximum_aggregate_bytes = 64;
+        configuration.subjects[0].selector.fields = vec![
+            registry_evidence_client::SelectorField::String {
+                name: "first".to_owned(),
+                minimum_bytes: 1,
+                maximum_bytes: 64,
+            },
+            registry_evidence_client::SelectorField::String {
+                name: "second".to_owned(),
+                minimum_bytes: 1,
+                maximum_bytes: 64,
+            },
+        ];
+
+        let at_ceiling = RequestedSubject {
+            role: "primary".to_owned(),
+            selector_values: Some(BTreeMap::from([
+                (
+                    "first".to_owned(),
+                    OfferedSelectorValue::String("a".repeat(32)),
+                ),
+                (
+                    "second".to_owned(),
+                    OfferedSelectorValue::String("b".repeat(32)),
+                ),
+            ])),
+        };
+        assert!(
+            offered_request(
+                &configuration,
+                &catalog.issued_by,
+                &catalog.provided_by,
+                catalog.assurance_profile,
+                vec![at_ceiling],
+            )
+            .is_ok(),
+            "values equal to the aggregate ceiling must be accepted"
+        );
+
+        for (label, first_len, second_len) in [
+            ("one byte over aggregate ceiling", 32, 33),
+            (
+                "both fields within per-field bound but over aggregate ceiling",
+                40,
+                40,
+            ),
+        ] {
+            let over_ceiling = RequestedSubject {
+                role: "primary".to_owned(),
+                selector_values: Some(BTreeMap::from([
+                    (
+                        "first".to_owned(),
+                        OfferedSelectorValue::String("a".repeat(first_len)),
+                    ),
+                    (
+                        "second".to_owned(),
+                        OfferedSelectorValue::String("b".repeat(second_len)),
+                    ),
+                ])),
+            };
+            let Err(error) = offered_request(
+                &configuration,
+                &catalog.issued_by,
+                &catalog.provided_by,
+                catalog.assurance_profile,
+                vec![over_ceiling],
+            ) else {
+                panic!("{label} was accepted");
+            };
+            assert_eq!(error, OfferError::SelectorMismatch, "{label}");
+            assert_eq!(
+                error.to_string(),
+                "the selector values do not fit the bounds this credential configuration publishes (fields, per-field bounds, maximumAggregateBytes)",
+                "{label}"
             );
         }
     }

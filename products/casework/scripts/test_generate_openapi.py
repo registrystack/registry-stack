@@ -32,6 +32,34 @@ class PackageVersionTests(unittest.TestCase):
 
 
 class PublishedReleaseContractTests(unittest.TestCase):
+    def test_only_supervision_accepts_optional_task_state(self):
+        document = json.loads(GEN.OUTPUT.read_text())
+        schemas = document["components"]["schemas"]
+        state = schemas["SupervisoryReviewTask"]["properties"]["state"]
+        self.assertEqual(state, GEN.ref("SupervisoryReviewTaskState"))
+        self.assertCountEqual(schemas["SupervisoryReviewTaskState"]["enum"], ["open", "held", "decided"])
+
+        path = "/v1/review-tasks/supervision"
+        for route, operations in document["paths"].items():
+            for method, operation in operations.items():
+                if (route, method) != (path, "get"):
+                    names = [p["name"] for p in operation.get("parameters", []) if p["in"] == "query"]
+                    self.assertNotIn("state", names, operation["operationId"])
+
+        for source, parameters in (
+            ("generator", GEN.query_parameters("supervision", schemas)),
+            ("published", document["paths"][path]["get"]["parameters"]),
+        ):
+            with self.subTest(source=source):
+                queries = {p["name"]: p for p in parameters if p["in"] == "query"}
+                self.assertEqual(queries["queue"]["schema"], GEN.bounded_identifier())
+                for name in ("requestId", "cursor"):
+                    self.assertEqual(queries[name]["schema"], {"type": "string", "format": "uuid"})
+                self.assertIn("state", queries)
+                self.assertEqual(queries["state"]["schema"], state)
+                for name in ("queue", "requestId", "cursor", "limit", "state"):
+                    self.assertFalse(queries[name].get("required", False), name)
+
     def test_public_path_names_match_required_parameters(self):
         document = json.loads(GEN.OUTPUT.read_text())
         expected_names = {

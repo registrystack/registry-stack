@@ -152,6 +152,10 @@ pub(super) struct Fixture {
     pub(super) store: PostgresStore,
     audit: crate::AuditCapture,
 }
+fn review_summary_template(profile_id: &str, lifetime: u64) -> TaskTemplate {
+    serde_json::from_value(json!({"id":"review-summary","version":"1","label":"Prepare review summary","eligibleTeams":["team"],"eligibleProfiles":[profile_id],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":ISSUER,"subject":"agent"},"client":"agent-client","resource":"urn:breg:test","purpose":"prepare-review-summary","scopes":["records:get"],"bounds":{"type":"breg","permissions":[{"collection":"people","operations":["get"]}]},"subjects":{"person_reference":"person-reference"},"lifetimeSeconds":lifetime})).unwrap()
+}
+
 pub(super) async fn fixture(lifetime: u64) -> Fixture {
     fixture_for_role(lifetime, CaseworkActsAs::Staff).await
 }
@@ -199,7 +203,7 @@ async fn fixture_for_role_with_templates(
     store.migrate().await.unwrap();
     std::env::remove_var(name);
     let template:TaskTemplate=serde_json::from_value(json!({"id":"summary","version":"1","label":"Prepare summary","eligibleTeams":["team"],"eligibleProfiles":[profile_id],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":ISSUER,"subject":"agent"},"client":"agent-client","resource":"urn:breg:test","purpose":"prepare-summary","scopes":["records:get"],"bounds":{"type":"breg","permissions":[{"collection":"people","operations":["get"]}]},"subjects":{"person_reference":"person-reference"},"lifetimeSeconds":lifetime})).unwrap();
-    let review_template:TaskTemplate=serde_json::from_value(json!({"id":"review-summary","version":"1","label":"Prepare review summary","eligibleTeams":["team"],"eligibleProfiles":[profile_id],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":ISSUER,"subject":"agent"},"client":"agent-client","resource":"urn:breg:test","purpose":"prepare-review-summary","scopes":["records:get"],"bounds":{"type":"breg","permissions":[{"collection":"people","operations":["get"]}]},"subjects":{"person_reference":"person-reference"},"lifetimeSeconds":lifetime})).unwrap();
+    let review_template = review_summary_template(profile_id, lifetime);
     let mut project:CaseworkProject=serde_json::from_value(json!({
         "apiVersion":CASEWORK_API_VERSION,"kind":CASEWORK_KIND,"project":{"id":"tasks","version":"1"},
         "accessProfiles":{profile_id:{"principalClaim":"sub","requiredScopes":[scope],"actsAs":profile_id},(if role==CaseworkActsAs::Staff{"supervisor"}else{"staff"}):{"principalClaim":"sub","requiredScopes":[if role==CaseworkActsAs::Staff{"casework:supervisor"}else{"casework:staff"}],"actsAs":if role==CaseworkActsAs::Staff{"supervisor"}else{"staff"}},"administrator":{"principalClaim":"sub","requiredScopes":["casework:admin"],"actsAs":"administrator"},"producer":{"principalClaim":"sub","requiredScopes":["casework:producer"],"actsAs":"requester"}},
@@ -611,11 +615,12 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
             "secretProviders": {"file": {"root": secrets}},
             "authentication": {"oidc": {"issuers": {"main": {
               "issuer": ISSUER, "audience": "urn:casework:test", "scopeClaim": "scope",
-              "allowedClients": ["human-client", "agent-client"],
+              "allowedClients": ["human-client", "agent-client", "breg-status"],
               "jwksSource": {"type": "static", "documentRef": "secret:file/issuer"}}}}},
             "audit": {"path": audit, "hashKeyRef": "secret:file/audit"},
             "taskAuthority": {"issuer": "https://authority.test", "exchangeAudience": ISSUER,
-                              "signingKeyRef": "secret:file/authority", "statusClients": {}}
+                              "signingKeyRef": "secret:file/authority",
+                              "statusClients": {"breg-status": "urn:breg:test"}}
         }))
         .unwrap(),
     )
@@ -2001,6 +2006,54 @@ async fn retiring_and_reintroducing_a_review_template_cannot_revive_its_grant() 
         .batch_execute(&format!("DROP SCHEMA {} CASCADE", f.schema))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn oversized_task_assertion_refuses_http_approval_before_persistence() {
+    let mut template = review_summary_template("staff", 900);
+    template.bounds = super::evidence_assertion_tests::oversized_assertion_bounds();
+    let f = fixture_for_role_with_templates(900, CaseworkActsAs::Staff, Some(template)).await;
+    let human = token("human", "human-client", "human", "casework:staff");
+    let (status, problem) = request(
+        &f,
+        "POST",
+        &format!("/v1/review-tasks/{}/task-grants", f.review_task),
+        &human,
+        true,
+        Some(json!({"templateId":"review-summary","templateVersion":"1"})),
+        Some("oversized-approval"),
+    )
+    .await;
+
+    let db = f.store.client().await.unwrap();
+    let counts = db
+        .query_one(
+            "SELECT (SELECT count(*) FROM casework_review_task_grants WHERE task_id=$1),
+                    (SELECT count(*) FROM casework_review_history
+                     WHERE task_id=$1 AND kind='task-grant-approved')",
+            &[&f.review_task],
+        )
+        .await
+        .unwrap();
+    f.admin
+        .batch_execute(&format!("DROP SCHEMA {} CASCADE", f.schema))
+        .await
+        .unwrap();
+
+    assert_eq!(counts.get::<_, i64>(0), 0, "no grant may be stored");
+    assert_eq!(counts.get::<_, i64>(1), 0, "no approval may enter history");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body = problem.to_string();
+    for private in ["synthetic-person", "request-1", "local_register_", "eyJ"] {
+        assert!(
+            !body.contains(private),
+            "approval problem disclosed grant or token data"
+        );
+    }
+    assert_eq!(problem["code"], "request.invalid");
+    let detail = problem["detail"].as_str().unwrap().to_ascii_lowercase();
+    assert!(detail.contains("assertion") && detail.contains("limit"));
+    assert!(detail.contains("32768"));
 }
 
 #[tokio::test]

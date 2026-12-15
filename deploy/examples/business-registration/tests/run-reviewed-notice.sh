@@ -258,7 +258,7 @@ cp -R "$workflow_project" "$projects/reviewed-notice"
 tool /opt/native/messagingctl package "$service/messaging" --output "$REFERENCE_CONFIG/messaging/admin/package" >"$scratch/messaging-package.log"
 # Identity generation reads the workflow package before the review policy is
 # bound, so it reads a draft package that never serves.
-tool /opt/native/coordinatorctl --format json package --project "$workflow_project" \
+tool /opt/native/coordinatorctl --format json package "$workflow_project" \
   --output "$scratch/coordinator-draft-package" >"$scratch/coordinator-draft-package.json"
 
 phase 'extract issuer schemas and start PostgreSQL'
@@ -353,7 +353,7 @@ const source = readFileSync(functions, 'utf8')
 if ((source.match(pattern) ?? []).length !== 1) throw new Error('The workflow must hold one review policy binding.')
 writeFileSync(functions, source.replace(pattern, `policy: #{id: "application-review", version: "1", digest: "${binding.digest}"}`))
 JS
-tool /opt/native/coordinatorctl --format json package --project "$projects/reviewed-notice" \
+tool /opt/native/coordinatorctl --format json package "$projects/reviewed-notice" \
   --output "$REFERENCE_CONFIG/coordinator/admin/package" >"$scratch/coordinator-package.json"
 coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/coordinator-package.json")
 node --input-type=module - "$yaml" "$REFERENCE_CONFIG/coordinator/admin/runtime.yaml" "$coordinator_digest" <<'JS'

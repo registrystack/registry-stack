@@ -15,7 +15,6 @@ use serde_json::Value;
 fn evidencectl(project: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_evidencectl"))
         .args(arguments)
-        .arg("--project")
         .arg(project)
         .output()
         .expect("run evidencectl")
@@ -116,6 +115,136 @@ fn access_profile_list_reports_the_shared_json_envelope() {
         .as_str()
         .unwrap()
         .starts_with("sha256:"));
+}
+
+fn run_access(current_dir: Option<&Path>, arguments: &[&str], project: Option<&Path>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_evidencectl"));
+    if let Some(directory) = current_dir {
+        command.current_dir(directory);
+    }
+    command.args(arguments);
+    if let Some(project) = project {
+        command.arg(project);
+    }
+    command.output().expect("run evidencectl")
+}
+
+#[test]
+fn access_profile_list_accepts_optional_and_explicit_project_and_refuses_project_flag() {
+    let help_output = run_access(None, &["access", "profile", "list", "--help"], None);
+    assert!(
+        help_output.status.success(),
+        "access profile list --help failed (exit {:?})",
+        help_output.status.code()
+    );
+    let help = String::from_utf8(help_output.stdout)
+        .unwrap_or_else(|_| panic!("help stdout must be UTF-8"))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for expected in ["Arguments:", "[PROJECT]", "[default: .]"] {
+        assert!(help.contains(expected), "missing help token {expected}");
+    }
+    assert!(
+        help.to_ascii_lowercase().contains("directory"),
+        "help must describe the project directory"
+    );
+    assert!(
+        !help.contains("--project"),
+        "retired --project leaked into help"
+    );
+
+    let fixture = tempfile::tempdir().expect("tempdir");
+    let project = fs::canonicalize(fixture.path()).expect("canonical project");
+    let project = project.as_path();
+    write_project(project, "adult-status");
+    let declared = declare_profile(project, "age-checks", &["adult-status"]);
+    assert!(
+        declared.status.success(),
+        "fixture profile declaration failed (exit {:?})",
+        declared.status.code()
+    );
+
+    let other = tempfile::tempdir().expect("other tempdir");
+    let mut reports = Vec::new();
+    for (case, workdir, explicit) in [
+        ("current-dir", project, None),
+        ("explicit-project", other.path(), Some(project)),
+    ] {
+        let output = run_access(
+            Some(workdir),
+            &["--format", "json", "access", "profile", "list"],
+            explicit,
+        );
+        assert!(
+            output.status.success(),
+            "{case}: access profile list failed (exit {:?})",
+            output.status.code()
+        );
+        assert!(output.stderr.is_empty(), "{case}: JSON mode wrote stderr");
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{case}: expected valid JSON report"));
+        assert_eq!(report["command"], "access profile list", "{case}");
+        assert_eq!(report["ok"], Value::Bool(true), "{case}");
+        assert_eq!(report["status"], "complete", "{case}");
+        assert_eq!(report["entries"][0]["id"], "age-checks", "{case}");
+        reports.push(report);
+    }
+    assert_eq!(reports[0]["entries"], reports[1]["entries"]);
+
+    let project_text = project.to_string_lossy();
+    for (case, json_mode, args) in [
+        (
+            "human",
+            false,
+            &["access", "profile", "list", "--project"][..],
+        ),
+        (
+            "json",
+            true,
+            &["--format", "json", "access", "profile", "list", "--project"][..],
+        ),
+    ] {
+        let output = run_access(None, args, Some(project));
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{case}: expected usage exit 2"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stdout.contains(project_text.as_ref()),
+            "{case}: stdout leaked project path"
+        );
+        assert!(
+            !stderr.contains(project_text.as_ref()),
+            "{case}: stderr leaked project path"
+        );
+        if json_mode {
+            assert!(
+                output.stderr.is_empty(),
+                "{case}: JSON usage refusal wrote stderr"
+            );
+            let report: Value = serde_json::from_slice(&output.stdout)
+                .unwrap_or_else(|_| panic!("{case}: expected valid JSON usage report"));
+            assert_eq!(report["ok"], Value::Bool(false), "{case}");
+            assert_eq!(report["status"], "usage-error", "{case}");
+            assert_eq!(
+                report["diagnostics"][0]["code"], "evidencectl.usage",
+                "{case}"
+            );
+        } else {
+            assert!(
+                output.stdout.is_empty(),
+                "{case}: human usage refusal wrote stdout"
+            );
+            assert!(
+                stderr.starts_with("error[evidencectl.usage]"),
+                "{case}: expected standard usage refusal on stderr"
+            );
+        }
+    }
 }
 
 fn json_output(output: &Output) -> Value {

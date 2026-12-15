@@ -7,6 +7,7 @@ use registry_evidence_authoring::project::read_project;
 
 const PROJECT: &str = include_str!("../../../products/evidence/examples/standalone/evidence.yaml");
 const RETIRED_CODE: &str = "evidence.project.source-acquisition-retired";
+const IMPORT_COMMAND: &str = "evidencectl source import --export EXPORT PROJECT";
 
 #[test]
 fn retired_acquisition_functions_name_the_pack_migration_instead_of_a_derivation_rewrite() {
@@ -27,9 +28,8 @@ fn retired_acquisition_functions_name_the_pack_migration_instead_of_a_derivation
         assert_eq!(diagnostic.code, RETIRED_CODE);
         assert!(diagnostic.message.contains("retired"));
         assert!(diagnostic.message.contains("Adapter pack"));
-        assert!(diagnostic
-            .suggested_action
-            .contains("evidencectl source import"));
+        assert!(diagnostic.suggested_action.contains(IMPORT_COMMAND));
+        assert!(!diagnostic.suggested_action.contains("--project"));
         assert!(!diagnostic
             .suggested_action
             .contains("Write assertion-derive/v1"));
@@ -60,11 +60,12 @@ fn retired_source_transport_tags_name_the_same_current_pack_contract() {
             .expect("the exact retired transport member is addressed");
         assert_eq!(diagnostic.code, RETIRED_CODE);
         assert!(diagnostic.message.contains("retired"));
-        assert!(diagnostic.suggested_action.contains("pack"));
-        assert!(diagnostic
-            .suggested_action
-            .contains("evidencectl source import"));
-        assert!(diagnostic.suggested_action.contains("does not convert"));
+        assert!(diagnostic.suggested_action.contains("Adapter pack"));
+        assert!(diagnostic.suggested_action.contains(&format!(
+            "{IMPORT_COMMAND}. It does not convert retired projects."
+        )));
+        assert!(!diagnostic.suggested_action.contains("--project"));
+        assert!(diagnostic.suggested_action.contains(MIGRATION));
     }
 }
 
@@ -121,9 +122,8 @@ fn the_retired_guidance_links_the_migration_once_and_points_back_from_later_site
         .collect::<Vec<_>>();
     assert_eq!(retired.len(), 2, "each retired site is located");
     assert!(retired[0].suggested_action.contains(MIGRATION));
-    assert!(retired[0]
-        .suggested_action
-        .contains("evidencectl source import"));
+    assert!(retired[0].suggested_action.contains(IMPORT_COMMAND));
+    assert!(!retired[0].suggested_action.contains("--project"));
     assert!(!retired[1]
         .suggested_action
         .contains("evidencectl source import"));

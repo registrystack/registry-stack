@@ -212,6 +212,7 @@ mod tests {
                     "selector": {
                         "profile": "national-id",
                         "valueOrigin": "request",
+                        "maximumAggregateBytes": 32,
                         "fields": [{"type": "string", "name": "id", "minimumBytes": 1, "maximumBytes": 32}]
                     }
                 }],
@@ -388,6 +389,20 @@ mod tests {
         }));
         assert!(refused(&schema, &instance, &|document| {
             document["definitions"][0]["subjects"][0]["selector"]["fields"][0]["maximumBytes"] =
+                Value::from(8193)
+        }));
+        assert!(refused(&schema, &instance, &|document| {
+            document["definitions"][0]["subjects"][0]["selector"]
+                .as_object_mut()
+                .unwrap()
+                .remove("maximumAggregateBytes");
+        }));
+        assert!(refused(&schema, &instance, &|document| {
+            document["definitions"][0]["subjects"][0]["selector"]["maximumAggregateBytes"] =
+                Value::from(0)
+        }));
+        assert!(refused(&schema, &instance, &|document| {
+            document["definitions"][0]["subjects"][0]["selector"]["maximumAggregateBytes"] =
                 Value::from(8193)
         }));
         assert!(refused(&schema, &instance, &|document| {

@@ -61,7 +61,7 @@ Four more gauges show holds and attention, all read from the database at scrape 
 - `coordinatorctl retry-same`, `coordinatorctl reconcile`, and `coordinatorctl cancel` each take `--run`, `--reason-code`, and optional `--operator-reference` (required when `--reason-code` is `other`).
 - `coordinatorctl check-now` takes `--run` and `--step` and reads a waiting step now.
 - `coordinatorctl release-restore-hold`, `coordinatorctl release-admission-hold`, and `coordinatorctl complete-execution-recovery` lift the matching hold and each require `--reason-code` and `--operator-reference`.
-- `coordinatorctl retain` erases ended payloads, with `--before` and `--limit` (default and maximum 100).
+- `coordinatorctl retain` previews eligible ended payloads by default and erases them with `--apply`, taking `--before` and `--limit` (default and maximum 100). Pass `--apply` in scheduled retention commands, or they preview and exit `0` without erasing.
 
 A run held as `definition-refused` cannot be ended with retry-same, reconcile, or cancel.
 The service answers 409 `run.definition-incompatible`.
@@ -72,7 +72,7 @@ Fix the definition and apply it instead.
 **Read more.** [Held runs](../coordinator/#held-runs), [Recover a run](../coordinator/#recover-a-run), [Watch metrics](../coordinator/#watch-metrics).
 
 {/* Evidence: crates/registry-coordinator/src/http.rs, retry-same and restore-hold routes;
-    crates/registry-coordinator/src/cli.rs, Command, CheckNow and Retain;
+    crates/registry-coordinator/src/cli.rs, Command, CheckNow, Retain and RETAIN_PREVIEW_NOTICE;
     crates/registry-coordinator/src/metrics.rs, coordinator_dispatch_jobs. */}
 
 ## Base Registry Engine (BReg)
@@ -163,7 +163,8 @@ Use the metrics.
 
 **Clear.** Supervisors move overdue tasks over HTTP with their own credentials.
 The routes are `POST /v1/review-tasks/{taskId}/assign`, `release`, `claim`, and `delegate`.
-`GET /v1/review-tasks/supervision` lists tasks for a supervisor.
+To find unclaimed tasks in a queue you supervise, pass `queue` and `state=open` to `GET /v1/review-tasks/supervision`.
+Follow [`nextCursor` with the same filters](../../reference/apis/registry-casework/#filter-supervisory-tasks) even if a page is empty.
 A producer withdraws a request with `POST /v1/review-requests/{requestId}/cancel`.
 These are caller actions under a role, not an operator token API.
 
@@ -177,6 +178,7 @@ See the retention guide for what is kept.
 
 {/* Evidence: crates/registry-casework/src/metrics.rs, casework_due_review_tasks;
     crates/registry-casework/src/http.rs, review-tasks routes;
+    crates/registry-casework/tests/review_http.rs, supervisory_state_filter_preserves_partial_page_continuations_and_refuses_state_changes_over_http;
     crates/registry-caseworkctl/src/lib.rs, OperatorArgs;
     crates/registry-casework/src/runtime/completion.rs, dead_lettered_at. */}
 

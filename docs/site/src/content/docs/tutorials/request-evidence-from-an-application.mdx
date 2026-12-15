@@ -106,7 +106,7 @@ run's Evidence address, the application's token and the run's runtime configurat
 trusted keys:
 
 ```sh
-rstack evidence request prepare adult-status \
+rstack evidence request prepare --definition adult-status \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for age-check-app)" \
   --runtime-config "$runtime_config" \

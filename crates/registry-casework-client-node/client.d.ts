@@ -289,7 +289,7 @@ export type ReviewStaffingQuery = ReviewStaffingPageQuery & (
   | { subjectSource?: never; subjectType?: never; subjectId?: never; subjectVersion?: never; subjectDigest?: never }
   | { subjectSource: string; subjectType: string; subjectId: string; subjectVersion: string; subjectDigest: ContentDigest }
 )
-export interface SupervisoryReviewTaskQuery extends ReviewPageQuery { queue?: string; requestId?: Uuid }
+export interface SupervisoryReviewTaskQuery extends ReviewPageQuery { queue?: string; requestId?: Uuid; state?: SupervisoryReviewTaskState }
 export interface OwnReviewDecisionQuery extends ReviewPageQuery { queue?: string }
 export type ReviewTaskState = 'open' | { held: { holder: IssuerPrincipal } } | 'decided'
 export type ReviewDecisionType = 'approve' | 'reject' | 'changes-requested' | 'answer'

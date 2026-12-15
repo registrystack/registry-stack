@@ -122,6 +122,106 @@ void readEvidence
 // @ts-expect-error the pre-1.0 progressive `requirement` alias is removed
 void evidenceClient.request({ requirement: 'example-requirement', selectors: { identifier: 'example' } })
 
+const evidenceBaseConfig = {
+  baseUrl: 'https://evidence.example.invalid/',
+  trustedJwks: { keys: [] },
+  revokedKeyIds: [],
+}
+const evidencePrivateKeyJwt: evidence.PrivateKeyJwtConfig = {
+  tokenEndpoint: 'https://issuer.example.invalid/token',
+  clientId: 'client-1',
+  clientKey: { kty: 'OKP', crv: 'Ed25519', x: 'placeholder', d: 'placeholder' },
+  audience: 'https://issuer.example.invalid',
+}
+const evidenceExchangeClient: evidence.EvidenceExchangeClientConfig = {
+  tokenEndpoint: 'https://issuer.example.invalid/token',
+  clientId: 'client-1',
+  clientKey: { kty: 'OKP', crv: 'Ed25519', x: 'placeholder', d: 'placeholder' },
+  audience: 'https://issuer.example.invalid',
+  resource: 'urn:registry:evidence',
+  scopes: ['evidence:request'],
+}
+const evidenceFirstPartyContext = {
+  issuer: 'https://issuer.example.invalid',
+  subject: 'staff-1',
+  audience: 'https://issuer.example.invalid',
+  generation: 'gen-1',
+  deadlineSeconds: 1_900_000_000,
+}
+const evidenceGrantContext = {
+  ...evidenceFirstPartyContext,
+  grantId: 'grant-1',
+}
+const evidenceFirstPartySource = {
+  key: { kty: 'OKP', crv: 'Ed25519', x: 'placeholder', d: 'placeholder' },
+  attributes: { registry_actor_kind: 'human' },
+}
+const evidenceRemoteSource: evidence.EvidenceExchangeRemoteSourceConfig = {
+  endpoint: 'https://authority.example.invalid/v1/assertions',
+  bootstrap: evidenceExchangeClient,
+  bootstrapResource: 'urn:registry:authority',
+  bootstrapScope: 'authority:assert',
+}
+
+const evidenceStaticToken: evidence.EvidenceTokenConfig = { static: 'placeholder-token' }
+const evidenceFirstPartyExchange = {
+  client: evidenceExchangeClient,
+  context: evidenceFirstPartyContext,
+  firstParty: evidenceFirstPartySource,
+} satisfies evidence.EvidenceExchangeAuthorizationConfig
+const evidenceRemoteExchange = {
+  client: evidenceExchangeClient,
+  context: evidenceGrantContext,
+  remote: evidenceRemoteSource,
+} satisfies evidence.EvidenceExchangeAuthorizationConfig
+const evidenceFirstPartyAuth = { exchange: evidenceFirstPartyExchange }
+const evidenceRemoteAuth = { exchange: evidenceRemoteExchange }
+const evidenceNullGrantContext = { ...evidenceFirstPartyContext, grantId: null }
+
+// Valid EvidenceClient constructions across token and exchange authorization arms.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, token: { privateKeyJwt: evidencePrivateKeyJwt } })
+new evidence.EvidenceClient({ ...evidenceBaseConfig, authorization: evidenceFirstPartyAuth })
+new evidence.EvidenceClient({ ...evidenceBaseConfig, authorization: evidenceRemoteAuth })
+evidence.EvidenceClient.fromProfileWithAuthorization('client.json', evidenceFirstPartyAuth)
+evidence.EvidenceClient.fromProfileWithAuthorization('client.json', evidenceRemoteAuth)
+type AnnotatedEvidenceClientConfig = evidence.EvidenceClientConfig & { deploymentName: string }
+const annotatedEvidenceConfig: AnnotatedEvidenceClientConfig = {
+  ...evidenceBaseConfig,
+  token: evidenceStaticToken,
+  deploymentName: 'example',
+}
+new evidence.EvidenceClient(annotatedEvidenceConfig)
+
+// Invalid EvidenceClientConfig authentication pairings (neither and both).
+// @ts-expect-error EvidenceClientConfig requires either token or authorization.
+new evidence.EvidenceClient({ ...evidenceBaseConfig })
+// @ts-expect-error EvidenceClientConfig refuses both token and first-party authorization.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, token: evidenceStaticToken, authorization: evidenceFirstPartyAuth })
+// @ts-expect-error EvidenceClientConfig refuses both token and remote authorization.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, token: evidenceStaticToken, authorization: evidenceRemoteAuth })
+
+// Invalid exchange source and context pairings (mismatched grantId, both sources, neither source).
+// @ts-expect-error A first-party exchange context cannot carry grantId.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, authorization: { exchange: { ...evidenceFirstPartyExchange, context: evidenceGrantContext } } })
+// @ts-expect-error A remote exchange authority requires grantId on the context.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, authorization: { exchange: { ...evidenceRemoteExchange, context: evidenceFirstPartyContext } } })
+// @ts-expect-error An exchange refuses both firstParty and remote without grantId.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, authorization: { exchange: { ...evidenceFirstPartyExchange, remote: evidenceRemoteSource } } })
+// @ts-expect-error An exchange refuses both firstParty and remote with grantId.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, authorization: { exchange: { ...evidenceRemoteExchange, firstParty: evidenceFirstPartySource } } })
+// @ts-expect-error An exchange requires either firstParty or remote without grantId.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, authorization: { exchange: { client: evidenceExchangeClient, context: evidenceFirstPartyContext } } })
+// @ts-expect-error An exchange requires either firstParty or remote with grantId.
+new evidence.EvidenceClient({ ...evidenceBaseConfig, authorization: { exchange: { client: evidenceExchangeClient, context: evidenceGrantContext } } })
+// @ts-expect-error fromProfileWithAuthorization refuses firstParty with grantId.
+evidence.EvidenceClient.fromProfileWithAuthorization('client.json', { exchange: { ...evidenceFirstPartyExchange, context: evidenceGrantContext } })
+// @ts-expect-error fromProfileWithAuthorization refuses remote without grantId.
+evidence.EvidenceClient.fromProfileWithAuthorization('client.json', { exchange: { ...evidenceRemoteExchange, context: evidenceFirstPartyContext } })
+// @ts-expect-error A first-party exchange context refuses null grantId.
+evidence.EvidenceClient.fromProfileWithAuthorization('client.json', { exchange: { ...evidenceFirstPartyExchange, context: evidenceNullGrantContext } })
+// @ts-expect-error A remote exchange context refuses null grantId.
+evidence.EvidenceClient.fromProfileWithAuthorization('client.json', { exchange: { ...evidenceRemoteExchange, context: evidenceNullGrantContext } })
+
 // The unified package bypasses each standalone napi-rs loader, so its product
 // namespaces cannot expose the generated loader diagnostic.
 type HasNoLoaderTarget<T> = '__napiBindingTarget' extends keyof T ? false : true

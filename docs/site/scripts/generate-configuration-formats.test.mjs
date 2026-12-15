@@ -130,7 +130,7 @@ test('publishes the three Coordinator formats with their owned check commands', 
     assert.equal(format.apiVersion, `id.registrystack.org/formats/coordinator/${name}/v1`);
     assert.equal(format.check, name === 'runtime'
       ? 'coordinatorctl check --runtime-config <file>'
-      : 'coordinatorctl check --project <project>');
+      : 'coordinatorctl check <project>');
     assert.ok(format.schemaId);
   }
 });

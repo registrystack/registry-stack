@@ -6,8 +6,8 @@ terminal or the bounded wait expires. The workflow uses no Casework or Base Regi
 From the repository root:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/external-job --explain
-coordinatorctl test --project products/coordinator/examples/external-job
+coordinatorctl check products/coordinator/examples/external-job --explain
+coordinatorctl test products/coordinator/examples/external-job
 ```
 
 The `read-job` Operation alias uses `external.get/v1`, specializes its response schema, and exposes

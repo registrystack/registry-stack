@@ -11,18 +11,15 @@ use std::{
     io::Write as _,
     path::Path,
     path::PathBuf,
-    process::{Command, ExitCode, ExitStatus, Stdio},
-    time::Duration,
+    process::{Command, ExitCode, ExitStatus},
 };
 
-use anyhow::{bail, Context as _, Result};
-use clap::{ArgGroup, Args};
+use anyhow::{bail, Result};
+use clap::Args;
 use registry_platform_yaml::{Diagnostic, Report, Severity};
 use serde::{Deserialize, Serialize};
 
 use crate::{evidence_binary, OutputFormat};
-
-const MAX_DIAGNOSTIC_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct DoctorOperationalDiagnostic {
@@ -38,7 +35,6 @@ impl std::fmt::Display for DoctorOperationalDiagnostic {
 impl std::error::Error for DoctorOperationalDiagnostic {}
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("selection").multiple(false).args(["runtime_config", "project"])))]
 pub(crate) struct DoctorArgs {
     #[arg(
         long = "posture",
@@ -48,29 +44,20 @@ pub(crate) struct DoctorArgs {
     pub(crate) posture: Option<String>,
     /// Runtime configuration file.
     #[arg(long, value_name = "ABSOLUTE_FILE")]
-    pub(crate) runtime_config: Option<PathBuf>,
+    pub(crate) runtime_config: PathBuf,
     /// Also prove that the audit destination resolves below this persistent root.
-    #[arg(long, value_name = "ABSOLUTE_DIRECTORY", requires = "runtime_config")]
+    #[arg(long, value_name = "ABSOLUTE_DIRECTORY")]
     require_audit_under: Option<PathBuf>,
     /// Prove the audit destination without taking its single-writer lock.
     ///
     /// For a candidate staged beside the running instance it will replace,
     /// which holds that lock. Modes, write access, and a complete final entry
     /// are still proved, and every other dependency is proved as without it.
-    #[arg(long, requires = "runtime_config")]
+    #[arg(long)]
     without_audit_lock: bool,
     /// Path to the matching Evidence runtime binary.
-    #[arg(long, hide = true, requires = "runtime_config")]
+    #[arg(long, hide = true)]
     evidence_bin: Option<PathBuf>,
-    /// Evidence project directory; defaults to the current directory.
-    ///
-    /// Compatibility form for inspecting a deployment project that holds
-    /// runtime.yaml beside bundle/. New dependency checks use --runtime-config.
-    #[arg(long, conflicts_with = "runtime_config")]
-    project: Option<PathBuf>,
-    /// Compatibility spelling for JSON artifact-inspection output.
-    #[arg(long, conflicts_with_all = ["runtime_config", "output_format"])]
-    json: bool,
 }
 
 #[derive(Serialize)]
@@ -89,27 +76,12 @@ struct RuntimeCheckReport {
     requirements: Option<usize>,
 }
 
-impl DoctorArgs {
-    /// Whether the compatibility `--json` spelling was given.
-    pub(crate) fn json(&self) -> bool {
-        self.json
-    }
-}
-
 pub(crate) fn run(
     args: DoctorArgs,
     format: OutputFormat,
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<ExitCode> {
-    if args.runtime_config.is_none() {
-        let project = args.project.unwrap_or_else(|| PathBuf::from("."));
-        return crate::doctor::run(crate::doctor::DoctorArgs {
-            project,
-            json: args.json || format == OutputFormat::Json,
-            command: "doctor",
-        });
-    }
-    let runtime_config = args.runtime_config.expect("runtime selection was checked");
+    let runtime_config = args.runtime_config;
     if !runtime_config.is_absolute() {
         bail!("--runtime-config must be an absolute path");
     }
@@ -123,14 +95,10 @@ pub(crate) fn run(
 
     let evidence = evidence_binary::resolve_matching_within(
         args.evidence_bin.as_deref(),
-        version_handshake_deadline(),
+        evidence_binary::version_handshake_deadline(),
     )
     .map_err(|error| {
-        if error.chain().any(|cause| {
-            cause
-                .downcast_ref::<evidence_binary::DelegatedRunBoundError>()
-                .is_some()
-        }) {
+        if evidence_binary::is_bound_error(&error) {
             operational_diagnostic(&runtime_config)
         } else {
             error
@@ -377,19 +345,13 @@ fn invoke_check(
     offline_only: bool,
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<CheckOutcome> {
-    let mut stdout = tempfile::tempfile().context("creating private Evidence doctor output")?;
-    let mut stderr =
-        tempfile::tempfile().context("creating private Evidence doctor diagnostics")?;
     let mut command = Command::new(evidence);
     command
         .arg("check")
         .args(["--posture", declared.posture.as_str()])
         .arg("--runtime-config")
         .arg(runtime_config)
-        .env_remove("REGISTRY_EVIDENCE_RUNTIME")
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout.try_clone()?))
-        .stderr(Stdio::from(stderr.try_clone()?));
+        .env_remove("REGISTRY_EVIDENCE_RUNTIME");
     if dependencies {
         command.arg("--require-runtime-dependencies");
     }
@@ -403,37 +365,18 @@ fn invoke_check(
         command.arg("--without-audit-lock");
     }
     command.args(["--format", "json"]);
-    let mut child = command.spawn().with_context(|| {
-        format!(
-            "starting Evidence dependency preflight at {}",
-            evidence.display()
-        )
-    })?;
-    let status = evidence_binary::wait_bounded(
-        &mut child,
+    let captured = evidence_binary::run_bounded_capture(
+        &mut command,
         "Evidence runtime dependency preflight",
-        delegated_run_deadline(),
-        &|| Ok(()),
-        &|| {
-            evidence_binary::capture_over_limit(&stdout, MAX_DIAGNOSTIC_BYTES)
-                || evidence_binary::capture_over_limit(&stderr, MAX_DIAGNOSTIC_BYTES)
-        },
+        evidence_binary::delegated_run_deadline(),
+        evidence_binary::MAX_DELEGATED_OUTPUT_BYTES,
     )
-    .map_err(|_| operational_diagnostic(runtime_config))?;
-    let runtime_output = evidence_binary::drain_capture(
-        &mut stdout,
-        MAX_DIAGNOSTIC_BYTES,
-        "Evidence runtime dependency preflight output",
-    )
-    .map_err(|_| operational_diagnostic(runtime_config))?;
-    let runtime_diagnostic = evidence_binary::drain_capture(
-        &mut stderr,
-        MAX_DIAGNOSTIC_BYTES,
-        "Evidence runtime dependency preflight diagnostics",
-    )
-    .map_err(|_| operational_diagnostic(runtime_config))?;
+    .map_err(|error| match error {
+        evidence_binary::CapturedRunError::Launch(error) => error,
+        evidence_binary::CapturedRunError::Bounded => operational_diagnostic(runtime_config),
+    })?;
 
-    let report = serde_json::from_slice(&runtime_output).map_err(|_| {
+    let report = serde_json::from_slice(&captured.stdout).map_err(|_| {
         let mut diagnostic = Diagnostic::error(
             "evidence.runtime.report-unreadable",
             "",
@@ -444,9 +387,9 @@ fn invoke_check(
         diagnostic
     });
     Ok(CheckOutcome {
-        status,
+        status: captured.status,
         report,
-        stderr: runtime_diagnostic,
+        stderr: captured.stderr,
     })
 }
 
@@ -455,26 +398,6 @@ fn operational_diagnostic(runtime_config: &Path) -> anyhow::Error {
         artifact: runtime_config.display().to_string(),
     }
     .into()
-}
-
-fn delegated_run_deadline() -> Duration {
-    #[cfg(debug_assertions)]
-    if let Some(milliseconds) = std::env::var_os("EVIDENCECTL_TEST_DOCTOR_DEADLINE_MS")
-        .and_then(|value| value.to_str().and_then(|value| value.parse::<u64>().ok()))
-    {
-        return Duration::from_millis(milliseconds.max(1));
-    }
-    evidence_binary::DELEGATED_RUN_DEADLINE
-}
-
-fn version_handshake_deadline() -> Duration {
-    #[cfg(debug_assertions)]
-    if let Some(milliseconds) = std::env::var_os("EVIDENCECTL_TEST_DOCTOR_VERSION_DEADLINE_MS")
-        .and_then(|value| value.to_str().and_then(|value| value.parse::<u64>().ok()))
-    {
-        return Duration::from_millis(milliseconds.max(1));
-    }
-    evidence_binary::VERSION_HANDSHAKE_DEADLINE
 }
 
 #[allow(

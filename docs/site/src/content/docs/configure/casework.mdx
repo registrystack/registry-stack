@@ -998,21 +998,41 @@ Reviewer eligibility is not a substitute for supervisor authority.
 
 List, next-task and holdings reads ordered by due date or subject select a bounded SQL page before current-source reads.
 Their opaque continuation binds the caller, profiles and query, and rechecks the anchor's current authority.
-Live-reference filtering or sorting still completes a bounded scan before returning globally ordered results; a smaller page cannot reduce that scan.
+Live-reference filtering or sorting still completes a bounded scan before returning globally ordered results, so a smaller page cannot reduce that scan.
 
-Three `inbox` settings bound the work:
+Five `inbox` settings in `casework.yaml` bound the work:
 
-- `inbox.maximumCandidateScan` defaults to 100.
-- `maximumSourceReads` defaults to 25.
-- `pageDeadlineMilliseconds` defaults to 2000.
+- `defaultPageSize` accepts 1 to 100 and defaults to 25.
+- `maximumCandidateScan` accepts 2 to 10,000 and defaults to 100.
+- `maximumSourceReads` accepts 2 to 10,000 and defaults to 25.
+- `maximumConcurrentSourceReads` accepts 1 to 32 and defaults to 4.
+- `pageDeadlineMilliseconds` accepts 100 to 30,000 and defaults to 2000.
 
+`maximumSourceReads` cannot exceed `maximumCandidateScan`, and `defaultPageSize` cannot exceed `maximumCandidateScan`.
 Source observations are shared by task slots belonging to the same request for this invocation only.
 Continuation anchor validation consumes the same source-observation budget as candidates.
-Exceeding a scan or source-observation budget refuses the whole ordinary read with `review.query-too-broad`; a provider timeout reports source unavailability.
+Both `maximumSourceReads` and `maximumCandidateScan` require at least 2, reserving one source read to re-observe a current-source continuation anchor and at least one for a candidate.
+Exceeding a scan, source-observation or deadline budget refuses the whole ordinary read with `review.query-too-broad`, while a provider timeout reports source unavailability.
 Narrow the queue or exact subject, reduce an ordinary page size, or size the budgets for the candidate page and measured source latency.
 These three reads do not return partial budget-exhausted pages.
 
-{/* Evidence: crates/registry-casework-core/src/config.rs maximum_candidate_scan, maximum_source_reads, page_deadline_milliseconds;
+The [supervisory list](../../reference/apis/registry-casework/#filter-supervisory-tasks) can return a short or empty page with `status` of `budget-exhausted`.
+To find open tasks, send `state=open` so Casework filters before it applies the scan limit.
+Keep following `nextCursor` unchanged with the same filters, even when no tasks appear on a page.
+
+{/* Evidence: crates/registry-casework/src/review.rs, review_task_page, review_tasks;
+    crates/registry-casework/tests/review_http.rs, supervisory_state_filter_preserves_partial_page_continuations_and_refuses_state_changes_over_http. */}
+
+`caseworkctl check` and `caseworkctl package` refuse authored projects that set `maximumSourceReads: 1` or `maximumCandidateScan: 1`.
+`caseworkctl plan`, `apply`, `doctor` and service startup read the sealed package and refuse already sealed packages, including retained v0.52 packages, that declare either value.
+Update affected projects to a valid combination such as `defaultPageSize: 1`, `maximumSourceReads: 2` and `maximumCandidateScan: 2` (at `maximumCandidateScan: 2`, leaving `defaultPageSize` or `maximumSourceReads` at the default 25 is invalid), or remove the `inbox` overrides to keep the compatible defaults, then repackage and activate the replacement package.
+If active reviews block activation, keep the previous compatible Casework binary and package running and follow the [pinned-work recovery steps](../../operate/casework/#refuse-a-package-that-strands-pinned-work).
+
+{/* Evidence: crates/registry-casework-core/src/config.rs InboxPolicy, default_page_size, maximum_candidate_scan,
+    maximum_source_reads, maximum_concurrent_source_reads, page_deadline_milliseconds;
+    crates/registry-caseworkctl/src/project.rs check_impl, plan, apply, doctor, load_package;
+    crates/registry-casework/src/config.rs read_sealed_with_schemas;
+    crates/registry-casework/src/review/staffing.rs review_staffing_tasks_with_delegation;
     crates/registry-casework/src/problem.rs query-too-broad */}
 
 ### Move caseloads

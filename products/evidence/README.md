@@ -53,7 +53,7 @@ Set `STARTER` to the absolute path of the reviewed
 synthetic HTTP source. Run the following commands in the same shell.
 
 ```sh
-evidencectl init ./evidence --profile local --starter "$STARTER"
+evidencectl init ./evidence --profile local --template-dir "$STARTER"
 python3 ./evidence/serve-source.py --port 8081 &
 SOURCE_PID=$!
 trap 'kill "$SOURCE_PID" 2>/dev/null' EXIT
@@ -81,7 +81,7 @@ description for source authoring, and `source suggest` emits a reviewed Adapter
 pack closure plus its thin Source binding. Generated pack code remains ordinary
 reviewed project input. `evidencectl init <dir> --transport sqlite-extract
 --profile local` creates a runnable synthetic SQLite project.
-`init --starter <dir> --profile local` copies a reviewed normalized project.
+`init --template-dir <dir> --profile local` copies a reviewed normalized project.
 
 The [source recipe catalog](source-recipes/README.md) provides reusable DHIS2
 Tracker and OpenCRVS event-search exports with synthetic fixture projects.

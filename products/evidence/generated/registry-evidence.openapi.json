@@ -561,6 +561,12 @@
             "type": "array",
             "uniqueItems": true
           },
+          "maximumAggregateBytes": {
+            "description": "The most bytes this selector's values may take together. Each string, date, uuid or controlled-code value counts its UTF-8 bytes, an integer its decimal digits and any minus sign, a boolean 1.",
+            "maximum": 8192,
+            "minimum": 1,
+            "type": "integer"
+          },
           "profile": {
             "pattern": "^[a-z][a-z0-9._-]{0,127}$",
             "type": "string"
@@ -577,6 +583,7 @@
         "required": [
           "profile",
           "valueOrigin",
+          "maximumAggregateBytes",
           "fields"
         ],
         "type": "object"

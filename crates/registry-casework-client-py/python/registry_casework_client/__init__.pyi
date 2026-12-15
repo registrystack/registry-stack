@@ -541,6 +541,7 @@ class ReviewStaffingQuery(ReviewPageQuery, total=False):
 class SupervisoryReviewTaskQuery(ReviewPageQuery, total=False):
     queue: str
     requestId: Uuid
+    state: SupervisoryReviewTaskState
 class OwnReviewDecisionQuery(ReviewPageQuery, total=False):
     queue: str
 

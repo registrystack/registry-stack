@@ -128,14 +128,14 @@ Retain the complete install directories.
 Create and check the governed workflow package:
 
 ```sh
-coordinatorctl init --directory ./follow-up
-coordinatorctl check --project ./follow-up --explain
-coordinatorctl package --project ./follow-up --output ./follow-up-package
+coordinatorctl init ./follow-up
+coordinatorctl check ./follow-up --explain
+coordinatorctl package ./follow-up --output ./follow-up-package
 ```
 
 `package` writes one immutable `definition.json` snapshot and `SHA256SUMS`.
 When the project has a `fixtures/` directory, `package` runs it first and writes nothing unless every fixture passes.
-`coordinatorctl test --project DIR` runs the same fixtures on their own.
+`coordinatorctl test DIR` runs the same fixtures on their own.
 Existing output is never overwritten, so build a fresh directory for each update.
 Install the directory read-only, record the package digest it prints, and pin it under `deployment.workflows.<workflowId>.package`, with `root` and `expectedDigest`, alongside that workflow's `startingProfiles`, `operatorProfiles`, and `recoveryProfiles`.
 
@@ -590,7 +590,8 @@ Leave the setting unset to disable the link.
 Put the ID in the URL fragment to keep it out of the browser's navigation request to the staff application.
 Your staff application can read the fragment and pass the ID to `GET /v1/review-tasks/supervision?requestId=…`.
 Casework checks the caller's current supervision and source access.
-The filter can return zero or more visible tasks for the request.
+Keep `requestId` alone to see all visible tasks for the request, or add `state=open` to find only open tasks.
+Follow [`nextCursor` with the same filters](../../reference/apis/registry-casework/#filter-supervisory-tasks) even if a page is empty.
 
 {/* Evidence: products/coordinator/generated/runtime/runtime.schema.json CaseworkConnectionConfig;
     crates/registry-coordinator/tests/runtime_config.rs
@@ -599,7 +600,9 @@ The filter can return zero or more visible tasks for the request.
     an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime,
     a_held_review_retains_its_wait_but_loses_its_request_link_at_the_run_deadline;
     crates/registry-casework/tests/review_http.rs
-    supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http. */}
+    supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http,
+    supervisory_state_filter_combines_with_queue_and_request_id_and_binds_continuation_scope_over_http,
+    supervisory_state_filter_preserves_partial_page_continuations_and_refuses_state_changes_over_http. */}
 
 ## Apply and start
 
@@ -695,12 +698,13 @@ Each entry carries `runId`, `workflow`, `workflowRevision`, `reason` (`definitio
 The report holds no run; the service holds them when it starts.
 
 This version cannot end a held run: only a release that accepts its definition can.
+For a v0.59.0 to v0.60.0 upgrade, see [Upgrade from v0.59.0 to v0.60.0](#upgrade-from-v0590-to-v0600).
 A retained snapshot that cannot be opened, or a database that cannot be reached, still refuses the check and holds nothing.
 A pinned package this version does not restore still stops the service in either mode, naming its package digest, workflow, and restore finding code.
 
 {/* Evidence: crates/registry-coordinator/src/store/recovery.rs held_runs, HELD_RUN_ADVICE;
     crates/registry-coordinator/src/definition.rs DEFINITION_REFUSED, HELD_RUN_ADVICE;
-    crates/registry-coordinator/tests/deployment_postgres.rs assert_held_run. */}
+    crates/registry-coordinator/tests/deployment_postgres.rs assert_held_run_with_finding. */}
 
 ### Calendar checks
 
@@ -856,6 +860,175 @@ A removed workflow's terminal runs stay readable and inspectable, and starts nam
 {/* Evidence: crates/registry-coordinator/src/cli.rs remove_workflow;
     crates/registry-coordinator/tests/deployment_postgres.rs coordinator.deployment.workflow-unlisted,
     workflow-live-runs, workflow-unlisted. */}
+
+## Upgrade from v0.59.0 to v0.60.0
+
+Coordinator keeps protected state schema version 8 in v0.60.0, so you upgrade an existing namespace in place.
+Three definition rules change between v0.59.0 and v0.60.0:
+
+- The pure Transform interpreter ABI moves from `v3` to `v4` (`coordinator/pure-rhai-1.27.0/v4` with `deterministic-math-pow-int-binary`), disabling `**` and `**=` for integer and float operands in favour of `pow(base, exponent)` with a whole-number integer exponent (see [Transform helpers](../../configure/coordinator/#transform-helpers)).
+  Every package and run snapshot sealed by v0.59.0 records `v3` and is refused with `definition.abi`, whether or not the workflow uses `**`.
+- A `wait-for` step declaring `onCancel` must directly follow the `call` step named in `completion.step` as its only incoming transition (see [Waits](#waits)), or `check`, `package`, and snapshot restore refuse it with `coordinator.definition.wait` (restore finding `definition.wait`) at `steps.<wait>.onCancel`.
+- Snapshot restore now enforces the `LocalId` grammar (`^[a-z][a-z0-9_-]{0,63}$`) on compiled `workflow.id`: a lowercase ASCII letter followed by up to 63 lowercase ASCII letters, digits, hyphens, or underscores.
+  Authored `project.id`, `coordinatorctl init`, `deployment.workflows.<workflowId>`, `eventSources.<alias>.triggers.<workflow>.<trigger>`, and v0.59.0 package loading already required `LocalId`.
+  Served v0.59.0 projects and shipped examples therefore need no workflow ID rename, and `project.version` keeps its bounded release-label grammar (`^[A-Za-z0-9_-]{1,64}$`).
+  A pinned package with a non-`LocalId` snapshot `workflow.id` now stops `plan`, `apply`, `deployment-status`, and `coordinator` before PostgreSQL with `definition.shape` (`coordinator.definition.shape` in `coordinatorctl` diagnostics) at `/deployment/workflows/<workflow>/package`.
+  A valid `LocalId` package pinned under a different `deployment.workflows.<workflowId>` key still fails with `coordinator.workflow.package-mismatch`.
+  An undeployed or mismatched `eventSources` trigger key fails validation with `coordinator.event.configuration`.
+  Never edit `definition.json`, `SHA256SUMS`, or stored PostgreSQL snapshots in place.
+  To fix a non-`LocalId` package, update `project.id` in `workflow.yaml`, run `coordinatorctl check PROJECT` and `coordinatorctl test PROJECT`, package into a fresh directory, and pin the new `root` and `expectedDigest` only under `deployment.workflows.<workflowId>.package`.
+  If the workflow identifier changes, align the matching `eventSources.<alias>.triggers.<workflowId>` map key when used, with no package fields or new key material on triggers.
+  To fix `coordinator.workflow.package-mismatch`, match the `deployment.workflows.<workflowId>` key to the package or pin the matching package.
+  If a retained live snapshot fails restore with `definition.shape`, Coordinator applies [Held runs](#held-runs) (`attention`, `failureCode: definition-refused`, `findingCode: definition.shape`, HTTP 409 `run.definition-incompatible` on `retry-same`, `reconcile`, and `cancel`) without changing stored run state, and only a release that restores that definition can end it.
+  Only the two `v3` ABI cancellations under [Exceptional exits for a retained v0.59.0 run](#exceptional-exits-for-a-retained-v0590-run) were rehearsed, because v0.59.0 deployments did not serve non-`LocalId` workflow IDs.
+
+In v0.60.0, `coordinatorctl retain` previews eligible terminal payloads by default and requires `--apply` to erase (see [Erase ended payloads](#erase-ended-payloads)).
+Add `--apply` to every scheduled or scripted `coordinatorctl retain` command when you upgrade `coordinatorctl`, because against a v0.60.0 server omitting `--apply` runs a successful preview that exits `0` without erasing payloads.
+Upgrade the Coordinator server before switching operators to v0.60.0 `coordinatorctl retain` previews.
+
+Mixed-version retention behaviour was rehearsed with real v0.59.0 and v0.60.0 binaries on zero eligible runs.
+
+- Running v0.60.0 `coordinatorctl retain` without `--apply` against a v0.59.0 server sends `dryRun: true`, which the v0.59.0 server rejects with HTTP 400 `request.invalid` before reaching erasure and without erasing anything. The CLI exits `1` with `This Coordinator does not support a retention preview. Nothing was erased. Upgrade the server, or pass --apply to erase.`
+- Running v0.60.0 `coordinatorctl retain --apply` against a v0.59.0 server omits `dryRun`, so the v0.59.0 server erases under `retention` as requested.
+- Running v0.59.0 `coordinatorctl retain` against a v0.60.0 server omits `dryRun` (which defaults to `false` on `POST /v1/retention`), so the v0.60.0 server erases under `retention` as before.
+
+In v0.60.0, `coordinatorctl init` takes `DIRECTORY` positionally (removing `--directory`), and `coordinatorctl check`, `explain`, `types`, `test`, and `package` take `PROJECT` positionally (removing `--project`).
+There are no retired flag aliases: passing `--directory` or `--project` exits `2` (`coordinator.cli.usage`).
+Update scripts and CI jobs to drop `--directory` and `--project` while keeping all other flags unchanged (for example, `coordinatorctl check ./follow-up --explain` and `coordinatorctl package ./follow-up --output ./follow-up-package`).
+`coordinatorctl check --runtime-config FILE` (without a project) and `coordinatorctl explain transforms` are unchanged.
+
+### Standard upgrade sequence
+
+Settle or cancel every live run to a terminal state on v0.59.0 before you apply v0.60.0, because promoting a `v4` package changes only new runs and never unholds or rewrites a retained `v3` snapshot.
+Default `coordinatorctl` output is human-readable, so pass `--format json` when reading JSON fields.
+Export `V059_BIN`, `V060_BIN`, `V059_RUNTIME`, `V060_RUNTIME`, `PROJECT_DIR`, `NEW_PACKAGE_DIR`, `COORDINATOR_URL`, `OPERATOR_TOKEN_FILE`, `RUN_ID`, and `OPERATOR_REF` before running these commands.
+
+1. Replace any `**` with `pow(base, exponent)` (and `**=` with `x = pow(x, n)`), have the workflow owner move any non-adjacent `onCancel` wait directly after its `completion.step` or remove `onCancel`, and repackage every served workflow into a fresh directory with v0.60.0 `coordinatorctl` (including unchanged workflows):
+
+   ```sh
+   "$V060_BIN/coordinatorctl" check "$PROJECT_DIR"
+   "$V060_BIN/coordinatorctl" test "$PROJECT_DIR"
+   "$V060_BIN/coordinatorctl" package "$PROJECT_DIR" --output "$NEW_PACKAGE_DIR"
+   ```
+
+   Pin each new `root` and `expectedDigest` in a v0.60.0 runtime file with the same `namespace`, `databaseId`, keys, and bindings, and retain the v0.59.0 binaries, packages, and runtime file until no live `v3` run remains.
+2. Stop new admissions on v0.59.0 while keeping v0.59.0 workers running to drain in-flight runs.
+   For example, set `startingProfiles: []` on each workflow under `deployment.workflows` and restart v0.59.0 `coordinator` for the configuration to take effect.
+   Pause event or calendar ingress as well, and do not use `restore-hold`, which also stops dispatch.
+   Run v0.59.0 `coordinatorctl --format json doctor --url "$COORDINATOR_URL" --token-file "$OPERATOR_TOKEN_FILE"` until `state.states` has no `running` or `attention` entries and `state.uncertain` is `0` (also settle any recoverable `failed` runs).
+   Do not rely on `coordinatorctl list` alone, because `list` returns at most 100 runs scoped to the operator's workflows.
+   Settle uncertain work on v0.59.0 via [Recover a run](#recover-a-run), then stop all v0.59.0 `coordinator` processes cleanly.
+3. Follow [Apply and start](#apply-and-start) with the v0.60.0 binaries and runtime file:
+
+   ```sh
+   "$V060_BIN/coordinatorctl" --format json --runtime-config "$V060_RUNTIME" plan
+   "$V060_BIN/coordinatorctl" --runtime-config "$V060_RUNTIME" apply
+   "$V060_BIN/coordinatorctl" --format json --runtime-config "$V060_RUNTIME" plan
+   "$V060_BIN/coordinatorctl" --format json --runtime-config "$V060_RUNTIME" deployment-status
+   "$V060_BIN/coordinator" --runtime-config "$V060_RUNTIME"
+   ```
+
+   Confirm `/ready` returns HTTP 200, then run v0.60.0 `coordinatorctl --format json doctor` ([Check health and run doctor](#check-health-and-run-doctor)) to verify `activationReady: true` and `state.heldRunCount: 0`.
+
+Before and after `apply`, v0.60.0 reports these outcomes:
+
+- Old `v3` runtime with v0.60.0 tools: `plan`, `apply`, `deployment-status`, and `coordinator` refuse the pinned `v3` package before touching PostgreSQL with `coordinator.definition.abi` at `/deployment/workflows/<workflow>/package`.
+- Replacement `v4` `plan` before `apply`: reports `change: replace` and `appliesUnattended: false` with `coordinator.unattended.workflow-replaced`, without scanning for held runs yet.
+- Unchanged `v4` `plan` after `apply` on schema version 8: reports `change: unchanged`.
+  In an otherwise clean deployment (no unrelated blocker from [Apply and start](#apply-and-start)), when no incompatible live run remains it reports `appliesUnattended: true` with an empty array `unattendedReasons: []`, and `deployment-status` reports an empty array `heldRuns: []` (neither field is omitted).
+  When live `v3` runs remain, it reports `appliesUnattended: false` with `coordinator.unattended.runs-held` and the count, and `deployment-status` lists each retained `v3` run in `heldRuns` (`reason: definition-refused`, `findingCode: definition.abi`) without mutating the database.
+- Starting v0.60.0 with live `v3` runs: startup holds them in `attention` (`failureCode: definition-refused`, audited with `findingCode: definition.abi`), keeping each sealed snapshot, step state, and uncertainty unchanged (see [Held runs](#held-runs)).
+  On v0.60.0, `retry-same`, `reconcile`, and `cancel` on a held `v3` run answer HTTP 409 `run.definition-incompatible` without calling downstream products, while v0.60.0 stays ready and completes fresh `v4` runs normally.
+
+### Exceptional exits for a retained v0.59.0 run
+
+There is no generic downgrade from v0.60.0 to v0.59.0.
+Both rehearsed exits are cancellations: never use them if the run's remaining result is still needed.
+Only two exceptional terminal exits were rehearsed with real v0.59.0 and v0.60.0 binaries (on PostgreSQL 17.11 with local simulated outbound BReg and Messaging services):
+
+- A non-uncertain waiting `v3` run (`uncertain: false`): direct `cancel` settles it to `cancelled`.
+- An uncertain `v3` `messaging.submit-message/v1` run (`uncertain: true`) with a confirmed original Messaging receipt: `cancel` then `reconcile` settles it to `cancelled-after-effect` with zero redelivery.
+
+Prerequisites and limits:
+
+- Retain the exact v0.59.0 binaries, pinned `v3` package and digest, `v3` runtime file, keys, and unchanged downstream bindings.
+- Never run `retry-same`: v0.59.0 `inspect` on an uncertain `same-command-and-receipt` step can report `retryAllowed: true` because it ignores `definition-refused`, `retry-same` does not clear `definition-refused`, and `--recovery-only` runs no worker.
+- Running `reconcile` without `cancel` first does not finish the run on the rehearsed Messaging workflow (under `--recovery-only` it leaves the run `running` with no worker, so returning to v0.60.0 holds it again).
+- Cancellation never reverses an accepted effect: if Messaging does not confirm the original receipt (for example when expired or unavailable), stop and investigate in Messaging rather than retrying or assuming non-delivery.
+- Other held `v3` runs, other operations, unconfirmed or expired receipts, live external services, and finishing a `v3` run on a v0.59.0 worker beside live `v4` runs are outside this rehearsal.
+
+:::danger[Never start a normal v0.59.0 worker or call v0.59.0 doctor while live v4 runs exist]
+Starting v0.59.0 `coordinator` without `--recovery-only`, or calling authenticated `coordinatorctl doctor` (or `GET /v1/doctor`) on v0.59.0 even in `--recovery-only` mode, runs the serving check and marks every live `v4` run `attention` with `definition-refused`.
+Re-applying v0.60.0 does not clear that mark, so v0.60.0 workers cannot claim those `v4` runs again.
+:::
+
+1. Stop all v0.60.0 `coordinator` workers cleanly (while `v4` is active, v0.59.0 CLI refuses the `v4` runtime with `coordinator.definition.abi` and v0.59.0 `coordinator` refuses to start with either runtime).
+2. Re-activate the original `v3` runtime with v0.59.0 `apply` before starting v0.59.0 `--recovery-only` (held `v3` runs stay held, existing `v4` runs stay untouched, `/ready` stays HTTP 503, and admissions answer HTTP 409 `admission.recovery-only`):
+
+   ```sh
+   "$V059_BIN/coordinatorctl" --runtime-config "$V059_RUNTIME" apply
+   "$V059_BIN/coordinator" --runtime-config "$V059_RUNTIME" --recovery-only
+   ```
+
+3. Inspect each target `v3` run with v0.59.0 `status` and `inspect` (never `doctor`) to confirm `uncertain` and, when `true`, that the held operation is `messaging.submit-message/v1` with `readReceipt: true`:
+
+   ```sh
+   "$V059_BIN/coordinatorctl" --format json status --run "$RUN_ID" \
+     --url "$COORDINATOR_URL" --token-file "$OPERATOR_TOKEN_FILE"
+   "$V059_BIN/coordinatorctl" --format json inspect --run "$RUN_ID" \
+     --url "$COORDINATOR_URL" --token-file "$OPERATOR_TOKEN_FILE"
+   ```
+
+4. Run v0.59.0 `cancel` on the target run: for a non-uncertain waiting `v3` run this settles directly to `cancelled` (`cancelRequested: true`, `uncertain: false`), while for an uncertain `v3` `messaging.submit-message/v1` run it leaves `attention` (`cancelRequested: true`, `uncertain: true`) with no Messaging call, so follow it with `reconcile` once Messaging confirms the original receipt:
+
+   ```sh
+   "$V059_BIN/coordinatorctl" --format json cancel --run "$RUN_ID" \
+     --reason-code request-withdrawn --operator-reference "$OPERATOR_REF" \
+     --url "$COORDINATOR_URL" --token-file "$OPERATOR_TOKEN_FILE"
+   # Only for an uncertain messaging.submit-message/v1 run, after cancel:
+   "$V059_BIN/coordinatorctl" --format json reconcile --run "$RUN_ID" \
+     --reason-code response-lost --operator-reference "$OPERATOR_REF" \
+     --url "$COORDINATOR_URL" --token-file "$OPERATOR_TOKEN_FILE"
+   ```
+
+   On a confirmed receipt, `reconcile` reads the original-key receipt without resending `POST /v1/messages` and settles the run to `cancelled-after-effect` (`uncertain: false`, `effects[].state: accepted`).
+5. Once the target `v3` runs are terminal (`cancelled` or `cancelled-after-effect`), stop v0.59.0 `--recovery-only`, then repeat step 3 of [Standard upgrade sequence](#standard-upgrade-sequence) with the v0.60.0 binaries and runtime file to re-apply `v4`, confirm `plan` (`appliesUnattended: true` and `unattendedReasons: []` when otherwise clean) and `deployment-status` (`heldRuns: []`), restart v0.60.0, and check v0.60.0 `coordinatorctl --format json doctor` (`activationReady: true`, `state.heldRunCount: 0`, `state.uncertain: 0`, and retained `v4` runs intact).
+
+{/* Evidence: crates/registry-platform-yaml/src/types.rs LocalId, ProjectIdentity;
+    crates/registry-coordinator/src/authoring.rs CoordinatorProject;
+    crates/registry-coordinator/src/project.rs init;
+    crates/registry-coordinator/src/cli.rs Format, Command,
+    RETAIN_PREVIEW_UNSUPPORTED_ADVICE, coordinator.cli.usage;
+    crates/registry-coordinator/tests/cli_authoring.rs
+    the_retired_project_and_directory_flags_are_refused,
+    positional_usage_refuses_missing_extra_and_invalid_check_combinations;
+    crates/registry-coordinator/src/functions.rs INTERPRETER_ABI, pow_int, pow_float,
+    disabled_feature_refusal;
+    crates/registry-coordinator/src/definition.rs DEFINITION_REFUSED, HELD_RUN_ADVICE,
+    workflow_findings, from_snapshot, package_refused, valid_name;
+    crates/registry-coordinator/src/deployment.rs check_serving, unattended_reasons,
+    load_package, load_workflows, Workflows;
+    crates/registry-coordinator/src/event_trigger.rs EventSourceConfig, WorkflowTriggerKeys, TriggerKeyConfig;
+    crates/registry-coordinator/src/runtime.rs validate_workflow;
+    crates/registry-coordinator/src/service.rs recovery_only;
+    crates/registry-coordinator/src/http.rs doctor;
+    crates/registry-coordinator/src/store/recovery.rs doctor, terminal_retention_predicate;
+    crates/registry-coordinator/tests/authoring.rs
+    workflow_id_accepts_local_id_bounds_and_preserves_non_local_version,
+    workflow_id_snapshot_restore_refuses_non_local_ids;
+    crates/registry-coordinator/tests/runtime_config.rs
+    workflow_package_mismatch_refuses_wrong_key_and_non_local_id_package,
+    deployment_workflows_refuse_separator_lookalike_keys;
+    crates/registry-coordinator/tests/deployment_postgres.rs
+    v059_to_current_real_binaries_hold_retained_v3_run_while_fresh_v4_completes;
+    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs
+    run_v059_to_current_real_binaries_rehearsal, assert_package_abi_refused,
+    assert_workflow_replaced_plan, assert_unchanged_runs_held_plan,
+    exercise_v059_reactivation_and_recovery_only,
+    verify_reapplied_v4_serving_and_retained_state,
+    verify_v059_retention_dry_run_refusal,
+    verify_v059_server_cli_retention_compatibility,
+    verify_current_server_cli_retention_compatibility. */}
 
 ## Watch metrics
 
@@ -1093,8 +1266,8 @@ Inspect first, then choose one, with a `--reason-code` and optional `--operator-
   A missing or expired receipt, or an unavailable receiver, does not prove absence.
   A BReg Action, a Casework request, or an external command has no such receipt, so `reconcile` cannot settle it.
 - **`retry-same`** resends the original body, key, binding, and authority, when the receiver's recovery contract and the original deadline allow it.
-- **`cancel`** takes the workflow's `onCancel` path where one exists, and otherwise stops future calls.
-  It prevents future dispatch where possible and never undoes an effect a product accepted, such as an appointment, governed action, or message.
+- **`cancel`** takes a completion wait's `onCancel` path when parked there, or defers to that path after dispatch intent on the directly preceding call, and otherwise stops future calls (see [Waits](#waits)).
+  It prevents future dispatch where possible and never implicitly reverses an effect a product accepted, such as an appointment, governed action, or message.
 
 Same-command recovery keeps the saved body, key, conditions, binding, and original approval deadline while it obtains fresh credentials.
 Messaging submission and Scheduling appointment creation or hold confirmation offer original-key receipt reads.
@@ -1193,15 +1366,25 @@ Task-bound operations retain their original approval deadline too.
 
 Casework review requests have no read-only receipt either.
 `reconcile` reports `reconciliation-unavailable` for an uncertain `casework.submit-review-request/v1` or `casework.cancel-review-request/v1`, and `retry-same` resends the saved request with its original key.
-Casework answers a repeated key with its stored response while it keeps one; after that the step reports an expired receipt and the effect stays unresolved.
+Casework answers a repeated key with its stored response while it keeps one.
+After that, the step reports an expired receipt and the effect stays unresolved.
+
+When an authorised `cancel` lands after dispatch intent on `casework.submit-review-request/v1` before an adjacent `onCancel` wait, an unknown outcome stays held in `attention` with deferred cleanup intent so an authorised operator can run `retry-same` with the original key (see [Waits](#waits)).
+If the original submission never reached Casework, `retry-same` creates the request and the run then takes its authored `onCancel` route.
+If Casework's idempotency receipt has already expired, the step reports an expired receipt and the run stays held unresolved.
 
 A Casework cancellation uses current producer authority, the original key, and the run deadline.
-Route on its `outcome`, because `already-terminal` means a decision won the race.
-Ordinary cancellation leaves downstream work for explicit owner-authorized withdrawal.
+Route on its `outcome`, because `already-terminal` means a decision won the race and withdrawal did not happen.
+Ordinary cancellation never implicitly reverses an accepted effect and leaves downstream work for explicit owner-authorised withdrawal.
 
 {/* Evidence: crates/registry-coordinator/src/breg_action.rs;
     crates/registry-coordinator/tests/breg_action_adapter.rs;
     crates/registry-coordinator/tests/casework_adapter.rs reconciliation-unavailable;
+    crates/registry-coordinator/tests/review_wait_postgres.rs
+    cancel_while_the_submit_is_in_flight_withdraws_the_accepted_request,
+    cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows_same_command_retry,
+    cancel_during_a_submit_whose_worker_died_withdraws_after_recovery
+    (simulated Casework adapter in PostgreSQL tests, not a live Casework service);
     crates/registry-coordinator/src/store/recovery.rs reconciliation-unavailable. */}
 
 ### Payment recovery
@@ -1246,8 +1429,25 @@ Invalid, refused, blocked, or mismatched evidence holds the wait for investigati
 `retry-same` retains the same completion identity, floor, and timeout, and an ended wait cannot be restarted.
 A timeout can take `onTimeout`, or report `wait-timed-out`, and does not cancel work in the owning product.
 
-An optional `onCancel` takes an authored forward cleanup path.
-An active read records the intent and routes when the lease settles or expires, and repeating cancellation preserves cleanup.
+An optional `onCancel` takes the workflow author's forward cleanup route.
+A `wait-for` with `onCancel` must directly follow the call named in `completion.step` as its only incoming transition, enforced at check and restore with `definition.wait` at `workflow.steps.<wait>.onCancel` (see [Wait for a result](../../configure/coordinator/#wait-for-a-result)).
+When the run is parked at that wait, `cancel` routes durably to `onCancel`, and an active leased observation records the intent and routes when the lease settles or expires.
+
+On the directly preceding call, cancellation depends on whether dispatch intent is already recorded:
+
+- Pending before dispatch: `cancel` takes ordinary cancellation (`cancelRequested: true`, state `cancelled`) and sends nothing.
+- Leased before the dispatch fence: `cancel` first answers `attention` with `cancelRequested: true` (`authoredCancelRequested: false`), sends nothing, and ends `cancelled` after the attempt settles or the lease expires.
+- After dispatch intent is recorded (`uncertain`): `cancel` records deferred intent (`authoredCancelRequested: true`, `cancelRequested: false`) without setting `cancelRequested`.
+- Accepted and correlated settlement (through worker settlement or supported operator `reconcile`): Coordinator routes straight to the author's `onCancel` target in the same transaction, leaving no wait row and sending no observation read.
+  That cleanup route still runs under current downstream authority and the run deadline, and a competing downstream decision (such as `already-terminal` in Casework) can still win.
+- Definite first refusal, definite retryable failure without prior uncertainty, or a route completed without effect (such as an owner-declared no-effect refusal, or a read without dispatch risk): settles as ordinary `cancelled` with no cleanup and leaves nothing replayable.
+- Any other non-wait settlement where an effect may have happened, or an accepted call that cannot correlate its wait: settles as `cancelled-after-effect` with `cancelRequested: true` and leaves nothing replayable.
+- Unknown outcome while an automatic uncertain-busy retry is still runnable: the run stays `running` with `authoredCancelRequested: true` and continues its unchanged automatic retry schedule under the original key.
+- Unknown outcome with no runnable automatic retry (including lost reply, attempt timeout, exhausted retries, or worker lease lapse): the run stays held in `attention` with `authoredCancelRequested: true` so an authorised operator can run `retry-same` with the frozen command and original key, or `reconcile` where supported.
+  If the receiving product's idempotency receipt has already expired, the run stays held unresolved.
+
+Repeating cancellation preserves authored cleanup intent.
+Without an adjacent `onCancel` wait, or after the wait advances, ordinary cancellation stops future calls where possible and never implicitly reverses an accepted product effect.
 
 Scheduling connections with `authorization.taskAuthority` require `observationAuthorization` with ordinary receipt-read scopes and no `taskAuthority`.
 Configure the same token endpoint, registered client, and resource as the mutation authorisation.
@@ -1257,7 +1457,20 @@ Observation credentials never authorise Coordinator dispatch.
 
 {/* Evidence: crates/registry-coordinator/src/operations.rs MINIMUM_OBSERVATION_INTERVAL_SECONDS;
     crates/registry-coordinator/src/runtime.rs DEFAULT_RESULT_CHECK_SECONDS, observation_authorization;
+    crates/registry-coordinator/src/store.rs adjacent_cancellable_wait, StepCancelIntent, apply_success;
+    crates/registry-coordinator/src/store/recovery.rs cancel_owned, reconcile_owned;
     crates/registry-coordinator/tests/runtime_config.rs minimumObservationIntervalSeconds;
+    crates/registry-coordinator/tests/review_wait_postgres.rs
+    cancel_before_the_submit_is_dispatched_sends_nothing,
+    cancel_while_the_submit_is_in_flight_withdraws_the_accepted_request,
+    cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows_same_command_retry,
+    cancel_during_a_submit_whose_worker_died_withdraws_after_recovery,
+    a_submit_refused_after_the_cancel_ends_cancelled_without_cleanup,
+    an_accepted_submit_that_cannot_correlate_its_wait_settles_cancelled_after_effect,
+    a_repeated_cancel_during_an_in_flight_submit_keeps_the_cleanup,
+    a_decision_that_wins_the_race_takes_the_authored_late_route,
+    reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup
+    (PostgreSQL tests use simulated Casework and payment stubs, not live services);
     crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs;
     crates/registry-coordinator/tests/external_wait_postgres.rs. */}
 
@@ -1284,22 +1497,60 @@ Restore the original downstream binding if configuration drift blocks recovery, 
 
 ## Erase ended payloads
 
+Preview eligible terminal payloads first, then pass `--apply` to erase only those payloads.
+
 ```sh
+# Preview only (erases nothing)
 coordinatorctl retain --before 2026-07-01T00:00:00Z --limit 100 \
+  --url https://coordinator.example.org --token-file /run/operator-token
+
+# Erase the eligible terminal payloads
+coordinatorctl retain --before 2026-07-01T00:00:00Z --limit 100 --apply \
   --url https://coordinator.example.org --token-file /run/operator-token
 ```
 
-`retain --before TIMESTAMP --limit N` erases the payloads of runs that ended before the cutoff, at most 100 per call.
-It keeps bounded receipts and tombstones of spent start and command identities, and never touches live or uncertain work.
+Both preview and erase require an `actsAs: operator` token whose profile is listed in `deployment.recoveryProfiles`.
+`--before` takes an RFC 3339 timestamp in the past (not after the database transaction timestamp), and `--limit` takes `1` to `100` (default `100`).
+`coordinatorctl` rejects a malformed `--before` or a `--limit` outside `1` to `100` locally with exit status `2` (`coordinator.cli.usage`) before calling the service.
+A `--before` timestamp in the future is refused by the server with HTTP 400 `request.retention-invalid` (direct HTTP calls to `POST /v1/retention` with an out-of-bounds `limit` receive the same refusal).
+
+Without `--apply`, `coordinatorctl retain` sends `dryRun: true` to `POST /v1/retention` and erases nothing.
+The server counts eligible runs up to `limit` in a read-only transaction with no write locks, audits the call under the separate `retention-preview` action, and answers `{"dryRun": true, "eligible": N}`.
+Because `eligible` is a snapshot taken at one moment, a later erase can differ if runs settle in between.
+On a server that supports retention previews, a successful preview exits `0`.
+In human format (the default), it prints `applied: false`, `dryRun: true`, and `eligible` on standard output and ends standard error with `Preview only. Nothing was erased. Pass --apply to erase.`.
+In `--format json`, the `CoordinatorCtlReport` prints `applied: false`, `dryRun: true`, and `eligible` and leaves standard error empty.
+
+With `--apply`, `coordinatorctl retain` omits `dryRun` so `POST /v1/retention` erases the payloads of eligible terminal runs that ended before `--before`, at most `--limit` per call, under the `retention` audit action, and answers `{"erased": N}`.
+It keeps bounded receipts and tombstones of spent start and command identities, and never touches live, recoverable failed, or uncertain work.
+In both human and `--format json` output, `--apply` reports `applied: true` and `erased` (omitting `dryRun` and `eligible`) with empty standard error.
 Take the cutoff from your institution's approved retention policy.
+
+Pass `--apply` in every scheduled `coordinatorctl retain` command.
+Against a server that supports previews, omitting `--apply` runs a preview that exits `0` without erasing payloads.
+See [Upgrade from v0.59.0 to v0.60.0](#upgrade-from-v0590-to-v0600) for mixed-version server and CLI behaviour, including how an older server refuses a preview without erasing.
 
 :::danger[Erasing cannot be undone]
 An erased run can no longer be retried or reconciled.
 Removing a state key version before the data written under it is erased makes those runs unreadable in the same way, and prevents safe execution or disclosure.
 :::
 
-{/* Evidence: crates/registry-coordinator/src/cli.rs Retain;
-    crates/registry-coordinator/src/problem.rs run.payload-erased. */}
+{/* Evidence: crates/registry-coordinator/src/cli.rs Retain, RETAIN_PREVIEW_NOTICE,
+    RETAIN_PREVIEW_UNSUPPORTED_ADVICE, validate_retain_response, usage, coordinator.cli.usage;
+    crates/registry-coordinator/src/http.rs Retain, retain,
+    retain_request_body_parses_dry_run_strictly;
+    crates/registry-coordinator/src/store/recovery.rs preview_terminal_retention, retain_terminal;
+    crates/registry-coordinator/src/problem.rs run.payload-erased, request.retention-invalid;
+    crates/registry-coordinator/tests/cli_remote.rs
+    retain_previews_by_default_and_applies_with_exact_body_in_json,
+    retain_human_format_prints_preview_notice_only_without_apply,
+    retain_preview_refusal_on_older_server_keeps_verbatim_advice_without_retry_or_raw_text;
+    crates/registry-coordinator/tests/deployment_postgres.rs
+    retention_http_preview_erase_and_strict_dry_run_parsing;
+    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs
+    verify_v059_retention_dry_run_refusal,
+    verify_v059_server_cli_retention_compatibility,
+    verify_current_server_cli_retention_compatibility. */}
 
 ## Rotate and replace keys
 

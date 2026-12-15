@@ -72,8 +72,8 @@ maintained CLIs:
 
 ```sh
 bregctl check products/coordinator/examples/reservation-review/source-registry
-coordinatorctl check --project products/coordinator/examples/reservation-review/request-only
-coordinatorctl test --project products/coordinator/examples/reservation-review/request-only
+coordinatorctl check products/coordinator/examples/reservation-review/request-only
+coordinatorctl test products/coordinator/examples/reservation-review/request-only
 ```
 
 The fixtures are deterministic composition checks. They establish routing,

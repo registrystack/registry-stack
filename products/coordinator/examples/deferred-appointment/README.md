@@ -7,8 +7,8 @@ project. Configure the owning product policies before sending real work.
 
 ```sh
 coordinatorctl --runtime-config /absolute/path/runtime.yaml \
-  check --project products/coordinator/examples/deferred-appointment --explain
-coordinatorctl test --project products/coordinator/examples/deferred-appointment
+  check products/coordinator/examples/deferred-appointment --explain
+coordinatorctl test products/coordinator/examples/deferred-appointment
 ```
 
 The runtime template uses HTTPS reference endpoints and secret references only.

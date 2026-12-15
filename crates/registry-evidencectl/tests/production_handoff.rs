@@ -30,6 +30,28 @@ use registry_platform_crypto::document_signature::test_support::TestTransit;
 use registry_platform_crypto::PrivateJwk;
 use serde_json::{json, Value};
 
+#[path = "support/ctl_report.rs"]
+mod ctl_report;
+
+const AUTHORITY_UNAVAILABLE_GUIDANCE: &str = "No target authority is active for this runtime: none was activated yet, or its store could not be read. Activate an authority, then run status again.";
+const COMMON_STATUS_CANARIES: &[&str] = &[
+    "activated/bundle",
+    "runtime.yaml",
+    "authority-state.json",
+    "activatedAt",
+    "timestamp",
+    "statutory-caseworker-v1",
+    "fixture-agency",
+    "production-handoff",
+    "accessProfiles",
+    "requesterTags",
+    "grants",
+    "document",
+    "operatorReference",
+    "subject",
+    SELECTOR_CANARY,
+];
+
 const TOKEN_AUDIENCE: &str = "registry-evidence-production-test";
 const EVIDENCE_AUDIENCE: &str = "https://relying.invalid/production-acceptance";
 const REQUIREMENT: &str = "urn:example:requirements:adult-status:v1";
@@ -523,7 +545,68 @@ fn production_build_checks_and_evaluates_every_neutral_authoring_shape() {
     let revision = package_digest(&output);
     fixture.activate_candidate_bundle();
     fixture.provision_target_secrets();
-    fixture.activate_target_authority(evidence);
+    let authority_root = fixture.runtime_authority_root();
+    assert!(
+        !authority_root.join("authority-state.json").exists()
+            && !authority_root.join("authority.lock").exists(),
+        "authority store must not contain state or lock before activation"
+    );
+    fixture.assert_readonly_status(
+        evidence,
+        &authority_root,
+        "pre-activation",
+        (ctl_report::OPERATIONAL_FAILURE, "operational-failure"),
+        &[],
+        json!({
+            "diagnostics": [{
+                "severity": "error",
+                "code": "evidence.status.unavailable",
+                "artifact": "runtime configuration",
+                "path": "$",
+                "message": AUTHORITY_UNAVAILABLE_GUIDANCE,
+                "suggestedAction": "Verify the runtime configuration, deployed package, and target authority store, then rerun status.",
+            }],
+        }),
+    );
+
+    let (sequence, auth_revision, auth_digest) =
+        parse_activated_line(&fixture.activate_target_authority(evidence));
+    assert_eq!(sequence, 1);
+    let state = read_json_document(&authority_root.join("authority-state.json"));
+    let [entry] = state["activations"]
+        .as_array()
+        .expect("authority state activations array")
+        .as_slice()
+    else {
+        panic!("expected one activation in authority-state.json");
+    };
+    let activated_at = entry["activatedAt"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .expect("activation timestamp in runtime state");
+    assert_eq!(entry["sequence"], sequence);
+    assert_eq!(entry["authorityRevision"], auth_revision);
+    assert_eq!(entry["authorityDigest"], auth_digest);
+    assert_eq!(entry["packageDigest"], revision);
+    fixture.assert_readonly_status(
+        evidence,
+        &authority_root,
+        "post-activation",
+        (ctl_report::SUCCESS, "complete"),
+        &[activated_at, "target"],
+        json!({
+            "packageDigest": revision,
+            "authority": "bound",
+            "activeBindsPackage": true,
+            "activations": [{
+                "sequence": sequence,
+                "revision": auth_revision,
+                "digest": auth_digest,
+                "packageDigest": revision,
+            }],
+            "diagnostics": [],
+        }),
+    );
     let checked_revision = check_package(
         evidence,
         &fixture.target_runtime,
@@ -1604,7 +1687,98 @@ privacyExpectation:
         copy_tree(&self.candidate.join("bundle"), &deployed);
     }
 
-    fn activate_target_authority(&self, evidence: &Path) {
+    fn runtime_authority_root(&self) -> PathBuf {
+        let runtime = read_json_document(&self.target_runtime);
+        let root = runtime["authority"]["root"]
+            .as_str()
+            .expect("compiled runtime binds authority.root");
+        self.target_runtime
+            .parent()
+            .expect("runtime config parent")
+            .join(root)
+    }
+
+    fn assert_readonly_status(
+        &self,
+        evidence: &Path,
+        authority_root: &Path,
+        stage: &str,
+        expected: (i32, &str),
+        extra_forbidden: &[&str],
+        expected_body: Value,
+    ) {
+        let snapshot_store = || {
+            authority_root
+                .exists()
+                .then(|| snapshot_files(authority_root))
+        };
+        let store_before = snapshot_store();
+        let audit_dir = self.audit_path.parent().expect("audit directory");
+        let audit_before = snapshot_files(audit_dir);
+        assert!(
+            !self.audit_path.exists(),
+            "{stage}: service audit log must not exist before serving"
+        );
+
+        let output = ctl_report::evidencectl()
+            .args(["--format", "json", "status", "--runtime-config"])
+            .arg(&self.target_runtime)
+            .env("EVIDENCE_BIN", evidence)
+            .output()
+            .unwrap_or_else(|error| panic!("{stage} status starts: {error}"));
+        let mut report = ctl_report::assert_envelope(&output, "status", expected.0, expected.1);
+        assert_eq!(
+            report["posture"],
+            json!({"value": "production", "source": "default"})
+        );
+        let object = report.as_object_mut().expect("status report object");
+        for key in [
+            "ok",
+            "command",
+            "status",
+            "apiVersion",
+            "kind",
+            "version",
+            "posture",
+        ] {
+            assert!(object.remove(key).is_some(), "{stage}: missing {key}");
+        }
+        assert_eq!(report, expected_body);
+
+        let paths = [
+            self.root.display().to_string(),
+            self.target_runtime.display().to_string(),
+            authority_root.display().to_string(),
+            evidence.display().to_string(),
+        ];
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for (index, marker) in paths
+            .iter()
+            .map(String::as_str)
+            .chain(COMMON_STATUS_CANARIES.iter().copied())
+            .chain(extra_forbidden.iter().copied())
+            .enumerate()
+        {
+            assert!(
+                !stdout.contains(marker) && !stderr.contains(marker),
+                "{stage} status output leaked forbidden marker #{index}"
+            );
+        }
+
+        assert_eq!(
+            snapshot_store(),
+            store_before,
+            "{stage} status must not mutate authority store"
+        );
+        assert_eq!(
+            snapshot_files(audit_dir),
+            audit_before,
+            "{stage} status must not write audit files"
+        );
+    }
+
+    fn activate_target_authority(&self, evidence: &Path) -> Output {
         assert_success(
             Command::new(evidence)
                 .env_remove("REGISTRY_STACK_POSTURE")
@@ -1615,7 +1789,7 @@ privacyExpectation:
                 .output()
                 .expect("target authority activation starts"),
             "target authority activation",
-        );
+        )
     }
 
     fn provision_target_secrets(&self) {
@@ -2280,6 +2454,31 @@ fn assert_requirement_forms(
             .len(),
         expected_subject_roles
     );
+}
+
+fn parse_activated_line(output: &Output) -> (u64, String, String) {
+    let stdout = String::from_utf8(output.stdout.clone()).expect("UTF-8 activation stdout");
+    let fields: Vec<&str> = stdout.split_whitespace().collect();
+    let [tag, rev, digest, seq] = fields.as_slice() else {
+        panic!("activation line must have four fields");
+    };
+    assert_eq!(*tag, "ACTIVATED");
+    for uri in [*rev, *digest] {
+        assert!(
+            uri.strip_prefix("sha256:")
+                .is_some_and(|hex| hex.len() == 64
+                    && hex
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))),
+            "invalid activation sha256 uri"
+        );
+    }
+    let sequence = seq
+        .strip_prefix("sequence=")
+        .expect("activation sequence prefix")
+        .parse()
+        .expect("activation sequence integer");
+    (sequence, (*rev).to_owned(), (*digest).to_owned())
 }
 
 fn check_package(evidence: &Path, runtime: &Path, label: &str) -> String {

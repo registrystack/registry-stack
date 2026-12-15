@@ -43,7 +43,7 @@ for recipe_name in dhis2-tracker opencrvs-event-search; do
 	fi
 
 	cp -R "$recipe_dir/fixture-validation" "$project_dir"
-	"$evidencectl_bin" source import "$recipe_dir" --project "$project_dir" >/dev/null
+	"$evidencectl_bin" source import --export "$recipe_dir" "$project_dir" >/dev/null
 	assertion_map_count=$(awk '/^assertionDefinitions:$/ { count += 1 } END { print count + 0 }' "$project_dir/evidence.yaml")
 	if [[ "$assertion_map_count" -ne 1 ]]; then
 		printf 'Imported recipe %s requires exactly one assertionDefinitions map, found %s.\n' "$recipe_name" "$assertion_map_count" >&2

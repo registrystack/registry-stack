@@ -7,8 +7,8 @@ The project needs no Base Registry Engine connection and creates no registry eff
 From the repository root:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/standalone-review --explain
-coordinatorctl test --project products/coordinator/examples/standalone-review
+coordinatorctl check products/coordinator/examples/standalone-review --explain
+coordinatorctl test products/coordinator/examples/standalone-review
 ```
 
 The workflow input uses the `casework.submit-review-request/v1` contract: a `policy` selection,

@@ -336,6 +336,7 @@ pub enum DefinitionCardinality {
 pub struct DefinitionSelector {
     pub profile: String,
     pub value_origin: SelectorValueOrigin,
+    pub maximum_aggregate_bytes: u64,
     pub fields: Vec<SelectorField>,
 }
 
@@ -429,12 +430,13 @@ impl DefinitionSelector {
     /// Whether a caller-supplied value map exactly satisfies this published
     /// request-origin selector declaration.
     ///
-    /// This is the definitions contract's single field-set, scalar-type, and
-    /// value-bound check. Protocol adapters can use it before creating
-    /// single-use state without restating Evidence selector semantics.
+    /// This is the definitions contract's single field-set, scalar-type,
+    /// per-field bound, and aggregate-byte ceiling check. Protocol adapters
+    /// can use it before creating single-use state without restating Evidence
+    /// selector semantics.
     #[must_use]
     pub fn accepts_request_values(&self, values: &BTreeMap<String, SelectorValue>) -> bool {
-        if self.value_origin != SelectorValueOrigin::Request {
+        if self.value_origin != SelectorValueOrigin::Request || values.len() != self.fields.len() {
             return false;
         }
         let fields = self
@@ -442,12 +444,31 @@ impl DefinitionSelector {
             .iter()
             .map(SelectorField::name)
             .collect::<BTreeSet<_>>();
-        fields == values.keys().map(String::as_str).collect::<BTreeSet<_>>()
-            && self.fields.iter().all(|field| {
-                values
-                    .get(field.name())
-                    .is_some_and(|value| field.accepts(value))
-            })
+        if fields != values.keys().map(String::as_str).collect::<BTreeSet<_>>() {
+            return false;
+        }
+        let mut total = 0_u64;
+        for field in &self.fields {
+            let Some(value) = values.get(field.name()) else {
+                return false;
+            };
+            if !field.accepts(value) {
+                return false;
+            }
+            let Some(next) = total.checked_add(aggregate_bytes(value)) else {
+                return false;
+            };
+            total = next;
+        }
+        total <= self.maximum_aggregate_bytes
+    }
+}
+
+fn aggregate_bytes(value: &SelectorValue) -> u64 {
+    match value {
+        SelectorValue::String(value) => value.len() as u64,
+        SelectorValue::Integer(value) => value.to_string().len() as u64,
+        SelectorValue::Boolean(_) => 1,
     }
 }
 
@@ -585,12 +606,16 @@ fn valid_subjects(subjects: &[DefinitionSubject]) -> bool {
         bounded_lowercase_name(&subject.role, 64)
             && roles.insert(subject.role.as_str())
             && bounded_lowercase_name(&subject.selector.profile, 128)
+            && (1..=8192).contains(&subject.selector.maximum_aggregate_bytes)
             && (1..=16).contains(&subject.selector.fields.len())
-            && valid_selector_fields(&subject.selector.fields)
+            && valid_selector_fields(
+                &subject.selector.fields,
+                subject.selector.maximum_aggregate_bytes,
+            )
     })
 }
 
-fn valid_selector_fields(fields: &[SelectorField]) -> bool {
+fn valid_selector_fields(fields: &[SelectorField], maximum_aggregate_bytes: u64) -> bool {
     let mut names = BTreeSet::new();
     fields.iter().all(|field| {
         if !bounded_lowercase_name(field.name(), 64) || !names.insert(field.name()) {
@@ -605,10 +630,10 @@ fn valid_selector_fields(fields: &[SelectorField]) -> bool {
                 (1..=8192).contains(minimum_bytes)
                     && (1..=8192).contains(maximum_bytes)
                     && minimum_bytes <= maximum_bytes
+                    && *maximum_bytes <= maximum_aggregate_bytes
             }
-            SelectorField::Date { .. }
-            | SelectorField::Uuid { .. }
-            | SelectorField::Boolean { .. } => true,
+            SelectorField::Uuid { .. } => maximum_aggregate_bytes >= 36,
+            SelectorField::Date { .. } | SelectorField::Boolean { .. } => true,
             SelectorField::Integer {
                 minimum, maximum, ..
             } => {
@@ -626,6 +651,7 @@ fn valid_selector_fields(fields: &[SelectorField]) -> bool {
                     && !version.is_empty()
                     && version.len() <= 128
                     && (1..=8192).contains(maximum_bytes)
+                    && *maximum_bytes <= maximum_aggregate_bytes
             }
         }
     })
@@ -950,6 +976,7 @@ mod tests {
               "selector": {
                 "profile": "record-lookup-v1",
                 "valueOrigin": "request",
+                "maximumAggregateBytes": 420,
                 "fields": [
                   {"type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 200},
                   {"type": "date", "name": "recorded_on"},
@@ -1253,6 +1280,7 @@ mod tests {
         "selector": {
           "profile": "session-reference-v1",
           "valueOrigin": "request",
+          "maximumAggregateBytes": 128,
           "fields": [{"type": "string", "name": "session_reference", "minimumBytes": 1, "maximumBytes": 128}]
         }
       }]
@@ -1382,6 +1410,13 @@ mod tests {
                 two_channel_document(ALTERNATIVES).replace(
                     r#"[{"type": "string", "name": "session_reference", "minimumBytes": 1, "maximumBytes": 128}]"#,
                     "[]",
+                ),
+            ),
+            (
+                "alternative field bound above aggregate ceiling",
+                two_channel_document(ALTERNATIVES).replace(
+                    r#""maximumAggregateBytes": 128,"#,
+                    r#""maximumAggregateBytes": 64,"#,
                 ),
             ),
         ] {
@@ -1775,6 +1810,367 @@ mod tests {
                 refusal.starts_with(&format!("unknown field `{member}`")),
                 "{written} reported the wrong refusal: {refusal}"
             );
+        }
+    }
+
+    #[test]
+    fn accepts_request_values_refuses_values_over_the_aggregate_ceiling() {
+        let selector: DefinitionSelector = serde_json::from_value(serde_json::json!({
+            "profile": "two-field-v1",
+            "valueOrigin": "request",
+            "maximumAggregateBytes": 8192,
+            "fields": [
+                {"type": "string", "name": "first", "minimumBytes": 1, "maximumBytes": 8192},
+                {"type": "string", "name": "second", "minimumBytes": 1, "maximumBytes": 8192}
+            ]
+        }))
+        .expect("two-field selector parses");
+
+        let over_ten_thousand = BTreeMap::from([
+            ("first".to_owned(), SelectorValue::String("a".repeat(5_000))),
+            (
+                "second".to_owned(),
+                SelectorValue::String("b".repeat(5_000)),
+            ),
+        ]);
+        assert!(
+            !selector.accepts_request_values(&over_ten_thousand),
+            "5,000 + 5,000 bytes exceeds an 8,192-byte aggregate ceiling"
+        );
+
+        let exact_ceiling = BTreeMap::from([
+            ("first".to_owned(), SelectorValue::String("a".repeat(4_096))),
+            (
+                "second".to_owned(),
+                SelectorValue::String("b".repeat(4_096)),
+            ),
+        ]);
+        assert!(
+            selector.accepts_request_values(&exact_ceiling),
+            "4,096 + 4,096 bytes equals the 8,192-byte ceiling and must pass"
+        );
+
+        let one_over = BTreeMap::from([
+            ("first".to_owned(), SelectorValue::String("a".repeat(4_096))),
+            (
+                "second".to_owned(),
+                SelectorValue::String("b".repeat(4_097)),
+            ),
+        ]);
+        assert!(
+            !selector.accepts_request_values(&one_over),
+            "4,096 + 4,097 bytes exceeds the 8,192-byte ceiling by one byte"
+        );
+
+        // Multi-byte UTF-8 characters count their UTF-8 byte length, not character count.
+        let utf8_exact = BTreeMap::from([
+            (
+                "first".to_owned(),
+                SelectorValue::String("\u{00e9}".repeat(2_048)),
+            ),
+            (
+                "second".to_owned(),
+                SelectorValue::String("\u{00e9}".repeat(2_048)),
+            ),
+        ]);
+        assert!(
+            selector.accepts_request_values(&utf8_exact),
+            "4,096 + 4,096 UTF-8 bytes equals the ceiling"
+        );
+        let utf8_over = BTreeMap::from([
+            (
+                "first".to_owned(),
+                SelectorValue::String("\u{00e9}".repeat(2_048)),
+            ),
+            (
+                "second".to_owned(),
+                SelectorValue::String(format!("{}x", "\u{00e9}".repeat(2_048))),
+            ),
+        ]);
+        assert!(
+            !selector.accepts_request_values(&utf8_over),
+            "4,096 + 4,097 UTF-8 bytes exceeds the ceiling"
+        );
+    }
+
+    #[test]
+    fn aggregate_counts_integers_and_booleans_as_the_runtime_does() {
+        // -1234 (5) + true (1) + uuid (36) + date (10) + controlled-code "R-\u{00e9}" (4) + string "a\u{00e9}" (3) = 59 bytes
+        let selector_with_ceiling = |ceiling: u64| -> DefinitionSelector {
+            serde_json::from_value(serde_json::json!({
+                "profile": "mixed-v1",
+                "valueOrigin": "request",
+                "maximumAggregateBytes": ceiling,
+                "fields": [
+                    {"type": "integer", "name": "signed_count", "minimum": -10000, "maximum": 10000},
+                    {"type": "boolean", "name": "confirmed"},
+                    {"type": "uuid", "name": "subject_uuid"},
+                    {"type": "date", "name": "recorded_on"},
+                    {"type": "controlled-code", "name": "office", "scheme": "urn:example:client:scheme:office", "version": "1", "maximumBytes": 32},
+                    {"type": "string", "name": "label", "minimumBytes": 1, "maximumBytes": 32}
+                ]
+            }))
+            .expect("mixed selector parses")
+        };
+
+        let values = BTreeMap::from([
+            ("signed_count".to_owned(), SelectorValue::Integer(-1234)),
+            ("confirmed".to_owned(), SelectorValue::Boolean(true)),
+            (
+                "subject_uuid".to_owned(),
+                SelectorValue::String("12345678-1234-1234-1234-123456789abc".to_owned()),
+            ),
+            (
+                "recorded_on".to_owned(),
+                SelectorValue::String("2026-09-30".to_owned()),
+            ),
+            (
+                "office".to_owned(),
+                SelectorValue::String("R-\u{00e9}".to_owned()),
+            ),
+            (
+                "label".to_owned(),
+                SelectorValue::String("a\u{00e9}".to_owned()),
+            ),
+        ]);
+
+        assert!(
+            selector_with_ceiling(59).accepts_request_values(&values),
+            "5 + 1 + 36 + 10 + 4 + 3 = 59 must fit ceiling 59"
+        );
+        assert!(
+            !selector_with_ceiling(58).accepts_request_values(&values),
+            "5 + 1 + 36 + 10 + 4 + 3 = 59 must fail ceiling 58"
+        );
+
+        // Removing the minus sign saves exactly one byte (58 fits ceiling 58).
+        let mut positive = values.clone();
+        positive.insert("signed_count".to_owned(), SelectorValue::Integer(1234));
+        assert!(
+            selector_with_ceiling(58).accepts_request_values(&positive),
+            "positive 1234 counts 4 bytes instead of 5"
+        );
+        assert!(
+            !selector_with_ceiling(57).accepts_request_values(&positive),
+            "58 total bytes must fail ceiling 57"
+        );
+
+        // Boolean false also counts 1 byte, and integer 0 counts 1 byte.
+        let mut zero_and_false = values;
+        zero_and_false.insert("signed_count".to_owned(), SelectorValue::Integer(0));
+        zero_and_false.insert("confirmed".to_owned(), SelectorValue::Boolean(false));
+        assert!(
+            selector_with_ceiling(55).accepts_request_values(&zero_and_false),
+            "1 + 1 + 36 + 10 + 4 + 3 = 55 must fit ceiling 55"
+        );
+        assert!(
+            !selector_with_ceiling(54).accepts_request_values(&zero_and_false),
+            "55 total bytes must fail ceiling 54"
+        );
+    }
+
+    #[test]
+    fn catalog_without_a_selector_aggregate_ceiling_fails_to_parse() {
+        let missing = serde_json::json!({
+            "schema": "registry.evidence-definitions/v1",
+            "assuranceProfile": "local",
+            "audience": "urn:example:client:audience:relying-party",
+            "issuedBy": "urn:example:client:issuer",
+            "providedBy": "urn:example:client:provider",
+            "maximumHolderBoundBatchSize": 1,
+            "definitions": [{
+                "handle": "status-holds",
+                "requirement": "urn:example:client:requirement:status:v1",
+                "configurationRevision": format!("sha256:{}", "0".repeat(64)),
+                "kind": "criterion",
+                "evidenceType": "urn:example:client:evidence-type:status:v1",
+                "purpose": "example-decision",
+                "responseFormats": ["signed-jws"],
+                "referenceFrameworks": ["urn:example:client:framework:status:v1"],
+                "subjects": [{
+                    "role": "subject",
+                    "cardinality": "one",
+                    "selector": {
+                        "profile": "record-lookup-v1",
+                        "valueOrigin": "request",
+                        "fields": [{"type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 64}]
+                    }
+                }],
+                "concepts": [{"handle": "status-holds", "concept": "urn:example:client:concept:status-holds", "required": true, "form": {"type": "boolean"}}]
+            }]
+        });
+        let error = serde_json::from_value::<EvidenceDefinitionsDocument>(missing)
+            .expect_err("a selector without maximumAggregateBytes must fail to parse");
+        assert!(
+            error.to_string().contains("maximumAggregateBytes"),
+            "unexpected parse error: {error}"
+        );
+
+        let missing_in_alternative = serde_json::json!({
+            "schema": "registry.evidence-definitions/v1",
+            "assuranceProfile": "local",
+            "audience": "urn:example:client:audience:relying-party",
+            "issuedBy": "urn:example:client:issuer",
+            "providedBy": "urn:example:client:provider",
+            "maximumHolderBoundBatchSize": 1,
+            "definitions": [{
+                "handle": "status-holds",
+                "requirement": "urn:example:client:requirement:status:v1",
+                "configurationRevision": format!("sha256:{}", "0".repeat(64)),
+                "kind": "criterion",
+                "channel": "source",
+                "evidenceType": "urn:example:client:evidence-type:status:v1",
+                "purpose": "example-decision",
+                "responseFormats": ["signed-jws"],
+                "referenceFrameworks": ["urn:example:client:framework:status:v1"],
+                "subjects": [{
+                    "role": "subject",
+                    "cardinality": "one",
+                    "selector": {
+                        "profile": "record-lookup-v1",
+                        "valueOrigin": "request",
+                        "maximumAggregateBytes": 64,
+                        "fields": [{"type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 64}]
+                    }
+                }],
+                "alternatives": [{
+                    "channel": "holder-presented",
+                    "responseFormats": ["signed-jws"],
+                    "subjects": [{
+                        "role": "subject",
+                        "cardinality": "one",
+                        "selector": {
+                            "profile": "session-reference-v1",
+                            "valueOrigin": "request",
+                            "fields": [{"type": "string", "name": "session_reference", "minimumBytes": 1, "maximumBytes": 64}]
+                        }
+                    }]
+                }],
+                "concepts": [{"handle": "status-holds", "concept": "urn:example:client:concept:status-holds", "required": true, "form": {"type": "boolean"}}]
+            }]
+        });
+        let error = serde_json::from_value::<EvidenceDefinitionsDocument>(missing_in_alternative)
+            .expect_err("an alternative selector without maximumAggregateBytes must fail to parse");
+        assert!(
+            error.to_string().contains("maximumAggregateBytes"),
+            "unexpected alternative parse error: {error}"
+        );
+    }
+
+    #[test]
+    fn catalog_with_a_field_bound_above_the_aggregate_ceiling_is_invalid() {
+        let base_doc = |selector: serde_json::Value| -> EvidenceDefinitionsDocument {
+            serde_json::from_value(serde_json::json!({
+                "schema": "registry.evidence-definitions/v1",
+                "assuranceProfile": "local",
+                "audience": "urn:example:client:audience:relying-party",
+                "issuedBy": "urn:example:client:issuer",
+                "providedBy": "urn:example:client:provider",
+                "maximumHolderBoundBatchSize": 1,
+                "definitions": [{
+                    "handle": "status-holds",
+                    "requirement": "urn:example:client:requirement:status:v1",
+                    "configurationRevision": format!("sha256:{}", "0".repeat(64)),
+                    "kind": "criterion",
+                    "evidenceType": "urn:example:client:evidence-type:status:v1",
+                    "purpose": "example-decision",
+                    "responseFormats": ["signed-jws"],
+                    "referenceFrameworks": ["urn:example:client:framework:status:v1"],
+                    "subjects": [{
+                        "role": "subject",
+                        "cardinality": "one",
+                        "selector": selector
+                    }],
+                    "concepts": [{"handle": "status-holds", "concept": "urn:example:client:concept:status-holds", "required": true, "form": {"type": "boolean"}}]
+                }]
+            }))
+            .expect("catalog fixture parses")
+        };
+
+        for (label, selector) in [
+            (
+                "ceiling zero",
+                serde_json::json!({
+                    "profile": "record-lookup-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 0,
+                    "fields": [{"type": "boolean", "name": "confirmed"}]
+                }),
+            ),
+            (
+                "ceiling above 8192",
+                serde_json::json!({
+                    "profile": "record-lookup-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 8193,
+                    "fields": [{"type": "boolean", "name": "confirmed"}]
+                }),
+            ),
+            (
+                "string maximumBytes above ceiling",
+                serde_json::json!({
+                    "profile": "record-lookup-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 64,
+                    "fields": [{"type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 65}]
+                }),
+            ),
+            (
+                "controlled-code maximumBytes above ceiling",
+                serde_json::json!({
+                    "profile": "record-lookup-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 16,
+                    "fields": [{"type": "controlled-code", "name": "office", "scheme": "urn:example:client:scheme:office", "version": "1", "maximumBytes": 17}]
+                }),
+            ),
+            (
+                "uuid with ceiling below 36",
+                serde_json::json!({
+                    "profile": "record-lookup-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 35,
+                    "fields": [{"type": "uuid", "name": "subject_uuid"}]
+                }),
+            ),
+        ] {
+            let parsed = base_doc(selector);
+            assert!(
+                matches!(
+                    parsed.validate_for_request(),
+                    Err(EvidenceClientError::Configuration { .. })
+                ),
+                "{label} must fail catalog validation"
+            );
+        }
+
+        // Exact boundaries pass validation.
+        for (label, selector) in [
+            (
+                "uuid at ceiling 36",
+                serde_json::json!({
+                    "profile": "record-lookup-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 36,
+                    "fields": [{"type": "uuid", "name": "subject_uuid"}]
+                }),
+            ),
+            (
+                "two fields each equal to ceiling 8192",
+                serde_json::json!({
+                    "profile": "record-lookup-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 8192,
+                    "fields": [
+                        {"type": "string", "name": "first", "minimumBytes": 1, "maximumBytes": 8192},
+                        {"type": "string", "name": "second", "minimumBytes": 1, "maximumBytes": 8192}
+                    ]
+                }),
+            ),
+        ] {
+            base_doc(selector)
+                .validate_for_request()
+                .unwrap_or_else(|error| panic!("{label} must pass catalog validation: {error:?}"));
         }
     }
 }

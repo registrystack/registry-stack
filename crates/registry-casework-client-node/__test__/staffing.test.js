@@ -104,13 +104,17 @@ test('review tasks and holder-free supervision preserve the optional staffing di
   const blocked = { ...task, heldByCaller: false, state: 'open', staffingDiagnostic: 'no-cover-available' };
   const row = { taskId: id, requestId: previewId, queue: 'review', revision: 3, state: 'open', staffingDiagnostic: 'no-cover-available' };
   let diagnostic = true;
-  const { client } = await fixture(t, path => {
+  const { client, requests } = await fixture(t, path => {
     const value = { ...(path.includes('/supervision') ? row : blocked) };
     if (!diagnostic) delete value.staffingDiagnostic;
     return { items: [value], status: 'complete' };
   });
   assert.deepEqual((await client.reviewTasks('staff-token', 'staff')).value.items, [blocked]);
   assert.deepEqual((await client.supervisoryReviewTasks('supervisor-token', 'supervisor')).value.items, [row]);
+  assert.deepEqual((await client.supervisoryReviewTasks('supervisor-token', 'supervisor', { state: 'open' })).value.items, [row]);
+  await assert.rejects(client.supervisoryReviewTasks('supervisor-token', 'supervisor', { state: 'held' }),
+    error => error.kind === 'protocol' && error.protocolFailure === 'body');
+  assert.deepEqual(requests.slice(-2).map(({ path }) => new URL(path, 'http://fixture').searchParams.get('state')), ['open', 'held']);
   diagnostic = false;
   assert.equal(Object.hasOwn((await client.reviewTasks('staff-token', 'staff')).value.items[0], 'staffingDiagnostic'), false);
   assert.equal(Object.hasOwn((await client.supervisoryReviewTasks('supervisor-token', 'supervisor')).value.items[0], 'staffingDiagnostic'), false);

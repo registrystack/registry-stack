@@ -511,6 +511,8 @@ if (task) {
 - Once a retry passes the command's current checks, such as access, Casework replays the answer it kept for a first attempt that landed. If the first attempt did not land, Casework handles the retry as a new request. Either way Casework may refuse it, for example when access has changed, the kept answer has expired, or the task has moved on, so a page that gets a refusal reads the task again.
 - To chain writes, pass the task the last write returned. Writes on one task run one at a time, in call order.
 - A command takes a task or a supervision row: it needs only `taskId` and `revision`.
+- For `supervision`, set the optional `state` to `open`, `held`, or `decided`. You can combine it with `queue` and `requestId`. Omit `state` for all states.
+- A `budget-exhausted` supervision page can have few or no rows. Even when `items` is empty, pass any `nextCursor` unchanged as `cursor` with the same filters. Start without a cursor when you change filters.
 - Saving or deleting the draft moves the task's revision on, so the command reads the task again and returns it. If that read fails, the error has the code `client.read-after-write` and carries the write's key. Read the task again to go on. Retrying the same save or deletion on the same copy sends the same request, so it is not saved twice.
 - `draft` returns `null` for Casework's empty `404`. A `404` with a problem document throws.
 - `reviewTaskStatus(task)` names a task `open`, `held` or `decided`, the words of the supervisor's list.

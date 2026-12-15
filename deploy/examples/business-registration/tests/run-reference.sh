@@ -587,7 +587,7 @@ if (!key) throw new Error('The generated function caller has no local signing ke
 await writeFile(destination, await readFile(join(caller, key)), { mode: 0o600, flag: 'wx' })
 JS
   "$REFERENCE_ARTIFACTS/coordinatorctl" --format json package \
-    --project "$recipe/coordinator/workflow" --output "$REFERENCE_CONFIG/coordinator/package" >"$scratch/coordinator-package.json"
+    "$recipe/coordinator/workflow" --output "$REFERENCE_CONFIG/coordinator/package" >"$scratch/coordinator-package.json"
   coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/coordinator-package.json")
   node "$recipe/coordinator/prepare.mjs" "$REFERENCE_CONFIG" "$coordinator_digest"
   coordinator_admin=("${run[@]}" coordinator-admin --runtime-config /run/coordinator/runtime.yaml --posture production)

@@ -22,7 +22,7 @@ pub use client_secret::{
 };
 pub use exchange_authorization::{
     ExchangeAssertionSource, ExchangeAuthorization, ExchangeContext, FirstPartyAssertionSource,
-    RemoteAssertionSource, SignedExchangeAssertion, UpstreamSubjectToken,
+    RemoteAssertionSource, SignedExchangeAssertion, UpstreamSubjectToken, MAX_ASSERTION_BYTES,
 };
 pub use exchange_config::exchange_authorization_from_json;
 pub use outbound::{

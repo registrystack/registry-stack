@@ -18,7 +18,10 @@ profile:
       controlled-code: {requires: [codelist, codelist_version, maximum_bytes]}
   maximum_aggregate_bytes:
     required: true
+    minimum: 1
     maximum: 8192
+    measure: Sum of UTF-8 bytes for string, date, uuid, and controlled-code values, signed decimal length (including any leading minus sign) for integers, and 1 for booleans.
+    published: Published as maximumAggregateBytes on every selector in registry.evidence-definitions/v1 (including channel alternatives) so relying-party clients and protocol adapters can preflight aggregate size before creating single-use state or sending requests.
   value_origins:
     allowed: [authenticated-context, authenticated-grant, request]
     rule: Each authority path permits exactly the reviewed origin for each role and profile.

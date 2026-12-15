@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { Client as Coordinator } from '../generated/coordinator.ts'
+import {
+  Client as Coordinator,
+  type Operations,
+  type Schema_Erased,
+  type Schema_Retention,
+  type Schema_RetentionPreview,
+  type Schema_RetentionResult,
+} from '../generated/coordinator.ts'
 import { Transport } from '../core.ts'
 
 const runId = '00000000-0000-4000-8000-000000000001'
@@ -164,4 +172,168 @@ test('Coordinator inspection requires exactly one recovery decision without repl
       assert.equal(fixture.requests(), 1, `${call.name} replayed an invalid response`)
     }
   }
+})
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
+type Assert<T extends true> = T
+type _ErasedPreserved = Assert<Equal<Schema_Erased, { erased: number }>>
+type _RetentionRequest = Assert<Equal<Schema_Retention, { before: string; limit: number; dryRun?: boolean }>>
+type _RetentionPreview = Assert<Equal<Schema_RetentionPreview, { dryRun: true; eligible: number }>>
+type _RetentionResult = Assert<Equal<Schema_RetentionResult, Schema_Erased | Schema_RetentionPreview>>
+type _RetentionOutput = Assert<Equal<Operations['retainTerminal']['output'], Schema_RetentionResult>>
+
+const _oldRetentionBody: Schema_Retention = { before: '2026-07-01T00:00:00Z', limit: 10 }
+const _falseRetentionBody: Schema_Retention = { before: '2026-07-01T00:00:00Z', limit: 10, dryRun: false }
+const _previewRetentionBody: Schema_Retention = { before: '2026-07-01T00:00:00Z', limit: 10, dryRun: true }
+// @ts-expect-error dryRun must be a non-null boolean
+const _nullDryRun: Schema_Retention = { before: '2026-07-01T00:00:00Z', limit: 10, dryRun: null }
+// @ts-expect-error dryRun must be a boolean
+const _stringDryRun: Schema_Retention = { before: '2026-07-01T00:00:00Z', limit: 10, dryRun: 'true' }
+void [_oldRetentionBody, _falseRetentionBody, _previewRetentionBody, _nullDryRun, _stringDryRun]
+
+test('Coordinator retainTerminal keeps POST mutating semantics and accepts erase or preview responses only', async () => {
+  const cutoff = '2026-07-01T00:00:00Z'
+
+  const valid: Array<{
+    name: string
+    body: Schema_Retention
+    response: unknown
+    expected: { kind: 'erased'; count: number } | { kind: 'preview'; count: number }
+  }> = [
+    {
+      name: 'old request without dryRun accepts erased zero',
+      body: { before: cutoff, limit: 10 },
+      response: { erased: 0 },
+      expected: { kind: 'erased', count: 0 },
+    },
+    {
+      name: 'old request without dryRun accepts erased positive',
+      body: { before: cutoff, limit: 10 },
+      response: { erased: 3 },
+      expected: { kind: 'erased', count: 3 },
+    },
+    {
+      name: 'explicit dryRun false accepts erased response',
+      body: { before: cutoff, limit: 10, dryRun: false },
+      response: { erased: 2 },
+      expected: { kind: 'erased', count: 2 },
+    },
+    {
+      name: 'dryRun true accepts preview zero',
+      body: { before: cutoff, limit: 10, dryRun: true },
+      response: { dryRun: true, eligible: 0 },
+      expected: { kind: 'preview', count: 0 },
+    },
+    {
+      name: 'dryRun true accepts preview positive',
+      body: { before: cutoff, limit: 10, dryRun: true },
+      response: { dryRun: true, eligible: 4 },
+      expected: { kind: 'preview', count: 4 },
+    },
+  ]
+
+  for (const entry of valid) {
+    let requests = 0
+    let seenMethod: string | undefined
+    let seenUrl: string | undefined
+    let seenBody: unknown
+    let seenMutating: boolean | undefined
+    const client = new Coordinator(new Transport({
+      baseUrl: 'https://coordinator.example',
+      token: () => 'fixture',
+      fetch: async (input, init, operation) => {
+        requests++
+        seenUrl = String(input)
+        seenMethod = init?.method
+        seenBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+        seenMutating = operation?.mutating
+        return Response.json(entry.response)
+      },
+    }))
+    const answer = await client.call('retainTerminal', { body: entry.body })
+    assert.equal(requests, 1, entry.name)
+    assert.equal(seenMethod, 'POST', entry.name)
+    assert.equal(seenUrl, 'https://coordinator.example/v1/retention', entry.name)
+    assert.deepEqual(seenBody, entry.body, entry.name)
+    assert.equal(seenMutating, true, entry.name)
+    if ('dryRun' in answer.data) {
+      assert.equal(answer.data.dryRun, true, entry.name)
+      assert.deepEqual(entry.expected, { kind: 'preview', count: answer.data.eligible }, entry.name)
+    } else {
+      assert.deepEqual(entry.expected, { kind: 'erased', count: answer.data.erased }, entry.name)
+    }
+  }
+
+  let unavailableRequests = 0
+  const unavailableClient = new Coordinator(new Transport({
+    baseUrl: 'https://coordinator.example',
+    token: () => 'fixture',
+    fetch: async (_input, _init, operation) => {
+      unavailableRequests++
+      assert.equal(operation?.mutating, true)
+      return new Response(null, { status: 503 })
+    },
+  }))
+  await assert.rejects(
+    unavailableClient.call('retainTerminal', { body: { before: cutoff, limit: 10, dryRun: true } }),
+    { name: 'RegistryError', kind: 'unreachable', status: 503, outcomeUnknown: true },
+  )
+  assert.equal(unavailableRequests, 1, 'retainTerminal must remain non-retrying mutating POST')
+
+  const invalid: Array<[string, unknown]> = [
+    ['mixed both positive', { dryRun: true, eligible: 2, erased: 2 }],
+    ['mixed both zero', { dryRun: true, eligible: 0, erased: 0 }],
+    ['mixed preview with invalid erased', { dryRun: true, eligible: 2, erased: 'bad' }],
+    ['mixed dryRun true and erased', { dryRun: true, erased: 2 }],
+    ['mixed dryRun false and erased', { dryRun: false, erased: 2 }],
+    ['mixed eligible and erased', { eligible: 2, erased: 2 }],
+    ['preview with dryRun false', { dryRun: false, eligible: 2 }],
+    ['preview with dryRun string', { dryRun: 'true', eligible: 2 }],
+    ['preview missing eligible', { dryRun: true }],
+    ['preview missing dryRun', { eligible: 2 }],
+    ['preview negative eligible', { dryRun: true, eligible: -1 }],
+    ['preview float eligible', { dryRun: true, eligible: 1.5 }],
+    ['erased negative', { erased: -1 }],
+    ['erased float', { erased: 1.5 }],
+    ['empty object', {}],
+  ]
+
+  for (const [name, document] of invalid) {
+    const fixture = clientFor(document)
+    await assert.rejects(
+      fixture.client.call('retainTerminal', { body: { before: cutoff, limit: 10 } }),
+      { name: 'RegistryError', reason: 'schema', status: 200 },
+      `retainTerminal accepted ${name}`,
+    )
+    assert.equal(fixture.requests(), 1, `retainTerminal replayed ${name}`)
+  }
+})
+
+test('Generated Coordinator TypeScript contract exposes optional dryRun, preserved Erased, and preview union', () => {
+  const source = readFileSync(new URL('../generated/coordinator.ts', import.meta.url), 'utf8')
+  assert.match(
+    source,
+    /^export type Schema_Erased = \(\{ "erased": \(number\) \}\)$/m,
+    'Schema_Erased type must stay preserved',
+  )
+  assert.match(
+    source,
+    /^export type Schema_Retention = \(\{ "before": \(string\); "dryRun"\?: \(boolean\); "limit": \(number\) \}\)$/m,
+    'Schema_Retention must expose optional non-null boolean dryRun',
+  )
+  assert.match(
+    source,
+    /^export type Schema_RetentionPreview = \(\{ "dryRun": true; "eligible": \(number\) \}\)$/m,
+    'Schema_RetentionPreview must expose dryRun: true and eligible: number',
+  )
+  assert.match(
+    source,
+    /^export type Schema_RetentionResult = \(Schema_Erased \| Schema_RetentionPreview\)$/m,
+    'Schema_RetentionResult must union Schema_Erased and Schema_RetentionPreview',
+  )
+  assert.match(
+    source,
+    /^  "retainTerminal": \{ input: CallOptions & \(\{ body: Schema_Retention \}\) & \{ accept\?: "application\/json" \| "\*\/\*" \}; required: true; output: Schema_RetentionResult \}$/m,
+    'Operations.retainTerminal must accept Schema_Retention and return Schema_RetentionResult',
+  )
 })

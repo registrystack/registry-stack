@@ -107,7 +107,7 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
     let occupied = |message| {
         CoordinatorError::new("project.init", message)
             .at(path, "/")
-            .suggest("Choose a new or empty directory with --directory; init never writes into existing content.")
+            .suggest("Choose a new or empty directory; init never writes into existing content.")
     };
     match std::fs::symlink_metadata(&destination) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

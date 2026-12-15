@@ -13,8 +13,8 @@ standards_referenced: []
 
 This page states what Registry Coordinator holds, what it does not hold, and what you must do for
 its guarantees to hold.
-Each guarantee carries a stable identifier from `COORDINATOR-INV-01` to `COORDINATOR-INV-17`, and
-each accepted residual risk one from `COORDINATOR-RES-01` to `COORDINATOR-RES-31`.
+Each guarantee carries a stable identifier from `COORDINATOR-INV-01` to `COORDINATOR-INV-19`, and
+each accepted residual risk one from `COORDINATOR-RES-01` to `COORDINATOR-RES-32`.
 Terms follow [Author a Coordinator workflow](../../configure/coordinator/).
 Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/).
 
@@ -558,7 +558,7 @@ Enforcement:
   Coordinator registers no native helper that invokes a script callback, and its maintained Rhai
   files use no callback-based collection method.
   Rhai charges operations performed by such a callback, so an authored workflow that uses one
-  reaches its declared limit sooner; run `coordinatorctl test --project <directory>` on it before
+  reaches its declared limit sooner; run `coordinatorctl test <directory>` on it before
   promotion (operator obligation 8).
 - Coordinator's overloads of `pad` and `replace` work out the result length in bytes before
   building anything, so a result over the string budget is refused before allocation.
@@ -1040,6 +1040,46 @@ Casework checks task detail, source context, claiming and decisions under their 
     crates/registry-casework/tests/review_http.rs
     supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http. */}
 
+### COORDINATOR-INV-19: authored cancellation applies only to an adjacent wait and its dispatched call
+
+Threat: cancelling after dispatch intent on a call preceding an `onCancel` wait could strand an
+accepted downstream effect without running the author's cleanup, while running intermediate steps
+after a stop would trigger new effects after cancellation.
+
+Enforcement: `coordinatorctl check`, `coordinatorctl package`, and snapshot restore require any
+`wait-for` declaring `onCancel` to have its sole incoming transition be `next` of `completion.step`
+(`definition.wait` at `workflow.steps.<wait>.onCancel`), stopping startup on violating packages and
+holding violating retained runs alone (COORDINATOR-INV-12).
+On that preceding call, cancellation before dispatch sends nothing (`cancelled` when pending, or
+`attention` with `cancelRequested: true` then `cancelled` when leased before the dispatch fence).
+After dispatch intent is recorded, cancellation records durable deferred intent
+(`authoredCancelRequested: true`, `cancelRequested: false`), routes correlated acceptance straight
+to `onCancel` in one transaction without a wait, read, or added authority, converts no-effect
+outcomes to `cancelled` and other non-wait or uncorrelatable dispatch-risk settlements to
+`cancelled-after-effect`, and preserves recovery for unknown outcomes (see [Waits](../../operate/coordinator/#waits)).
+
+Refused: a non-adjacent `onCancel` wait (`workflow.start`, `workflow.onDeadline`, intermediate
+steps, or multiple incoming routes), replaying a call settled with a definite first refusal, and
+any implicit reversal of an accepted effect.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs graph_findings;
+    crates/registry-coordinator/src/store.rs adjacent_cancellable_wait, StepCancelIntent, apply_success;
+    crates/registry-coordinator/src/store/recovery.rs cancel_owned, reconcile_owned;
+    crates/registry-coordinator/tests/wait_for_authoring.rs
+    a_wait_with_on_cancel_must_directly_follow_the_call_it_observes,
+    a_snapshot_whose_on_cancel_wait_does_not_directly_follow_its_call_does_not_restore;
+    crates/registry-coordinator/tests/review_wait_postgres.rs
+    cancel_before_the_submit_is_dispatched_sends_nothing,
+    cancel_while_the_submit_is_in_flight_withdraws_the_accepted_request,
+    cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows_same_command_retry,
+    cancel_during_a_submit_whose_worker_died_withdraws_after_recovery,
+    a_submit_refused_after_the_cancel_ends_cancelled_without_cleanup,
+    an_accepted_submit_that_cannot_correlate_its_wait_settles_cancelled_after_effect,
+    a_repeated_cancel_during_an_in_flight_submit_keeps_the_cleanup,
+    a_decision_that_wins_the_race_takes_the_authored_late_route,
+    reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup
+    (PostgreSQL tests exercise a simulated Casework adapter and payment reconcile stub, not live services). */}
+
 ## Operator obligations
 
 The guarantees hold only when you meet these obligations.
@@ -1064,7 +1104,7 @@ The residuals refer to them by number.
    grant.
 7. Run `coordinatorctl` only on a trusted single-user machine, and keep token files as regular
    files.
-8. Run `coordinatorctl test --project <directory>` before promoting a workflow that uses a
+8. Run `coordinatorctl test <directory>` before promoting a workflow that uses a
    callback-based collection method.
    Watch for held runs in `attention=true`, the doctor report and `deployment-status`
    (`heldRuns`).
@@ -1490,6 +1530,29 @@ Each residual names the condition under which it applies, its consequence, and t
 
 {/* Evidence: crates/registry-coordinator/src/access.rs Caller::authorize,
     Caller::authorize_deployment. */}
+
+### COORDINATOR-RES-32: deferred cancellation while a call is unknown keeps receipt-expiry and submit-then-cleanup residuals
+
+- Condition: an operator cancels a run after dispatch intent is recorded on a call directly
+  preceding an `onCancel` wait, and the call's outcome stays unknown with no runnable automatic
+  retry (lost reply, timeout, exhausted retries, or worker lease lapse).
+- Consequence: Coordinator holds the run in `attention` with deferred intent for authorised
+  `retry-same` with the frozen command and original idempotency key (or supported `reconcile`).
+  If the receiving product's idempotency receipt has already expired (for example at Casework),
+  `retry-same` reports an expired receipt and the run stays held unresolved without proving whether
+  a downstream request exists.
+  If the original request never reached the receiving product, `retry-same` can create the request
+  before the author's `onCancel` route runs, and that cleanup route is not guaranteed to succeed
+  (for example, a competing reviewer decision in Casework can win as `already-terminal`).
+- Mitigation: inspect the run and the receiving product's own records before retrying or cancelling.
+  Casework review requests have no read-only receipt, and the PostgreSQL regression suite verifies
+  this path against a simulated Casework adapter rather than a live Casework service.
+
+{/* Evidence: crates/registry-coordinator/tests/review_wait_postgres.rs
+    cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows_same_command_retry,
+    cancel_during_a_submit_whose_worker_died_withdraws_after_recovery
+    (simulated Casework adapter in PostgreSQL tests, not a live Casework service);
+    crates/registry-coordinator/tests/casework_adapter.rs reconciliation-unavailable. */}
 
 ## Report a vulnerability
 

@@ -100,11 +100,13 @@ group and others with no setting.
 
 Registry Evidence and both wallet adapters require a real secret root directory owned by root or
 the runtime account. The runtime must be able to open and search it. Clear group and other write
-bits in both postures, even on a read-only mount. `evidencectl doctor` checks the same root rule.
+bits in both postures, even on a read-only mount. `evidencectl doctor --runtime-config` checks
+the same root rule.
 
 {/* Evidence: crates/registry-platform-config/src/secrets.rs, validate_secret_root;
     crates/registry-evidence/tests/cli.rs, unsafe_secret_root_is_refused_by_runtime_checks_serve_and_activation;
-    crates/registry-evidencectl/tests/doctor.rs, doctor_names_every_artifact_whose_mode_the_runtime_refuses;
+    crates/registry-evidencectl/tests/doctor.rs, doctor_names_every_artifact_whose_mode_the_runtime_refuses,
+    runtime_doctor_reports_unsafe_secret_root_as_a_configuration_refusal;
     crates/registry-evidence-oid4vci/tests/check_command.rs, writable_secret_root_passes_offline_check_and_is_refused_by_serve_and_inspect;
     crates/registry-evidence-oid4vp/tests/serve_command.rs, writable_secret_root_is_refused_before_startup_resolves_keys. */}
 

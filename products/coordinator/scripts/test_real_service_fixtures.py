@@ -86,6 +86,7 @@ class NativeFixtureContracts(unittest.TestCase):
 
             def ctl_reply(binary, *args, **kwargs):
                 if binary == "coordinatorctl":
+                    self.assertEqual(args, ("explain", project))
                     return {"workflow": "reviewed-notice"}
                 self.assertEqual((binary, *args[:2]), ("rstack", "dev", "issuer"))
                 casework = args[2] / "casework"
@@ -187,7 +188,7 @@ class NativeFixtureContracts(unittest.TestCase):
                 self.assertEqual(profiles["coordinator-producer"]["actsAs"], "requester")
                 self.assertEqual(profiles["coordinator-operator"]["actsAs"], "operator")
                 self.assertEqual(ctl.call_args_list, [
-                    call("coordinatorctl", "explain", "--project", project),
+                    call("coordinatorctl", "explain", project),
                     call("rstack", "dev", "issuer", issuer_dir, track_run=True),
                 ])
 
@@ -212,7 +213,7 @@ class NativeFixtureContracts(unittest.TestCase):
                 with patch.object(journey, "ctl", side_effect=[report, issuer_report]) as ctl:
                     with self.assertRaisesRegex(RuntimeError, "coordinatorctl explain did not report a workflow ID"):
                         journey.start_dev_issuer(owner, project, completion_url)
-                ctl.assert_called_once_with("coordinatorctl", "explain", "--project", project)
+                ctl.assert_called_once_with("coordinatorctl", "explain", project)
 
     def test_dev_issuer_requires_explicit_opt_in(self):
         journey = native.Journey.__new__(native.Journey)
@@ -1684,6 +1685,45 @@ class OwnedCleanupTests(unittest.TestCase):
             self.assertEqual(environment.get("PGOPTIONS"), PASSWORD_SETUP_OPTIONS)
             self.assertNotIn("PGSERVICE", environment)
             self.assertTrue(psql.call_args.kwargs["input"].startswith(b"CREATE ROLE"))
+
+    def test_coordinator_service_packages_projects_positionally(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journey = self.journey(directory)
+            journey.review_policy_binding = {
+                "id": "application-review",
+                "version": "1",
+                "digest": "sha256:" + "a" * 64,
+            }
+            reviewed_notice = native.REPO / "products/coordinator/examples/reviewed-notice"
+            with patch.dict(os.environ, {"COORDINATOR_TEST_DATABASE_URL": "postgres://localhost/coordinator"}, clear=True), \
+                    patch.object(journey, "ctl", return_value={"packageDigest": "test"}) as ctl, \
+                    patch.object(journey, "run_tool", return_value=subprocess.CompletedProcess([], 1)), \
+                    self.assertRaisesRegex(RuntimeError, "owned split Coordinator role creation failed"):
+                journey.coordinator_service(
+                    None,
+                    "deferred-appointment",
+                    journey.root,
+                    {},
+                    8080,
+                    "fixture",
+                    additional_projects=[("reviewed-notice", reviewed_notice)],
+                )
+            self.assertEqual(ctl.call_args_list, [
+                call(
+                    "coordinatorctl",
+                    "package",
+                    native.REPO / "products/coordinator/examples/deferred-appointment",
+                    "--output",
+                    journey.root / "coordinator-deferred-appointment-package",
+                ),
+                call(
+                    "coordinatorctl",
+                    "package",
+                    journey.root / "bound-reviewed-notice",
+                    "--output",
+                    journey.root / "coordinator-reviewed-notice-package",
+                ),
+            ])
 
     def test_database_environment_refuses_url_options_instead_of_setting_them(self):
         with self.assertRaisesRegex(RuntimeError, "unsupported query settings"):

@@ -243,7 +243,7 @@ fn product_starters_write_plans_that_pass_dev_check() {
             "evidence",
             "evidencectl",
             "RSTACK_EVIDENCECTL_BIN",
-            vec!["--profile", "local", "--starter", utf8(&moved_journey)],
+            vec!["--profile", "local", "--template-dir", utf8(&moved_journey)],
         ),
         (
             "messaging",
@@ -261,7 +261,7 @@ fn product_starters_write_plans_that_pass_dev_check() {
             "coordinator",
             "coordinatorctl",
             "RSTACK_COORDINATORCTL_BIN",
-            vec!["--directory"],
+            vec![],
         ),
         ("adapter", "adapterctl", "RSTACK_ADAPTERCTL_BIN", vec![]),
         ("render", "registry-render", "RSTACK_RENDER_BIN", vec![]),
@@ -370,7 +370,7 @@ fn product_starters_write_plans_that_pass_dev_check() {
                         "json",
                         "--profile",
                         "local",
-                        "--starter",
+                        "--template-dir",
                     ])
                     .arg(&source)
                     .arg(scratch.path().join(format!("refused-{directory}")))
@@ -4277,13 +4277,85 @@ fn casework_alone_runs_end_to_end() {
 }
 
 #[test]
+fn coordinator_starter_initializes_checks_and_passes_product_check_positionally() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("coordinator-starter");
+    let tool = host("coordinatorctl");
+    let initialized = Command::new(&tool)
+        .args(["init", utf8(&project)])
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .output()
+        .unwrap();
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    assert!(project.join("dev.yaml").is_file());
+    assert!(project.join("service.yaml").is_file());
+
+    let state = scratch.path().join("state");
+    let checked = rstack_dev_with_host(&state, true, &tool)
+        .env_remove("RSTACK_BREGCTL_BIN")
+        .env("RSTACK_COORDINATORCTL_BIN", &tool)
+        .env("RSTACK_COORDINATOR_BIN", system_binary("false"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["check", utf8(&project)])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(!state.exists());
+
+    // Start runs `ProductRunner::check` (`coordinatorctl check <project>`)
+    // before connecting to PostgreSQL. Pointing at an unused loopback database
+    // address skips Docker preflight so a passing Coordinator check reaches
+    // the database connection error rather than failing with
+    // `coordinator.cli.usage`.
+    let started = rstack_dev_with_host(&state, true, &tool)
+        .env_remove("RSTACK_BREGCTL_BIN")
+        .env("RSTACK_COORDINATORCTL_BIN", &tool)
+        .env("RSTACK_COORDINATOR_BIN", system_binary("false"))
+        .env(
+            "RSTACK_DEV_DATABASE_URL",
+            format!(
+                "postgresql://invalid@{}:1/postgres?sslmode=disable",
+                std::net::Ipv4Addr::LOCALHOST
+            ),
+        )
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["start", utf8(&project)])
+        .output()
+        .unwrap();
+    assert!(
+        !started.status.success(),
+        "expected loopback database connection failure, got: {}",
+        String::from_utf8_lossy(&started.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let message = report["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        !message.contains("coordinator.cli.usage") && !message.contains("--project"),
+        "Coordinator product check failed with CLI usage error: {report}"
+    );
+    assert!(
+        message.contains("database") || message.contains("PostgreSQL"),
+        "expected start to pass Coordinator check and reach database failure: {report}"
+    );
+}
+
+#[test]
 #[ignore = "requires Docker and built coordinatorctl and coordinator binaries"]
 fn coordinator_starter_starts_with_run_owned_keys() {
     let scratch = tempfile::tempdir().unwrap();
     let project = scratch.path().join("coordinator-starter");
     let tool = host("coordinatorctl");
     let initialized = Command::new(&tool)
-        .args(["init", "--directory", utf8(&project)])
+        .args(["init", utf8(&project)])
         .env_remove("REGISTRY_STACK_POSTURE")
         .output()
         .unwrap();
@@ -4485,6 +4557,83 @@ fn evidence_only_plan_never_calls_docker() {
     assert_eq!(report["status"], "ready", "{report}");
     let calls = fs::read_to_string(docker_state.join("argv.log")).unwrap_or_default();
     assert_eq!(calls, "", "Evidence alone ran Docker: {calls}");
+}
+
+fn snapshot_tree(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    fn visit(
+        base: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+    ) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let relative = path.strip_prefix(base).unwrap().to_path_buf();
+            if entry.file_type().unwrap().is_dir() {
+                out.insert(relative, None);
+                visit(base, &path, out);
+            } else {
+                out.insert(relative, Some(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut entries = std::collections::BTreeMap::new();
+    visit(root, root, &mut entries);
+    entries
+}
+
+#[test]
+fn evidence_without_local_target_refuses_check_and_start() {
+    const MESSAGE: &str =
+        "The Evidence local target (local-target.yaml) was not found or is not a regular file.";
+
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let docker_state = scratch.path().join("docker");
+    fs::create_dir(&docker_state).unwrap();
+    let project = scratch.path().join("project");
+    copy_tree(&example_project("evidence/examples/standalone"), &project);
+    fs::remove_file(project.join("local-target.yaml")).unwrap();
+    let before = snapshot_tree(&project);
+
+    let checked = evidence_only_dev(&state, Some(&docker_state))
+        .args(["check", utf8(&project)])
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .output()
+        .unwrap();
+    assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+    assert!(checked.stderr.is_empty(), "{checked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["command"], "dev-check", "{report}");
+    assert_eq!(report["status"], "domain-refusal", "{report}");
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "rstack.dev.invalid-plan", "{report}");
+    assert_eq!(diagnostic["path"], "/products", "{report}");
+    assert_eq!(diagnostic["message"], MESSAGE, "{report}");
+    assert!(!state.exists());
+    assert_eq!(snapshot_tree(&project), before);
+
+    let started = evidence_only_dev(&state, Some(&docker_state))
+        .args(["start", utf8(&project)])
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .output()
+        .unwrap();
+    assert_eq!(started.status.code(), Some(1), "{started:?}");
+    assert!(started.stderr.is_empty(), "{started:?}");
+    let start_report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_error_envelope(&start_report, "domain");
+    let error = start_report["error"]["message"].as_str().unwrap();
+    assert!(error.contains("rstack.dev.invalid-plan"), "{error}");
+    assert!(error.contains("/products"), "{error}");
+    assert!(error.contains(MESSAGE), "{error}");
+    assert!(!state.exists());
+    assert_eq!(snapshot_tree(&project), before);
+
+    let calls = fs::read_to_string(docker_state.join("argv.log")).unwrap_or_default();
+    assert_eq!(calls, "", "Evidence refusal ran Docker: {calls}");
 }
 
 /// `rstack dev` with only the Messaging tools: no BReg or Casework binary is

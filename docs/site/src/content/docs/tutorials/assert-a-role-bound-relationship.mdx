@@ -91,7 +91,7 @@ headers_for() {
 ```
 
 ```sh
-rstack evidence request prepare legal-parent-relationship \
+rstack evidence request prepare --definition legal-parent-relationship \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \
@@ -126,7 +126,7 @@ Each role carries its own [subject binding](../../reference/glossary/#subject-bi
 Leave out the candidate parent, and `request prepare` refuses before it writes anything:
 
 ```sh test-exit="1"
-rstack evidence request prepare legal-parent-relationship \
+rstack evidence request prepare --definition legal-parent-relationship \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \
@@ -142,7 +142,7 @@ evidencectl: subject inputs must match the definition's complete role set
 Give the `child` role twice, and it refuses again:
 
 ```sh test-exit="1"
-rstack evidence request prepare legal-parent-relationship \
+rstack evidence request prepare --definition legal-parent-relationship \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \
@@ -160,7 +160,7 @@ evidencectl: subject inputs must contain each selected profile field exactly onc
 Swap the two values. The request is complete, but the source holds no parent set for `parent`:
 
 ```sh
-rstack evidence request prepare legal-parent-relationship \
+rstack evidence request prepare --definition legal-parent-relationship \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \

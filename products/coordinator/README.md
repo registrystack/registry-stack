@@ -30,7 +30,7 @@ Install the product with `rstack install` or set the binary overrides for a sour
 See [Build from source](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/#build-from-source) for the override names. Start Docker before running the example.
 
 ```sh
-coordinatorctl init --directory ./follow-up
+coordinatorctl init ./follow-up
 rstack dev start ./follow-up
 ```
 
@@ -50,9 +50,9 @@ rstack dev stop "$RUN"
 From the maintained Registry Stack checkout:
 
 ```sh
-cargo run --locked -p registry-coordinator --bin coordinatorctl -- init --directory ./my-follow-up
-cargo run --locked -p registry-coordinator --bin coordinatorctl -- check --project ./my-follow-up --explain
-coordinatorctl test --project ./my-follow-up
+cargo run --locked -p registry-coordinator --bin coordinatorctl -- init ./my-follow-up
+cargo run --locked -p registry-coordinator --bin coordinatorctl -- check ./my-follow-up --explain
+coordinatorctl test ./my-follow-up
 ```
 
 For subsequent commands, install the executable as the
@@ -96,9 +96,9 @@ project, its mappings, waits, and checks.
 ## Package and deploy
 
 ```sh
-coordinatorctl package --project ./my-follow-up --output ./my-follow-up-package
-coordinatorctl types --project ./my-follow-up --language typescript --output ./follow-up.ts
-coordinatorctl types --project ./my-follow-up --language python --output ./follow_up.py
+coordinatorctl package ./my-follow-up --output ./my-follow-up-package
+coordinatorctl types ./my-follow-up --language typescript --output ./follow-up.ts
+coordinatorctl types ./my-follow-up --language python --output ./follow_up.py
 ```
 
 Package refuses existing output and failing scenarios. The deployment guide covers

@@ -1013,6 +1013,7 @@ mod tests {
                 "selector": {
                     "profile": "national-id",
                     "valueOrigin": "request",
+                    "maximumAggregateBytes": 32,
                     "fields": [{"type": "string", "name": "id", "minimumBytes": 1, "maximumBytes": 32}]
                 }
             }],

@@ -82,6 +82,11 @@ void client.reviewTaskContext(token, profile, id).then(({ value }) => {
   void title
 })
 void client.supervisoryReviewTasks(token, 'supervisor', { requestId: id, limit: 25 })
+for (const state of ['open', 'held', 'decided'] as const) {
+  void client.supervisoryReviewTasks(token, 'supervisor', { queue: 'review', requestId: id, state, cursor: id, limit: 25 })
+}
+// @ts-expect-error reviewer ownership is not a supervisory task state
+void client.supervisoryReviewTasks(token, 'supervisor', { state: 'unclaimed' })
 void client.reviewAccountability(token, 'supervisor', id)
 const movement: ReviewCaseloadMoveRequest = { from: { issuer: 'https://issuer.example', subject: 'staff-1' }, to: { issuer: 'https://issuer.example', subject: 'staff-2' }, reason: 'Cover' }
 void client.previewCaseloadMove(token, 'administrator', movement)

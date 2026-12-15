@@ -1033,30 +1033,8 @@ impl<'a> ProductRunner<'a> {
                 )?;
                 continue;
             }
-            if matches!(
-                entry.product,
-                Product::Messaging
-                    | Product::Documents
-                    | Product::Discovery
-                    | Product::Coordinator
-                    | Product::Render
-            ) {
-                self.tool(
-                    entry.product,
-                    "check",
-                    &[
-                        if entry.product == Product::Render {
-                            "--bundle"
-                        } else {
-                            "--project"
-                        }
-                        .as_ref(),
-                        project.as_os_str(),
-                    ],
-                )?;
-                continue;
-            }
-            self.tool(entry.product, "check", &[project.as_os_str()])?;
+            let args = product_check_arguments(entry.product, &project);
+            self.tool(entry.product, "check", &args)?;
         }
         Ok(())
     }
@@ -3391,17 +3369,7 @@ impl<'a> ProductRunner<'a> {
         let name = entry.resource_name();
         let package = self.root.join(format!("{name}-package"));
         if product != Product::Adapter {
-            let mut args = Vec::new();
-            match product {
-                Product::Coordinator | Product::Discovery => args.push("--project".as_ref()),
-                Product::Render => args.push("--bundle".as_ref()),
-                _ => {}
-            }
-            args.extend([
-                project.as_os_str(),
-                "--output".as_ref(),
-                package.as_os_str(),
-            ]);
+            let args = additional_package_arguments(product, project, &package);
             self.tool(product, "package", &args)?;
         }
 
@@ -4890,6 +4858,35 @@ fn write_processes(root: &Path, children: &[(RuntimeKind, u32)]) -> Result<()> {
 /// The reference to the secret the run writes as `name` in its directory.
 fn secret_ref(name: &str) -> String {
     format!("secret:file/{name}")
+}
+
+fn product_check_arguments(product: Product, project: &Path) -> Vec<&std::ffi::OsStr> {
+    match product {
+        Product::Messaging | Product::Documents | Product::Discovery => {
+            vec!["--project".as_ref(), project.as_os_str()]
+        }
+        Product::Render => vec!["--bundle".as_ref(), project.as_os_str()],
+        _ => vec![project.as_os_str()],
+    }
+}
+
+fn additional_package_arguments<'a>(
+    product: Product,
+    project: &'a Path,
+    package: &'a Path,
+) -> Vec<&'a std::ffi::OsStr> {
+    let mut args = Vec::new();
+    match product {
+        Product::Discovery => args.push("--project".as_ref()),
+        Product::Render => args.push("--bundle".as_ref()),
+        _ => {}
+    }
+    args.extend([
+        project.as_os_str(),
+        "--output".as_ref(),
+        package.as_os_str(),
+    ]);
+    args
 }
 
 fn breg_package_arguments<'a>(
@@ -9635,6 +9632,61 @@ mod tests {
             .windows(2)
             .any(|pair| pair[0] == "--posture" && pair[1] == "development"));
         assert!(!args.contains(&std::ffi::OsStr::new("--local")));
+    }
+
+    #[test]
+    fn coordinator_check_and_package_arguments_are_positional() {
+        use std::ffi::OsStr;
+
+        let project = Path::new("coordinator-project");
+        let package = Path::new("coordinator-package");
+        assert_eq!(
+            product_check_arguments(Product::Coordinator, project),
+            vec![OsStr::new("coordinator-project")]
+        );
+        assert_eq!(
+            additional_package_arguments(Product::Coordinator, project, package),
+            vec![
+                OsStr::new("coordinator-project"),
+                OsStr::new("--output"),
+                OsStr::new("coordinator-package"),
+            ]
+        );
+        // Preserve other products' current check and package flags.
+        assert_eq!(
+            product_check_arguments(Product::Discovery, project),
+            vec![OsStr::new("--project"), OsStr::new("coordinator-project")]
+        );
+        assert_eq!(
+            product_check_arguments(Product::Messaging, project),
+            vec![OsStr::new("--project"), OsStr::new("coordinator-project")]
+        );
+        assert_eq!(
+            product_check_arguments(Product::Documents, project),
+            vec![OsStr::new("--project"), OsStr::new("coordinator-project")]
+        );
+        assert_eq!(
+            product_check_arguments(Product::Render, project),
+            vec![OsStr::new("--bundle"), OsStr::new("coordinator-project")]
+        );
+        assert_eq!(
+            additional_package_arguments(Product::Discovery, project, package),
+            vec![
+                OsStr::new("--project"),
+                OsStr::new("coordinator-project"),
+                OsStr::new("--output"),
+                OsStr::new("coordinator-package"),
+            ]
+        );
+        assert_eq!(
+            additional_package_arguments(Product::Render, project, package),
+            vec![
+                OsStr::new("--bundle"),
+                OsStr::new("coordinator-project"),
+                OsStr::new("--output"),
+                OsStr::new("coordinator-package"),
+            ]
+        );
     }
 
     #[test]

@@ -42,7 +42,7 @@ response_format_rules:
   authorization: A recognized unsigned request that the immutable bundle or the complete matched grant does not permit durably appends the minimal authorization-refusal audit event, then returns the ordinary evidence.denied problem before credential acquisition or source access, without revealing which layer withheld permission. Audit failure returns service.unavailable instead.
 authorization_refusal_audit:
   applies_after: successful authentication when the authorization decision refuses the request
-  order: The minimal registry.evidence.audit.authorization-refusal/v1 event is durably accepted before the evidence.denied response.
+  order: The minimal registry.evidence.audit.authorization-refusal/v2 event is durably accepted before the evidence.denied response.
   failure: An audit append failure replaces the evidence.denied response with service.unavailable.
   operational_only: [evidence.invalid-request, request.nonce-invalid, request.selector-invalid, auth.invalid-credential, platform.task-grant.development-assertion]
 selector_refusal:

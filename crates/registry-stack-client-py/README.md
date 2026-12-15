@@ -75,10 +75,18 @@ Reviewer staffing uses `review_tasks`, `next_review_task`, and
 `review_task_holdings`. Mutations take the task UUID, displayed revision, and
 caller-chosen key. A decided-task read exposes `decisionReceipt` only to its
 deciding caller; `own_review_decisions` discovers those retained receipts after
-a fresh sign-in. `supervisory_review_tasks` exposes bounded task and
-accountability references with a holder-free state. Keep staffing filters and
-profiles unchanged across snapshot cursors; restart without the cursor after
+a fresh sign-in. Keep staffing filters and profiles unchanged across snapshot
+cursors. Restart without the cursor after
 `410 review.result-expired`.
+
+`supervisory_review_tasks` returns bounded task and accountability references
+for currently served queues, with a holder-free state. It grants no review
+authority. Use the optional `state` filter (`open`, `held`, or `decided`) alone
+or with `queue` and `requestId` for an exact match before pagination.
+
+A partial page can be empty. While `page["value"].get("nextCursor")` is present,
+pass that opaque value as `cursor` on the next call with the same profiles
+and filters. Start without a cursor if you change any filter.
 
 The `registry_client.breg` namespace includes the typed retained-history page,
 proposal, and inert result-reference classes exposed by the maintained BReg

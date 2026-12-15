@@ -327,6 +327,21 @@ fn read_state(root: &Path) -> Result<AuthorityState, AuthorityError> {
     Ok(state)
 }
 
+/// Validate one already-read activation against the configured target, package
+/// ceilings, and verified package digest.
+pub(crate) fn bind_activation(
+    active: AuthorityActivation,
+    target: &str,
+    config: &EvidenceConfig,
+    package_digest: &str,
+) -> Result<AuthoritySnapshot, AuthorityError> {
+    if active.package_digest != package_digest {
+        return Err(AuthorityError::BindingMismatch);
+    }
+    active.document.validate_for(target, config)?;
+    Ok(AuthoritySnapshot { active })
+}
+
 /// Capture and validate the active snapshot before any identity credentials or
 /// source effects. A running process does not reread this mutable store.
 pub fn load(
@@ -335,16 +350,8 @@ pub fn load(
     config: &EvidenceConfig,
     package_digest: &str,
 ) -> Result<AuthoritySnapshot, AuthorityError> {
-    let _root = check_root(root)?;
-    let active = read_state(root)?
-        .activations
-        .pop()
-        .ok_or(AuthorityError::Unavailable)?;
-    if active.package_digest != package_digest {
-        return Err(AuthorityError::BindingMismatch);
-    }
-    active.document.validate_for(target, config)?;
-    Ok(AuthoritySnapshot { active })
+    let active = history(root)?.pop().ok_or(AuthorityError::Unavailable)?;
+    bind_activation(active, target, config, package_digest)
 }
 
 /// Read the visible committed history; this read does not establish durability.
@@ -1003,6 +1010,43 @@ mod tests {
         assert!(matches!(
             load(root.path(), "other-target", &config, &package),
             Err(AuthorityError::BindingMismatch)
+        ));
+    }
+
+    #[test]
+    fn bind_activation_matches_load_without_re_reading_storage() {
+        let (config, document, package) = fixture();
+        let root = tempfile::tempdir().unwrap();
+        let expected = activate(root.path(), "local", &config, &package, &document).unwrap();
+        let entries = history(root.path()).unwrap();
+        let active = entries.last().cloned().expect("one committed activation");
+
+        let bound = bind_activation(active.clone(), "local", &config, &package).unwrap();
+        assert_eq!(bound.revision(), expected.revision());
+        assert_eq!(bound.digest(), expected.digest());
+        assert_eq!(bound.sequence(), expected.sequence());
+
+        assert!(matches!(
+            bind_activation(
+                active.clone(),
+                "local",
+                &config,
+                &sha256_uri(b"other-package")
+            ),
+            Err(AuthorityError::BindingMismatch)
+        ));
+        assert!(matches!(
+            bind_activation(active.clone(), "other-target", &config, &package),
+            Err(AuthorityError::BindingMismatch)
+        ));
+
+        let mut widened = active;
+        for profile in widened.document.access_profiles.values_mut() {
+            profile.grants[0].purpose = "another-purpose".to_owned();
+        }
+        assert!(matches!(
+            bind_activation(widened, "local", &config, &package),
+            Err(AuthorityError::OutsideCeiling)
         ));
     }
 

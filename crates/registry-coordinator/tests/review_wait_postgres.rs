@@ -11,7 +11,10 @@ use chrono::Utc;
 use registry_coordinator::{
     completion::receive_review_completion,
     definition::Definition,
-    protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
+    protocol::{
+        AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation,
+        ReconciliationOutcome,
+    },
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     store::{Actor, Store},
     worker::Worker,
@@ -54,13 +57,24 @@ fn workflow_with_cancel(on_timeout: bool, on_cancel: bool, cleanup_wait: bool) -
     steps.remove("decided-late");
     if on_timeout {
         steps.get_mut("withdraw").unwrap()["next"] = json!(if cleanup_wait {
-            "cleanup-wait"
+            "cleanup-submit"
         } else {
             "withdrawn"
         });
         steps.insert("withdrawn".into(),json!({"type":"finish","outcome":"withdrawn","output":{"type":"fields","fields":{"cancellation":{"type":"step","step":"withdraw","path":"/outcome"}}}}));
         if cleanup_wait {
-            steps.insert("cleanup-wait".into(),json!({"type":"wait-for","completion":{"step":"submit-review","name":"result"},"timeoutSeconds":1209600,"next":"withdrawn","onCancel":"withdrawn"}));
+            // A cancellable wait must directly follow the call it observes, so
+            // give cleanup-wait its own independent submission step.
+            steps.insert(
+                "cleanup-submit".into(),
+                json!({
+                    "type": "call",
+                    "operation": "submit-review-request",
+                    "input": {"type": "transform", "transform": "review-request", "inputs": {"input": {"type": "input"}}},
+                    "next": "cleanup-wait",
+                }),
+            );
+            steps.insert("cleanup-wait".into(),json!({"type":"wait-for","completion":{"step":"cleanup-submit","name":"result"},"timeoutSeconds":1209600,"next":"withdrawn","onCancel":"withdrawn"}));
         }
     } else {
         steps
@@ -121,12 +135,15 @@ fn result(status: &str) -> Value {
 struct Fake {
     completion_keys: DeliveryKeys,
     reads: Mutex<VecDeque<CompletionObservation>>,
+    submit_results: Mutex<VecDeque<CallOutcome>>,
     cancel_results: Mutex<VecDeque<CallOutcome>>,
     read_count: AtomicUsize,
     calls: Mutex<Vec<CallRequest>>,
     malformed_acceptance: bool,
     entered: Notify,
     release: Option<Semaphore>,
+    call_entered: Notify,
+    call_release: Option<Semaphore>,
 }
 
 impl Fake {
@@ -141,6 +158,18 @@ impl Fake {
         Arc::new(Self::with(reads, cancel_results, false, None))
     }
 
+    fn with_submit(
+        submit_results: Vec<CallOutcome>,
+        cancel_results: Vec<CallOutcome>,
+        call_release: Option<Semaphore>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            submit_results: Mutex::new(submit_results.into()),
+            call_release,
+            ..Self::with(vec![], cancel_results, false, None)
+        })
+    }
+
     fn with(
         reads: Vec<CompletionObservation>,
         cancel_results: Vec<CallOutcome>,
@@ -150,12 +179,15 @@ impl Fake {
         Self {
             completion_keys: keys(KEY, None),
             reads: Mutex::new(reads.into()),
+            submit_results: Mutex::new(VecDeque::new()),
             cancel_results: Mutex::new(cancel_results.into()),
             read_count: AtomicUsize::new(0),
             calls: Mutex::new(vec![]),
             malformed_acceptance,
             entered: Notify::new(),
             release,
+            call_entered: Notify::new(),
+            call_release: None,
         }
     }
 
@@ -200,10 +232,21 @@ impl AdapterSet for Fake {
     async fn call(&self, request: &CallRequest) -> CallOutcome {
         self.calls.lock().unwrap().push(request.clone());
         match request.operation {
-            Operation::SubmitReviewRequest if self.malformed_acceptance => {
-                CallOutcome::Success(json!({"requestId": "not-an-identifier"}))
+            Operation::SubmitReviewRequest => {
+                if let Some(release) = &self.call_release {
+                    self.call_entered.notify_one();
+                    release.acquire().await.expect("release").forget();
+                }
+                if self.malformed_acceptance {
+                    CallOutcome::Success(json!({"requestId": "not-an-identifier"}))
+                } else {
+                    self.submit_results
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .unwrap_or_else(|| CallOutcome::Success(accepted()))
+                }
             }
-            Operation::SubmitReviewRequest => CallOutcome::Success(accepted()),
             Operation::CancelReviewRequest => {
                 assert_eq!(request.input["request"], accepted());
                 self.cancel_results
@@ -1282,7 +1325,7 @@ async fn an_operator_cancel_wins_over_a_later_service_deadline() {
         workflow["outcomes"]["service-expired"] = json!({"type":"null"});
         if cleanup_until {
             workflow["steps"]["withdraw"]["next"] = json!("cleanup-until");
-            workflow["steps"]["cleanup-until"] = json!({"type":"wait-until","waitUntil":{"type":"literal","value":"2000-01-01T00:00:00Z"},"next":"cleanup-wait"});
+            workflow["steps"]["cleanup-until"] = json!({"type":"wait-until","waitUntil":{"type":"literal","value":"2000-01-01T00:00:00Z"},"next":"cleanup-submit"});
         }
         std::fs::write(
             h._project.path().join("workflow.yaml"),
@@ -1954,4 +1997,747 @@ async fn doctor_does_not_count_a_casework_wait_as_a_proposal_wait() {
         doctor["proposalWaitsByTurn"],
         json!({"party": 0, "official": 0, "nobody": 0, "unobserved": 0})
     );
+}
+
+async fn cancel_request(
+    h: &Harness,
+    run: Uuid,
+    reference: &str,
+) -> registry_coordinator::store::RunStatus {
+    h.store
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(CoordinatorReasonCode::RequestWithdrawn, reference),
+        )
+        .await
+        .unwrap()
+}
+
+struct GatedSubmit {
+    fake: Arc<Fake>,
+    worker: Arc<Worker>,
+    run: Uuid,
+    tick: tokio::task::JoinHandle<registry_coordinator::Result<bool>>,
+}
+
+impl GatedSubmit {
+    async fn start(
+        h: &Harness,
+        submit_results: Vec<CallOutcome>,
+        cancel_results: Vec<CallOutcome>,
+    ) -> Self {
+        let fake = Fake::with_submit(submit_results, cancel_results, Some(Semaphore::new(0)));
+        let worker = Arc::new(Worker::new(h.store.clone(), fake.clone()));
+        let run = h.admit().await;
+        let tick = tokio::spawn({
+            let worker = worker.clone();
+            async move { worker.tick().await }
+        });
+        fake.call_entered.notified().await;
+        Self {
+            fake,
+            worker,
+            run,
+            tick,
+        }
+    }
+
+    async fn release_tick(self, permits: usize) -> (Arc<Fake>, Arc<Worker>, Uuid) {
+        self.fake
+            .call_release
+            .as_ref()
+            .unwrap()
+            .add_permits(permits);
+        assert!(self.tick.await.unwrap().unwrap());
+        (self.fake, self.worker, self.run)
+    }
+
+    async fn finish(self, h: &Harness) -> (Arc<Fake>, Uuid) {
+        let (fake, worker, run) = self.release_tick(1).await;
+        h.drain(worker.as_ref()).await;
+        (fake, run)
+    }
+}
+
+async fn assert_withdrawn_without_read(
+    h: &Harness,
+    run: Uuid,
+    fake: &Fake,
+    expected_ops: &[Operation],
+) {
+    let finished = h.store.status(run).await.unwrap();
+    assert_eq!(finished.state, "finished");
+    assert_eq!(finished.outcome.as_deref(), Some("withdrawn"));
+    assert!(finished.authored_cancel_requested);
+    assert!(!finished.cancel_requested);
+    assert_eq!(fake.operations(), expected_ops);
+    assert_eq!(fake.reads(), 0);
+    assert!(h.wait_row(run).await.is_none());
+}
+
+async fn assert_ordinary_cancelled(
+    h: &Harness,
+    run: Uuid,
+    fake: &Fake,
+    expected_state: &str,
+    expected_ops: &[Operation],
+    label: &str,
+) -> registry_coordinator::store::RunStatus {
+    let settled = h.store.status(run).await.unwrap();
+    assert_eq!(settled.state, expected_state, "{label}");
+    assert!(settled.cancel_requested, "{label}");
+    assert!(!settled.authored_cancel_requested, "{label}");
+    assert_eq!(fake.operations(), expected_ops, "{label}");
+    assert_eq!(fake.reads(), 0, "{label}");
+    assert!(h.wait_row(run).await.is_none(), "{label}");
+    settled
+}
+
+#[tokio::test]
+async fn cancel_before_the_submit_is_dispatched_sends_nothing() {
+    // Row 1: job pending, never dispatched.
+    let h = harness_with_cancel(true, true).await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let pending_run = h.admit().await;
+    let cancelled = cancel_request(&h, pending_run, "synthetic-cancel-before-dispatch").await;
+    assert_eq!(cancelled.state, "cancelled");
+    assert!(cancelled.cancel_requested);
+    assert!(!cancelled.authored_cancel_requested);
+    h.drain(&worker).await;
+    assert_ordinary_cancelled(&h, pending_run, &fake, "cancelled", &[], "pending").await;
+
+    // Row 2: job leased before the dispatch fence (uncertain = false).
+    let leased_run = h.admit().await;
+    h.client()
+        .await
+        .execute(
+            &format!(
+                "UPDATE {}.jobs SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=clock_timestamp(),lease_expires_at=clock_timestamp()+interval '30 seconds',lease_token=gen_random_uuid(),uncertain=false WHERE run_id=$1 AND step='submit-review'",
+                h.namespace
+            ),
+            &[&leased_run],
+        )
+        .await
+        .unwrap();
+    let fenced = cancel_request(&h, leased_run, "synthetic-cancel-before-fence").await;
+    assert_eq!(fenced.state, "attention");
+    assert!(fenced.cancel_requested);
+    assert!(!fenced.authored_cancel_requested);
+    h.client()
+        .await
+        .execute(
+            &format!(
+                "UPDATE {}.jobs SET attempt_started_at=clock_timestamp()-interval '31 seconds',lease_expires_at=clock_timestamp()-interval '1 second' WHERE run_id=$1 AND step='submit-review'",
+                h.namespace
+            ),
+            &[&leased_run],
+        )
+        .await
+        .unwrap();
+    h.drain(&worker).await;
+    assert_ordinary_cancelled(&h, leased_run, &fake, "cancelled", &[], "before-fence").await;
+}
+
+#[tokio::test]
+async fn cancel_while_the_submit_is_in_flight_withdraws_the_accepted_request() {
+    let h = harness_with_cancel(true, true).await;
+    let gated = GatedSubmit::start(&h, vec![], vec![]).await;
+
+    let cancelled = cancel_request(&h, gated.run, "synthetic-cancel-in-flight-submit").await;
+    assert_eq!(cancelled.step, "submit-review");
+    assert_eq!(cancelled.state, "running");
+    assert!(cancelled.authored_cancel_requested);
+    assert!(!cancelled.cancel_requested);
+
+    let (fake, worker, run) = gated.release_tick(1).await;
+    let handed_off = h.store.status(run).await.unwrap();
+    assert_eq!(handed_off.step, "withdraw");
+    assert_eq!(handed_off.state, "running");
+    assert!(handed_off.authored_cancel_requested);
+    assert!(!handed_off.cancel_requested);
+    assert_eq!(h.job_state(run).await, "cancelled");
+    assert!(h.wait_row(run).await.is_none());
+    h.drain(worker.as_ref()).await;
+
+    assert_withdrawn_without_read(
+        &h,
+        run,
+        &fake,
+        &[
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest,
+        ],
+    )
+    .await;
+
+    // Without onCancel on the adjacent wait, an in-flight cancel keeps ordinary
+    // cancelled-after-effect semantics.
+    let ordinary_h = harness_with_cancel(true, false).await;
+    let ordinary = GatedSubmit::start(&ordinary_h, vec![], vec![]).await;
+    let ordinary_cancelled = cancel_request(
+        &ordinary_h,
+        ordinary.run,
+        "synthetic-cancel-without-on-cancel",
+    )
+    .await;
+    assert!(ordinary_cancelled.cancel_requested);
+    assert!(!ordinary_cancelled.authored_cancel_requested);
+    let (ordinary_fake, ordinary_run) = ordinary.finish(&ordinary_h).await;
+    assert_ordinary_cancelled(
+        &ordinary_h,
+        ordinary_run,
+        &ordinary_fake,
+        "cancelled-after-effect",
+        &[Operation::SubmitReviewRequest],
+        "without-on-cancel",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows_same_command_retry(
+) {
+    let h = harness_with_cancel(true, true).await;
+    let fake = Fake::with_submit(
+        vec![
+            CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            },
+            CallOutcome::Success(accepted()),
+        ],
+        vec![],
+        None,
+    );
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "attention");
+
+    let cancelled = cancel_request(&h, run, "synthetic-cancel-unknown-submit").await;
+    assert_eq!(cancelled.step, "submit-review");
+    assert_eq!(cancelled.state, "attention");
+    assert!(cancelled.authored_cancel_requested);
+    assert!(!cancelled.cancel_requested);
+    assert!(
+        h.store
+            .inspect(run, "binding-a")
+            .await
+            .unwrap()
+            .recovery
+            .retry_allowed
+    );
+
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.drain(&worker).await;
+
+    assert_withdrawn_without_read(
+        &h,
+        run,
+        &fake,
+        &[
+            Operation::SubmitReviewRequest,
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest,
+        ],
+    )
+    .await;
+    let requests = fake.requests();
+    assert_eq!(requests[0].input, requests[1].input);
+    assert_eq!(
+        requests[0].idempotency_key, requests[1].idempotency_key,
+        "same-command retry keeps the original submit idempotency key"
+    );
+
+    // An automatic uncertain-busy retry continues unchanged under deferred cancel.
+    let gated = GatedSubmit::start(
+        &h,
+        vec![
+            CallOutcome::UncertainRetryable {
+                code: "transport-uncertain".into(),
+                retry_after: Some(std::time::Duration::from_secs(0)),
+            },
+            CallOutcome::Success(accepted()),
+        ],
+        vec![],
+    )
+    .await;
+    let deferred = cancel_request(&h, gated.run, "synthetic-cancel-uncertain-retryable").await;
+    assert!(deferred.authored_cancel_requested);
+    assert!(!deferred.cancel_requested);
+    let (retry_fake, retry_worker, retry_run) = gated.release_tick(2).await;
+    let retrying = h.store.status(retry_run).await.unwrap();
+    assert_eq!(retrying.step, "submit-review");
+    assert_eq!(retrying.state, "running");
+    assert!(retrying.authored_cancel_requested);
+    assert!(!retrying.cancel_requested);
+    h.client()
+        .await
+        .execute(
+            &format!(
+                "UPDATE {}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND step='submit-review' AND state='pending'",
+                h.namespace
+            ),
+            &[&retry_run],
+        )
+        .await
+        .unwrap();
+    h.drain(retry_worker.as_ref()).await;
+    assert_withdrawn_without_read(
+        &h,
+        retry_run,
+        &retry_fake,
+        &[
+            Operation::SubmitReviewRequest,
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest,
+        ],
+    )
+    .await;
+    let retry_requests = retry_fake.requests();
+    assert_eq!(
+        retry_requests[0].idempotency_key, retry_requests[1].idempotency_key,
+        "automatic uncertain-busy retry preserves the original submit idempotency key"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_retry_after_an_unknown_submit_preserves_uncertainty_and_cleanup_intent() {
+    // Unlike a definite first refusal, a refusal on retry-same after an earlier
+    // uncertain attempt does not prove the original effect was absent:
+    // worker.rs preserves uncertainty, keeps the run held, and keeps the
+    // deferred authored cleanup intent intact.
+    let h = harness_with_cancel(true, true).await;
+    let fake = Fake::with_submit(
+        vec![
+            CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            },
+            CallOutcome::Refused {
+                code: "product-refused".into(),
+            },
+            CallOutcome::Success(accepted()),
+        ],
+        vec![],
+        None,
+    );
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "attention");
+
+    let cancelled = cancel_request(&h, run, "synthetic-cancel-unknown-then-refused").await;
+    assert_eq!(cancelled.step, "submit-review");
+    assert_eq!(cancelled.state, "attention");
+    assert!(cancelled.uncertain);
+    assert!(cancelled.authored_cancel_requested);
+    assert!(!cancelled.cancel_requested);
+
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.drain(&worker).await;
+
+    let still_held = h.store.status(run).await.unwrap();
+    assert_eq!(still_held.step, "submit-review");
+    assert_eq!(still_held.state, "attention");
+    assert!(still_held.uncertain);
+    assert_eq!(still_held.failure_code.as_deref(), Some("product-refused"));
+    assert!(still_held.authored_cancel_requested);
+    assert!(!still_held.cancel_requested);
+    assert!(
+        h.store
+            .inspect(run, "binding-a")
+            .await
+            .unwrap()
+            .recovery
+            .retry_allowed
+    );
+    assert_eq!(
+        fake.operations(),
+        [
+            Operation::SubmitReviewRequest,
+            Operation::SubmitReviewRequest
+        ]
+    );
+    assert_eq!(fake.reads(), 0);
+    assert!(h.wait_row(run).await.is_none());
+
+    // A later retry that receives the stored acceptance still runs cleanup once.
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.drain(&worker).await;
+
+    assert_withdrawn_without_read(
+        &h,
+        run,
+        &fake,
+        &[
+            Operation::SubmitReviewRequest,
+            Operation::SubmitReviewRequest,
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest,
+        ],
+    )
+    .await;
+    let requests = fake.requests();
+    assert_eq!(requests[0].input, requests[1].input);
+    assert_eq!(requests[0].input, requests[2].input);
+    assert_eq!(requests[0].idempotency_key, requests[1].idempotency_key);
+    assert_eq!(requests[0].idempotency_key, requests[2].idempotency_key);
+}
+
+#[tokio::test]
+async fn cancel_during_a_submit_whose_worker_died_withdraws_after_recovery() {
+    let h = harness_with_cancel(true, true).await;
+    let gated = GatedSubmit::start(&h, vec![], vec![]).await;
+    let run = gated.run;
+
+    let cancelled = cancel_request(&h, run, "synthetic-cancel-worker-crash").await;
+    assert_eq!(cancelled.step, "submit-review");
+    assert!(cancelled.authored_cancel_requested);
+    assert!(!cancelled.cancel_requested);
+
+    // Expire the lease and drop the stalled worker to simulate a crash mid-call.
+    h.client()
+        .await
+        .execute(
+            &format!(
+                "UPDATE {}.jobs SET attempt_started_at=clock_timestamp()-interval '31 seconds',lease_expires_at=clock_timestamp()-interval '1 second' WHERE run_id=$1 AND step='submit-review'",
+                h.namespace
+            ),
+            &[&run],
+        )
+        .await
+        .unwrap();
+    let stalled_fake = gated.fake;
+    gated.tick.abort();
+    let _ = gated.tick.await;
+    drop(gated.worker);
+
+    let recovered_fake = Fake::with_submit(vec![], vec![], None);
+    let recovered_worker = Worker::new(h.store.clone(), recovered_fake.clone());
+    h.drain(&recovered_worker).await;
+    let held = h.store.status(run).await.unwrap();
+    assert_eq!(held.step, "submit-review");
+    assert_eq!(held.state, "attention");
+    assert_eq!(held.failure_code.as_deref(), Some("lease-lapsed"));
+    assert!(held.authored_cancel_requested);
+    assert!(!held.cancel_requested);
+
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.drain(&recovered_worker).await;
+
+    assert_withdrawn_without_read(
+        &h,
+        run,
+        &recovered_fake,
+        &[
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest,
+        ],
+    )
+    .await;
+    assert_eq!(
+        stalled_fake.requests()[0].idempotency_key,
+        recovered_fake.requests()[0].idempotency_key,
+        "recovery retry keeps the crashed worker's submit idempotency key"
+    );
+    assert_eq!(stalled_fake.reads(), 0);
+}
+
+#[tokio::test]
+async fn a_submit_refused_after_the_cancel_ends_cancelled_without_cleanup() {
+    for (label, outcome) in [
+        (
+            "definite refusal",
+            CallOutcome::Refused {
+                code: "product-refused".into(),
+            },
+        ),
+        (
+            "definite retryable failure",
+            CallOutcome::Retryable {
+                code: "transport-unavailable".into(),
+                retry_after: None,
+            },
+        ),
+    ] {
+        let h = harness_with_cancel(true, true).await;
+        let gated = GatedSubmit::start(&h, vec![outcome], vec![]).await;
+
+        let pending = cancel_request(&h, gated.run, "synthetic-cancel-no-effect").await;
+        assert!(pending.authored_cancel_requested, "{label}");
+        assert!(!pending.cancel_requested, "{label}");
+
+        let (fake, run) = gated.finish(&h).await;
+        assert_ordinary_cancelled(
+            &h,
+            run,
+            &fake,
+            "cancelled",
+            &[Operation::SubmitReviewRequest],
+            label,
+        )
+        .await;
+        let job_state: String = h
+            .client()
+            .await
+            .query_one(
+                &format!(
+                    "SELECT state FROM {}.jobs WHERE run_id=$1 AND step='submit-review'",
+                    h.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_ne!(
+            job_state, "pending",
+            "{label}: no retry remains pending after cancel"
+        );
+        let retry_err = h
+            .store
+            .retry_same(run, "binding-a")
+            .await
+            .expect_err("no-effect cancelled submit cannot be replayed");
+        assert_eq!(retry_err.code, "retry-refused", "{label}");
+    }
+}
+
+#[tokio::test]
+async fn an_accepted_submit_that_cannot_correlate_its_wait_settles_cancelled_after_effect() {
+    let h = harness_with_cancel(true, true).await;
+    let mut uncorrelatable = accepted();
+    uncorrelatable["requestId"] = json!("00000000-0000-0000-0000-000000000000");
+    let gated = GatedSubmit::start(&h, vec![CallOutcome::Success(uncorrelatable)], vec![]).await;
+
+    let pending = cancel_request(&h, gated.run, "synthetic-cancel-uncorrelatable").await;
+    assert!(pending.authored_cancel_requested);
+    assert!(!pending.cancel_requested);
+
+    let (fake, run) = gated.finish(&h).await;
+    let settled = assert_ordinary_cancelled(
+        &h,
+        run,
+        &fake,
+        "cancelled-after-effect",
+        &[Operation::SubmitReviewRequest],
+        "uncorrelatable",
+    )
+    .await;
+    assert_eq!(
+        settled.failure_code.as_deref(),
+        Some("protected-state-invalid")
+    );
+    let retry_err = h
+        .store
+        .retry_same(run, "binding-a")
+        .await
+        .expect_err("accepted uncorrelatable submit cannot be replayed");
+    assert_eq!(retry_err.code, "retry-refused");
+}
+
+#[tokio::test]
+async fn a_repeated_cancel_during_an_in_flight_submit_keeps_the_cleanup() {
+    let h = harness_with_cancel(true, true).await;
+    let gated = GatedSubmit::start(&h, vec![], vec![]).await;
+
+    let first = cancel_request(&h, gated.run, "synthetic-cancel-first").await;
+    let second = cancel_request(&h, gated.run, "synthetic-cancel-second").await;
+    assert_eq!(first.step, "submit-review");
+    assert_eq!(first.state, "running");
+    assert!(first.authored_cancel_requested);
+    assert!(!first.cancel_requested);
+    assert_eq!(second.step, first.step);
+    assert_eq!(second.state, first.state);
+    assert_eq!(
+        second.authored_cancel_requested,
+        first.authored_cancel_requested
+    );
+    assert_eq!(second.cancel_requested, first.cancel_requested);
+
+    let (fake, run) = gated.finish(&h).await;
+    assert_withdrawn_without_read(
+        &h,
+        run,
+        &fake,
+        &[
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_decision_that_wins_the_race_takes_the_authored_late_route() {
+    let mut h = harness_with_cancel(true, true).await;
+    let mut project = registry_platform_yaml::Reader::new("workflow.yaml")
+        .scan(include_str!("fixtures/review-wait/workflow.yaml").as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    project["workflow"]["steps"]["await-review"]["onCancel"] = json!("withdraw");
+    std::fs::write(
+        h._project.path().join("workflow.yaml"),
+        serde_norway::to_string(&project).unwrap(),
+    )
+    .unwrap();
+    h.definition = Definition::load(h._project.path()).unwrap();
+
+    let gated = GatedSubmit::start(
+        &h,
+        vec![],
+        vec![CallOutcome::Success(json!({
+            "outcome": "already-terminal",
+            "result": result("approved"),
+        }))],
+    )
+    .await;
+
+    let cancelled = cancel_request(&h, gated.run, "synthetic-cancel-decision-race").await;
+    assert!(cancelled.authored_cancel_requested);
+    assert!(!cancelled.cancel_requested);
+
+    let (fake, run) = gated.finish(&h).await;
+    let finished = h.store.status(run).await.unwrap();
+    assert_eq!(finished.state, "finished");
+    assert_eq!(finished.outcome.as_deref(), Some("decided-late"));
+    assert_eq!(
+        finished.output,
+        Some(json!({"status": "approved", "resultId": RESULT}))
+    );
+    assert_eq!(
+        fake.operations(),
+        [
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest
+        ]
+    );
+    assert_eq!(fake.reads(), 0);
+    assert!(h.wait_row(run).await.is_none());
+}
+
+struct PaymentReconcileFake {
+    receipt: Value,
+    read_count: AtomicUsize,
+}
+
+#[async_trait]
+impl AdapterSet for PaymentReconcileFake {
+    fn binding_digest(&self) -> &str {
+        "binding-a"
+    }
+
+    async fn call(&self, request: &CallRequest) -> CallOutcome {
+        assert_eq!(request.operation, Operation::RequestCollection);
+        CallOutcome::Uncertain {
+            code: "transport-uncertain".into(),
+        }
+    }
+
+    async fn reconcile(
+        &self,
+        request: &CallRequest,
+        _output: Option<&Value>,
+    ) -> ReconciliationOutcome {
+        assert_eq!(request.operation, Operation::RequestCollection);
+        ReconciliationOutcome::Confirmed(self.receipt.clone())
+    }
+
+    async fn observe_completion(
+        &self,
+        _request: &CallRequest,
+        _accepted_request: &Value,
+        _completion: &registry_coordinator::definition::CompletionDefinition,
+    ) -> CompletionObservation {
+        self.read_count.fetch_add(1, Ordering::SeqCst);
+        CompletionObservation::Pending { retry_after: None }
+    }
+}
+
+#[tokio::test]
+async fn reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup() {
+    let mut h = harness_with_cancel(true, true).await;
+    let mut project = registry_platform_yaml::Reader::new("workflow.yaml")
+        .scan(
+            include_str!(
+                "../../../products/coordinator/examples/payment-collections/workflow.yaml"
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    project["workflow"]["steps"]["await-collection"]["onCancel"] = json!("collection-unresolved");
+    std::fs::write(
+        h._project.path().join("workflow.yaml"),
+        serde_norway::to_string(&project).unwrap(),
+    )
+    .unwrap();
+    h.definition = Definition::load(h._project.path()).unwrap();
+
+    let receipt = json!({
+        "collectionId": "00000000-0000-4000-8000-000000000201",
+        "billId": "00000000-0000-4000-8000-000000000101",
+        "billVersion": 1,
+        "bindingRevision": format!("sha256:{}", "a".repeat(64)),
+        "simulation": true,
+    });
+    let adapters = Arc::new(PaymentReconcileFake {
+        receipt,
+        read_count: AtomicUsize::new(0),
+    });
+    let worker = Worker::new(h.store.clone(), adapters.clone());
+    let run = h
+        .store
+        .admit(
+            &h.definition,
+            json!({
+                "billId": "00000000-0000-4000-8000-000000000101",
+                "billVersion": 1,
+            }),
+            "synthetic-producer",
+            &Uuid::new_v4().to_string(),
+            "binding-a",
+        )
+        .await
+        .expect("admit");
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "attention");
+
+    let cancelled = cancel_request(&h, run, "synthetic-cancel-before-reconcile").await;
+    assert_eq!(cancelled.step, "request-collection");
+    assert_eq!(cancelled.state, "attention");
+    assert!(cancelled.authored_cancel_requested);
+    assert!(!cancelled.cancel_requested);
+
+    let reconciled = h
+        .store
+        .reconcile_owned(
+            run,
+            "binding-a",
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::ResponseLost,
+                "synthetic-reconcile-confirmed",
+            ),
+            adapters.as_ref(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reconciled.run.step, "collection-unresolved");
+    assert_eq!(reconciled.run.state, "running");
+    assert!(reconciled.run.authored_cancel_requested);
+    assert!(!reconciled.run.cancel_requested);
+    assert!(reconciled.waits.is_empty());
+    assert_eq!(adapters.read_count.load(Ordering::SeqCst), 0);
+    assert!(h.wait_row(run).await.is_none());
+
+    h.drain(&worker).await;
+    let finished = h.store.status(run).await.unwrap();
+    assert_eq!(finished.state, "finished");
+    assert_eq!(finished.outcome.as_deref(), Some("collection-unresolved"));
+    assert_eq!(adapters.read_count.load(Ordering::SeqCst), 0);
+    assert!(h.wait_row(run).await.is_none());
 }

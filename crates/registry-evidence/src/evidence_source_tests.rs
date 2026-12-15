@@ -1349,6 +1349,7 @@ fn signed_evidence_test_protocol() -> crate::source_evidence::EvidenceSourceConf
                     "selector": {
                         "profile": "residence-record-v1",
                         "valueOrigin": "request",
+                        "maximumAggregateBytes": 200,
                         "fields": [{
                             "type": "string",
                             "name": "record_reference",
@@ -1677,4 +1678,198 @@ async fn signed_evidence_source_judges_freshness_at_the_injected_instant() {
         ),
         Err(crate::source_evidence::SignedSourceError::Verification)
     ));
+}
+
+#[tokio::test]
+async fn signed_evidence_source_refuses_an_over_ceiling_selector_before_any_request() {
+    let upstream_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/evidence"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&upstream_server)
+        .await;
+    let token_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(header("content-type", "application/x-www-form-urlencoded"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "synthetic-upstream-token",
+            "token_type": "Bearer",
+            "expires_in": 298
+        })))
+        .mount(&token_server)
+        .await;
+
+    let mut protocol = signed_evidence_test_protocol();
+    let selector = &mut protocol.contract.definitions[0].subjects[0].selector;
+    selector.maximum_aggregate_bytes = 64;
+    selector.fields = vec![
+        registry_evidence_client::SelectorField::String {
+            name: "first".to_owned(),
+            minimum_bytes: 1,
+            maximum_bytes: 64,
+        },
+        registry_evidence_client::SelectorField::String {
+            name: "second".to_owned(),
+            minimum_bytes: 1,
+            maximum_bytes: 64,
+        },
+    ];
+    protocol
+        .validate_contract()
+        .expect("multi-field pinned signed-source contract validates");
+    let protocol_bytes = serde_json::to_vec(&protocol).expect("protocol config serializes");
+
+    let downstream = prepare_signed_evidence_fixture(
+        "over-ceiling-subject-binding-secret-32-bytes-min",
+        &upstream_server.uri(),
+        &format!("{}/token", token_server.uri()),
+        &protocol_bytes,
+        &FixtureCeilings::deployment_defaults(),
+        |root| {
+            configure_source(root, false);
+            let config_path = root.join("evidence.yaml");
+            let mut config: Value =
+                serde_norway::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+            let old_prefix = config["sources"]["source-b"]["pack"]["artifactPrefix"]
+                .as_str()
+                .expect("source-b pack prefix")
+                .to_owned();
+            let old_pack_dir = root.join(&old_prefix);
+            let request_script = r#"fn signed_evidence_request(exchange) {
+    #{subjects: [#{role: "subject", selector: #{
+        profile: "residence-record-v1",
+        values: #{first: exchange.body.recordReference, second: exchange.body.recordReference}
+    }}]}
+}
+"#;
+            fs::write(
+                old_pack_dir.join("scripts/signed-evidence-request.rhai"),
+                request_script,
+            )
+            .expect("rewrite signed-evidence-request script");
+            let script_digest = registry_platform_config::sha256_uri(request_script.as_bytes());
+            let pack_path = old_pack_dir.join("pack.yaml");
+            let mut pack: Value = serde_json::from_slice(&fs::read(&pack_path).unwrap()).unwrap();
+            for entry in pack["scripts"].as_array_mut().unwrap() {
+                if entry["path"] == "scripts/signed-evidence-request.rhai" {
+                    entry["digest"] = json!(script_digest);
+                }
+            }
+            let pack_bytes = serde_json::to_vec(&pack).expect("pack serializes");
+            let new_digest = registry_platform_config::sha256_uri(&pack_bytes);
+            let new_prefix = format!(
+                "adapter-packs/evidence-acceptance/{}",
+                new_digest
+                    .strip_prefix("sha256:")
+                    .expect("sha256 digest suffix")
+            );
+            fs::write(&pack_path, &pack_bytes).expect("rewrite pack.yaml");
+            if new_prefix != old_prefix {
+                fs::rename(&old_pack_dir, root.join(&new_prefix))
+                    .expect("move pack directory to updated digest");
+            }
+            for (_, source) in config["sources"].as_object_mut().unwrap() {
+                source["pack"]["digest"] = json!(new_digest);
+                source["pack"]["artifactPrefix"] = json!(new_prefix);
+            }
+            fs::write(&config_path, serde_norway::to_string(&config).unwrap())
+                .expect("rewrite evidence.yaml with updated pack digest");
+        },
+    );
+    let deployment = crate::bundle::DeploymentInputs::load(
+        &downstream.runtime_path,
+        crate::config::DeclaredPosture {
+            posture: crate::config::Posture::Development,
+            source: crate::config::PostureSource::Flag,
+        },
+    )
+    .unwrap();
+    let runtime = Arc::new(
+        EvidenceRuntime::initialize_from_with_authenticator(deployment, authenticator())
+            .await
+            .expect("downstream signed-source runtime initializes"),
+    );
+    let http = TestServer::new(build_app(Arc::clone(&runtime)));
+
+    // 40 bytes per field fits downstream's 96-byte selector and each upstream
+    // field's 64-byte bound, but 40 + 40 = 80 exceeds the upstream ceiling of 64.
+    let over_ceiling_value = format!("over-ceiling-canary-{}", "a".repeat(20));
+    assert_eq!(over_ceiling_value.len(), 40);
+    let over_ceiling_request = request(
+        "urn:example:fixture:requirement:residence-region:v1",
+        "fixture-routing",
+        vec![requested_subject(
+            "subject",
+            "residence-record-v1",
+            Some([("record_reference", over_ceiling_value.as_str())]),
+        )],
+    );
+    let refused = http
+        .post("/v1/evidence")
+        .add_header(
+            "authorization",
+            format!("Bearer {}", access_token_for("over-ceiling-caller", None)),
+        )
+        .add_header("accept", EVIDENCE_JWS_MEDIA_TYPE)
+        .json(&over_ceiling_request)
+        .await;
+    assert_eq!(refused.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.json::<Value>()["code"], "source.unavailable");
+    assert!(
+        !refused.text().contains(&over_ceiling_value),
+        "refusal response must stay value-free"
+    );
+    assert!(
+        upstream_server
+            .received_requests()
+            .await
+            .unwrap()
+            .is_empty(),
+        "over-ceiling signed-source request must make zero upstream calls"
+    );
+    assert!(
+        token_server.received_requests().await.unwrap().is_empty(),
+        "over-ceiling signed-source request must acquire zero OAuth tokens"
+    );
+    let audit = fs::read_to_string(&downstream.audit_path).unwrap();
+    assert!(released_evidence_ids(&audit).is_empty());
+    assert!(audit.contains("\"safeErrorCategory\":\"source-protocol\""));
+    assert!(
+        !audit.contains(&over_ceiling_value),
+        "downstream audit must not retain selector values"
+    );
+
+    // Control: 32 bytes per field (32 + 32 = 64 == ceiling) passes preflight and
+    // proceeds to token acquisition and the upstream request.
+    let at_ceiling_value = format!("at-ceiling-ok-{}", "b".repeat(18));
+    assert_eq!(at_ceiling_value.len(), 32);
+    let at_ceiling_request = request(
+        "urn:example:fixture:requirement:residence-region:v1",
+        "fixture-routing",
+        vec![requested_subject(
+            "subject",
+            "residence-record-v1",
+            Some([("record_reference", at_ceiling_value.as_str())]),
+        )],
+    );
+    let _ = http
+        .post("/v1/evidence")
+        .add_header(
+            "authorization",
+            format!("Bearer {}", access_token_for("at-ceiling-caller", None)),
+        )
+        .add_header("accept", EVIDENCE_JWS_MEDIA_TYPE)
+        .json(&at_ceiling_request)
+        .await;
+    assert_eq!(
+        token_server.received_requests().await.unwrap().len(),
+        1,
+        "at-ceiling control request acquires an upstream token"
+    );
+    assert_eq!(
+        upstream_server.received_requests().await.unwrap().len(),
+        1,
+        "at-ceiling control request reaches the upstream endpoint"
+    );
 }

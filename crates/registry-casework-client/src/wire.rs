@@ -783,7 +783,7 @@ response_wire!(ReviewTaskWire => registry_casework_core::ReviewTask {
     revision: i64,
     eligible_profiles: Vec<String>,
     state: ReviewTaskStateWire,
-    #[serde(default)] held_by_caller: bool,
+    held_by_caller: bool,
     #[serde(default)] staffing_diagnostic: Option<registry_casework_core::StaffingDiagnostic>,
     #[serde(default)] decided_by_caller: Option<bool>,
     #[serde(default)] decision_receipt: Option<ReviewDecisionReceiptWire>,
@@ -1339,5 +1339,57 @@ mod fix_round_tests {
             serde_json::to_value(wire).unwrap()["answer"],
             value["answer"]
         );
+    }
+
+    #[test]
+    fn review_task_wire_requires_held_by_caller_and_preserves_title() {
+        type DecodedTask =
+            Validated<registry_casework_core::ReviewTask, ResponseObject<ReviewTaskWire>>;
+
+        let base = serde_json::json!({
+            "subject": {
+                "source": "registry",
+                "type": "record",
+                "id": "record-1",
+                "version": "1",
+                "digest": registry_casework_core::ContentDigest::for_bytes(b"record-1"),
+            },
+            "requesterReference": "record-1",
+            "title": "Verify business licence",
+            "deadlineAt": null,
+            "createdAt": "2026-10-14T00:00:00Z",
+            "taskId": uuid::Uuid::from_u128(1),
+            "requestId": uuid::Uuid::from_u128(2),
+            "stageIndex": 0,
+            "stageId": "review",
+            "queue": "reviews",
+            "revision": 3,
+            "eligibleProfiles": ["staff"],
+            "state": {"held": {"holder": {"issuer": "https://issuer.example.test", "subject": "staff-1"}}},
+        });
+
+        assert!(
+            serde_json::from_value::<DecodedTask>(base.clone()).is_err(),
+            "missing heldByCaller must fail decode"
+        );
+
+        for expected_held in [true, false] {
+            let mut valid = base.clone();
+            valid["heldByCaller"] = serde_json::json!(expected_held);
+            let decoded = serde_json::from_value::<DecodedTask>(valid)
+                .expect("valid task with explicit heldByCaller")
+                .into_inner();
+            assert_eq!(decoded.held_by_caller, expected_held);
+            assert_eq!(decoded.title.as_deref(), Some("Verify business licence"));
+        }
+
+        let mut without_title = base;
+        without_title.as_object_mut().unwrap().remove("title");
+        without_title["heldByCaller"] = serde_json::json!(false);
+        let decoded = serde_json::from_value::<DecodedTask>(without_title)
+            .expect("title remains optional on ReviewTaskWire")
+            .into_inner();
+        assert!(!decoded.held_by_caller);
+        assert!(decoded.title.is_none());
     }
 }

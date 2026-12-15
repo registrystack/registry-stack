@@ -12,7 +12,20 @@ test(`${mode ?? 'immediate'} task grants preserve preview, approval revision/key
  const shownPreview=mode?{...preview,authorizationMode:mode,lifetimeSeconds:604800}:{...preview};
  const shownView=mode?{...view,authorizationMode:mode,expiresAt:2000604800}:{...view};
  const requests=[];
+ const advice='The task grant assertion exceeds the 32768-byte exchange limit. Choose a template with fewer permissions, scopes or subject fields.';
  const server=http.createServer((req,res)=>{let body='';req.on('data',b=>body+=b);req.on('end',()=>{requests.push({path:req.url,method:req.method,headers:req.headers,body});const pathname=new URL(req.url,'http://fixture').pathname;let value;
+ if(req.method==='POST' && pathname.endsWith('/task-grants') && req.headers['idempotency-key']==='oversize-approval'){
+  res.writeHead(400,{
+   'content-type':'application/problem+json',
+   traceparent:'00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+   'registry-casework-validation-path':'$.assertion',
+   'registry-casework-validation-reason':'maximum-bytes-exceeded',
+  });
+  return res.end(JSON.stringify({
+   type:'https://id.registrystack.org/problems/registry-casework/request/invalid',
+   title:'Invalid request',status:400,code:'request.invalid',detail:advice,traceId:'0123456789abcdef0123456789abcdef',
+  }));
+ }
  if(pathname.endsWith('/task-templates'))value={taskRevision:7,templates:[shownPreview]};
  else if(pathname.endsWith('/assertion'))value={assertion:'synthetic-assertion',expiresAt:2000000060,grantExpiresAt:shownView.expiresAt};
  else if(pathname.endsWith('/status'))value={active:false};
@@ -45,6 +58,15 @@ test(`${mode ?? 'immediate'} task grants preserve preview, approval revision/key
  await assert.rejects(client.taskAssertion('bootstrap-token','not-a-grant-id'),e=>e.kind==='invalid-request');
  assert.throws(()=>client.taskAssertionEndpoint('not-a-grant-id'),e=>e.kind==='invalid-request');
  assert.equal(requests.length,before);
+ await assert.rejects(client.approveReviewTaskGrant('human-token','staff',item,7,'oversize-approval',approval,'source-reviewer'),error=>{
+  assert.equal(error.code,'request.invalid');
+  assert.equal(error.message,advice);
+  assert.equal(error.detail,advice);
+  assert.deepEqual(error.validation,{path:'$.assertion',reason:'maximum-bytes-exceeded',allowed:[]});
+  assert.equal(error.outcomeUnknown,false);
+  return true;
+ });
+ assert.equal(requests.length,before+1);
  shownPreview.authorizationMode='unbounded';
  await assert.rejects(client.previewReviewTaskTemplates('human-token','staff',{taskId:item,sourceProfile:'source-reviewer'}),e=>e.kind==='protocol');
 });

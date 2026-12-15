@@ -35,14 +35,14 @@ pub(crate) enum SourceCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct SourceImportArgs {
-    /// Complete local export directories; pass shared owners together.
-    #[arg(required = true, num_args = 1..)]
+    /// Complete local export directory; repeat once per directory to pass shared owners together.
+    #[arg(long = "export", value_name = "DIR", required = true)]
     pub(crate) exports: Vec<PathBuf>,
     /// Evidence project directory; defaults to the current directory.
     ///
     /// This command needs an editable project containing evidence.yaml and its
     /// named Derivation assets.
-    #[arg(long, default_value = ".")]
+    #[arg(value_name = "PROJECT", default_value = ".")]
     pub(crate) project: PathBuf,
     /// Closed versioned file choosing keep, adopt, or an explicitly resolved file.
     #[arg(long)]

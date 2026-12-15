@@ -10,8 +10,8 @@ project.
 From the repository root, run the offline authoring commands:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/external-directory --explain
-coordinatorctl test --project products/coordinator/examples/external-directory
+coordinatorctl check products/coordinator/examples/external-directory --explain
+coordinatorctl test products/coordinator/examples/external-directory
 ```
 
 The `lookup` step calls `external.get/v1` on the logical `directory` connection.

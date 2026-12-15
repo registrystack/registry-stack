@@ -437,14 +437,7 @@ fn a_new_local_target_carries_the_projects_extract_bindings() {
     assert!(output.status.success(), "{}", stderr(&output));
 
     let target = root.join("target");
-    let created = evidencectl(&[
-        "target",
-        "new",
-        path(&target),
-        "--local",
-        "--project",
-        path(&project),
-    ]);
+    let created = evidencectl(&["target", "new", path(&target), path(&project), "--local"]);
     assert!(created.status.success(), "{}", stderr(&created));
     assert!(
         stdout(&created).contains("Source extracts declared from local-target.yaml: record-status"),
@@ -474,14 +467,7 @@ fn a_new_local_target_omits_extracts_the_project_does_not_declare() {
     assert!(output.status.success(), "{}", stderr(&output));
 
     let target = root.join("target");
-    let created = evidencectl(&[
-        "target",
-        "new",
-        path(&target),
-        "--local",
-        "--project",
-        path(&project),
-    ]);
+    let created = evidencectl(&["target", "new", path(&target), path(&project), "--local"]);
     assert!(created.status.success(), "{}", stderr(&created));
     assert!(!stdout(&created).contains("Source extracts"));
     let written = fs::read_to_string(target.join("target.yaml")).expect("read the new target");
@@ -507,19 +493,56 @@ fn target_new_accepts_bare_settings_and_destination_names() {
     assert!(project.join("copied/target.yaml").is_file());
 
     let local = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .args([
-            "target",
-            "new",
-            "bare-target",
-            "--local",
-            "--project",
-            "project",
-        ])
+        .args(["target", "new", "bare-target", "project", "--local"])
         .current_dir(&root)
         .output()
         .expect("create a local target at a bare destination");
     assert!(local.status.success(), "{}", stderr(&local));
     assert!(root.join("bare-target/target.yaml").is_file());
+}
+
+#[test]
+fn target_new_refuses_positional_project_without_local() {
+    let workspace = TempDir::new().expect("temporary directory");
+    let root = fs::canonicalize(workspace.path()).expect("canonical temporary directory");
+    let project = root.join("project");
+    let created = sqlite_new(&project, &[]);
+    assert!(
+        created.status.success(),
+        "fixture init failed (exit {:?})",
+        created.status.code()
+    );
+    let settings = project.join("local-target.yaml");
+
+    for (case, with_settings) in [
+        ("settings-with-project", true),
+        ("project-without-local-or-settings", false),
+    ] {
+        let destination = root.join(case);
+        let mut arguments = vec!["target", "new", path(&destination), path(&project)];
+        if with_settings {
+            arguments.extend(["--settings", path(&settings)]);
+        }
+        let output = evidencectl(&arguments);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{case}: expected usage exit 2"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{case}: human usage refusal wrote to stdout"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with("error[evidencectl.usage]"),
+            "{case}: expected standard usage refusal on stderr"
+        );
+        assert!(
+            !destination.exists(),
+            "{case}: refused target new created destination"
+        );
+    }
 }
 
 /// The OpenAPI starter's fixture must pass the check its README names, and the
@@ -684,11 +707,7 @@ fn a_fresh_starter_packages_against_its_new_local_target() {
         .expect("set EVIDENCE_BIN to the Evidence binary built from this source");
 
     let target = root.join("target");
-    let created = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .args(["target", "new", path(&target), "--project", path(&project)])
-        .arg("--local")
-        .output()
-        .expect("create the local target");
+    let created = evidencectl(&["target", "new", path(&target), path(&project), "--local"]);
     assert!(created.status.success(), "{}", stderr(&created));
     let packaged = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
         .args(["package", path(&project), "--target", path(&target)])
@@ -717,11 +736,7 @@ fn target_check_refuses_authority_grant_outside_the_definition_ceiling() {
     let project = root.join("project");
     sqlite_project_with_validity_above_the_local_signing_maximum(&project);
     let target = project.join("targets/local");
-    let created = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .args(["target", "new", path(&target), "--project", path(&project)])
-        .arg("--local")
-        .output()
-        .expect("create a local target");
+    let created = evidencectl(&["target", "new", path(&target), path(&project), "--local"]);
     assert!(created.status.success(), "{}", stderr(&created));
     let authority_path = target.join("authority.yaml");
     let authority = fs::read_to_string(&authority_path).expect("target authority");
@@ -779,7 +794,7 @@ fn openapi_and_sqlite_extract_are_mutually_exclusive_before_writing() {
     let output = evidencectl(&[
         "init",
         path(&starter_project),
-        "--starter",
+        "--template-dir",
         "local",
         "--transport",
         "sqlite-extract",
@@ -1619,7 +1634,7 @@ fn starter_new(project: &Path, starter: &Path, extra: &[&str]) -> Output {
     let mut arguments = vec![
         "init",
         path(project),
-        "--starter",
+        "--template-dir",
         path(starter),
         "--profile",
         "local",

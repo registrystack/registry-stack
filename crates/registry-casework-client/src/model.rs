@@ -200,6 +200,9 @@ pub struct SupervisoryReviewTaskQuery {
     /// Exact canonical request selection, applied before pagination.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<Uuid>,
+    /// Exact task state, applied before pagination.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<registry_casework_core::SupervisoryReviewTaskState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]

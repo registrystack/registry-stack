@@ -175,16 +175,16 @@ formats:
             let record = args["record"];
             if record.data.domainData.noticeAllowed { "send" } else { "skip" }
         }
-    init: {command: "coordinatorctl init --directory {directory}", file: workflow.yaml}
+    init: {command: "coordinatorctl init {directory}", file: workflow.yaml}
     retiredApiVersions:
       - id.registrystack.org/formats/coordinator/project/v1alpha1
   coordinator/runtime:
-    init: {command: "coordinatorctl init --directory {directory}", file: runtime.yaml}
+    init: {command: "coordinatorctl init {directory}", file: runtime.yaml}
     retiredApiVersions:
       - id.registrystack.org/formats/coordinator/runtime/v1alpha1
   coordinator/fixture:
     project: products/coordinator/examples/delayed-follow-up
-    init: {command: "coordinatorctl init --directory {directory}", file: fixtures/notice-accepted-after-virtual-wait.yaml}
+    init: {command: "coordinatorctl init {directory}", file: fixtures/notice-accepted-after-virtual-wait.yaml}
     retiredApiVersions:
       - id.registrystack.org/formats/coordinator/fixture/v1alpha1
   # The adapter's check reads a whole authored workspace: the example stages

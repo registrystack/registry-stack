@@ -44,13 +44,7 @@ fn cli(arguments: &[&str]) -> std::process::Output {
 }
 
 fn check(root: &Path) -> (i32, Value) {
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.to_str().unwrap()]);
     let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
         panic!(
             "a JSON check report: {}",
@@ -110,13 +104,7 @@ fn a_named_service_function_checks_and_explains_without_its_destination() {
 
     let root = tempfile::tempdir().unwrap();
     project(root.path(), &[]);
-    let output = cli(&[
-        "--format",
-        "json",
-        "explain",
-        "--project",
-        root.path().to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "explain", root.path().to_str().unwrap()]);
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(!text.contains("127.0.0.1"), "{text}");

@@ -71,7 +71,7 @@ once a read has answered. A BReg Proposal wait or an active Casework review wait
 responses and prepared requests in protected custody.
 The reviewed Workflow declares any terminal output projection.
 
-`coordinatorctl types --project DIRECTORY --language typescript --output FILE` and the equivalent
+`coordinatorctl types PROJECT --language typescript --output FILE` and the equivalent
 `--language python` export typed Workflow wrappers over the maintained public generic clients.
 Their `start`, `get`, and `cancel` methods pin the compiled revision and check returned workflow
 identity and declared outcome names. They add no transport or authorization semantics; runtime

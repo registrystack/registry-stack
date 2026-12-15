@@ -54,7 +54,7 @@ pub enum AuthoringTransport {
     ArgGroup::new("authoring_source")
         .required(true)
         .multiple(false)
-        .args(["openapi", "transport", "starter"])
+        .args(["openapi", "transport", "template_dir"])
 ))]
 pub struct NewArgs {
     /// New directory to create for the editable authoring project.
@@ -68,9 +68,9 @@ pub struct NewArgs {
     #[arg(long, value_enum, conflicts_with = "openapi")]
     pub transport: Option<AuthoringTransport>,
 
-    /// Reviewed local starter directory to copy without requiring an API description.
-    #[arg(long, conflicts_with_all = ["openapi", "transport"])]
-    pub starter: Option<PathBuf>,
+    /// Reviewed local template directory to copy without requiring an API description.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["openapi", "transport"])]
+    pub template_dir: Option<PathBuf>,
 
     /// Explicit development profile for local authoring.
     #[arg(long, value_enum, required = true)]
@@ -92,14 +92,18 @@ fn create(
     report: Option<&'static str>,
     format: OutputFormat,
 ) -> anyhow::Result<ExitCode> {
-    let source = match (args.openapi.as_deref(), args.transport, args.starter.as_deref()) {
+    let source = match (
+        args.openapi.as_deref(),
+        args.transport,
+        args.template_dir.as_deref(),
+    ) {
         (Some(openapi), None, None) => AuthoringSource::OpenApi(openapi),
         (None, Some(AuthoringTransport::SqliteExtract), None) => AuthoringSource::SqliteExtract,
-        (None, None, Some(starter)) => AuthoringSource::Starter(starter),
+        (None, None, Some(template_dir)) => AuthoringSource::Starter(template_dir),
         (None, None, None) => bail!(
-            "pass --openapi <path-or-https-url> for API authoring, --transport sqlite-extract for extract authoring, or --starter <dir> for an offline starter"
+            "pass --openapi <path-or-https-url> for API authoring, --transport sqlite-extract for extract authoring, or --template-dir <dir> for a local project template"
         ),
-        _ => bail!("--openapi, --transport, and --starter cannot be used together"),
+        _ => bail!("--openapi, --transport, and --template-dir cannot be used together"),
     };
     if args.profile.is_none() {
         bail!(
@@ -1088,5 +1092,132 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(paths.contains(&Path::new("adapter-packs/register/pack.yaml")));
         assert!(paths.contains(&Path::new("adapter-packs/register/schemas/inputs.json")));
+    }
+
+    #[test]
+    fn create_authoring_source_errors_name_template_dir_and_require_local_profile() {
+        let base = || NewArgs {
+            directory: PathBuf::from("project"),
+            openapi: None,
+            transport: None,
+            template_dir: Some(PathBuf::from("templates/local")),
+            profile: Some(AuthoringProfile::Local),
+        };
+        for (case, args, expected, forbidden) in [
+            (
+                "missing source",
+                NewArgs {
+                    template_dir: None,
+                    ..base()
+                },
+                "--template-dir",
+                Some("--starter"),
+            ),
+            (
+                "openapi conflict",
+                NewArgs {
+                    openapi: Some("source.openapi.yaml".to_owned()),
+                    ..base()
+                },
+                "--template-dir",
+                Some("--starter"),
+            ),
+            (
+                "transport conflict",
+                NewArgs {
+                    transport: Some(AuthoringTransport::SqliteExtract),
+                    ..base()
+                },
+                "--template-dir",
+                Some("--starter"),
+            ),
+            (
+                "missing profile",
+                NewArgs {
+                    profile: None,
+                    ..base()
+                },
+                "--profile local",
+                None,
+            ),
+        ] {
+            let text = create(args, None, OutputFormat::Human)
+                .expect_err(case)
+                .to_string();
+            assert!(text.contains(expected), "{case}: {text}");
+            if let Some(forbidden) = forbidden {
+                assert!(!text.contains(forbidden), "{case}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn init_template_dir_parser_enforces_flag_value_conflicts_and_profile() {
+        use clap::{error::ErrorKind, Parser as _};
+
+        let parse = |tail: &[&str]| {
+            crate::Cli::try_parse_from(
+                ["evidencectl", "init", "project"]
+                    .into_iter()
+                    .chain(tail.iter().copied()),
+            )
+        };
+
+        let parsed = parse(&["--template-dir", "templates/local", "--profile", "local"])
+            .expect("init --template-dir must parse");
+        let crate::Command::Init(args) = parsed.command else {
+            panic!("expected Init command");
+        };
+        assert_eq!(args.directory, PathBuf::from("project"));
+        assert_eq!(args.template_dir, Some(PathBuf::from("templates/local")));
+        assert!(args.openapi.is_none());
+        assert!(args.transport.is_none());
+        assert!(matches!(args.profile, Some(AuthoringProfile::Local)));
+
+        let cases: &[(&str, &[&str], ErrorKind)] = &[
+            (
+                "retired-starter",
+                &["--starter", "templates/local", "--profile", "local"],
+                ErrorKind::UnknownArgument,
+            ),
+            (
+                "missing-profile",
+                &["--template-dir", "templates/local"],
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                "conflict-transport",
+                &[
+                    "--template-dir",
+                    "templates/local",
+                    "--transport",
+                    "sqlite-extract",
+                    "--profile",
+                    "local",
+                ],
+                ErrorKind::ArgumentConflict,
+            ),
+            (
+                "repeated-template-dir",
+                &[
+                    "--template-dir",
+                    "templates/a",
+                    "--template-dir",
+                    "templates/b",
+                    "--profile",
+                    "local",
+                ],
+                ErrorKind::ArgumentConflict,
+            ),
+            (
+                "missing-value",
+                &["--template-dir", "--profile", "local"],
+                ErrorKind::InvalidValue,
+            ),
+        ];
+        for &(case, tail, expected) in cases {
+            let error = parse(tail).expect_err("invalid init --template-dir invocation must fail");
+            assert_eq!(error.kind(), expected, "{case}: unexpected error kind");
+        }
     }
 }

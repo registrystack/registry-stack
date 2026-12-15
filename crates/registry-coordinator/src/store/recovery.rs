@@ -453,10 +453,39 @@ impl Store {
             self.authorize_run(&tx,run,actor).await?;
             // Match Dispatch's job-then-run lock order. The product stop flag
             // fences every subsequent I/O check and next-step enqueue.
-            let row=tx.query_one(&format!("SELECT j.step,j.state,j.uncertain,r.state,r.restore_review_required,r.snapshot,r.authored_cancel_requested,EXISTS(SELECT 1 FROM {0}.completion_waits w WHERE w.run_id=j.run_id AND w.step=j.step),r.workflow_id FROM {0}.jobs j JOIN {0}.runs r ON r.run_id=j.run_id AND r.step=j.step WHERE j.run_id=$1 FOR UPDATE OF j,r",self.namespace),&[&run]).await.map_err(unavailable)?;
+            let row = tx
+                .query_one(
+                    &format!(
+                        "SELECT j.step,
+                                j.state,
+                                j.uncertain,
+                                r.state,
+                                r.restore_review_required,
+                                r.snapshot,
+                                r.authored_cancel_requested,
+                                EXISTS(
+                                    SELECT 1
+                                    FROM {0}.completion_waits w
+                                    WHERE w.run_id=j.run_id AND w.step=j.step
+                                ),
+                                r.workflow_id,
+                                r.cancel_requested
+                         FROM {0}.jobs j
+                         JOIN {0}.runs r ON r.run_id=j.run_id AND r.step=j.step
+                         WHERE j.run_id=$1
+                         FOR UPDATE OF j, r",
+                        self.namespace
+                    ),
+                    &[&run],
+                )
+                .await
+                .map_err(unavailable)?;
             let step:String=row.get(0);let state:String=row.get(1);
-            let settled_failure=row.get::<_,String>(3)=="failed" && state=="delivered" && !row.get::<_,bool>(2) && !row.get::<_,bool>(4);
-            let live=!settled_failure && !matches!(row.get::<_,String>(3).as_str(),"finished"|"cancelled"|"cancelled-after-effect");
+            let uncertain:bool=row.get(2);
+            let run_state:String=row.get(3);
+            let cancel_requested:bool=row.get(9);
+            let settled_failure=run_state=="failed" && state=="delivered" && !uncertain && !row.get::<_,bool>(4);
+            let live=!settled_failure && !matches!(run_state.as_str(),"finished"|"cancelled"|"cancelled-after-effect");
             let waiting=row.get::<_,bool>(7);
             // A live run whose retained definition this version refuses is
             // held: cancel refuses it like retry and reconcile, so neither the
@@ -482,6 +511,35 @@ impl Store {
                 } else {
                     self.route_authored_cancel(&tx,run,&step,definition,true).await.map_err(unavailable)?;
                 }
+                tx.commit().await.map_err(unavailable)?;
+                drop(client);
+                return self.status(run).await;
+            }
+            // A cancel that arrives after dispatch intent is recorded for a call
+            // directly preceding its cancellable wait defers to that wait's
+            // onCancel route if the call is accepted, without stopping recovery
+            // while the effect remains uncertain.
+            if live
+                && run_state != "expired"
+                && uncertain
+                && !cancel_requested
+                && definition
+                    .as_deref()
+                    .and_then(|definition| Self::adjacent_cancellable_wait(definition, &step))
+                    .is_some()
+            {
+                tx.execute(
+                    &format!(
+                        "UPDATE {}.runs
+                         SET authored_cancel_requested=true,
+                             authored_cancel_pending_step=$2
+                         WHERE run_id=$1 AND step=$2",
+                        self.namespace
+                    ),
+                    &[&run, &step],
+                )
+                .await
+                .map_err(unavailable)?;
                 tx.commit().await.map_err(unavailable)?;
                 drop(client);
                 return self.status(run).await;
@@ -543,7 +601,26 @@ impl Store {
                 // An expired lease may still be persisted in recovery-only mode.
                 // Recheck its expiry under the job/run locks so a renewed lease
                 // cannot race receipt observation and settle active work.
-                let current=tx.query_one(&format!("SELECT j.generation,j.state,r.step,j.command,r.cancel_requested,j.lease_expires_at>clock_timestamp() FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 FOR UPDATE OF j,r",self.namespace,self.namespace),&[&run,&step]).await.map_err(unavailable)?;
+                let current = tx
+                    .query_one(
+                        &format!(
+                            "SELECT j.generation,
+                                    j.state,
+                                    r.step,
+                                    j.command,
+                                    r.cancel_requested,
+                                    j.lease_expires_at>clock_timestamp(),
+                                    r.authored_cancel_pending_step
+                             FROM {0}.jobs j
+                             JOIN {0}.runs r ON r.run_id=j.run_id
+                             WHERE j.run_id=$1 AND j.step=$2
+                             FOR UPDATE OF j, r",
+                            self.namespace
+                        ),
+                        &[&run, &step],
+                    )
+                    .await
+                    .map_err(unavailable)?;
                 if current.get::<_,i64>(0)!=generation || current.get::<_,String>(2)!=step || current.get::<_,Option<Value>>(3)!=sealed || current.get::<_,String>(1)=="leased" && current.get::<_,Option<bool>>(5).unwrap_or(true) {
                     return Err(refused("reconcile-raced","run progress changed; inspect its current state"));
                 }
@@ -551,7 +628,12 @@ impl Store {
                 let input:Value=self.open_value(run,"input","",&input_row.get::<_,Value>(0))?;
                 let payload=Payload{snapshot,input,outputs,command:Some(command)};
                 let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,receipt_expired:false,completed_without_effect:false,recheck_seconds:None,follow:None,hold_detail:None};
-                let written=self.apply_success(&tx,run,&step,payload,&detail,current.get(4)).await.map_err(unavailable)?;
+                let cancel = StepCancelIntent::for_step(
+                    current.get(4),
+                    current.get::<_, Option<String>>(6).as_deref(),
+                    &step,
+                );
+                let written=self.apply_success(&tx,run,&step,payload,&detail,cancel).await.map_err(unavailable)?;
                 let mapping_failed=written=="failed";
                 tx.execute(&format!("UPDATE {}.jobs SET state='delivered',attempt=GREATEST(attempt,1),uncertain=false,next_attempt_at=NULL,attempt_started_at=NULL,lease_expires_at=NULL,lease_token=NULL,delivered_at=transaction_timestamp(),dead_lettered_at=NULL,expired_at=NULL,failure_code=NULL,failure_path=NULL,hold_detail=NULL WHERE run_id=$1 AND step=$2",self.namespace),&[&run,&step]).await.map_err(unavailable)?;
                 if mapping_failed || Self::no_external_calls_after(&definition,next) {
@@ -1189,6 +1271,76 @@ impl Store {
         .await
     }
 
+    fn validate_retention_limit(limit: u32) -> Result<()> {
+        if !(1..=100).contains(&limit) {
+            return Err(refused(
+                "retention-invalid",
+                "choose a past cutoff and a limit between 1 and 100",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn validate_retention_cutoff(tx: &Transaction<'_>, before: DateTime<Utc>) -> Result<()> {
+        let database_now: DateTime<Utc> = tx
+            .query_one("SELECT transaction_timestamp()", &[])
+            .await
+            .map_err(unavailable)?
+            .get(0);
+        if before > database_now {
+            return Err(refused(
+                "retention-invalid",
+                "choose a past cutoff and a limit between 1 and 100",
+            ));
+        }
+        Ok(())
+    }
+
+    fn retention_eligible_predicate(&self, before_param: &str) -> String {
+        format!(
+            "r.completed_at<{before_param} AND {} AND r.payload_erased_at IS NULL AND NOT r.restore_review_required",
+            self.terminal_retention_predicate()
+        )
+    }
+
+    pub async fn preview_terminal_retention(
+        &self,
+        before: DateTime<Utc>,
+        limit: u32,
+        actor: &Actor,
+    ) -> Result<u64> {
+        Self::operator(actor)?;
+        self.audited("retention-preview", actor, None, None, async {
+            Self::validate_retention_limit(limit)?;
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(unavailable)?;
+            self.verify_transaction(&tx).await.map_err(unavailable)?;
+            Self::validate_retention_cutoff(&tx, before).await?;
+            let eligible: i64 = tx
+                .query_one(
+                    &format!(
+                        "SELECT count(*) FROM (SELECT 1 FROM {}.runs r WHERE {} LIMIT $2) AS eligible",
+                        self.namespace,
+                        self.retention_eligible_predicate("$1")
+                    ),
+                    &[&before, &i64::from(limit)],
+                )
+                .await
+                .map_err(unavailable)?
+                .get(0);
+            let eligible = u64::try_from(eligible)
+                .map_err(|_| unavailable("negative retention preview count"))?;
+            tx.commit().await.map_err(unavailable)?;
+            Ok(eligible)
+        })
+        .await
+    }
+
     pub async fn retain_terminal(
         &self,
         before: DateTime<Utc>,
@@ -1196,28 +1348,81 @@ impl Store {
         actor: &Actor,
     ) -> Result<u64> {
         Self::operator(actor)?;
-        self.audited("retention",actor,None, None,async {
-            if !(1..=100).contains(&limit){return Err(refused("retention-invalid","choose a past cutoff and a limit between 1 and 100"));}
-            let mut client=self.client().await.map_err(unavailable)?;let tx=client.transaction().await.map_err(unavailable)?;
+        self.audited("retention", actor, None, None, async {
+            Self::validate_retention_limit(limit)?;
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client.transaction().await.map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
-            let database_now:DateTime<Utc>=tx.query_one("SELECT transaction_timestamp()",&[]).await.map_err(unavailable)?.get(0);
-            if before>database_now{return Err(refused("retention-invalid","choose a past cutoff and a limit between 1 and 100"));}
-            let rows=tx.query(&format!("SELECT r.run_id FROM {}.runs r WHERE r.completed_at<$1 AND {} AND r.payload_erased_at IS NULL AND NOT r.restore_review_required ORDER BY r.completed_at,r.run_id LIMIT $2",self.namespace,self.terminal_retention_predicate()),&[&before,&i64::from(limit)]).await.map_err(unavailable)?;
-            let mut erased=0;
+            Self::validate_retention_cutoff(&tx, before).await?;
+            let rows = tx
+                .query(
+                    &format!(
+                        "SELECT r.run_id FROM {}.runs r WHERE {} ORDER BY r.completed_at,r.run_id LIMIT $2",
+                        self.namespace,
+                        self.retention_eligible_predicate("$1")
+                    ),
+                    &[&before, &i64::from(limit)],
+                )
+                .await
+                .map_err(unavailable)?;
+            let mut erased = 0;
             for row in &rows {
-                let run:Uuid=row.get(0);
+                let run: Uuid = row.get(0);
                 // Same job-then-run order as Dispatch and cancellation. Recheck
                 // eligibility after locking; a stale candidate is never erased.
-                tx.query(&format!("SELECT step FROM {}.jobs WHERE run_id=$1 ORDER BY step FOR UPDATE",self.namespace),&[&run]).await.map_err(unavailable)?;
-                let eligible=tx.query_opt(&format!("SELECT run_id FROM {}.runs r WHERE run_id=$1 AND completed_at<$2 AND {} AND payload_erased_at IS NULL AND NOT restore_review_required FOR UPDATE",self.namespace,self.terminal_retention_predicate()),&[&run,&before]).await.map_err(unavailable)?;
-                if eligible.is_none(){continue;}
-                tx.execute(&format!("UPDATE {}.runs SET snapshot=NULL,input=NULL,outputs=NULL,terminal_output=NULL,payload_erased_at=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
-                tx.execute(&format!("UPDATE {}.jobs SET command=NULL,hold_detail=NULL WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
-                tx.execute(&format!("DELETE FROM {}.completion_waits WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
-                erased+=1;
+                tx.query(
+                    &format!(
+                        "SELECT step FROM {}.jobs WHERE run_id=$1 ORDER BY step FOR UPDATE",
+                        self.namespace
+                    ),
+                    &[&run],
+                )
+                .await
+                .map_err(unavailable)?;
+                let eligible = tx
+                    .query_opt(
+                        &format!(
+                            "SELECT r.run_id FROM {}.runs r WHERE r.run_id=$1 AND {} FOR UPDATE",
+                            self.namespace,
+                            self.retention_eligible_predicate("$2")
+                        ),
+                        &[&run, &before],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                if eligible.is_none() {
+                    continue;
+                }
+                tx.execute(
+                    &format!(
+                        "UPDATE {}.runs SET snapshot=NULL,input=NULL,outputs=NULL,terminal_output=NULL,payload_erased_at=transaction_timestamp() WHERE run_id=$1",
+                        self.namespace
+                    ),
+                    &[&run],
+                )
+                .await
+                .map_err(unavailable)?;
+                tx.execute(
+                    &format!(
+                        "UPDATE {}.jobs SET command=NULL,hold_detail=NULL WHERE run_id=$1",
+                        self.namespace
+                    ),
+                    &[&run],
+                )
+                .await
+                .map_err(unavailable)?;
+                tx.execute(
+                    &format!("DELETE FROM {}.completion_waits WHERE run_id=$1", self.namespace),
+                    &[&run],
+                )
+                .await
+                .map_err(unavailable)?;
+                erased += 1;
             }
-            tx.commit().await.map_err(unavailable)?;Ok(erased)
-        }).await
+            tx.commit().await.map_err(unavailable)?;
+            Ok(erased)
+        })
+        .await
     }
 }
 
@@ -1240,6 +1445,17 @@ mod tests {
         assert_eq!(error.code, "access.denied");
         assert_eq!(error.check, Some(FailedCheck::Operation));
         assert!(Store::operator(&actor("subject", true)).is_ok());
+    }
+
+    #[test]
+    fn retention_limit_bounds_accept_one_through_hundred_only() {
+        for invalid in [0, 101, u32::MAX] {
+            let error = Store::validate_retention_limit(invalid).unwrap_err();
+            assert_eq!(error.code, "retention-invalid");
+        }
+        for valid in [1, 50, 100] {
+            assert!(Store::validate_retention_limit(valid).is_ok());
+        }
     }
 
     #[test]

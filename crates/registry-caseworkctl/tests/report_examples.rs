@@ -67,18 +67,34 @@ fn output(root: &Path, arguments: &[&str], expected_exit: i32) -> (Value, Vec<u8
     (report, output.stdout)
 }
 
-#[test]
-fn current_offline_reports_match_the_typed_contract_and_committed_check_example() {
-    let root = repo_root();
+fn report_validator(root: &Path) -> JSONSchema {
     let schema: Value = serde_json::from_slice(
         &std::fs::read(root.join("products/casework/contracts/cli/report.schema.json"))
             .expect("generated report schema reads"),
     )
     .expect("generated report schema parses");
-    let validator = JSONSchema::options()
+    JSONSchema::options()
         .with_draft(Draft::Draft202012)
         .compile(&schema)
-        .expect("generated report schema compiles");
+        .expect("generated report schema compiles")
+}
+
+fn assert_report_matches_schema(validator: &JSONSchema, label: &str, report: &Value) {
+    if let Err(errors) = validator.validate(report) {
+        panic!(
+            "{label} report violates schema: {}\n{report}",
+            errors
+                .map(|error| format!("{} at {}", error, error.instance_path))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}
+
+#[test]
+fn current_offline_reports_match_the_typed_contract_and_committed_check_example() {
+    let root = repo_root();
+    let validator = report_validator(&root);
     let commands: [(&[&str], i32, &str); 6] = [
         (&["check", STANDALONE], 0, "check"),
         (&["explain", ADVANCED], 0, "explain"),
@@ -89,15 +105,7 @@ fn current_offline_reports_match_the_typed_contract_and_committed_check_example(
     ];
     for (arguments, exit, command) in commands {
         let (report, bytes) = output(&root, arguments, exit);
-        if let Err(errors) = validator.validate(&report) {
-            panic!(
-                "{command} report violates schema: {}\n{report}",
-                errors
-                    .map(|error| format!("{} at {}", error, error.instance_path))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            );
-        }
+        assert_report_matches_schema(&validator, command, &report);
         assert_eq!(report["command"], command);
         assert_eq!(report["ok"], exit == 0);
         assert!(report.get("data").is_none());
@@ -254,24 +262,8 @@ fn check_with_a_runtime_file_lists_each_explicit_production_setting_it_states() 
         String::from_utf8_lossy(&output.stdout)
     );
     let report: Value = serde_json::from_slice(&output.stdout).expect("report is JSON");
-    let schema: Value = serde_json::from_slice(
-        &std::fs::read(root.join("products/casework/contracts/cli/report.schema.json"))
-            .expect("generated report schema reads"),
-    )
-    .expect("generated report schema parses");
-    let validator = JSONSchema::options()
-        .with_draft(Draft::Draft202012)
-        .compile(&schema)
-        .expect("generated report schema compiles");
-    if let Err(errors) = validator.validate(&report) {
-        panic!(
-            "check report violates schema: {}\n{report}",
-            errors
-                .map(|error| format!("{} at {}", error, error.instance_path))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
+    let validator = report_validator(&root);
+    assert_report_matches_schema(&validator, "check", &report);
     // A stated setting is a fact for a reviewer, not a diagnostic.
     assert_eq!(report["diagnostics"].as_array().map(Vec::len), Some(0));
     let lines = report["explicitProductionSettings"]
@@ -450,4 +442,118 @@ fn explicit_bregctl_launch_failure_identifies_the_helper() {
     assert!(action.contains("omit --bregctl-bin"), "{action}");
     assert!(action.contains("managed rstack"), "{action}");
     assert!(action.contains("matching helper"), "{action}");
+}
+
+const INBOX_CONTINUATION_FLOOR_REASON: &str = "rechecking a current continuation anchor uses one source read and the next current task needs another";
+
+#[test]
+fn check_enforces_inbox_continuation_floor_diagnostics() {
+    let root = repo_root();
+    let validator = report_validator(&root);
+    let scratch = tempfile::tempdir().expect("temporary directory");
+    stage_project(&root, scratch.path(), STANDALONE);
+    let project = scratch.path().join(STANDALONE);
+    let project_file = project.join("casework.yaml");
+    let base_source = std::fs::read_to_string(&project_file).expect("standalone example reads");
+    assert!(
+        base_source.ends_with('\n')
+            && !base_source.starts_with("inbox:")
+            && !base_source.contains("\ninbox:"),
+        "staged example should end with a newline and omit inbox"
+    );
+    let base_lines = base_source.lines().count();
+    let expected_file = Path::new(STANDALONE)
+        .join("casework.yaml")
+        .display()
+        .to_string();
+
+    let run_check = |inbox_block: &str, expected_exit: i32| -> Value {
+        let authored = format!("{base_source}{inbox_block}");
+        std::fs::write(&project_file, &authored).expect("staged project file is written");
+        let output = cli::caseworkctl_command(&["--format", "json", "check", STANDALONE])
+            .current_dir(scratch.path())
+            .output()
+            .expect("caseworkctl starts");
+        assert_eq!(
+            output.status.code(),
+            Some(expected_exit),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "caseworkctl check wrote stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).expect("report is JSON");
+        assert_report_matches_schema(&validator, "check", &report);
+        assert_eq!(report["command"], "check");
+        assert!(report.get("data").is_none());
+        report
+    };
+
+    for (label, inbox_block, expected_pointer, expected_line, expected_column) in [
+        (
+            "maximumSourceReads=1",
+            "inbox:\n  defaultPageSize: 1\n  maximumCandidateScan: 2\n  maximumSourceReads: 1\n",
+            "/inbox/maximumSourceReads",
+            base_lines + 4,
+            23,
+        ),
+        (
+            "maximumCandidateScan=1",
+            "inbox:\n  defaultPageSize: 1\n  maximumCandidateScan: 1\n  maximumSourceReads: 2\n",
+            "/inbox/maximumCandidateScan",
+            base_lines + 3,
+            25,
+        ),
+    ] {
+        let report = run_check(inbox_block, 1);
+        assert_eq!(report["ok"], false, "{label}: {report}");
+        assert_eq!(report["status"], "domain-refusal", "{label}: {report}");
+        let diagnostics = report["diagnostics"]
+            .as_array()
+            .expect("diagnostics is an array");
+        assert_eq!(diagnostics.len(), 1, "{label}: {report}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic["severity"], "error", "{label}: {report}");
+        assert_eq!(
+            diagnostic["code"], "config.out-of-range",
+            "{label}: {report}"
+        );
+        assert_eq!(diagnostic["path"], expected_pointer, "{label}: {report}");
+        assert_eq!(
+            diagnostic["source"]["file"], expected_file,
+            "{label}: {report}"
+        );
+        assert_eq!(
+            diagnostic["source"]["line"], expected_line,
+            "{label}: {report}"
+        );
+        assert_eq!(
+            diagnostic["source"]["column"], expected_column,
+            "{label}: {report}"
+        );
+        let message = diagnostic["message"]
+            .as_str()
+            .expect("diagnostic message is text");
+        assert!(message.contains("from 2 to 10000"), "{label}: {message}");
+        assert!(
+            message.contains(INBOX_CONTINUATION_FLOOR_REASON),
+            "{label}: {message}"
+        );
+        assert_eq!(
+            diagnostic["suggestedAction"], "Write a whole number from 2 to 10000.",
+            "{label}: {report}"
+        );
+    }
+
+    let accepted = run_check(
+        "inbox:\n  defaultPageSize: 1\n  maximumCandidateScan: 2\n  maximumSourceReads: 2\n",
+        0,
+    );
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(accepted["status"], "complete", "{accepted}");
+    assert_eq!(accepted["diagnostics"], serde_json::json!([]), "{accepted}");
 }

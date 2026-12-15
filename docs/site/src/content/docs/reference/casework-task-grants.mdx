@@ -174,10 +174,38 @@ A token without the claim, such as the agent's client-credentials bootstrap, is 
 
 `statusClients` maps each resource server's service client to one exact resource audience.
 These clients use `casework:grants:status`.
-Configure the matching BReg `taskGrantStatus` entry for governed writes; [Task grants and standing agents](../breg-task-grants/) describes it.
+Every BReg task template (`bounds.type: breg`), including read-only BReg templates, requires a matching `statusClients` mapping for `taskTemplates.<id>.resource` in `casework.yaml`.
+Multiple BReg templates for one resource share a single mapping, and more than one status client can map to the same resource.
+
+`caseworkctl check --runtime-config` and `casework serve` startup refuse an uncovered or mismatched BReg template with `casework.runtime.missing-status-client` at `/taskAuthority/statusClients`.
+Each refusal names `taskTemplates.<id>.resource` without echoing configured values.
+Runtime-loading `caseworkctl` commands (`plan`, `apply`, `doctor`, `status`, `provision`, and `generate identity-facts`) also refuse uncovered BReg templates through their own error paths.
+To fix it, admit the resource server's service client in its issuer entry's `allowedClients`.
+Then map that client to the exact audience URI from `taskTemplates.<id>.resource` under `taskAuthority.statusClients`.
+In offline `caseworkctl check --runtime-config`, an unresolved `${...}` value under `/taskAuthority/statusClients` defers coverage checking until substitution.
+Unresolved expressions on other `taskAuthority` fields do not hide a missing mapping.
+
+Evidence-only and Scheduling task templates have no `statusClients` coverage rule.
+A BReg template still requires coverage when an Evidence template uses the same resource URI.
+Per-request enforcement at `GET /v1/task-grants/{grantId}/status` is unchanged.
+Casework still checks `casework:grants:status`, an admitted `statusClients` client, and an exact resource match against the grant.
+Configure the matching BReg `taskGrantStatus` entry for governed writes, as [task grants and standing agents](../breg-task-grants/) describes.
 
 {/* Evidence: crates/registry-casework/src/auth.rs casework:grants:status;
-    crates/registry-casework/src/task_grants/http_tests.rs status_clients */}
+    crates/registry-casework/src/task_grants.rs task_status, status_clients;
+    crates/registry-casework/src/task_grants/http_tests.rs status_clients;
+    crates/registry-casework/src/config.rs RuntimeConfig::check_task_authority,
+    RuntimeConfigError::MissingTaskStatusClient, check_runtime, startup_report,
+    breg_task_template_without_status_client_mapping_is_refused_at_startup_and_check,
+    breg_read_task_template_requires_a_matching_status_client_mapping,
+    shared_status_client_mapping_covers_multiple_breg_task_templates,
+    evidence_only_task_templates_remain_exempt_from_status_client_coverage,
+    scheduling_task_templates_remain_exempt_from_status_client_coverage,
+    deferred_status_client_resource_defers_only_status_client_coverage;
+    crates/registry-casework/src/runtime.rs RuntimeConfig::load;
+    crates/registry-caseworkctl/src/project.rs check_runtime_config, load_runtime_config;
+    crates/registry-caseworkctl/src/provision.rs RuntimeConfig::load;
+    crates/registry-caseworkctl/src/identity.rs RuntimeConfig::load_file, RuntimeConfig::findings */}
 
 ## Preview and approve
 
@@ -197,6 +225,28 @@ Configure the matching BReg `taskGrantStatus` entry for governed writes; [Task g
     crates/registry-casework/src/task_grants/http_tests.rs casework:grants:assert,
     an_exact_approval_replay_over_http_recovers_the_grant_after_a_draft_save */}
 {/* TODO[evidence]: the 60 second assertion and 300 second access token limits are in auth.rs and config.rs but no symbol there is a named constant for them */}
+
+### When the signed assertion is too large
+
+Preview checks eligibility but does not measure the assertion.
+If the signed assertion would exceed 32768 bytes, Casework refuses approval with HTTP `400` `request.invalid` and stores no new grant.
+Look for `registry-casework-validation-path: $.assertion` and `registry-casework-validation-reason: maximum-bytes-exceeded` in the response headers.
+The problem's `detail` gives recovery advice without exposing the assertion or subject values.
+
+The assertion comes from the grant, so you cannot edit it in the approval body.
+Choose an eligible template with fewer permissions, scopes, or subject fields.
+If none covers the work, ask the template owner to provide a smaller version.
+Preview the replacement and approve it with a fresh `Idempotency-Key` and the current `If-Match`.
+
+An exact replay can still recover a stored approval.
+Casework checks the size again when the agent requests an assertion and returns a generic `request.invalid` if it exceeds the limit.
+
+{/* Evidence: crates/registry-platform-httputil/src/client/exchange_authorization.rs MAX_ASSERTION_BYTES;
+    crates/registry-casework-core/src/http.rs VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER;
+    crates/registry-casework/src/task_grants.rs preview_review_task_templates, check_assertion_size,
+    store_review_task_grant, review_assertion, assertion_limit_problem_matches_the_approval_contract;
+    crates/registry-casework/src/http.rs TASK_ASSERTION_PATH;
+    crates/registry-casework/src/task_grants/http_tests.rs oversized_task_assertion_refuses_http_approval_before_persistence */}
 
 ### Client helpers
 

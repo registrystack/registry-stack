@@ -1049,7 +1049,7 @@
           "default": 100,
           "format": "uint32",
           "maximum": 10000,
-          "minimum": 1,
+          "minimum": 2,
           "type": "integer"
         },
         "maximumConcurrentSourceReads": {
@@ -1063,7 +1063,7 @@
           "default": 25,
           "format": "uint32",
           "maximum": 10000,
-          "minimum": 1,
+          "minimum": 2,
           "type": "integer"
         },
         "pageDeadlineMilliseconds": {

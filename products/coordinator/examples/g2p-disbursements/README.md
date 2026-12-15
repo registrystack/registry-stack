@@ -39,10 +39,10 @@ approved instruction version.
 From the repository root, use binaries built from this checkout:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/g2p-disbursements --explain
-coordinatorctl test --project products/coordinator/examples/g2p-disbursements
+coordinatorctl check products/coordinator/examples/g2p-disbursements --explain
+coordinatorctl test products/coordinator/examples/g2p-disbursements
 coordinatorctl package \
-  --project products/coordinator/examples/g2p-disbursements \
+  products/coordinator/examples/g2p-disbursements \
   --output /absolute/private/g2p-disbursements-package
 ```
 

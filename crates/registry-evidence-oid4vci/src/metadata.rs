@@ -274,6 +274,7 @@ pub(crate) mod tests {
               "selector": {
                 "profile": "identifier-v1",
                 "valueOrigin": "request",
+                "maximumAggregateBytes": 64,
                 "fields": [
                   {"type": "string", "name": "identifier", "minimumBytes": 1, "maximumBytes": 64}
                 ]
@@ -298,6 +299,7 @@ pub(crate) mod tests {
               "selector": {
                 "profile": "identifier-v1",
                 "valueOrigin": "request",
+                "maximumAggregateBytes": 64,
                 "fields": [
                   {"type": "string", "name": "identifier", "minimumBytes": 1, "maximumBytes": 64}
                 ]

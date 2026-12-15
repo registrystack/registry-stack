@@ -172,8 +172,16 @@ release, and decision calls take the task UUID, displayed numeric revision,
 and caller-chosen idempotency key. Recover a lost decision response with
 `reviewTask`; `decisionReceipt` is disclosed only to its deciding caller.
 `ownReviewDecisions` discovers that caller's retained receipts after a fresh
-sign-in. `supervisoryReviewTasks` returns bounded task and accountability
-references for currently served queues, with a holder-free state.
+sign-in.
+
+`supervisoryReviewTasks` returns bounded task and accountability references
+for currently served queues, with a holder-free state. It grants no review
+authority. Use the optional `state` filter (`open`, `held`, or `decided`) alone
+or with `queue` and `requestId` for an exact match before pagination.
+
+A partial page can be empty. While `page.value.nextCursor` is present,
+pass that opaque value as `cursor` on the next call with the same profiles
+and filters. Start without a cursor if you change any filter.
 
 A changed policy binding requires explicit review before a new submission.
 Keep staffing filters and profiles unchanged across snapshot cursors; restart

@@ -1,14 +1,19 @@
 use std::process::Command;
 
-fn version_output(flag: &str) -> String {
+fn version_output(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .arg(flag)
+        .args(args)
         .output()
-        .unwrap_or_else(|err| panic!("evidencectl {flag} runs: {err}"));
+        .unwrap_or_else(|err| panic!("evidencectl {args:?} runs: {err}"));
 
     assert!(
         output.status.success(),
-        "evidencectl {flag} failed: {}",
+        "evidencectl {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "evidencectl {args:?} wrote to stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -16,15 +21,26 @@ fn version_output(flag: &str) -> String {
 
 #[test]
 fn version_output_uses_user_facing_command_name() {
-    for flag in ["--version", "-V"] {
+    for args in [&["--version"][..], &["-V"][..]] {
         assert_eq!(
-            version_output(flag),
+            version_output(args),
             format!(
                 "evidencectl {}\n",
                 registry_platform_buildinfo::DISPLAY_VERSION
             )
         );
     }
+}
+
+#[test]
+fn version_output_stays_plain_text_under_json_format() {
+    assert_eq!(
+        version_output(&["--format", "json", "--version"]),
+        format!(
+            "evidencectl {}\n",
+            registry_platform_buildinfo::DISPLAY_VERSION
+        )
+    );
 }
 
 #[test]
@@ -38,7 +54,7 @@ fn version_output_distinguishes_the_build_identity() {
     };
 
     assert_eq!(
-        version_output("--version"),
+        version_output(&["--version"]),
         format!("evidencectl {expected}\n")
     );
 }

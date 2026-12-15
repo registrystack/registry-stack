@@ -50,6 +50,29 @@ enum InspectionBinding<'a> {
     Supplied(&'a str),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StepCancelIntent {
+    None,
+    Ordinary,
+    AuthoredPending,
+}
+
+impl StepCancelIntent {
+    pub(super) fn for_step(
+        cancel_requested: bool,
+        authored_cancel_pending_step: Option<&str>,
+        step: &str,
+    ) -> Self {
+        if cancel_requested {
+            Self::Ordinary
+        } else if authored_cancel_pending_step == Some(step) {
+            Self::AuthoredPending
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// The protected state schema version. It is written once, when apply creates
 /// the namespace, to `control.schema_version` and to the activation migration
 /// ledger, and every state transaction fences on it.
@@ -194,8 +217,9 @@ pub struct RunStatus {
     pub uncertain: bool,
     pub restore_review_required: bool,
     pub cancel_requested: bool,
-    /// An authorized cancellation took a wait's authored `onCancel` path.
-    /// This does not stop dispatch of that cleanup path.
+    /// An authorized cancellation took or deferred to a wait's authored
+    /// `onCancel` path. This does not stop settlement of the in-flight call or
+    /// dispatch of that cleanup path.
     pub authored_cancel_requested: bool,
 }
 
@@ -2430,6 +2454,25 @@ impl Store {
         self.open_value(fence.id, "command", fence.part, &value)
     }
 
+    /// If `step` is a `call` whose direct `next` is a `wait-for` observing
+    /// `step` and declaring `onCancel`, return that wait step's name.
+    pub(super) fn adjacent_cancellable_wait<'a>(
+        definition: &'a Definition,
+        step: &str,
+    ) -> Option<&'a str> {
+        let Some(Step::Call { next, .. }) = definition.workflow.steps.get(step) else {
+            return None;
+        };
+        match definition.workflow.steps.get(next) {
+            Some(Step::WaitFor {
+                wait_for,
+                on_cancel: Some(_),
+                ..
+            }) if wait_for.step == step => Some(next.as_str()),
+            _ => None,
+        }
+    }
+
     /// Apply a delivered step and return the run state it wrote.
     async fn apply_success(
         &self,
@@ -2438,11 +2481,23 @@ impl Store {
         step: &str,
         payload: Payload,
         detail: &Detail,
-        cancelled: bool,
+        cancel: StepCancelIntent,
     ) -> std::result::Result<&'static str, DispatchError> {
         let definition = self
             .definition(&payload.snapshot)
             .map_err(|_| DispatchError::Unavailable)?;
+        let pending_wait = match cancel {
+            StepCancelIntent::AuthoredPending => Self::adjacent_cancellable_wait(&definition, step),
+            _ => None,
+        };
+        let deferred_to_wait = pending_wait.is_some_and(|wait_step| {
+            detail.next.as_deref() == Some(wait_step)
+                && !detail.routed_failure
+                && !detail.completed_without_effect
+        });
+        let mut convert_to_ordinary_cancel =
+            cancel == StepCancelIntent::AuthoredPending && !deferred_to_wait;
+        let mut cancelled = cancel == StepCancelIntent::Ordinary || convert_to_ordinary_cancel;
         // A delivered local timer wake is not an accepted product effect. The
         // run is locked by write_attempt: check fresh database time here, not
         // the claim's captured deadline, before enqueueing even pure successors.
@@ -2536,6 +2591,10 @@ impl Store {
         } else {
             None
         };
+        if deferred_to_wait && failure.is_some() {
+            convert_to_ordinary_cancel = true;
+            cancelled = true;
+        }
         let next = if cancelled || failure.is_some() {
             step
         } else {
@@ -2564,7 +2623,47 @@ impl Store {
         } else {
             None
         };
-        let advanced = tx.execute(&format!("UPDATE {}.runs SET outputs=$2,step=$3,state=$4,outcome=$5,terminal_output=$6,failure_code=$7,failure_path=NULL,completed_at=CASE WHEN $4<>'running' THEN transaction_timestamp() ELSE NULL END,service_deadline_at=CASE WHEN $8 THEN NULL ELSE service_deadline_at END WHERE run_id=$1 AND (NOT $8 OR service_deadline_at<=clock_timestamp())",self.namespace),&[&id,&self.seal(id,"outputs","",&outputs).map_err(|_|DispatchError::Unavailable)?,&next,&state,&if cancelled{None}else{detail.outcome.as_deref()},&terminal,&failure_code,&service_deadline_routed]).await?;
+        let sealed_outputs = self
+            .seal(id, "outputs", "", &outputs)
+            .map_err(|_| DispatchError::Unavailable)?;
+        let outcome = if cancelled {
+            None
+        } else {
+            detail.outcome.as_deref()
+        };
+        let advanced = tx
+            .execute(
+                &format!(
+                    "UPDATE {}.runs
+                     SET outputs=$2,
+                         step=$3,
+                         state=$4,
+                         outcome=$5,
+                         terminal_output=$6,
+                         failure_code=$7,
+                         failure_path=NULL,
+                         completed_at=CASE WHEN $4<>'running' THEN transaction_timestamp() ELSE NULL END,
+                         service_deadline_at=CASE WHEN $8 THEN NULL ELSE service_deadline_at END,
+                         cancel_requested=CASE WHEN $9 THEN true ELSE cancel_requested END,
+                         authored_cancel_requested=CASE WHEN $9 THEN false ELSE authored_cancel_requested END,
+                         authored_cancel_pending_step=CASE WHEN $9 THEN NULL ELSE authored_cancel_pending_step END
+                     WHERE run_id=$1
+                       AND (NOT $8 OR service_deadline_at<=clock_timestamp())",
+                    self.namespace
+                ),
+                &[
+                    &id,
+                    &sealed_outputs,
+                    &next,
+                    &state,
+                    &outcome,
+                    &terminal,
+                    &failure_code,
+                    &service_deadline_routed,
+                    &convert_to_ordinary_cancel,
+                ],
+            )
+            .await?;
         if advanced != 1 {
             return Err(DispatchError::Unavailable);
         }
@@ -2601,6 +2700,14 @@ impl Store {
                     &[&id, &next, &pure],
                 )
                 .await?;
+                if let Some(wait_step) = pending_wait.filter(|_| deferred_to_wait) {
+                    if !self
+                        .route_authored_cancel(tx, id, wait_step, &definition, true)
+                        .await?
+                    {
+                        return Err(DispatchError::Unavailable);
+                    }
+                }
             }
         }
         Ok(state)
@@ -3241,6 +3348,7 @@ impl DispatchStore for Store {
             .await?;
         let cancelled: bool = cancellation.get(0);
         let authored_cancel_step: Option<String> = cancellation.get(1);
+        let cancel = StepCancelIntent::for_step(cancelled, authored_cancel_step.as_deref(), step);
         if authored_cancel_step.as_deref() == Some(step) {
             let payload = self
                 .payload(id, step, &job.job)
@@ -3301,20 +3409,36 @@ impl DispatchStore for Store {
             let payload = self
                 .payload(id, step, &job.job)
                 .map_err(|_| DispatchError::Unavailable)?;
-            self.apply_success(tx, id, step, payload, detail, cancelled)
+            self.apply_success(tx, id, step, payload, detail, cancel)
                 .await?
         } else {
-            let state = if cancelled && !detail.uncertain {
+            let convert_to_ordinary_cancel =
+                cancel == StepCancelIntent::AuthoredPending && !detail.uncertain;
+            let state = if (cancelled || convert_to_ordinary_cancel) && !detail.uncertain {
                 "cancelled"
             } else {
                 state
             };
             tx.execute(
                 &format!(
-                    "UPDATE {}.runs SET state=$2,failure_code=$3,failure_path=$4,completed_at=CASE WHEN $2 IN ('cancelled','expired','failed') THEN transaction_timestamp() ELSE completed_at END WHERE run_id=$1",
+                    "UPDATE {}.runs
+                     SET state=$2,
+                         failure_code=$3,
+                         failure_path=$4,
+                         completed_at=CASE WHEN $2 IN ('cancelled','expired','failed') THEN transaction_timestamp() ELSE completed_at END,
+                         cancel_requested=CASE WHEN $5 THEN true ELSE cancel_requested END,
+                         authored_cancel_requested=CASE WHEN $5 THEN false ELSE authored_cancel_requested END,
+                         authored_cancel_pending_step=CASE WHEN $5 THEN NULL ELSE authored_cancel_pending_step END
+                     WHERE run_id=$1",
                     self.namespace
                 ),
-                &[&id, &state, &detail.failure_code, &detail.failure_path],
+                &[
+                    &id,
+                    &state,
+                    &detail.failure_code,
+                    &detail.failure_path,
+                    &convert_to_ordinary_cancel,
+                ],
             )
             .await?;
             state
@@ -3336,10 +3460,32 @@ impl DispatchStore for Store {
         job: &LeasedJob<Job>,
         disposition: Disposition,
     ) -> std::result::Result<(), DispatchError> {
+        let (run, step) = (job.key.id(), job.key.part());
+        if disposition == Disposition::RetryPending {
+            tx.execute(
+                &format!(
+                    "UPDATE {0}.jobs j
+                     SET state='cancelled',
+                         next_attempt_at=NULL,
+                         updated_at=transaction_timestamp()
+                     FROM {0}.runs r
+                     WHERE j.run_id=$1
+                       AND j.step=$2
+                       AND r.run_id=j.run_id
+                       AND j.state='pending'
+                       AND NOT j.uncertain
+                       AND r.cancel_requested
+                       AND r.state='cancelled'",
+                    self.namespace
+                ),
+                &[&run, &step],
+            )
+            .await?;
+            return Ok(());
+        }
         if disposition != Disposition::Delivered {
             return Ok(());
         }
-        let (run, step) = (job.key.id(), job.key.part());
         let rearmed = tx
             .execute(
                 &format!(
@@ -3371,7 +3517,22 @@ impl DispatchStore for Store {
         tx: &Transaction<'_>,
         audit: &TransitionAudit<Job>,
     ) -> std::result::Result<(), DispatchError> {
-        if audit.record.authored_cancel_pending_step.as_deref() == Some(audit.key.part()) {
+        let cancellation = tx
+            .query_one(
+                &format!(
+                    "SELECT cancel_requested,
+                            authored_cancel_pending_step
+                     FROM {}.runs
+                     WHERE run_id=$1
+                     FOR UPDATE",
+                    self.namespace
+                ),
+                &[&audit.key.id()],
+            )
+            .await?;
+        let cancel_requested: bool = cancellation.get(0);
+        let authored_cancel_step: Option<String> = cancellation.get(1);
+        if authored_cancel_step.as_deref() == Some(audit.key.part()) {
             let snapshot: String = self
                 .open_value(audit.key.id(), "snapshot", "", &audit.record.snapshot)
                 .map_err(|_| DispatchError::Unavailable)?;
@@ -3386,8 +3547,11 @@ impl DispatchStore for Store {
             }
         }
         let uncertain = audit.record.uncertain;
+        let convert_to_ordinary_cancel = !cancel_requested
+            && authored_cancel_step.as_deref() == Some(audit.key.part())
+            && !uncertain;
         let state = if matches!(audit.transition, Transition::Cancelled)
-            || audit.record.cancel_requested && !uncertain
+            || (cancel_requested || convert_to_ordinary_cancel) && !uncertain
         {
             "cancelled"
         } else if matches!(
@@ -3416,10 +3580,18 @@ impl DispatchStore for Store {
         .await?;
         tx.execute(
             &format!(
-                "UPDATE {}.runs SET state=$2,failure_code=$3,failure_path=NULL,completed_at=CASE WHEN $2 IN ('cancelled','expired','failed') THEN transaction_timestamp() ELSE completed_at END WHERE run_id=$1",
+                "UPDATE {}.runs
+                 SET state=$2,
+                     failure_code=$3,
+                     failure_path=NULL,
+                     completed_at=CASE WHEN $2 IN ('cancelled','expired','failed') THEN transaction_timestamp() ELSE completed_at END,
+                     cancel_requested=CASE WHEN $4 THEN true ELSE cancel_requested END,
+                     authored_cancel_requested=CASE WHEN $4 THEN false ELSE authored_cancel_requested END,
+                     authored_cancel_pending_step=CASE WHEN $4 THEN NULL ELSE authored_cancel_pending_step END
+                 WHERE run_id=$1",
                 self.namespace
             ),
-            &[&audit.key.id(), &state, &code],
+            &[&audit.key.id(), &state, &code, &convert_to_ordinary_cancel],
         )
         .await?;
         self.end_waits(tx, audit.key.id(), audit.key.part(), false)

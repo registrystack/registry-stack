@@ -281,6 +281,84 @@ names do not replace either value. Container images and their provenance are
 operator responsibilities; Version 1 proves this journey with released bare
 binaries, not generated containers or orchestrator manifests.
 
+### Inspecting runtime status
+
+Run `evidencectl status --runtime-config FILE [--posture development|production]`
+(with optional global `--format human|json`, default `human`) to inspect the
+verified package digest a runtime file binds and its committed target-authority
+activation history. `--runtime-config FILE` accepts a relative or absolute path.
+When `--posture` is omitted, `evidencectl` reads `REGISTRY_STACK_POSTURE` and
+defaults to `production`.
+
+`evidencectl status` is strictly read-only and offline. It delegates to the
+version-matched `evidence` binary, resolved the same way as `doctor`
+(`EVIDENCE_BIN`, an installed sibling executable, or `PATH` in unmanaged
+installations, and only the selected generation's `evidence` binary under
+`rstack`), under bounded execution time and output limits. It reads the runtime
+file under the declared posture, verifies the package at `package.root` through
+the runtime's package preflight to report its actual `packageDigest` (never
+inferred from activation history or `package.expectedDigest` alone), and, when
+the runtime binds `authority`, reads `authority-state.json` from
+`authority.root` under the store's integrity and ownership checks. It performs
+no dependency probe, takes no authority or audit lock, writes no audit entry,
+reads no secrets, and opens no network connection. Successful reports omit
+filesystem paths, identity values, timestamps (`activatedAt`), and authority
+documents.
+
+- When the runtime omits `authority`, `status` exits `0` (`complete`), reports
+  `packageDigest` and `authority: "unbound"`, and omits `activations` and
+  `activeBindsPackage`.
+- When the runtime binds `authority` and `authority-state.json` is readable,
+  `status` exits `0` (`complete`), reports `packageDigest`,
+  `authority: "bound"`, `activeBindsPackage`, and `activations` ordered oldest
+  first (ascending `sequence`, newest last), with `sequence`, `revision`,
+  `digest`, and `packageDigest` on each entry.
+- `activeBindsPackage` is the result of the runtime's startup binding check for
+  the newest committed activation against the verified package at `package.root`
+  and the runtime's configured `authority.target`, reported as a boolean value
+  rather than a failure. When `activeBindsPackage` is `false`, text output adds
+  a warning that the newest activation is for another package or target and the
+  runtime will not start until an authority is activated for this package.
+
+An activation takes effect at the next `evidence serve` start because a running
+process retains the authority snapshot captured at startup. `evidencectl status`
+inspects on-disk runtime state offline and does not contact a running process.
+`GET /ready` answers whether the running process is ready to serve (carrying
+`status`, `posture`, and `developmentSettings`, without package digest or
+activation history).
+
+`evidencectl status` maps outcomes to four exit classes:
+
+- Exit `0` (`complete`): the runtime file and package verified, and authority is
+  unbound or its store is readable. If `activeBindsPackage` is `false`, activate
+  an authority document compiled for this package and target before starting the
+  runtime.
+- Exit `1` (`domain-refusal`): `package.expectedDigest` does not match the
+  verified package at `package.root`, the package or runtime fails the declared
+  posture, the runtime file is invalid, the authority state is corrupt, or the
+  authority store has unsafe ownership or permissions. Correct the runtime file,
+  package pin, posture, or authority store, then rerun `status`.
+- Exit `2` (`usage-error`): invalid arguments, an unsupported `--format`, an
+  invalid `--posture` value, or a conflict between `--posture` and
+  `REGISTRY_STACK_POSTURE`, refused before invoking `evidence`.
+- Exit `3` (`operational-failure`): the runtime file is missing or unreadable,
+  the package at `package.root` is missing or unreadable (restore `package.root`
+  or inspect committed history with
+  `evidence authority history --runtime-config FILE`), a bound runtime has no
+  committed activation yet or its authority store is unreadable (the store
+  cannot tell those cases apart, so activate a target authority document or
+  restore store readability and rerun `status`), the matching `evidence` binary
+  is missing, wrong version, or outside the selected `rstack` generation, or
+  delegated execution bounds were exceeded or returned unreadable output.
+
+Because `evidencectl status` requires the package at `package.root` to verify
+`packageDigest`, reading committed activation history after the referenced
+package has been removed remains the job of
+`evidence authority history --runtime-config FILE` (also reachable unchanged
+through the passthrough
+`evidencectl runtime -- authority history --runtime-config FILE`), whose text
+columns, exit behavior, and package-free inspection contract stay unchanged.
+
 ### Public certificate check
 
 The public certificate check is an unauthenticated
@@ -573,17 +651,20 @@ own `responseProtection` in the disclosure-release audit event, with the closed
 values `signed`, `unsigned`, and `sd-jwt-vc`; `signingKeyId` is present for the
 two cryptographically protected modes and forbidden for unsigned output.
 
-Enabling `sd-jwt-vc` adds a serialization, not a credential lifecycle. There is
-no issuance session, holder binding ceremony, or presentation verification. A
+Enabling `sd-jwt-vc` adds a serialization, not a credential lifecycle. The
+Evidence HTTP service has no issuance session, holder binding ceremony, or
+presentation verification. A
 status list and revocation exist only for a requirement that declares credential
 status under the version 2 profiles.
 `/.well-known/jwt-vc-issuer` publishes no
 per-requester or per-requirement information. The `vct` claim is the
 requirement's declared `isConformantTo` identifier, so the credential type is a
-governed bundle decision rather than a client choice. The subject identifier
-stays the audience-scoped pseudonym, so the same person requested for a
-different audience yields a different identifier and the credential is not a
-general-purpose multi-verifier credential.
+governed bundle decision rather than a client choice. Under the default
+audience-scoped binding mode, the subject identifier stays the audience-scoped
+pseudonym, so the same person requested for a different audience yields a
+different identifier and the credential is not a general-purpose multi-verifier
+credential. Requirements that opt into holder-bound subject binding follow
+[`contracts/holder-bound-profile.yaml`](contracts/holder-bound-profile.yaml).
 
 An audience-scoped single-credential request may carry an optional `holderKeys`
 array containing one public EC P-256 JWK. That key is echoed into the `cnf`
@@ -591,9 +672,16 @@ claim and is meaningful only for the SD-JWT VC format. An unacceptable key is
 rejected as a malformed request alongside the nonce check, before authentication,
 credential acquisition, and
 source access. The key never reaches authorization, selectors, Rhai, sources,
-audit, or the signed-JWS payload. Evidence issues no key-binding JWT, requires
-none, and verifies none, so `cnf` is an unverified caller-supplied
-convenience for whatever presentation layer the operator runs elsewhere.
+audit, or the signed-JWS payload. The Evidence HTTP service issues no
+key-binding JWT, requires none, and verifies none, and offline
+`evidence verify --sd-jwt-vc` checks only issuer authenticity and the output
+contract without verifying a key-binding JWT. In audience-scoped mode, `cnf` is
+therefore an unverified caller-supplied convenience for whatever presentation
+layer the operator runs elsewhere. For requirements declared
+`subjectBinding: holder-bound` under
+[`contracts/holder-bound-profile.yaml`](contracts/holder-bound-profile.yaml),
+offline `evidence verify-presentation` requires and verifies the presenter's
+key-binding JWT against `cnf.jwk`.
 
 Signing failure remains fail-closed for every protected format. A deployment
 that cannot sign returns a safe transient failure and never downgrades an

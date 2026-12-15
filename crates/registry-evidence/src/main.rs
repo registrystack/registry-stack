@@ -237,7 +237,8 @@ async fn main() -> ExitCode {
         | Command::BundleRecordFixtureFacts { posture, .. }
         | Command::Serve { posture, .. }
         | Command::PrepareLocalRelyingProcedure { posture, .. }
-        | Command::LocalAuditLastOperation { posture, .. } => Some(posture),
+        | Command::LocalAuditLastOperation { posture, .. }
+        | Command::RuntimeStatus { posture, .. } => Some(posture),
         _ => None,
     };
     let resolved = match declared(flag.and_then(|flag| flag.as_deref())) {
@@ -862,7 +863,140 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
         Command::LocalAuditLastOperation { runtime_config, .. } => {
             local_audit_last_operation_command(&runtime_config, declared)
         }
+        Command::RuntimeStatus { runtime_config, .. } => {
+            run_runtime_status(&runtime_config, declared)
+        }
     }
+}
+
+const RUNTIME_STATUS_PACKAGE_MISSING: &str =
+    "the package at package.root is missing or unreadable; `evidence authority history --runtime-config FILE` still reads committed activation history";
+
+const RUNTIME_STATUS_AUTHORITY_UNAVAILABLE: &str =
+    "No target authority is active for this runtime: none was activated yet, or its store could not be read. Activate an authority, then run status again.";
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeStatusReport<'a> {
+    package_digest: &'a str,
+    authority: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_binds_package: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activations: Option<Vec<RuntimeStatusActivation>>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeStatusActivation {
+    sequence: u64,
+    revision: String,
+    digest: String,
+    package_digest: String,
+}
+
+fn is_package_unavailable(error: &BundleError) -> bool {
+    match error {
+        BundleError::Unavailable => true,
+        BundleError::Package(package) => matches!(
+            package.kind(),
+            registry_platform_config::PackageErrorKind::RootInvalid {
+                reason: "does not exist or cannot be read",
+            } | registry_platform_config::PackageErrorKind::Io { .. }
+        ),
+        _ => false,
+    }
+}
+
+fn run_runtime_status(
+    runtime_config: &Path,
+    declared: DeclaredPosture,
+) -> Result<ExitCode, CommandError> {
+    let mut bytes = Vec::new();
+    if File::open(runtime_config)
+        .and_then(|file| {
+            file.take((registry_evidence::config::MAX_CONFIG_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+        })
+        .is_err()
+    {
+        eprintln!("evidence: runtime configuration is unavailable");
+        return Ok(ExitCode::from(3));
+    }
+    let mut loaded = registry_evidence::config::RuntimeConfig::inspect_yaml(
+        runtime_config,
+        &bytes,
+        declared,
+        true,
+    )
+    .map_err(
+        |error| match error.in_file(&runtime_config.display().to_string()) {
+            ConfigError::Refused(report) => CommandError::Refused(report),
+            error => CommandError::Deployment(
+                "runtime configuration is invalid",
+                ArtifactFault::new(runtime_config.display().to_string(), error.fault()),
+            ),
+        },
+    )?;
+    let bundle = match Bundle::preflight_runtime_package(runtime_config, &mut loaded, false) {
+        Ok(bundle) => bundle,
+        Err(error) if is_package_unavailable(&error) => {
+            eprintln!("evidence: {RUNTIME_STATUS_PACKAGE_MISSING}");
+            return Ok(ExitCode::from(3));
+        }
+        Err(error) => return Err(deployment_load_error(error)),
+    };
+    let report = match loaded.config.authority.as_ref() {
+        None => RuntimeStatusReport {
+            package_digest: bundle.package_digest(),
+            authority: "unbound",
+            active_binds_package: None,
+            activations: None,
+        },
+        Some(binding) => {
+            let entries = match registry_evidence::authority::history(&binding.root) {
+                Ok(entries) => entries,
+                Err(registry_evidence::authority::AuthorityError::Unavailable) => {
+                    eprintln!("evidence: {RUNTIME_STATUS_AUTHORITY_UNAVAILABLE}");
+                    return Ok(ExitCode::from(3));
+                }
+                Err(error) => {
+                    eprintln!("evidence: {error}");
+                    return Ok(ExitCode::FAILURE);
+                }
+            };
+            let active_binds_package = entries
+                .last()
+                .is_some_and(|active| bundle.activation_binds_package(&binding.target, active));
+            let activations = entries
+                .into_iter()
+                .map(|entry| RuntimeStatusActivation {
+                    sequence: entry.sequence,
+                    revision: entry.authority_revision,
+                    digest: entry.authority_digest,
+                    package_digest: entry.package_digest,
+                })
+                .collect();
+            RuntimeStatusReport {
+                package_digest: bundle.package_digest(),
+                authority: "bound",
+                active_binds_package: Some(active_binds_package),
+                activations: Some(activations),
+            }
+        }
+    };
+    let rendered = match serde_json::to_string(&report) {
+        Ok(text) => text,
+        Err(_) => {
+            eprintln!("evidence: runtime status report could not be written");
+            return Ok(ExitCode::from(3));
+        }
+    };
+    if writeln!(std::io::stdout(), "{rendered}").is_err() {
+        eprintln!("evidence: runtime status report could not be written");
+        return Ok(ExitCode::from(3));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The three ways provider-publication compilation refuses.

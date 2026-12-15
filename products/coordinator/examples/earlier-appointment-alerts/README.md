@@ -56,9 +56,9 @@ messagingctl generate templates \
   --project products/coordinator/examples/earlier-appointment-alerts/notices \
   --output /new/notices.contract.json
 coordinatorctl check \
-  --project products/coordinator/examples/earlier-appointment-alerts --explain
+  products/coordinator/examples/earlier-appointment-alerts --explain
 coordinatorctl test \
-  --project products/coordinator/examples/earlier-appointment-alerts
+  products/coordinator/examples/earlier-appointment-alerts
 ```
 
 The committed `generated/alerts.contract.json` and `generated/alert-subscription.schema.json`

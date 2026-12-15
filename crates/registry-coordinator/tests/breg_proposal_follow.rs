@@ -53,7 +53,7 @@ fn write(root: &Path, project: &Value) {
 
 fn cli(root: &Path, command: &str) -> (i32, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args(["--format", "json", command, "--project"])
+        .args(["--format", "json", command])
         .arg(root)
         .env_remove("COORDINATOR_TEST_DATABASE_URL")
         .output()
@@ -256,7 +256,7 @@ fn check_with(project: &Value, args: &[&str]) -> (i32, Value) {
     let root = tempfile::tempdir().unwrap();
     write(root.path(), project);
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args(["--format", "json", "check", "--project"])
+        .args(["--format", "json", "check"])
         .arg(root.path())
         .args(args)
         .env_remove("COORDINATOR_TEST_DATABASE_URL")

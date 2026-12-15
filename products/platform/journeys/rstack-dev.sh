@@ -198,10 +198,10 @@ init_command() {
 	breg) INIT_COMMAND=("$JOURNEY_BIN_DIR/bregctl" init "$project") ;;
 	casework) INIT_COMMAND=("$JOURNEY_BIN_DIR/caseworkctl" init "$project") ;;
 	messaging) INIT_COMMAND=("$JOURNEY_BIN_DIR/messagingctl" init "$project") ;;
-	evidence) INIT_COMMAND=("$JOURNEY_BIN_DIR/evidencectl" init --profile local --starter "$JOURNEY_ROOT/products/evidence/examples/standalone" "$project") ;;
+	evidence) INIT_COMMAND=("$JOURNEY_BIN_DIR/evidencectl" init --profile local --template-dir "$JOURNEY_ROOT/products/evidence/examples/standalone" "$project") ;;
 	scheduling) INIT_COMMAND=("$JOURNEY_BIN_DIR/schedulingctl" init --template standalone-exact-time "$project") ;;
 	documents) INIT_COMMAND=("$JOURNEY_BIN_DIR/documentsctl" init "$project") ;;
-	coordinator) INIT_COMMAND=("$JOURNEY_BIN_DIR/coordinatorctl" init --directory "$project" --id delayed-follow-up) ;;
+	coordinator) INIT_COMMAND=("$JOURNEY_BIN_DIR/coordinatorctl" init "$project" --id delayed-follow-up) ;;
 	render) INIT_COMMAND=("$JOURNEY_BIN_DIR/registry-render" init "$project") ;;
 	adapter) INIT_COMMAND=("$JOURNEY_BIN_DIR/adapterctl" --format json init "$project") ;;
 	discovery) INIT_COMMAND=("$JOURNEY_BIN_DIR/discoveryctl" init "$project") ;;

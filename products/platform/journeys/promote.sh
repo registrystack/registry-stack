@@ -239,7 +239,7 @@ recipe() {
 	case "$product" in
 	breg | casework | scheduling) CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE") ;;
 	messaging | documents) CHECK_COMMAND=("$TOOL_BIN" --format json check --runtime-config "$RUNTIME_FILE") ;;
-	coordinator) CHECK_COMMAND=("$TOOL_BIN" --format json --runtime-config "$RUNTIME_FILE" check --project "$PROJECT") ;;
+	coordinator) CHECK_COMMAND=("$TOOL_BIN" --format json --runtime-config "$RUNTIME_FILE" check "$PROJECT") ;;
 	render) CHECK_COMMAND=("$TOOL_BIN" check --runtime-config "$RUNTIME_FILE" --format json) ;;
 	adapter)
 		CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT/project.yaml"

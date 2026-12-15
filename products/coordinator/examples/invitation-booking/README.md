@@ -148,15 +148,15 @@ bregctl generate actions \
   products/coordinator/examples/invitation-booking/source-registry \
   --output /new/scratch/path
 coordinatorctl check \
-  --project products/coordinator/examples/invitation-booking/issue-invitation \
+  products/coordinator/examples/invitation-booking/issue-invitation \
   --explain
 coordinatorctl test \
-  --project products/coordinator/examples/invitation-booking/issue-invitation
+  products/coordinator/examples/invitation-booking/issue-invitation
 coordinatorctl check \
-  --project products/coordinator/examples/invitation-booking/accept-invitation \
+  products/coordinator/examples/invitation-booking/accept-invitation \
   --explain
 coordinatorctl test \
-  --project products/coordinator/examples/invitation-booking/accept-invitation
+  products/coordinator/examples/invitation-booking/accept-invitation
 ```
 
 Copy the generated `action-contracts.json` to each project's

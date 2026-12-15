@@ -149,8 +149,9 @@ its deadline falls, whether an effect is `uncertain`, and whether it needs resto
 `stepLabel` is the label the workflow author gave the current step, as packaged in the workflow
 definition the run was admitted on. A later package that relabels the step does not change it. It
 is `null` when that step has no label, and after retention erases the run's stored payload.
-`cancelRequested` records ordinary stop cancellation; `authoredCancelRequested` records cancellation
-that took a completion wait's authored cleanup path. A finished run adds its `outcome` and the reviewed `output` its
+`cancelRequested` records ordinary stop cancellation. `authoredCancelRequested` records cancellation
+that took an adjacent completion wait's authored cleanup path, or recorded deferred intent after
+dispatch intent on the directly preceding call. A finished run adds its `outcome` and the reviewed `output` its
 workflow declares. A failed run adds its `failureCode`, and `failurePath` when the failure concerns a
 call input: an RFC 6901 pointer into that input, never the value.
 
@@ -212,8 +213,11 @@ Every recovery and operator `POST` carries a JSON body:
   `other`) and an optional `operatorReference` (required when `reasonCode` is `other`).
 - `/v1/release-restore-hold` takes a `ReferencedReason`: both `reasonCode` and `operatorReference`
   are required.
-- `/v1/retention` takes a `Retention`: a `before` cutoff in the past and a `limit` of 1 to 100.
-  It answers how many payloads it `erased`.
+- `/v1/retention` takes a `Retention`: a required `before` RFC 3339 cutoff in the past (not after the database transaction timestamp), a required `limit` of `1` to `100`, and an optional strict boolean `dryRun` that defaults to `false`.
+  Both preview and erase require an `actsAs: operator` profile in `deployment.recoveryProfiles`, checked before JSON parsing.
+  When `dryRun` is omitted or `false`, Coordinator erases eligible terminal payloads, audits the call under action `retention`, and answers `200` with `{"erased": N}` (`Erased`).
+  When `dryRun` is `true`, Coordinator counts eligible terminal runs under the same `before` and `limit` in a read-only transaction with no write locks, erases nothing, audits the call under the distinct `retention-preview` action, and answers `200` with `{"dryRun": true, "eligible": N}` (`RetentionPreview`).
+  Because `eligible` is a snapshot taken at one moment, a later erase can differ if runs settle in between.
 - `/v1/release-admission-hold` takes an `AdmissionRelease`: `reasonCode`, `operatorReference`, and
   the two attestations `admissionHistoryComplete` and `priorDeploymentFenced`. A false or omitted
   attestation refuses the release.
@@ -230,32 +234,50 @@ never personal data or free prose.
 The attestations are audited operator statements, not automated proof. A cancel answers the run's
 status, a reconcile its inspection, and a retry-same the run ID and its scheduled status.
 An authorised cancellation of a parked completion wait with `onCancel` takes that authored path
-durably. A leased result read settles or expires before the path advances. Repeating cancellation
-preserves the cleanup, which can withdraw the original Casework request under current producer
-authority and the original deadline. Without that edge, or after the wait advanced, ordinary
-cancellation stops future calls where possible. It never reverses a product effect already accepted.
+durably, with any leased read settling or expiring before cleanup advances. On the directly
+preceding call, cancellation before dispatch takes ordinary stop cancellation and sends nothing
+(pending ends `cancelled`, while leased before the dispatch fence first answers `attention` with
+`cancelRequested: true` and ends `cancelled` after settlement or expiry). After dispatch intent is
+recorded on that call, cancellation records deferred intent (`authoredCancelRequested: true`,
+`cancelRequested: false`), and repeating cancellation preserves it. Accepted correlated settlement
+routes straight to the author's `onCancel` target, no-effect settlement converts to ordinary
+`cancelled`, any other non-wait or uncorrelatable settlement with dispatch risk settles as
+`cancelled-after-effect`, a runnable automatic uncertain-busy retry stays `running`, and an unknown
+outcome with no automatic retry stays held in `attention` for authorised `retry-same` (subject to
+receiver receipt expiry) or supported `reconcile`. Without an adjacent `onCancel` wait, or after the
+wait advanced, ordinary cancellation stops future calls where possible and never implicitly reverses
+an accepted product effect. See [Waits](../../../operate/coordinator/#waits) for the full recovery
+procedure.
 
 {/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, ReasonCode,
-    OperatorReference, Reason, ReferencedReason, Retention, AdmissionRelease, ExecutionRecovery;
+    OperatorReference, Reason, ReferencedReason, Retention, RetentionPreview, RetentionResult,
+    Erased, AdmissionRelease, ExecutionRecovery, cancelRun, RunStatus;
     crates/registry-coordinator/src/reason.rs, CoordinatorReasonCode, OperatorReference,
     OPERATOR_REFERENCE_PATTERN;
-    crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
-    crates/registry-coordinator/src/store/recovery.rs, audit_begin. */}
+    crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry,
+    adjacent_cancellable_wait, apply_success;
+    crates/registry-coordinator/src/store/recovery.rs, audit_begin, cancel_owned, reconcile_owned,
+    preview_terminal_retention, retain_terminal. */}
 
 These routes authenticate and authorise before they report a malformed body. A body is
 `application/json` or another application media type ending in `+json`. Any other media type
 answers `415 request.unsupported-media-type`, after authorisation. Bodies are bounded to 65,536
-bytes, and duplicate or unknown members are refused. An unknown `reasonCode`, a malformed
+bytes, and duplicate or unknown members are refused. On `/v1/retention`, a non-boolean `dryRun`
+value (including `null`), a duplicate `dryRun`, or an unknown member answers `400 request.invalid`
+without erasing. An unknown `reasonCode`, a malformed
 `operatorReference`, or a missing `operatorReference` where one is required answers
 `400 request.reason-invalid`, with `detail` and `pointer` naming `/reasonCode` or
 `/operatorReference` without echoing caller values. An out-of-bounds cutoff or limit answers
 `400 request.retention-invalid`. State and recovery conflicts answer `409`.
 
-{/* Evidence: crates/registry-coordinator/src/http.rs, DefaultBodyLimit;
+{/* Evidence: crates/registry-coordinator/src/http.rs, DefaultBodyLimit,
+    retain_request_body_parses_dry_run_strictly;
     crates/registry-coordinator/src/reason.rs, parse_wire_reason;
     crates/registry-coordinator/src/problem.rs, REQUEST_REASON_INVALID_PROBLEM,
     REQUEST_RETENTION_INVALID_PROBLEM;
-    crates/registry-coordinator/src/store/recovery.rs, retention-invalid. */}
+    crates/registry-coordinator/src/store/recovery.rs, retention-invalid;
+    crates/registry-coordinator/tests/deployment_postgres.rs,
+    retention_http_preview_erase_and_strict_dry_run_parsing. */}
 
 ## Review completions
 

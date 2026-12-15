@@ -1423,11 +1423,12 @@ async fn activation_refuses_rebinding_a_producer_with_open_requests() {
 #[tokio::test]
 async fn live_read_budget_requires_narrowing_and_exact_subject_narrows_before_scan() {
     let mut value = project_value(true, false);
-    value["inbox"] = json!({"defaultPageSize":1,"maximumSourceReads":1,"maximumCandidateScan":2});
+    value["inbox"] = json!({"defaultPageSize":1,"maximumSourceReads":2,"maximumCandidateScan":3});
     let f = Fixture::new(value).await;
     for id in ["one", "two", "three"] {
         f.create(id).await;
     }
+    f.state.human_reads.store(0, Ordering::SeqCst);
     assert!(matches!(
         f.service
             .review_staffing_tasks(
@@ -1442,6 +1443,7 @@ async fn live_read_budget_requires_narrowing_and_exact_subject_narrows_before_sc
             .await,
         Err(ReviewRuntimeError::QueryTooBroad)
     ));
+    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 0);
     let subject = f.request("three").subject;
     let query = ReviewStaffingQuery {
         subject_source: Some(subject.source),
@@ -1463,6 +1465,7 @@ async fn live_read_budget_requires_narrowing_and_exact_subject_narrows_before_sc
         .unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].subject.id, "three");
+    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
 async fn admission_namespace_cannot_substitute_the_pinned_provider_namespace() {

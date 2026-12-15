@@ -13,7 +13,7 @@ use url::Url;
 const TRACE: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
 type Seen = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
 fn task() -> Value {
-    json!({"taskId":Uuid::from_u128(1),"requestId":Uuid::from_u128(2),"subject":{"source":"records","type":"proposal","id":"proposal-7","version":"3","digest":ContentDigest::for_bytes(b"proposal")},"requesterReference":"REF-7","displayReference":"REF-7","deadlineAt":"2026-10-20T00:00:00Z","createdAt":"2026-10-14T00:00:00Z","stageIndex":0,"stageId":"review","queue":"review","revision":3,"eligibleProfiles":["staff"],"state":{"held":{"holder":{"issuer":"https://issuer.example","subject":"staff-1"}}}})
+    json!({"taskId":Uuid::from_u128(1),"requestId":Uuid::from_u128(2),"subject":{"source":"records","type":"proposal","id":"proposal-7","version":"3","digest":ContentDigest::for_bytes(b"proposal")},"requesterReference":"REF-7","displayReference":"REF-7","deadlineAt":"2026-10-20T00:00:00Z","createdAt":"2026-10-14T00:00:00Z","stageIndex":0,"stageId":"review","queue":"review","revision":3,"eligibleProfiles":["staff"],"state":{"held":{"holder":{"issuer":"https://issuer.example","subject":"staff-1"}}},"heldByCaller":true})
 }
 async fn read(State(seen): State<Seen>, uri: Uri, headers: HeaderMap) -> impl IntoResponse {
     seen.lock()
@@ -25,6 +25,7 @@ async fn read(State(seen): State<Seen>, uri: Uri, headers: HeaderMap) -> impl In
         .is_some_and(|query| query.contains("ownership=unclaimed"))
     {
         selected["state"] = json!("open");
+        selected["heldByCaller"] = json!(false);
         selected["staffingDiagnostic"] = json!("no-cover-available");
     }
     let value = if uri.path().ends_with("next") {
@@ -564,6 +565,24 @@ async fn paged_reads_refuse_a_stopped_page_without_a_cursor() {
                 .supervisory_review_tasks(auth(), &SupervisoryReviewTaskQuery::default())
                 .await
                 .map(drop),
+        );
+        let filtered = client
+            .supervisory_review_tasks(
+                CaseworkAuth::new(&token, "supervisor"),
+                &SupervisoryReviewTaskQuery {
+                    state: Some(SupervisoryReviewTaskState::Open),
+                    ..Default::default()
+                },
+            )
+            .await;
+        if let Ok(page) = &filtered {
+            assert!(page.value.items.is_empty());
+            assert_eq!(json!(page.value.status), response["status"]);
+            assert_eq!(json!(page.value.next_cursor), response["nextCursor"]);
+        }
+        check(
+            "state-filtered supervisory review tasks",
+            filtered.map(drop),
         );
         check(
             "directory targets",

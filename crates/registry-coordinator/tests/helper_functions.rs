@@ -184,13 +184,7 @@ fn every_unknown_call_is_reported_and_known_calls_and_local_functions_pass() {
         root.path(),
         "fn twice(n) { n * 2 }\nfn probe(inputs) {\n  let a = twice(parse_int(\"4\"));\n  let b = inputs.request.text.shout();\n  to_decimal(a) + frobnicate(b)\n}\n",
     );
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.path().to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.path().to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let findings = report["diagnostics"]
@@ -243,6 +237,7 @@ fn explain_functions_lists_the_helpers_of_the_profile() {
         "sqrt",
         "floor",
         "to_float",
+        "pow",
     ] {
         assert!(helpers.contains(&name), "{name} missing from {helpers:?}");
     }
@@ -264,7 +259,9 @@ fn explain_functions_lists_the_helpers_of_the_profile() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(helpers, sorted, "sorted and without repeats");
-    assert!(report["interpreterAbi"].as_str().unwrap().contains("/v3;"));
+    let abi = report["interpreterAbi"].as_str().unwrap();
+    assert!(abi.contains("/v4;"), "{abi}");
+    assert!(abi.contains("deterministic-math-pow-int-binary"), "{abi}");
     assert_eq!(report["limits"]["stringBytes"], 16384);
 
     let human = cli(&["explain", "transforms"]);
@@ -286,13 +283,14 @@ fn explain_without_a_project_names_the_argument_and_its_help_lists_the_topic() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["diagnostics"][0]["message"],
-        "missing required argument --project"
+        "missing required argument <PROJECT>"
     );
     let help = cli(&["explain", "--help"]);
     assert!(help.status.success());
     let text = String::from_utf8(help.stdout).unwrap();
     assert!(text.contains("transforms"), "{text}");
-    assert!(text.contains("--project"), "{text}");
+    assert!(text.contains("<PROJECT>"), "{text}");
+    assert!(!text.contains("--project"), "{text}");
 }
 
 #[test]
@@ -463,6 +461,7 @@ fn only_math_whose_result_is_the_same_on_every_host_is_available() {
             rad: to_radians(180.0) > 3.14, parsed: parse_float("2.5"), widened: to_float(3),
             narrowed: to_int(2.7), from_char: to_int('a'), radix: parse_int("ff", 16),
             getter: 2.7.floor, abs: abs(-2.5), sign: sign(-2.5), min: min(1.0, 2.0), max: max(1, 2),
+            pow_float: pow(2.0, 3), pow_int: pow(2, 3),
         }
         "#,
         json!({"x": 1.0}),
@@ -475,6 +474,7 @@ fn only_math_whose_result_is_the_same_on_every_host_is_available() {
             "nan": false, "finite": true, "infinite": false, "pi": true, "e": true, "deg": 180.0,
             "rad": true, "parsed": 2.5, "widened": 3.0, "narrowed": 2, "from_char": 97,
             "radix": 255, "getter": 2.0, "abs": 2.5, "sign": -1, "min": 1.0, "max": 2,
+            "pow_float": 8.0, "pow_int": 8,
         })
     );
 }
@@ -530,13 +530,7 @@ fn a_refusal_in_a_shared_source_is_reported_once() {
     workflow["transforms"]["other"] = workflow["transforms"]["probe"].clone();
     workflow["transforms"]["other"]["entrypoint"] = json!("other");
     fs::write(&path, workflow.to_string()).unwrap();
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.path().to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.path().to_str().unwrap()]);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let refusals = report["diagnostics"]
         .as_array()
@@ -550,13 +544,7 @@ fn a_refusal_in_a_shared_source_is_reported_once() {
 fn unknown_call_names(source: &str) -> Vec<String> {
     let root = tempfile::tempdir().unwrap();
     write_project(root.path(), source);
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.path().to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.path().to_str().unwrap()]);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let mut names = report["diagnostics"]
         .as_array()
@@ -633,4 +621,200 @@ fn probe(inputs) {
     // The callback itself is still checked.
     let source = "fn probe(inputs) { [\"a\"].reduce(\"nope\", \"\") }\n";
     assert_eq!(unknown_call_names(source), ["nope"]);
+}
+
+#[test]
+fn power_operator_is_refused_at_check_with_pow_named() {
+    for body in ["2.0 ** 0.5", "2 ** 3", "let x = 2.0; x **= 2; x"] {
+        let error = load(body)
+            .err()
+            .unwrap_or_else(|| panic!("{body} was accepted"));
+        assert_eq!(error.code, "coordinator.transform.definition", "{body}");
+        assert_eq!(
+            error.message, "Transform source uses `**`, which Coordinator Transforms do not offer",
+            "{body}"
+        );
+        let hint = error.suggested_action.as_deref().unwrap_or_default();
+        assert_eq!(
+            hint,
+            "Write pow(base, exponent) with a whole-number exponent, for example pow(1.05, years) instead of 1.05 ** years.",
+            "{body}"
+        );
+        let source = error.diagnostics[0]
+            .source
+            .as_ref()
+            .expect("a source position");
+        assert_eq!(source.file, "functions.rhai", "{body}");
+        assert!(
+            source.line.is_some_and(|line| line >= 1),
+            "{body}: {source:?}"
+        );
+        assert!(
+            source.column.is_some_and(|column| column >= 1),
+            "{body}: {source:?}"
+        );
+    }
+
+    // Source using both `curry` and `**` names both refused features.
+    let root = tempfile::tempdir().unwrap();
+    write_project(
+        root.path(),
+        "fn add(a, b) { a + b }\nfn probe(inputs) { let f = Fn(\"add\").curry(1); f.call(2 ** 3) }\n",
+    );
+    let error = Definition::load(root.path())
+        .err()
+        .expect("curry and ** together are refused");
+    assert_eq!(error.code, "coordinator.transform.definition");
+    assert!(
+        error.message.contains("`curry`") && error.message.contains("`**`"),
+        "{}",
+        error.message
+    );
+    let hint = error.suggested_action.as_deref().unwrap_or_default();
+    assert!(hint.contains("curry") && hint.contains("pow"), "{hint}");
+
+    // Indirect references to `**` and `**=` fail at check or execution.
+    for body in [
+        r#"Fn("**")"#,
+        r#"Fn("**=")"#,
+        r#"[2.0, 0.5].reduce("**", 1.0)"#,
+    ] {
+        let error = load(body)
+            .err()
+            .unwrap_or_else(|| panic!("{body} was accepted"));
+        assert_eq!(error.code, "coordinator.transform.unknown-call", "{body}");
+    }
+    for (body, request) in [
+        (r#"Fn(inputs.request.op)"#, json!({"op": "**"})),
+        (r#"Fn(inputs.request.op)"#, json!({"op": "**="})),
+        (r#"call("**", 2.0, 0.5)"#, json!({})),
+        (
+            r#"[2.0, 0.5].reduce(inputs.request.op, 1.0)"#,
+            json!({"op": "**"}),
+        ),
+    ] {
+        let error = run(body, request).unwrap_err();
+        assert_eq!(error.code, "transform.execution", "{body}");
+    }
+}
+
+#[test]
+fn pow_float_base_matches_fixed_bit_vectors() {
+    // End-to-end project Transform JSON bit check on a libm-diverging vector;
+    // `functions::tests::pow_float_matches_fixed_bit_vectors` verifies all nine
+    // fixed vectors through independent recomputation, `pow_float`, and JSON
+    // Transform evaluation.
+    let value = run(
+        "pow(inputs.request.base, inputs.request.exponent)",
+        json!({"base": 1.05, "exponent": 30}),
+    )
+    .unwrap();
+    assert_eq!(
+        value.as_f64().expect("float JSON number").to_bits(),
+        0x4011_49ab_4311_dfe8
+    );
+}
+
+#[test]
+fn pow_edge_cases() {
+    let zeros = run(
+        "[pow(0.0 / 0.0, 0), pow(1.0 / 0.0, 0), pow(-1.0 / 0.0, 0), pow(0.0, 0)]",
+        json!({}),
+    )
+    .unwrap();
+    for (index, item) in zeros.as_array().unwrap().iter().enumerate() {
+        assert_eq!(
+            item.as_f64().unwrap().to_bits(),
+            1.0_f64.to_bits(),
+            "zero-exponent case {index}"
+        );
+    }
+
+    for body in ["pow(0.0, -1)", "pow(10.0, 309)", "pow(0.0 / 0.0, 2)"] {
+        let error = run(body, json!({})).unwrap_err();
+        assert_eq!(error.code, "transform.execution", "{body}");
+    }
+
+    assert_eq!(
+        run(
+            "[is_finite(pow(10.0, 309)), is_infinite(pow(0.0, -1)), is_nan(pow(0.0 / 0.0, 2))]",
+            json!({}),
+        )
+        .unwrap(),
+        json!([false, true, true])
+    );
+
+    let int_min = run("pow(2.0, -9223372036854775807 - 1)", json!({})).unwrap();
+    assert_eq!(int_min.as_f64().unwrap().to_bits(), 0.0_f64.to_bits());
+
+    let underflow = run("pow(10.0, -400)", json!({})).unwrap();
+    assert_eq!(underflow.as_f64().unwrap().to_bits(), 0.0_f64.to_bits());
+
+    // Fast operators remain enabled, preserving Rhai's normal float comparison semantics.
+    assert_eq!(run("0.1 + 0.2 == 0.3", json!({})).unwrap(), json!(true));
+
+    // A script-defined `fn pow` shadows the helper for its arity without re-enabling `**`.
+    let root = tempfile::tempdir().unwrap();
+    write_project(
+        root.path(),
+        "fn pow(a, b) { a + b }\nfn probe(inputs) { pow(2.0, 3) }\n",
+    );
+    let definition = Definition::load(root.path()).unwrap();
+    assert_eq!(
+        definition
+            .evaluate("done", &json!({}), &BTreeMap::new())
+            .unwrap(),
+        json!(5.0)
+    );
+}
+
+#[test]
+fn pow_integer_is_checked() {
+    let value = run("pow(2, 10)", json!({})).unwrap();
+    assert_eq!(value.as_i64(), Some(1024));
+    assert_eq!(
+        run("[pow(2, 0), pow(0, 0), pow(-3, 3)]", json!({})).unwrap(),
+        json!([1, 1, -27])
+    );
+    for body in ["pow(2, -1)", "pow(10, 19)", "pow(2, 4294967296)"] {
+        let error = run(body, json!({})).unwrap_err();
+        assert_eq!(error.code, "transform.execution", "{body}");
+    }
+}
+
+#[test]
+fn pow_refuses_a_float_exponent() {
+    for body in ["pow(2.0, 0.5)", "pow(2, 3.0)"] {
+        let definition = load(body).unwrap();
+        let live = definition
+            .evaluate("done", &json!({}), &BTreeMap::new())
+            .unwrap_err();
+        assert_eq!(live.code, "transform.execution", "{body}");
+        assert_eq!(
+            live.message, "the Transform could not evaluate its supplied values",
+            "{body}"
+        );
+
+        let synthetic = definition
+            .evaluate_function("probe", &json!({"request": {}}), true)
+            .unwrap_err();
+        assert_eq!(synthetic.code, "transform.execution", "{body}");
+        assert!(
+            synthetic
+                .message
+                .contains("pow takes a whole-number exponent; convert it with to_int first"),
+            "{body}: {}",
+            synthetic.message
+        );
+        assert!(
+            synthetic.message.contains("to_int"),
+            "{body}: {}",
+            synthetic.message
+        );
+        assert!(
+            synthetic.message.contains("at line 1, column "),
+            "{body}: {}",
+            synthetic.message
+        );
+    }
 }

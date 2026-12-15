@@ -25,7 +25,7 @@ Copy `registry/` into a new working directory as `./registry`. Start with the
 complete offline project, which needs neither BReg nor a running service:
 
 ```sh
-evidencectl init ./evidence --starter <this-directory>/offline-starter --profile local
+evidencectl init ./evidence --template-dir <this-directory>/offline-starter --profile local
 evidencectl check ./evidence
 evidencectl test ./evidence --target ./evidence/local-target.yaml --posture development
 bregctl generate evidence-source ./registry \
@@ -33,7 +33,7 @@ bregctl generate evidence-source ./registry \
   --selector by-code --selector by-registration-number \
   --fields status --source-id registry-status --connection registry \
   --output ./registry-status-export
-evidencectl source import ./registry-status-export --project ./evidence
+evidencectl source import --export ./registry-status-export ./evidence
 ```
 
 Import adds the normalized Source, lookups and pinned adapter-pack
@@ -45,7 +45,7 @@ BReg definitions, derive Functions and fixtures. Then generate a complete local
 target and review its separate authority:
 
 ```sh
-evidencectl target new ./configured-target --local --project ./evidence
+evidencectl target new ./configured-target ./evidence --local
 ```
 
 Add a `registry` connection to `configured-target/target.yaml`, with the registry

@@ -27,34 +27,56 @@ const REVIEW_RETENTION_BATCH_SIZE: i64 = 100;
 #[derive(Clone, Copy)]
 enum ReviewTaskListView {
     Reviewer(Option<ReviewTaskOwnership>),
-    Supervision(Option<Uuid>),
+    Supervision {
+        request_id: Option<Uuid>,
+        state: Option<SupervisoryReviewTaskState>,
+    },
     OwnDecisions,
 }
 
 impl ReviewTaskListView {
     fn is_supervisory(self) -> bool {
-        matches!(self, Self::Supervision(_))
+        matches!(self, Self::Supervision { .. })
     }
 
     fn ownership(self) -> Option<ReviewTaskOwnership> {
         match self {
             Self::Reviewer(ownership) => ownership,
-            Self::Supervision(_) | Self::OwnDecisions => None,
+            Self::Supervision { .. } | Self::OwnDecisions => None,
         }
     }
 
     fn request_id(self) -> Option<Uuid> {
         match self {
             Self::Reviewer(_) | Self::OwnDecisions => None,
-            Self::Supervision(request_id) => request_id,
+            Self::Supervision { request_id, .. } => request_id,
         }
+    }
+
+    fn supervisory_state(self) -> Option<SupervisoryReviewTaskState> {
+        match self {
+            Self::Reviewer(_) | Self::OwnDecisions => None,
+            Self::Supervision { state, .. } => state,
+        }
+    }
+
+    fn matches_supervisory_state(self, state: &ReviewTaskState) -> bool {
+        let Some(expected) = self.supervisory_state() else {
+            return true;
+        };
+        let current = match state {
+            ReviewTaskState::Open => SupervisoryReviewTaskState::Open,
+            ReviewTaskState::Held { .. } => SupervisoryReviewTaskState::Held,
+            ReviewTaskState::Decided => SupervisoryReviewTaskState::Decided,
+        };
+        current == expected
     }
 
     fn is_own_decisions(self) -> bool {
         matches!(self, Self::OwnDecisions)
     }
     fn needs_current_scan_scope(self) -> bool {
-        self.request_id().is_some() || self.is_own_decisions()
+        self.request_id().is_some() || self.supervisory_state().is_some() || self.is_own_decisions()
     }
 }
 
@@ -70,6 +92,8 @@ struct ReviewTaskScanContext<'a> {
     queue: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<SupervisoryReviewTaskState>,
     source_profile: Option<&'a str>,
 }
 
@@ -612,6 +636,31 @@ impl CaseworkService {
         cursor: Option<Uuid>,
         limit: usize,
     ) -> Result<SupervisoryReviewTaskPage, ReviewRuntimeError> {
+        self.supervisory_review_tasks_with_state(
+            actor,
+            source_profile_id,
+            token,
+            queue,
+            request_id,
+            None,
+            cursor,
+            limit,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn supervisory_review_tasks_with_state(
+        &self,
+        actor: &ActorContext,
+        source_profile_id: Option<&str>,
+        token: &str,
+        queue: Option<&str>,
+        request_id: Option<Uuid>,
+        state: Option<SupervisoryReviewTaskState>,
+        cursor: Option<Uuid>,
+        limit: usize,
+    ) -> Result<SupervisoryReviewTaskPage, ReviewRuntimeError> {
         require_human_reviewer(actor)?;
         if actor.role != CaseworkActsAs::Supervisor {
             return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
@@ -622,7 +671,7 @@ impl CaseworkService {
                 source_profile_id,
                 token,
                 queue,
-                ReviewTaskListView::Supervision(request_id),
+                ReviewTaskListView::Supervision { request_id, state },
                 cursor,
                 limit,
             )
@@ -632,11 +681,11 @@ impl CaseworkService {
             .iter()
             .map(|task| task.task_id)
             .collect::<Vec<_>>();
-        // Recheck live supervision and retention when projecting the minimal
+        // Recheck live supervision, state and retention when projecting the minimal
         // references. No reviewer content or policy is released by this route.
         let items = self
             .store
-            .supervisory_review_task_rows(actor, queue, &task_ids)
+            .supervisory_review_task_rows(actor, queue, state, &task_ids)
             .await?;
         Ok(SupervisoryReviewTaskPage {
             items,
@@ -700,7 +749,7 @@ impl CaseworkService {
         let started = Instant::now();
         let deadline = Duration::from_millis(policy.page_deadline_milliseconds);
         let deadline_at = tokio::time::Instant::now() + deadline;
-        let cursor_context = serde_json::to_string(&ReviewTaskScanContext {
+        let context = ReviewTaskScanContext {
             feed: "review-task-scan/v1",
             role: actor.role,
             supervisory: view.is_supervisory(),
@@ -708,23 +757,40 @@ impl CaseworkService {
             own_decisions: view.is_own_decisions().then_some(true),
             queue,
             request_id: view.request_id(),
+            state: view.supervisory_state(),
             source_profile: source_profile_id,
-        })?;
+        };
+        let scan_context = serde_json::to_string(&context)?;
+        // A filtered walk must bind even a disclosed anchor to its query.
+        // Distinguish it from a skipped candidate so resume still preflights it.
+        let disclosed_context = if context.state.is_some() {
+            Some(serde_json::to_string(&ReviewTaskScanContext {
+                feed: "review-task-anchor/v1",
+                ..context
+            })?)
+        } else {
+            None
+        };
         let mut scan_cursor = cursor;
         let mut continuation_disclosed = true;
         if let Some(supplied) = cursor {
             // A budget continuation is an issued position, not disclosure of
             // its skipped task. Resolve it only in the issuing caller/query
             // context; every delivered row still needs fresh source checks.
-            let issued = self
+            let (anchor, disclosed) = self
                 .store
-                .review_task_scan_cursor(actor, source_profile_id, &cursor_context, supplied)
+                .review_task_scan_cursor(
+                    actor,
+                    source_profile_id,
+                    &scan_context,
+                    disclosed_context.as_deref(),
+                    supplied,
+                )
                 .await?;
-            let anchor = issued.unwrap_or(supplied);
             self.store
                 .review_task_cursor_position(actor, queue, view, anchor)
                 .await?;
-            if issued.is_none() {
+            if disclosed {
                 let preflight = async {
                     let record = self.store.review_request_for_task(anchor).await?;
                     let decided = self.store.review_task_decided(anchor).await?;
@@ -759,7 +825,7 @@ impl CaseworkService {
                     .await?;
             }
             scan_cursor = Some(anchor);
-            continuation_disclosed = issued.is_none();
+            continuation_disclosed = disclosed;
         }
         let mut items = Vec::with_capacity(limit + 1);
         let mut examined = 0usize;
@@ -871,10 +937,11 @@ impl CaseworkService {
                         .remove(&task.task_id)
                         .ok_or(ReviewRuntimeError::NotFound)
                     {
-                        // Ownership and queue can change during source I/O.
-                        // Recheck both before releasing the current row.
+                        // Ownership, state and queue can change during source I/O.
+                        // Recheck them before releasing the current row.
                         Ok(mut current)
                             if queue.is_none_or(|queue| current.queue == queue)
+                                && view.matches_supervisory_state(&current.state)
                                 && (!view.is_own_decisions()
                                     || current.decision_receipt.is_some())
                                 && review_task_matches_ownership(
@@ -995,7 +1062,7 @@ impl CaseworkService {
         } else {
             None
         };
-        let next_cursor = match next_cursor {
+        let (next_cursor, cursor_context) = match next_cursor {
             Some(anchor) if !full && !continuation_disclosed => {
                 // A task can leave scope during source I/O without the whole
                 // request disappearing. Do not checkpoint an invalid anchor or
@@ -1014,16 +1081,7 @@ impl CaseworkService {
                     true
                 };
                 if anchor_in_scope {
-                    Some(
-                        self.store
-                            .issue_review_task_scan_cursor(
-                                actor,
-                                source_profile_id,
-                                &cursor_context,
-                                anchor,
-                            )
-                            .await?,
-                    )
+                    (Some(anchor), Some(scan_context.as_str()))
                 } else {
                     // This bounded store-only check releases no unchecked row
                     // and spends no additional source reads.
@@ -1047,10 +1105,18 @@ impl CaseworkService {
                     self.store
                         .review_task_cursor_position(actor, queue, view, retained.task_id)
                         .await?;
-                    Some(retained.task_id)
+                    (Some(retained.task_id), disclosed_context.as_deref())
                 }
             }
-            cursor => cursor,
+            cursor => (cursor, disclosed_context.as_deref()),
+        };
+        let next_cursor = match (next_cursor, cursor_context) {
+            (Some(anchor), Some(context)) => Some(
+                self.store
+                    .issue_review_task_scan_cursor(actor, source_profile_id, context, anchor)
+                    .await?,
+            ),
+            _ => next_cursor,
         };
         // A final empty page caused only by the absent Registry-Source-Profile
         // header is refused, so a first-time caller learns which header to
@@ -1976,9 +2042,10 @@ impl PostgresStore {
         &self,
         actor: &ActorContext,
         source_profile_id: Option<&str>,
-        context: &str,
+        scan_context: &str,
+        disclosed_context: Option<&str>,
         cursor: Uuid,
-    ) -> Result<Option<Uuid>, ReviewRuntimeError> {
+    ) -> Result<(Uuid, bool), ReviewRuntimeError> {
         let client = self.client().await?;
         // An existing token never falls back to task-anchor interpretation,
         // including when its caller, query context or expiry no longer matches.
@@ -1986,7 +2053,8 @@ impl PostgresStore {
             .query_opt(
                 "SELECT last_task_id,
                         issuer=$2 AND subject=$3 AND casework_profile_id=$4
-                        AND source_profile_id=$5 AND context=$6 AND expires_at>now()
+                        AND source_profile_id=$5 AND context IN ($6,$7) AND expires_at>now(),
+                        context<>$6 AS disclosed
                  FROM casework_review_cursors WHERE cursor_id=$1",
                 &[
                     &cursor,
@@ -1994,17 +2062,19 @@ impl PostgresStore {
                     &actor.principal.subject,
                     &actor.profile_id,
                     &source_profile_id.unwrap_or_default(),
-                    &context,
+                    &scan_context,
+                    &disclosed_context.unwrap_or(scan_context),
                 ],
             )
             .await?;
         match row {
-            None => Ok(None),
+            // Only walks without a state filter accept a raw disclosed task UUID.
+            None if disclosed_context.is_none() => Ok((cursor, true)),
             Some(row) if row.get::<_, bool>(1) => row
                 .get::<_, Option<Uuid>>(0)
-                .map(Some)
+                .map(|anchor| (anchor, row.get("disclosed")))
                 .ok_or(ReviewRuntimeError::ResultExpired),
-            Some(_) => Err(ReviewRuntimeError::ResultExpired),
+            _ => Err(ReviewRuntimeError::ResultExpired),
         }
     }
 
@@ -2077,6 +2147,33 @@ impl PostgresStore {
             .await
     }
 
+    const REVIEW_TASK_SCAN_SQL: &'static str =
+                "SELECT t.task_id,t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
+                        t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                 FROM casework_review_tasks t
+                 JOIN casework_review_requests r ON r.request_id=t.request_id
+                 JOIN casework_queue_service q ON q.queue_id=t.queue_id
+                 JOIN casework_memberships m ON m.team_id=q.team_id
+                 WHERE r.result_erased_at IS NULL
+                   AND (r.lifecycle='reviewing' OR r.result_available_until>now())
+                   AND ($9 OR (r.lifecycle='reviewing' AND t.stage_index=r.active_stage_index
+                               AND t.state IN ('open','claimed')))
+                   AND m.issuer=$1 AND m.subject=$2 AND m.membership_kind=$3
+                   AND ($4::text IS NULL OR t.queue_id=$4)
+                   AND ($5::timestamptz IS NULL OR (t.created_at,t.task_id)>($5,$6))
+                   AND ($9 OR ((r.policy_snapshot->'stages'->t.stage_index->'decidingProfiles') ? $8))
+                   AND ($10::text IS NULL
+                        OR ($10='unclaimed' AND t.state='open')
+                        OR ($10='assigned-to-me' AND t.state='claimed'
+                            AND t.holder_issuer=$1 AND t.holder_subject=$2))
+                   AND ($11::uuid IS NULL OR t.request_id=$11)
+                   AND ($12::text IS NULL OR (r.subject_source=$12 AND r.subject_type=$13
+                        AND r.subject_id=$14 AND r.subject_version=$15 AND r.subject_digest=$16))
+                   AND ($17::text IS NULL OR t.ask_marker=$17)
+                   AND ($18::text[] IS NULL OR t.state=ANY($18))
+                 ORDER BY t.created_at,t.task_id LIMIT $7";
+
     #[allow(clippy::too_many_arguments)]
     async fn review_tasks_filtered(
         &self,
@@ -2119,30 +2216,7 @@ impl PostgresStore {
         let client = self.client().await?;
         let rows = client
             .query(
-                "SELECT t.task_id,t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
-                        t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
-                 FROM casework_review_tasks t
-                 JOIN casework_review_requests r ON r.request_id=t.request_id
-                 JOIN casework_queue_service q ON q.queue_id=t.queue_id
-                 JOIN casework_memberships m ON m.team_id=q.team_id
-                 WHERE r.result_erased_at IS NULL
-                   AND (r.lifecycle='reviewing' OR r.result_available_until>now())
-                   AND ($9 OR (r.lifecycle='reviewing' AND t.stage_index=r.active_stage_index
-                               AND t.state IN ('open','claimed')))
-                   AND m.issuer=$1 AND m.subject=$2 AND m.membership_kind=$3
-                   AND ($4::text IS NULL OR t.queue_id=$4)
-                   AND ($5::timestamptz IS NULL OR (t.created_at,t.task_id)>($5,$6))
-                   AND ($9 OR ((r.policy_snapshot->'stages'->t.stage_index->'decidingProfiles') ? $8))
-                   AND ($10::text IS NULL
-                        OR ($10='unclaimed' AND t.state='open')
-                        OR ($10='assigned-to-me' AND t.state='claimed'
-                            AND t.holder_issuer=$1 AND t.holder_subject=$2))
-                   AND ($11::uuid IS NULL OR t.request_id=$11)
-                   AND ($12::text IS NULL OR (r.subject_source=$12 AND r.subject_type=$13
-                        AND r.subject_id=$14 AND r.subject_version=$15 AND r.subject_digest=$16))
-                   AND ($17::text IS NULL OR t.ask_marker=$17)
-                 ORDER BY t.created_at,t.task_id LIMIT $7",
+                Self::REVIEW_TASK_SCAN_SQL,
                 &[
                     &actor.principal.issuer,
                     &actor.principal.subject,
@@ -2155,12 +2229,13 @@ impl PostgresStore {
                     &supervisory,
                     &ownership,
                     &view.request_id(),
-                    &subject.map(|s|s.source.as_str()),
-                    &subject.map(|s|s.subject_type.as_str()),
-                    &subject.map(|s|s.id.as_str()),
-                    &subject.map(|s|s.version.as_str()),
-                    &subject.map(|s|s.digest.as_str()),
+                    &subject.map(|s| s.source.as_str()),
+                    &subject.map(|s| s.subject_type.as_str()),
+                    &subject.map(|s| s.id.as_str()),
+                    &subject.map(|s| s.version.as_str()),
+                    &subject.map(|s| s.digest.as_str()),
                     &marker.map(ReviewTaskMarker::as_str),
+                    &view.supervisory_state().map(supervisory_storage_states),
                 ],
             )
             .await?;
@@ -2315,6 +2390,7 @@ impl PostgresStore {
         &self,
         actor: &ActorContext,
         queue: Option<&str>,
+        state: Option<SupervisoryReviewTaskState>,
         task_ids: &[Uuid],
     ) -> Result<Vec<SupervisoryReviewTask>, ReviewRuntimeError> {
         let client = self.client().await?;
@@ -2330,6 +2406,7 @@ impl PostgresStore {
              WHERE t.task_id=ANY($1) AND m.issuer=$2 AND m.subject=$3
                AND m.membership_kind='supervisor'
                AND ($4::text IS NULL OR t.queue_id=$4)
+               AND ($5::text[] IS NULL OR t.state=ANY($5))
                AND r.result_erased_at IS NULL
                AND (r.lifecycle='reviewing' OR r.result_available_until>now())
              ORDER BY array_position($1::uuid[],t.task_id)",
@@ -2338,6 +2415,7 @@ impl PostgresStore {
                     &actor.principal.issuer,
                     &actor.principal.subject,
                     &queue,
+                    &state.map(supervisory_storage_states),
                 ],
             )
             .await?;
@@ -5758,6 +5836,8 @@ async fn insert_review_activity_clock(
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
 impl PostgresStore {
+    pub const REVIEW_TASK_SCAN_SQL_FOR_TEST: &'static str = Self::REVIEW_TASK_SCAN_SQL;
+
     /// Settle with a supplied application instant for clock-skew regressions.
     pub async fn settle_review_at_for_test(
         &self,
@@ -6128,6 +6208,14 @@ fn ensure_review_producer_access(
         Ok(())
     } else {
         Err(ReviewRuntimeError::NotFound)
+    }
+}
+
+fn supervisory_storage_states(state: SupervisoryReviewTaskState) -> &'static [&'static str] {
+    match state {
+        SupervisoryReviewTaskState::Open => &["open"],
+        SupervisoryReviewTaskState::Held => &["claimed"],
+        SupervisoryReviewTaskState::Decided => &["decided", "closed"],
     }
 }
 

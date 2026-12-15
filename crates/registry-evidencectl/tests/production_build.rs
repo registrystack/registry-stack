@@ -831,9 +831,8 @@ fn local_target_creation_refuses_a_symlinked_generated_parent_before_key_generat
     let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
         .args(["target", "new"])
         .arg(&destination)
-        .arg("--local")
-        .arg("--project")
         .arg(&fixture.project)
+        .arg("--local")
         .output()
         .expect("create local target");
 

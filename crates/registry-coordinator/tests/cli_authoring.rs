@@ -11,6 +11,56 @@ fn cli(arguments: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+fn cli_in(cwd: &std::path::Path, arguments: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .args(arguments)
+        .current_dir(cwd)
+        .env_remove("COORDINATOR_TEST_DATABASE_URL")
+        .output()
+        .unwrap()
+}
+
+fn usage_error(arguments: &[&str]) -> (String, String) {
+    let cwd = tempfile::tempdir().unwrap();
+    let output = cli_in(cwd.path(), &[&["--format", "json"], arguments].concat());
+    assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+    assert!(
+        output.stderr.is_empty(),
+        "{arguments:?}: unexpected stderr ({} bytes)",
+        output.stderr.len()
+    );
+    assert!(
+        fs::read_dir(cwd.path()).unwrap().next().is_none(),
+        "{arguments:?}: usage error wrote into working directory"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "{arguments:?}: expected JSON usage report ({} bytes): {error}",
+            output.stdout.len()
+        )
+    });
+    assert_eq!(
+        report["status"], "usage-error",
+        "{arguments:?}: unexpected status {}",
+        report["status"]
+    );
+    let finding = &report["diagnostics"][0];
+    assert_eq!(
+        finding["code"], "coordinator.cli.usage",
+        "{arguments:?}: unexpected code {}",
+        finding["code"]
+    );
+    let text = format!("{finding}");
+    assert!(
+        !text.contains("value-canary"),
+        "{arguments:?}: usage diagnostic leaked input value"
+    );
+    (
+        finding["message"].as_str().unwrap().to_owned(),
+        finding["suggestedAction"].as_str().unwrap().to_owned(),
+    )
+}
+
 #[test]
 fn serve_help_documents_the_runtime_file_and_stream_requirements() {
     let output = cli(&["serve", "--help"]);
@@ -113,6 +163,13 @@ fn checking_reports_distinct_refusal_usage_and_unavailable_exits() {
     assert_eq!(empty.status.code(), Some(2));
     let empty: Value = serde_json::from_slice(&empty.stdout).unwrap();
     assert_eq!(empty["diagnostics"][0]["code"], "coordinator.command.usage");
+    assert!(
+        !empty["diagnostics"][0]["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("--project"),
+        "{empty}"
+    );
     let root = tempfile::tempdir().unwrap();
     let missing = root.path().canonicalize().unwrap().join("missing.yaml");
     let unavailable = cli(&[
@@ -163,7 +220,7 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap().join("first-workflow");
     let directory = path.to_str().unwrap();
-    let initialized = cli(&["--format", "json", "init", "--directory", directory]);
+    let initialized = cli(&["--format", "json", "init", directory]);
     assert!(
         initialized.status.success(),
         "{}",
@@ -196,7 +253,7 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
         fs::read_to_string(path.join(".gitignore")).unwrap(),
         ".coordinator/\n"
     );
-    let tested = cli(&["--format", "json", "test", "--project", directory]);
+    let tested = cli(&["--format", "json", "test", directory]);
     assert!(
         tested.status.success(),
         "{}",
@@ -209,7 +266,6 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
         "--runtime-config",
         runtime.to_str().unwrap(),
         "check",
-        "--project",
         directory,
     ]);
     assert!(
@@ -223,14 +279,7 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
         .as_str()
         .unwrap()
         .starts_with("sha256:"));
-    let explained = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        directory,
-        "--explain",
-    ]);
+    let explained = cli(&["--format", "json", "check", directory, "--explain"]);
     assert!(explained.status.success());
     let result: Value = serde_json::from_slice(&explained.stdout).unwrap();
     assert!(result["transforms"]
@@ -240,19 +289,20 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
         .all(|function| function["capabilities"] == serde_json::json!([])));
     assert_eq!(result["limits"]["operations"], 100000);
     assert_eq!(result["steps"].as_array().unwrap().len(), 6);
-    let text = cli(&["check", "--project", directory]);
+    let text = cli(&["check", directory]);
     assert!(text.status.success());
     assert!(String::from_utf8(text.stdout)
         .unwrap()
         .contains("Valid workflow"));
-    let refused = cli(&["--format", "json", "init", "--directory", directory]);
+    let refused = cli(&["--format", "json", "init", directory]);
     assert!(!refused.status.success());
     let result: Value = serde_json::from_slice(&refused.stdout).unwrap();
     assert_eq!(result["diagnostics"][0]["code"], "coordinator.project.init");
-    assert!(result["diagnostics"][0]["suggestedAction"]
+    let action = result["diagnostics"][0]["suggestedAction"]
         .as_str()
-        .unwrap()
-        .contains("--directory"));
+        .unwrap();
+    assert!(action.contains("new or empty directory"), "{action}");
+    assert!(!action.contains("--directory"), "{action}");
 }
 
 #[test]
@@ -260,12 +310,12 @@ fn authoring_accepts_v1_and_names_the_replacement_for_v1alpha1() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().canonicalize().unwrap().join("follow-up");
     let directory = project.to_str().unwrap();
-    let initialized = cli(&["--format", "json", "init", "--directory", directory]);
+    let initialized = cli(&["--format", "json", "init", directory]);
     assert!(initialized.status.success(), "{initialized:?}");
-    let check = ["check", "--project", directory];
+    let check = ["check", directory];
     let check_output = cli(&check);
     assert!(check_output.status.success(), "{check_output:?}");
-    let test = ["test", "--project", directory];
+    let test = ["test", directory];
     let test_output = cli(&test);
     assert!(test_output.status.success(), "{test_output:?}");
 
@@ -337,7 +387,7 @@ fn init_names_the_project_after_its_directory_and_writes_runtime_in_reading_orde
     fs::create_dir(&parent).unwrap();
     let path = parent.join("claims-follow-up");
     let directory = path.to_str().unwrap();
-    let initialized = cli(&["init", "--directory", directory]);
+    let initialized = cli(&["init", directory]);
     assert!(
         initialized.status.success(),
         "{}",
@@ -385,7 +435,6 @@ fn init_names_the_project_after_its_directory_and_writes_runtime_in_reading_orde
         "--runtime-config",
         path.join("runtime.yaml").to_str().unwrap(),
         "check",
-        "--project",
         directory,
     ]);
     assert!(
@@ -396,16 +445,10 @@ fn init_names_the_project_after_its_directory_and_writes_runtime_in_reading_orde
     assert!(String::from_utf8(checked.stdout)
         .unwrap()
         .contains("Valid workflow claims-follow-up version 1"));
-    assert!(cli(&["test", "--project", directory]).status.success());
+    assert!(cli(&["test", directory]).status.success());
 
     let named = root.path().join("second");
-    let initialized = cli(&[
-        "init",
-        "--directory",
-        named.to_str().unwrap(),
-        "--id",
-        "renewal-reminder",
-    ]);
+    let initialized = cli(&["init", named.to_str().unwrap(), "--id", "renewal-reminder"]);
     assert!(initialized.status.success());
     let workflow = fs::read_to_string(named.join("workflow.yaml")).unwrap();
     assert!(
@@ -418,9 +461,7 @@ fn init_names_the_project_after_its_directory_and_writes_runtime_in_reading_orde
 fn a_relative_runtime_config_is_read_from_the_current_directory() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("relative-flow");
-    assert!(cli(&["init", "--directory", path.to_str().unwrap()])
-        .status
-        .success());
+    assert!(cli(&["init", path.to_str().unwrap()]).status.success());
     for (directory, runtime) in [
         (root.path().to_path_buf(), "relative-flow/runtime.yaml"),
         (path.clone(), "./runtime.yaml"),
@@ -428,13 +469,7 @@ fn a_relative_runtime_config_is_read_from_the_current_directory() {
     ] {
         fs::create_dir_all(&directory).unwrap();
         let checked = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-            .args([
-                "--runtime-config",
-                runtime,
-                "check",
-                "--project",
-                path.to_str().unwrap(),
-            ])
+            .args(["--runtime-config", runtime, "check", path.to_str().unwrap()])
             .current_dir(&directory)
             .env_remove("COORDINATOR_TEST_DATABASE_URL")
             .output()
@@ -455,7 +490,7 @@ fn init_fills_an_empty_directory_and_refuses_one_with_content_or_no_project_id()
     let root = tempfile::tempdir().unwrap();
     let empty = root.path().join("empty");
     fs::create_dir(&empty).unwrap();
-    let initialized = cli(&["init", "--directory", empty.to_str().unwrap()]);
+    let initialized = cli(&["init", empty.to_str().unwrap()]);
     assert!(
         initialized.status.success(),
         "{}",
@@ -466,13 +501,7 @@ fn init_fills_an_empty_directory_and_refuses_one_with_content_or_no_project_id()
     let occupied = root.path().join("occupied");
     fs::create_dir(&occupied).unwrap();
     fs::write(occupied.join("notes.txt"), "keep me").unwrap();
-    let refused = cli(&[
-        "--format",
-        "json",
-        "init",
-        "--directory",
-        occupied.to_str().unwrap(),
-    ]);
+    let refused = cli(&["--format", "json", "init", occupied.to_str().unwrap()]);
     assert_eq!(refused.status.code(), Some(1));
     let result: Value = serde_json::from_slice(&refused.stdout).unwrap();
     let finding = &result["diagnostics"][0];
@@ -481,10 +510,9 @@ fn init_fills_an_empty_directory_and_refuses_one_with_content_or_no_project_id()
         finding["message"].as_str().unwrap().contains("not empty"),
         "{finding}"
     );
-    assert!(finding["suggestedAction"]
-        .as_str()
-        .unwrap()
-        .contains("new or empty directory"));
+    let action = finding["suggestedAction"].as_str().unwrap();
+    assert!(action.contains("new or empty directory"), "{action}");
+    assert!(!action.contains("--directory"), "{action}");
     assert_eq!(fs::read_dir(&occupied).unwrap().count(), 1);
     assert_eq!(
         fs::read_to_string(occupied.join("notes.txt")).unwrap(),
@@ -492,13 +520,7 @@ fn init_fills_an_empty_directory_and_refuses_one_with_content_or_no_project_id()
     );
 
     let unnamed = root.path().join("My Flow");
-    let refused = cli(&[
-        "--format",
-        "json",
-        "init",
-        "--directory",
-        unnamed.to_str().unwrap(),
-    ]);
+    let refused = cli(&["--format", "json", "init", unnamed.to_str().unwrap()]);
     assert_eq!(refused.status.code(), Some(1));
     let result: Value = serde_json::from_slice(&refused.stdout).unwrap();
     let finding = &result["diagnostics"][0];
@@ -515,7 +537,6 @@ fn init_fills_an_empty_directory_and_refuses_one_with_content_or_no_project_id()
         "--format",
         "json",
         "init",
-        "--directory",
         unnamed.to_str().unwrap(),
         "--id",
         "My Flow",
@@ -534,12 +555,17 @@ fn human_output_is_the_default_and_explain_reads_the_graph_from_start() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap().join("first-workflow");
     let directory = path.to_str().unwrap();
-    let initialized = cli(&["init", "--directory", directory]);
+    let initialized = cli(&["init", directory]);
     assert!(initialized.status.success());
     let created = String::from_utf8(initialized.stdout).unwrap();
     assert!(created.starts_with("created: "), "{created}");
     assert!(created.contains("  workflow.yaml\n"), "{created}");
     assert!(created.contains("  .gitignore\n"), "{created}");
+    assert!(
+        created.contains(&format!("next: coordinatorctl test {directory}\n")),
+        "{created}"
+    );
+    assert!(!created.contains("--project"), "{created}");
     let order = [
         "due",
         "read-application",
@@ -549,8 +575,8 @@ fn human_output_is_the_default_and_explain_reads_the_graph_from_start() {
         "accepted",
     ];
     for arguments in [
-        vec!["check", "--project", directory, "--explain"],
-        vec!["--format", "human", "explain", "--project", directory],
+        vec!["check", directory, "--explain"],
+        vec!["--format", "human", "explain", directory],
     ] {
         let explained = cli(&arguments);
         assert!(
@@ -570,7 +596,7 @@ fn human_output_is_the_default_and_explain_reads_the_graph_from_start() {
         assert!(text.contains("send -> notify"), "{text}");
         assert!(text.contains("notices notices-submit-message"), "{text}");
     }
-    let explained = cli(&["--format", "json", "explain", "--project", directory]);
+    let explained = cli(&["--format", "json", "explain", directory]);
     let result: Value = serde_json::from_slice(&explained.stdout).unwrap();
     let steps = result["steps"]
         .as_array()
@@ -585,13 +611,7 @@ fn human_output_is_the_default_and_explain_reads_the_graph_from_start() {
     let text = String::from_utf8(checked.stdout).unwrap();
     assert_eq!(text, "Valid runtime configuration\n");
     let output = root.path().canonicalize().unwrap().join("package");
-    let packaged = cli(&[
-        "package",
-        "--project",
-        directory,
-        "--output",
-        output.to_str().unwrap(),
-    ]);
+    let packaged = cli(&["package", directory, "--output", output.to_str().unwrap()]);
     assert!(
         packaged.status.success(),
         "{}",
@@ -610,9 +630,9 @@ fn test_without_scenarios_names_the_missing_file_and_how_to_add_it() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap().join("first-workflow");
     let directory = path.to_str().unwrap();
-    assert!(cli(&["init", "--directory", directory]).status.success());
+    assert!(cli(&["init", directory]).status.success());
     fs::remove_dir_all(path.join("fixtures")).unwrap();
-    let refused = cli(&["--format", "json", "test", "--project", directory]);
+    let refused = cli(&["--format", "json", "test", directory]);
     assert_eq!(refused.status.code(), Some(1));
     let result: Value = serde_json::from_slice(&refused.stdout).unwrap();
     let finding = &result["diagnostics"][0];
@@ -632,15 +652,9 @@ fn package_into_an_existing_directory_names_it_and_how_to_write_a_new_one() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap().join("first-workflow");
     let directory = path.to_str().unwrap();
-    assert!(cli(&["init", "--directory", directory]).status.success());
+    assert!(cli(&["init", directory]).status.success());
     let output = root.path().canonicalize().unwrap().join("package");
-    let arguments = [
-        "package",
-        "--project",
-        directory,
-        "--output",
-        output.to_str().unwrap(),
-    ];
+    let arguments = ["package", directory, "--output", output.to_str().unwrap()];
     assert!(cli(&arguments).status.success());
     let refused = cli(&arguments);
     assert_eq!(refused.status.code(), Some(1));
@@ -658,7 +672,7 @@ fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap().join("first-workflow");
     let directory = path.to_str().unwrap();
-    assert!(cli(&["init", "--directory", directory]).status.success());
+    assert!(cli(&["init", directory]).status.success());
     let fixture = path.join("fixtures/notice-accepted-after-virtual-wait.yaml");
     let text = fs::read_to_string(&fixture).unwrap();
     fs::write(
@@ -671,7 +685,6 @@ fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
         "--format",
         "json",
         "package",
-        "--project",
         directory,
         "--output",
         output.to_str().unwrap(),
@@ -685,10 +698,9 @@ fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
         .as_str()
         .unwrap()
         .ends_with("fixtures"));
-    assert!(findings[0]["suggestedAction"]
-        .as_str()
-        .unwrap()
-        .contains("coordinatorctl test"));
+    let action = findings[0]["suggestedAction"].as_str().unwrap();
+    assert!(action.contains("coordinatorctl test"), "{action}");
+    assert!(!action.contains("--project"), "{action}");
     assert!(
         findings[1..]
             .iter()
@@ -696,15 +708,11 @@ fn package_runs_the_project_scenarios_and_refuses_when_one_fails() {
         "{findings:?}"
     );
     fs::write(&fixture, text).unwrap();
-    assert!(cli(&[
-        "package",
-        "--project",
-        directory,
-        "--output",
-        output.to_str().unwrap(),
-    ])
-    .status
-    .success());
+    assert!(
+        cli(&["package", directory, "--output", output.to_str().unwrap()])
+            .status
+            .success()
+    );
 }
 
 #[test]
@@ -748,22 +756,8 @@ fn only_commands_that_call_the_service_take_service_arguments() {
 
 #[test]
 fn a_refused_command_line_names_the_argument_and_the_fix_for_that_mistake() {
-    let usage = |arguments: &[&str]| {
-        let output = cli(&[&["--format", "json"], arguments].concat());
-        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let finding = &report["diagnostics"][0];
-        assert_eq!(finding["code"], "coordinator.cli.usage");
-        let text = format!("{finding}");
-        assert!(!text.contains("value-canary"), "{text}");
-        (
-            finding["message"].as_str().unwrap().to_owned(),
-            finding["suggestedAction"].as_str().unwrap().to_owned(),
-        )
-    };
-    let (message, action) = usage(&[
+    let (message, action) = usage_error(&[
         "package",
-        "--project",
         "value-canary",
         "--output",
         "value-canary",
@@ -773,7 +767,7 @@ fn a_refused_command_line_names_the_argument_and_the_fix_for_that_mistake() {
     assert!(message.contains("--url"), "{message}");
     assert!(action.contains("Remove --url"), "{action}");
     assert!(action.contains("calls no service"), "{action}");
-    let (message, action) = usage(&[
+    let (message, action) = usage_error(&[
         "--url",
         "https://value-canary.example.org",
         "status",
@@ -782,14 +776,14 @@ fn a_refused_command_line_names_the_argument_and_the_fix_for_that_mistake() {
     ]);
     assert!(message.contains("--url"), "{message}");
     assert!(action.contains("after status"), "{action}");
-    let (message, action) = usage(&["package", "--project", "value-canary"]);
+    let (message, action) = usage_error(&["package", "value-canary"]);
     assert!(message.contains("--output"), "{message}");
     assert!(action.contains("Add --output"), "{action}");
     assert!(action.contains("coordinatorctl package --help"), "{action}");
-    let (message, action) = usage(&["status", "--run", "value-canary"]);
+    let (message, action) = usage_error(&["status", "--run", "value-canary"]);
     assert!(message.contains("--run"), "{message}");
     assert!(action.contains("coordinatorctl status --help"), "{action}");
-    let (_, action) = usage(&["pakage"]);
+    let (_, action) = usage_error(&["pakage"]);
     assert!(action.contains("coordinatorctl package"), "{action}");
 }
 
@@ -798,7 +792,7 @@ fn check_locates_a_missing_binding_without_printing_configured_values() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap().join("first-workflow");
     let directory = path.to_str().unwrap();
-    assert!(cli(&["init", "--directory", directory]).status.success());
+    assert!(cli(&["init", directory]).status.success());
     let runtime = path.join("runtime.yaml");
     let mut document: Value = registry_platform_config::RuntimeConfigLoader::new(
         registry_platform_config::RuntimeEnvelope {
@@ -825,7 +819,6 @@ fn check_locates_a_missing_binding_without_printing_configured_values() {
         "--runtime-config",
         runtime.to_str().unwrap(),
         "check",
-        "--project",
         directory,
     ]);
     assert!(!refused.status.success());
@@ -856,18 +849,11 @@ fn check_and_package_refuse_oversized_canonical_snapshot_before_writing() {
     snapshot_boundary::project_at_snapshot_size(&project, snapshot_boundary::SNAPSHOT_BOUND + 1);
     let output = root.path().join("package");
     for arguments in [
-        vec![
-            "--format",
-            "json",
-            "check",
-            "--project",
-            project.to_str().unwrap(),
-        ],
+        vec!["--format", "json", "check", project.to_str().unwrap()],
         vec![
             "--format",
             "json",
             "package",
-            "--project",
             project.to_str().unwrap(),
             "--output",
             output.to_str().unwrap(),
@@ -891,14 +877,11 @@ fn check_and_package_refuse_oversized_canonical_snapshot_before_writing() {
         assert!(!output.exists());
     }
     snapshot_boundary::project_at_snapshot_size(&project, snapshot_boundary::SNAPSHOT_BOUND);
-    assert!(cli(&["check", "--project", project.to_str().unwrap()])
-        .status
-        .success());
+    assert!(cli(&["check", project.to_str().unwrap()]).status.success());
     let packaged = cli(&[
         "--format",
         "json",
         "package",
-        "--project",
         project.to_str().unwrap(),
         "--output",
         output.to_str().unwrap(),
@@ -1015,13 +998,13 @@ expect:
     .unwrap();
     let directory = project.to_str().unwrap();
 
-    let checked = cli(&["--format", "json", "check", "--project", directory]);
+    let checked = cli(&["--format", "json", "check", directory]);
     assert!(
         checked.status.success(),
         "{}",
         String::from_utf8_lossy(&checked.stdout)
     );
-    let tested = cli(&["--format", "json", "test", "--project", directory]);
+    let tested = cli(&["--format", "json", "test", directory]);
     assert!(
         tested.status.success(),
         "{}",
@@ -1037,7 +1020,7 @@ kind: CoordinatorScenarios
 cases: []
 "#;
     fs::write(project.join("scenarios.yaml"), legacy).unwrap();
-    let legacy_root = cli(&["--format", "json", "check", "--project", directory]);
+    let legacy_root = cli(&["--format", "json", "check", directory]);
     assert_eq!(
         legacy_root.status.code(),
         Some(1),
@@ -1049,7 +1032,6 @@ cases: []
         "--format",
         "json",
         "package",
-        "--project",
         directory,
         "--output",
         output.to_str().unwrap(),
@@ -1078,7 +1060,7 @@ cases: []
 
     // Old CoordinatorScenarios file inside fixtures/ is also refused.
     fs::write(fixtures_dir.join("legacy.yaml"), legacy).unwrap();
-    let legacy_fixture = cli(&["--format", "json", "check", "--project", directory]);
+    let legacy_fixture = cli(&["--format", "json", "check", directory]);
     assert_eq!(
         legacy_fixture.status.code(),
         Some(1),
@@ -1092,19 +1074,18 @@ fn check_and_package_agree_on_former_root_fixture_names() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("follow-up");
     let directory = project.to_str().unwrap();
-    let init = cli(&["--format", "json", "init", "--directory", directory]);
+    let init = cli(&["--format", "json", "init", directory]);
     assert!(
         init.status.success(),
         "{}",
         String::from_utf8_lossy(&init.stdout)
     );
-    let checked = || cli(&["--format", "json", "check", "--project", directory]);
+    let checked = || cli(&["--format", "json", "check", directory]);
     let package = |destination: &std::path::Path| {
         cli(&[
             "--format",
             "json",
             "package",
-            "--project",
             directory,
             "--output",
             destination.to_str().unwrap(),
@@ -1179,7 +1160,7 @@ fn init_creates_the_native_fixture_directory() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().canonicalize().unwrap().join("follow-up");
     let path = project.to_str().unwrap();
-    let output = cli(&["--format", "json", "init", "--directory", path]);
+    let output = cli(&["--format", "json", "init", path]);
     assert!(
         output.status.success(),
         "{}",
@@ -1188,7 +1169,7 @@ fn init_creates_the_native_fixture_directory() {
     let fixture = project.join("fixtures/notice-accepted-after-virtual-wait.yaml");
     assert!(fixture.is_file(), "{}", fixture.display());
     assert!(!project.join("scenarios.yaml").exists());
-    let result = cli(&["--format", "json", "test", "--project", path]);
+    let result = cli(&["--format", "json", "test", path]);
     assert!(
         result.status.success(),
         "{}",
@@ -1197,4 +1178,343 @@ fn init_creates_the_native_fixture_directory() {
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["passed"], 6);
     assert!(report["fixtures"].is_array(), "{report}");
+}
+
+const TYPES_REQUIRED_FLAGS: &[&str] = &["--language", "typescript", "--output", "value-canary"];
+const PACKAGE_REQUIRED_FLAGS: &[&str] = &["--output", "value-canary"];
+
+fn with_suffix<'a>(prefix: &[&'a str], suffix: &[&'a str]) -> Vec<&'a str> {
+    let mut arguments = Vec::with_capacity(prefix.len() + suffix.len());
+    arguments.extend_from_slice(prefix);
+    arguments.extend_from_slice(suffix);
+    arguments
+}
+
+fn json_success(arguments: &[&str]) -> Value {
+    let output = cli(arguments);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{arguments:?}: expected exit 0 (stdout {} bytes, stderr {} bytes)",
+        output.stdout.len(),
+        output.stderr.len()
+    );
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "{arguments:?}: expected JSON report ({} bytes): {error}",
+            output.stdout.len()
+        )
+    })
+}
+
+fn init_starter_project() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("first-workflow");
+    let directory = project.to_str().unwrap();
+    let initialized = cli(&["init", directory]);
+    assert_eq!(
+        initialized.status.code(),
+        Some(0),
+        "init starter project failed (stderr {} bytes)",
+        initialized.stderr.len()
+    );
+    let runtime = project.join("runtime.yaml");
+    (root, project, runtime)
+}
+
+#[test]
+fn positional_authoring_grammar_covers_check_combinations_explain_topics_and_types() {
+    for (command, positional, retired) in [
+        ("init", "<DIRECTORY>", &["--directory", "--project"][..]),
+        ("check", "[PROJECT]", &["--project"][..]),
+        ("explain", "<PROJECT>", &["--project"][..]),
+        ("types", "<PROJECT>", &["--project"][..]),
+        ("test", "<PROJECT>", &["--project"][..]),
+        ("package", "<PROJECT>", &["--project"][..]),
+    ] {
+        let output = cli(&[command, "--help"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{command} --help failed (stderr {} bytes)",
+            output.stderr.len()
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{command} --help wrote unexpected stderr ({} bytes)",
+            output.stderr.len()
+        );
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            help.contains(positional),
+            "{command} help missing {positional}"
+        );
+        for &flag in retired {
+            assert!(!help.contains(flag), "{command} help still lists {flag}");
+        }
+        if command == "explain" {
+            assert!(
+                help.contains("transforms"),
+                "explain help missing transforms"
+            );
+        }
+    }
+
+    let (root, path, runtime_file) = init_starter_project();
+    let directory = path.to_str().unwrap();
+    let runtime = runtime_file.to_str().unwrap();
+
+    // `check [PROJECT]` keeps runtime-only, project-only, both flag orders, and `--explain`.
+    for arguments in [
+        &["--format", "json", "--runtime-config", runtime, "check"][..],
+        &["--format", "json", "check", "--runtime-config", runtime][..],
+    ] {
+        let report = json_success(arguments);
+        assert_eq!(report["status"], "valid", "{arguments:?}");
+        assert!(report.get("workflow").is_none(), "{arguments:?}");
+    }
+    for arguments in [
+        &["--format", "json", "check", directory][..],
+        &[
+            "--format",
+            "json",
+            "--runtime-config",
+            runtime,
+            "check",
+            directory,
+        ][..],
+        &[
+            "--format",
+            "json",
+            "check",
+            directory,
+            "--runtime-config",
+            runtime,
+        ][..],
+        &[
+            "--format",
+            "json",
+            "check",
+            "--runtime-config",
+            runtime,
+            directory,
+        ][..],
+    ] {
+        let report = json_success(arguments);
+        assert_eq!(report["status"], "valid", "{arguments:?}");
+        assert_eq!(report["workflow"], "first-workflow", "{arguments:?}");
+    }
+    let report = json_success(&[
+        "--format",
+        "json",
+        "--runtime-config",
+        runtime,
+        "check",
+        directory,
+        "--explain",
+    ]);
+    assert_eq!(report["workflow"], "first-workflow");
+    assert_eq!(report["steps"].as_array().unwrap().len(), 6);
+
+    // `explain <PROJECT>` preserves topic subcommands.
+    let report = json_success(&["--format", "json", "explain", directory]);
+    assert_eq!(report["workflow"], "first-workflow");
+    assert_eq!(report["steps"].as_array().unwrap().len(), 6);
+
+    let report = json_success(&["--format", "json", "explain", "transforms"]);
+    assert!(report["helpers"]
+        .as_array()
+        .is_some_and(|helpers| !helpers.is_empty()));
+    assert!(report["interpreterAbi"].is_string());
+
+    let transforms_human = cli(&["explain", "transforms"]);
+    assert_eq!(
+        transforms_human.status.code(),
+        Some(0),
+        "explain transforms failed (stderr {} bytes)",
+        transforms_human.stderr.len()
+    );
+    assert!(
+        String::from_utf8(transforms_human.stdout)
+            .unwrap()
+            .starts_with("Transform helpers"),
+        "expected human transform summary"
+    );
+
+    // `types <PROJECT>` accepts positional project before or after flags.
+    let ts_output = root.path().canonicalize().unwrap().join("follow-up.ts");
+    let py_output = root.path().canonicalize().unwrap().join("follow_up.py");
+    for (arguments, output_path) in [
+        (
+            &[
+                "--format",
+                "json",
+                "types",
+                directory,
+                "--language",
+                "typescript",
+                "--output",
+                ts_output.to_str().unwrap(),
+            ][..],
+            &ts_output,
+        ),
+        (
+            &[
+                "--format",
+                "json",
+                "types",
+                "--language",
+                "python",
+                "--output",
+                py_output.to_str().unwrap(),
+                directory,
+            ][..],
+            &py_output,
+        ),
+    ] {
+        let report = json_success(arguments);
+        assert_eq!(report["status"], "exported", "{arguments:?}");
+        assert_eq!(report["workflow"], "first-workflow", "{arguments:?}");
+        assert!(
+            report["workflowRevision"]
+                .as_str()
+                .is_some_and(|revision| revision.starts_with("sha256:")),
+            "{arguments:?}"
+        );
+        let source = fs::read_to_string(output_path).unwrap();
+        assert!(source.contains("first-workflow"), "{arguments:?}");
+    }
+}
+
+#[test]
+fn the_retired_project_and_directory_flags_are_refused() {
+    for (arguments, flag) in [
+        (vec!["init", "--directory", "value-canary"], "--directory"),
+        (vec!["check", "--project", "value-canary"], "--project"),
+        (vec!["explain", "--project", "value-canary"], "--project"),
+        (
+            with_suffix(
+                &["types", "--project", "value-canary"],
+                TYPES_REQUIRED_FLAGS,
+            ),
+            "--project",
+        ),
+        (vec!["test", "--project", "value-canary"], "--project"),
+        (
+            with_suffix(
+                &["package", "--project", "value-canary"],
+                PACKAGE_REQUIRED_FLAGS,
+            ),
+            "--project",
+        ),
+    ] {
+        let command = arguments[0];
+        let (message, action) = usage_error(&arguments);
+        assert!(message.contains(flag), "{command}: {message}");
+        assert!(
+            action.contains(&format!("Remove {flag}")),
+            "{command}: {action}"
+        );
+        assert!(
+            action.contains(&format!("coordinatorctl {command} --help")),
+            "{command}: {action}"
+        );
+    }
+
+    for (arguments, flag) in [
+        (&["init", "--directory", "value-canary"][..], "--directory"),
+        (&["check", "--project", "value-canary"][..], "--project"),
+    ] {
+        let cwd = tempfile::tempdir().unwrap();
+        let output = cli_in(cwd.path(), arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(
+            output.stdout.is_empty(),
+            "{arguments:?}: unexpected stdout ({} bytes)",
+            output.stdout.len()
+        );
+        assert!(
+            fs::read_dir(cwd.path()).unwrap().next().is_none(),
+            "{arguments:?}: retired flag wrote into working directory"
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(flag),
+            "{arguments:?}: stderr missing {flag}"
+        );
+        assert!(
+            !stderr.contains("value-canary"),
+            "{arguments:?}: stderr leaked input value"
+        );
+    }
+}
+
+#[test]
+fn positional_usage_refuses_missing_extra_and_invalid_check_combinations() {
+    for (arguments, expected) in [
+        (vec!["init"], "<DIRECTORY>"),
+        (vec!["explain"], "<PROJECT>"),
+        (with_suffix(&["types"], TYPES_REQUIRED_FLAGS), "<PROJECT>"),
+        (vec!["test"], "<PROJECT>"),
+        (
+            with_suffix(&["package"], PACKAGE_REQUIRED_FLAGS),
+            "<PROJECT>",
+        ),
+    ] {
+        let command = arguments[0];
+        let (message, action) = usage_error(&arguments);
+        assert!(message.contains(expected), "{command}: {message}");
+        assert!(
+            !message.contains("--project") && !message.contains("--directory"),
+            "{command}: {message}"
+        );
+        assert!(
+            action.contains(&format!("coordinatorctl {command} --help")),
+            "{command}: {action}"
+        );
+    }
+
+    for arguments in [
+        vec!["init", "value-canary", "value-canary"],
+        vec!["check", "value-canary", "value-canary"],
+        vec!["explain", "value-canary", "value-canary"],
+        vec!["explain", "transforms", "value-canary"],
+        vec!["explain", "value-canary", "transforms"],
+        with_suffix(
+            &["types", "value-canary", "value-canary"],
+            TYPES_REQUIRED_FLAGS,
+        ),
+        vec!["test", "value-canary", "value-canary"],
+        with_suffix(
+            &["package", "value-canary", "value-canary"],
+            PACKAGE_REQUIRED_FLAGS,
+        ),
+    ] {
+        let command = arguments[0];
+        let (_message, action) = usage_error(&arguments);
+        assert!(
+            action.contains(&format!("coordinatorctl {command} --help")),
+            "{command}: {action}"
+        );
+    }
+
+    // `check --explain` still requires positional `PROJECT`, even with a valid `--runtime-config`.
+    let (_root, _project, runtime_file) = init_starter_project();
+    let runtime = runtime_file.to_str().unwrap();
+    for arguments in [
+        &["check", "--explain"][..],
+        &["--runtime-config", runtime, "check", "--explain"][..],
+        &["check", "--runtime-config", runtime, "--explain"][..],
+    ] {
+        let (message, action) = usage_error(arguments);
+        assert!(message.contains("<PROJECT>"), "{arguments:?}: {message}");
+        assert!(
+            !message.contains("--project") && !action.contains("--project"),
+            "{arguments:?}: {message}; {action}"
+        );
+        assert!(
+            action.contains("coordinatorctl check --help"),
+            "{arguments:?}: {action}"
+        );
+    }
 }

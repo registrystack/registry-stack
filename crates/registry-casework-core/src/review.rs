@@ -1486,9 +1486,9 @@ pub struct SupervisoryReviewTask {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SupervisoryReviewTaskPage {
     pub items: Vec<SupervisoryReviewTask>,
-    /// Pass unchanged with the same caller, profiles and queue. A cursor
-    /// after an undisclosed candidate is an opaque expiring scan checkpoint,
-    /// not a task identifier.
+    /// Pass unchanged with the same caller, profiles and filters (queue,
+    /// requestId and state). A cursor after an undisclosed candidate is an
+    /// opaque expiring scan checkpoint, not a task identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<Uuid>,
     pub status: crate::PageStatus,

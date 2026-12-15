@@ -1,7 +1,7 @@
 # BReg public check authoring fragment
 
 This directory is an authoring fragment, not a complete EvidenceProject and not
-an `evidencectl init --starter` input. It shows a public check that reads a
+an `evidencectl init --template-dir` input. It shows a public check that reads a
 registry through a `bregctl generate evidence-source --public-check` export.
 
 The parent registry has no check code. Add a string field with id `check-code`
@@ -15,7 +15,7 @@ bregctl generate evidence-source ./registry \
   --source-id registry-check --connection registry \
   --authentication oauth2-private-key-jwt --public-check \
   --output ./registry-check-export
-evidencectl source import ./registry-check-export --project ./evidence
+evidencectl source import --export ./registry-check-export ./evidence
 ```
 
 Copy `functions/`, `fixtures/` and `schemas/` into the editable project's

@@ -488,13 +488,15 @@ class TypingContractTests(unittest.TestCase):
             if isinstance(node, ast.AnnAssign) and node.target.id == "status"
         )
         self.assertEqual(ast.unparse(task_page_status), "PageStatus")
+        query = classes["SupervisoryReviewTaskQuery"]
+        self.assertIn("total=False", [ast.unparse(keyword) for keyword in query.keywords])
         self.assertEqual(
             {
                 node.target.id: ast.unparse(node.annotation)
-                for node in classes["SupervisoryReviewTaskQuery"].body
+                for node in query.body
                 if isinstance(node, ast.AnnAssign)
             },
-            {"queue": "str", "requestId": "Uuid"},
+            {"queue": "str", "requestId": "Uuid", "state": "SupervisoryReviewTaskState"},
         )
         supervisory_fields = {
             node.target.id: ast.unparse(node.annotation)

@@ -1,7 +1,7 @@
 # Independent offline Evidence project
 
 Initialize this complete normalized project with `evidencectl init <directory>
---starter <this-directory> --profile local`, then run `evidencectl check <directory>`.
+--template-dir <this-directory> --profile local`, then run `evidencectl check <directory>`.
 For its synthetic fixtures, run `evidencectl test <directory> --target
 <directory>/local-target.yaml --posture development`. It needs no BReg project,
 source import, credentials or running service. Initialization generates disposable

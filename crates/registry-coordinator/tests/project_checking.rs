@@ -20,13 +20,7 @@ fn project(path: &Path) {
 
 fn check(path: &Path, extra: &[&str]) -> (i32, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args([
-            "--format",
-            "json",
-            "check",
-            "--project",
-            path.to_str().unwrap(),
-        ])
+        .args(["--format", "json", "check", path.to_str().unwrap()])
         .args(extra)
         .env_remove("COORDINATOR_TEST_DATABASE_URL")
         .env_remove("COORDINATOR_CHECK_PRODUCT")
@@ -176,13 +170,7 @@ fn project_check_executes_scenarios_and_checks_unused_step_references() {
     fs::write(&fixture, FIXTURE).unwrap();
     assert_eq!(check(&root, &[]).0, 0);
     let tested = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args([
-            "--format",
-            "json",
-            "test",
-            "--project",
-            root.to_str().unwrap(),
-        ])
+        .args(["--format", "json", "test", root.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(tested.status.success());
@@ -342,7 +330,7 @@ fn relative_project_selection_resolves_discovered_runtime_files() {
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
         .current_dir(&root)
-        .args(["--format", "json", "check", "--project", "./"])
+        .args(["--format", "json", "check", "./"])
         .env_remove("COORDINATOR_TEST_DATABASE_URL")
         .output()
         .unwrap();
@@ -587,13 +575,12 @@ fn fixtures_path_handling_agrees_across_check_test_and_package() {
         let (check_exit, check_report) = check(root, &[]);
         assert_ne!(check_exit, 0, "{label}: check accepted: {check_report}");
 
-        let (test_exit, test_report) = run_coordinatorctl(&["test", "--project", project_arg]);
+        let (test_exit, test_report) = run_coordinatorctl(&["test", project_arg]);
         assert_ne!(test_exit, 0, "{label}: test accepted: {test_report}");
 
         let package_dir = root.parent().unwrap().join(format!("pkg-{label}"));
         let (pkg_exit, pkg_report) = run_coordinatorctl(&[
             "package",
-            "--project",
             project_arg,
             "--output",
             package_dir.to_str().unwrap(),

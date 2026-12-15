@@ -5112,6 +5112,1241 @@ async fn supervisors_discover_operational_reviews_without_decision_eligibility_o
     idp.stop().await;
 }
 
+struct SupervisoryProbe<'a> {
+    app: &'a axum::Router,
+    idp: &'a MockIdp,
+    with_source: bool,
+    canaries: &'a [&'a str],
+}
+
+impl SupervisoryProbe<'_> {
+    async fn get(&self, query: &str) -> axum::response::Response {
+        let bearer = self.idp.mint_token(json!({
+            "aud": AUDIENCE,
+            "sub": "supervisor",
+            "registry_principal": "supervisor",
+            "scope": "casework:supervisor",
+            "registry_actor_kind": "human"
+        }));
+        let path = if query.is_empty() {
+            with_profile("/v1/review-tasks/supervision", "supervisor")
+        } else {
+            with_profile(
+                format!("/v1/review-tasks/supervision?{query}"),
+                "supervisor",
+            )
+        };
+        let mut request = Request::builder()
+            .uri(path)
+            .header("authorization", format!("Bearer {bearer}"));
+        if self.with_source {
+            let source_auth = source_token_for_value(self.idp, "supervisor");
+            request = request
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"));
+        }
+        self.app
+            .clone()
+            .oneshot(
+                request
+                    .body(Body::empty())
+                    .expect("supervisory GET request"),
+            )
+            .await
+            .expect("supervisory GET response")
+    }
+
+    async fn page(&self, query: &str) -> SupervisoryReviewTaskPage {
+        let response = self.get(query).await;
+        assert_eq!(response.status(), StatusCode::OK, "supervisory page status");
+        let bytes = to_bytes(response.into_body(), 32 * 1024)
+            .await
+            .expect("bounded supervisory page");
+        let raw: Value = serde_json::from_slice(&bytes).expect("supervisory page JSON");
+        let serialized = raw.to_string();
+        for &canary in self.canaries {
+            assert!(
+                !serialized.contains(canary),
+                "supervisory page must not disclose private or identity canary"
+            );
+        }
+        let page_obj = raw.as_object().expect("supervisory page object");
+        let mut page_keys: Vec<&str> = page_obj.keys().map(String::as_str).collect();
+        page_keys.sort_unstable();
+        let expected_page_keys = if page_obj.contains_key("nextCursor") {
+            vec!["items", "nextCursor", "status"]
+        } else {
+            vec!["items", "status"]
+        };
+        assert_eq!(
+            page_keys, expected_page_keys,
+            "supervisory page must not add extra fields"
+        );
+        for item in page_obj["items"]
+            .as_array()
+            .expect("supervisory items array")
+        {
+            let obj = item.as_object().expect("supervisory task object");
+            let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            let mut expected = vec!["queue", "requestId", "revision", "state", "taskId"];
+            if obj.contains_key("accountabilityEventId") {
+                expected.push("accountabilityEventId");
+            }
+            if obj.contains_key("staffingDiagnostic") {
+                expected.push("staffingDiagnostic");
+            }
+            expected.sort_unstable();
+            assert_eq!(
+                keys, expected,
+                "supervisory task row must not add extra fields"
+            );
+        }
+        serde_json::from_value(raw).expect("strict SupervisoryReviewTaskPage decode")
+    }
+
+    async fn complete_page(&self, query: &str, expected_ids: &[Uuid]) -> SupervisoryReviewTaskPage {
+        let page = self.page(query).await;
+        assert_eq!(page.status, PageStatus::Complete);
+        assert_eq!(page.next_cursor, None);
+        assert_eq!(supervisory_task_ids(&page), expected_ids);
+        page
+    }
+
+    async fn problem(
+        &self,
+        query: &str,
+        expected: registry_casework::problem::ProblemCode,
+        extra_canaries: &[&str],
+    ) {
+        let response = self.get(query).await;
+        assert_eq!(
+            response.status(),
+            expected.status(),
+            "supervisory problem HTTP status"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/problem+json"),
+            "supervisory problem content type"
+        );
+        let bytes = to_bytes(response.into_body(), 32 * 1024)
+            .await
+            .expect("bounded supervisory problem");
+        let body: Value = serde_json::from_slice(&bytes).expect("supervisory problem JSON");
+        assert_eq!(body["code"], expected.code(), "supervisory problem code");
+        assert_eq!(
+            body["status"],
+            json!(expected.status().as_u16()),
+            "supervisory problem status field"
+        );
+        assert_eq!(
+            body["type"],
+            expected.type_uri(),
+            "supervisory problem type URI"
+        );
+        assert_eq!(
+            body.as_object().expect("problem object").len(),
+            6,
+            "supervisory problem field count"
+        );
+        let serialized = body.to_string();
+        for &canary in self.canaries {
+            assert!(
+                !serialized.contains(canary),
+                "supervisory problem must remain value-free"
+            );
+        }
+        for &canary in extra_canaries {
+            assert!(
+                !serialized.contains(canary),
+                "supervisory problem must remain value-free"
+            );
+        }
+    }
+
+    async fn continued_page(
+        &self,
+        query: &str,
+        expected_status: PageStatus,
+        expected_ids: &[Uuid],
+    ) -> (SupervisoryReviewTaskPage, Uuid) {
+        let page = self.page(query).await;
+        assert_eq!(page.status, expected_status);
+        assert_eq!(supervisory_task_ids(&page), expected_ids);
+        let cursor = page
+            .next_cursor
+            .expect("supervisory page continuation cursor");
+        (page, cursor)
+    }
+
+    async fn refuse_changed_states(&self, base_query: &str, cursor: Uuid, states: &[Option<&str>]) {
+        for state in states {
+            let query = match state {
+                Some(state) => format!("{base_query}&state={state}&cursor={cursor}"),
+                None => format!("{base_query}&cursor={cursor}"),
+            };
+            self.problem(
+                &query,
+                registry_casework::problem::ProblemCode::ReviewResultExpired,
+                &[],
+            )
+            .await;
+        }
+    }
+}
+
+fn bounded_supervisory_project(issuer: &str) -> CaseworkProject {
+    let mut policy = project(issuer);
+    policy.inbox = InboxPolicy {
+        default_page_size: 2,
+        maximum_candidate_scan: 2,
+        maximum_source_reads: 2,
+        maximum_concurrent_source_reads: 1,
+        page_deadline_milliseconds: 5_000,
+    };
+    policy
+}
+
+async fn create_source_task(
+    app: &axum::Router,
+    database: &tokio_postgres::Client,
+    idp: &MockIdp,
+    subject_id: &str,
+    reference: &str,
+) -> Uuid {
+    create_task(
+        app,
+        database,
+        idp,
+        &review_request_for_subject(subject_id, reference, &idp.issuer()),
+    )
+    .await
+    .1
+}
+
+fn supervisory_task_ids(page: &SupervisoryReviewTaskPage) -> Vec<Uuid> {
+    page.items.iter().map(|task| task.task_id).collect()
+}
+
+fn assert_supervisory_row(
+    task: &SupervisoryReviewTask,
+    queue: &str,
+    state: SupervisoryReviewTaskState,
+    expect_accountability: bool,
+) {
+    assert_eq!(task.queue, queue);
+    assert_eq!(task.state, state);
+    assert_eq!(
+        task.accountability_event_id.is_some(),
+        expect_accountability
+    );
+    assert!(task.staffing_diagnostic.is_none());
+}
+
+fn source_auth<'a>(
+    token: &'a BearerToken,
+    profile: &'a str,
+    source: &'a BearerToken,
+) -> CaseworkAuth<'a> {
+    CaseworkAuth::new(token, profile).with_source_credential(
+        registry_casework_client::HumanSourceCredential::new(source, "reviewer-source"),
+    )
+}
+
+#[tokio::test]
+async fn supervisory_state_filter_retrieves_open_beyond_first_page_and_projects_held_and_decided_over_http(
+) {
+    let idp = MockIdp::start().await;
+    let mut policy = project(&idp.issuer());
+    policy.inbox.default_page_size = 2;
+    let (app, _, _, _, _, _, database) = app_with_project(&idp, policy).await;
+    let (client, server) = native_review_client(app.clone()).await;
+
+    let supervisor = human_token(&idp, "supervisor", "supervisor");
+    let reviewer = human_token(&idp, "reviewer", "staff");
+    let reviewer_raw = reviewer_token(&idp);
+    let colleague_raw = colleague_token(&idp);
+    let producer = BearerToken::new(token(&idp)).expect("synthetic producer bearer");
+
+    let (_, held_1) = create_answer_task(&app, &database, &idp, "state-held-1").await;
+    let (_, decided_1) = create_answer_task(&app, &database, &idp, "state-decided-1").await;
+    let (closed_1_request, closed_1) =
+        create_answer_task(&app, &database, &idp, "state-closed-1").await;
+    let (_, held_2) = create_answer_task(&app, &database, &idp, "state-held-2").await;
+    let (_, open_1) = create_answer_task(&app, &database, &idp, "state-open-1").await;
+    let (_, open_2) = create_answer_task(&app, &database, &idp, "state-open-2").await;
+    let (_, intake_open) = create_answer_task(&app, &database, &idp, "state-intake-open").await;
+    let (_, other_open) = create_answer_task(&app, &database, &idp, "state-other-open").await;
+
+    database
+        .batch_execute(
+            "INSERT INTO casework_teams(team_id,revision) VALUES('other-team',1);
+             INSERT INTO casework_queue_service(queue_id,team_id,revision)
+             VALUES('intake','review-team',1),('other','other-team',1);",
+        )
+        .await
+        .expect("seed additional queues");
+    for (queue_id, task_id) in [("intake", intake_open), ("other", other_open)] {
+        database
+            .execute(
+                "UPDATE casework_review_tasks SET queue_id=$1 WHERE task_id=$2",
+                &[&queue_id, &task_id],
+            )
+            .await
+            .expect("route open task");
+    }
+
+    claim_task_over_http(&app, held_1, &reviewer_raw, "claim-state-held-1").await;
+    claim_task_over_http(&app, decided_1, &reviewer_raw, "claim-state-decided-1").await;
+    client
+        .decide_review_task(
+            CaseworkAuth::new(&reviewer, "staff"),
+            decided_1,
+            2,
+            "decide-state-decided-1",
+            &answer_decision(),
+        )
+        .await
+        .expect("decide task");
+    client
+        .cancel_review_request(
+            CaseworkAuth::new(&producer, "producer"),
+            &closed_1_request,
+            "cancel-state-closed-1",
+            &registry_casework_core::ReviewCancelRequest {
+                subject: closed_1_request.subject.clone(),
+                reason: "cancel-reason-canary".to_owned(),
+            },
+        )
+        .await
+        .expect("producer closes task");
+    claim_task_over_http(&app, held_2, &colleague_raw, "claim-state-held-2").await;
+
+    let canaries = [
+        "reviewer",
+        "colleague",
+        "private-reason-canary",
+        "producer-result-canary",
+        "cancel-reason-canary",
+    ];
+    let probe = SupervisoryProbe {
+        app: &app,
+        idp: &idp,
+        with_source: false,
+        canaries: &canaries,
+    };
+
+    // Unfiltered control: two full default pages precede the first open task.
+    let mut cursor = None;
+    for (expected_ids, expect_cursor, allow_open) in [
+        ([held_1, decided_1], true, false),
+        ([closed_1, held_2], true, false),
+        ([open_1, open_2], false, true),
+    ] {
+        let page = client
+            .supervisory_review_tasks(
+                CaseworkAuth::new(&supervisor, "supervisor"),
+                &SupervisoryReviewTaskQuery {
+                    queue: Some("review".to_owned()),
+                    cursor,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("unfiltered supervisory page")
+            .value;
+        assert_eq!(supervisory_task_ids(&page), expected_ids);
+        assert_eq!(page.status, PageStatus::Complete);
+        assert_eq!(page.next_cursor.is_some(), expect_cursor);
+        if !allow_open {
+            assert!(page
+                .items
+                .iter()
+                .all(|task| task.state != SupervisoryReviewTaskState::Open));
+        }
+        cursor = page.next_cursor;
+    }
+
+    // state=open retrieves the first open task directly on page 1 despite two earlier full pages.
+    let open_page = probe
+        .complete_page("queue=review&state=open", &[open_1, open_2])
+        .await;
+    for task in &open_page.items {
+        assert_supervisory_row(task, "review", SupervisoryReviewTaskState::Open, false);
+    }
+
+    // Omitting queue still restricts state=open to queues the supervisor's team serves.
+    probe
+        .complete_page("state=open&limit=10", &[open_1, open_2, intake_open])
+        .await;
+
+    // state=held returns only claimed tasks, without holder identities or extra fields.
+    let held_page = probe
+        .complete_page("queue=review&state=held", &[held_1, held_2])
+        .await;
+    for task in &held_page.items {
+        assert_supervisory_row(task, "review", SupervisoryReviewTaskState::Held, false);
+        assert_eq!(task.revision, 2);
+    }
+
+    // state=decided returns both decided tasks (with accountabilityEventId) and producer-closed
+    // tasks (projected as decided without accountabilityEventId).
+    let decided_page = probe
+        .complete_page("queue=review&state=decided", &[decided_1, closed_1])
+        .await;
+    assert_supervisory_row(
+        &decided_page.items[0],
+        "review",
+        SupervisoryReviewTaskState::Decided,
+        true,
+    );
+    assert_supervisory_row(
+        &decided_page.items[1],
+        "review",
+        SupervisoryReviewTaskState::Decided,
+        false,
+    );
+
+    // Invalid state values (including internal DB state names) are refused value-free as 400.
+    for invalid in ["claimed", "closed", "OPEN", "", "invalid-state-canary"] {
+        probe
+            .problem(
+                &format!("queue=review&state={invalid}"),
+                registry_casework::problem::ProblemCode::RequestInvalid,
+                &["invalid-state-canary", "claimed", "closed"],
+            )
+            .await;
+    }
+
+    server.abort();
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn supervisory_state_filter_combines_with_queue_and_request_id_and_binds_continuation_scope_over_http(
+) {
+    let idp = MockIdp::start().await;
+    let mut policy = project(&idp.issuer());
+    policy.review_policies[0].stages[0].required_approvals = 3;
+    let (app, _, _, _, _, _, database) = app_with_project(&idp, policy).await;
+    database
+        .execute(
+            "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind)
+             VALUES('review-team',$1,'third-reviewer','staff')",
+            &[&idp.issuer()],
+        )
+        .await
+        .expect("seed third reviewer");
+    database
+        .execute(
+            "INSERT INTO casework_queue_service(queue_id,team_id,revision)
+             VALUES('intake','review-team',1)",
+            &[],
+        )
+        .await
+        .expect("seed intake queue");
+
+    let (_, earlier_open) = create_answer_task(&app, &database, &idp, "state-scope-earlier").await;
+    let target_body = review_request_for_subject(
+        "state-scope-source-canary",
+        "state-scope-target",
+        &idp.issuer(),
+    );
+    let (target_request, _) = create_task(&app, &database, &idp, &target_body).await;
+    let target_tasks: Vec<Uuid> = database
+        .query(
+            "SELECT task_id FROM casework_review_tasks
+             WHERE request_id=$1 ORDER BY created_at,task_id",
+            &[&target_request.request_id],
+        )
+        .await
+        .expect("target request tasks")
+        .iter()
+        .map(|row| row.get::<_, Uuid>(0))
+        .collect();
+    assert_eq!(target_tasks.len(), 3);
+    let (_, open_tail_1) = create_answer_task(&app, &database, &idp, "state-scope-open-1").await;
+    let (_, open_tail_2) = create_answer_task(&app, &database, &idp, "state-scope-open-2").await;
+
+    let (client, server) = native_review_client(app.clone()).await;
+    let supervisor = human_token(&idp, "supervisor", "supervisor");
+    let supervisor_source = source_token_for(&idp, "supervisor");
+    let reviewer = human_token(&idp, "reviewer", "staff");
+    let reviewer_source = source_token_for(&idp, "reviewer");
+    let colleague = human_token(&idp, "colleague", "staff");
+    let colleague_source = source_token_for(&idp, "colleague");
+
+    // Put the three tasks of target_request into distinct states: decided, held, open.
+    client
+        .claim_review_task(
+            source_auth(&reviewer, "staff", &reviewer_source),
+            target_tasks[0],
+            1,
+            "claim-target-decided",
+        )
+        .await
+        .expect("claim target task to decide");
+    client
+        .decide_review_task(
+            source_auth(&reviewer, "staff", &reviewer_source),
+            target_tasks[0],
+            2,
+            "decide-target-approved",
+            &registry_casework_client::ReviewTaskDecisionRequest {
+                decision: DecisionKind::Approve {
+                    outcome: "approved".into(),
+                    public_reason: None,
+                },
+            },
+        )
+        .await
+        .expect("approve first target task");
+    client
+        .claim_review_task(
+            source_auth(&colleague, "staff", &colleague_source),
+            target_tasks[1],
+            1,
+            "claim-target-held",
+        )
+        .await
+        .expect("claim second target task");
+
+    let canaries = ["state-scope-source-canary", "reviewer", "colleague"];
+    let probe = SupervisoryProbe {
+        app: &app,
+        idp: &idp,
+        with_source: true,
+        canaries: &canaries,
+    };
+    let request_id = target_request.request_id;
+
+    // Unfiltered control over queue + requestId returns all three tasks across states.
+    let unfiltered_target = client
+        .supervisory_review_tasks(
+            source_auth(&supervisor, "supervisor", &supervisor_source),
+            &SupervisoryReviewTaskQuery {
+                queue: Some("review".to_owned()),
+                request_id: Some(request_id),
+                limit: Some(10),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("unfiltered request lookup")
+        .value;
+    assert_eq!(
+        unfiltered_target
+            .items
+            .iter()
+            .map(|task| (task.task_id, task.state))
+            .collect::<Vec<_>>(),
+        vec![
+            (target_tasks[0], SupervisoryReviewTaskState::Decided),
+            (target_tasks[1], SupervisoryReviewTaskState::Held),
+            (target_tasks[2], SupervisoryReviewTaskState::Open),
+        ]
+    );
+
+    // Combined queue + requestId + state selects only the matching task in each state.
+    for (state_param, expected_task, expected_state, expect_accountability) in [
+        (
+            "decided",
+            target_tasks[0],
+            SupervisoryReviewTaskState::Decided,
+            true,
+        ),
+        (
+            "held",
+            target_tasks[1],
+            SupervisoryReviewTaskState::Held,
+            false,
+        ),
+        (
+            "open",
+            target_tasks[2],
+            SupervisoryReviewTaskState::Open,
+            false,
+        ),
+    ] {
+        let page = probe
+            .complete_page(
+                &format!("queue=review&requestId={request_id}&state={state_param}"),
+                &[expected_task],
+            )
+            .await;
+        assert_eq!(page.items[0].request_id, request_id);
+        assert_supervisory_row(
+            &page.items[0],
+            "review",
+            expected_state,
+            expect_accountability,
+        );
+    }
+
+    // Wrong queue combined with matching requestId and state yields an empty complete page.
+    probe
+        .complete_page(
+            &format!("queue=intake&requestId={request_id}&state=open"),
+            &[],
+        )
+        .await;
+
+    // Moving the open task to intake intersects queue, requestId, and state cleanly.
+    database
+        .execute(
+            "UPDATE casework_review_tasks SET queue_id='intake' WHERE task_id=$1",
+            &[&target_tasks[2]],
+        )
+        .await
+        .expect("move open target task to intake");
+    for (query, expected_ids) in [
+        (
+            format!("queue=intake&requestId={request_id}&state=open"),
+            vec![target_tasks[2]],
+        ),
+        (
+            format!("requestId={request_id}&state=open"),
+            vec![target_tasks[2]],
+        ),
+        (
+            format!("queue=review&requestId={request_id}&state=open"),
+            Vec::new(),
+        ),
+    ] {
+        let page = probe.complete_page(&query, &expected_ids).await;
+        if let Some(task) = page.items.first() {
+            assert_supervisory_row(task, "intake", SupervisoryReviewTaskState::Open, false);
+        }
+    }
+
+    // Continuation issued under state=open resumes with state=open, and is refused whenever
+    // the state filter changes (another state or omitted).
+    let mut cursor = None;
+    let mut open_cursor = None;
+    for (expected_task, expect_next) in [
+        (earlier_open, true),
+        (open_tail_1, true),
+        (open_tail_2, false),
+    ] {
+        let query = match cursor {
+            Some(c) => format!("queue=review&state=open&limit=1&cursor={c}"),
+            None => "queue=review&state=open&limit=1".to_owned(),
+        };
+        let page = probe.page(&query).await;
+        assert_eq!(page.status, PageStatus::Complete);
+        assert_eq!(supervisory_task_ids(&page), [expected_task]);
+        assert_eq!(page.next_cursor.is_some(), expect_next);
+        open_cursor = open_cursor.or(page.next_cursor);
+        cursor = page.next_cursor;
+    }
+    let open_cursor = open_cursor.expect("open page 1 cursor");
+
+    for changed_query in [
+        format!("queue=review&state=held&limit=1&cursor={open_cursor}"),
+        format!("queue=review&state=decided&limit=1&cursor={open_cursor}"),
+        format!("queue=review&limit=1&cursor={open_cursor}"),
+    ] {
+        probe
+            .problem(
+                &changed_query,
+                registry_casework::problem::ProblemCode::ReviewResultExpired,
+                &[],
+            )
+            .await;
+    }
+
+    // Unfiltered continuation resumes unfiltered, and is refused if a state filter is added.
+    let mut unfiltered_cursor = None;
+    for expected_task in [earlier_open, target_tasks[0]] {
+        let page = client
+            .supervisory_review_tasks(
+                source_auth(&supervisor, "supervisor", &supervisor_source),
+                &SupervisoryReviewTaskQuery {
+                    queue: Some("review".to_owned()),
+                    cursor: unfiltered_cursor,
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("unfiltered cursor page")
+            .value;
+        assert_eq!(supervisory_task_ids(&page), [expected_task]);
+        if unfiltered_cursor.is_none() {
+            unfiltered_cursor = Some(page.next_cursor.expect("unfiltered page 1 cursor"));
+        }
+    }
+    let unfiltered_cursor = unfiltered_cursor.expect("unfiltered cursor");
+
+    for added_state in ["open", "held", "decided"] {
+        probe
+            .problem(
+                &format!("queue=review&state={added_state}&limit=1&cursor={unfiltered_cursor}"),
+                registry_casework::problem::ProblemCode::ReviewResultExpired,
+                &[],
+            )
+            .await;
+    }
+
+    server.abort();
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn supervisory_state_filter_preserves_partial_page_continuations_and_refuses_state_changes_over_http(
+) {
+    let idp = MockIdp::start().await;
+    let (app, _, _, _, _, _, database) =
+        app_with_project(&idp, bounded_supervisory_project(&idp.issuer())).await;
+    let (client, server) = native_review_client(app.clone()).await;
+
+    let reviewer = human_token(&idp, "reviewer", "staff");
+    let reviewer_raw = reviewer_token(&idp);
+
+    // Earlier held and decided rows must be excluded before the bounded open scan.
+    let (_, earlier_held) = create_answer_task(&app, &database, &idp, "partial-earlier-held").await;
+    let (_, earlier_decided) =
+        create_answer_task(&app, &database, &idp, "partial-earlier-decided").await;
+    claim_task_over_http(
+        &app,
+        earlier_held,
+        &reviewer_raw,
+        "claim-partial-earlier-held",
+    )
+    .await;
+    claim_task_over_http(
+        &app,
+        earlier_decided,
+        &reviewer_raw,
+        "claim-partial-earlier-decided",
+    )
+    .await;
+    client
+        .decide_review_task(
+            CaseworkAuth::new(&reviewer, "staff"),
+            earlier_decided,
+            2,
+            "decide-partial-earlier-decided",
+            &answer_decision(),
+        )
+        .await
+        .expect("decide earlier task");
+
+    let mut open_tasks = Vec::new();
+    for (subject_id, reference) in [
+        ("concealed-partial-1", "partial-concealed-1"),
+        ("concealed-partial-2", "partial-concealed-2"),
+        ("visible-partial-1", "partial-visible-1"),
+        ("concealed-partial-3", "partial-concealed-3"),
+        ("visible-partial-2", "partial-visible-2"),
+    ] {
+        open_tasks.push(create_source_task(&app, &database, &idp, subject_id, reference).await);
+    }
+    let [concealed_1, concealed_2, visible_1, concealed_3, visible_2]: [Uuid; 5] =
+        open_tasks.try_into().expect("five open source tasks");
+    let all_tasks = [
+        earlier_held,
+        earlier_decided,
+        concealed_1,
+        concealed_2,
+        visible_1,
+        concealed_3,
+        visible_2,
+    ];
+
+    let canaries = [
+        "concealed-partial-1",
+        "concealed-partial-2",
+        "concealed-partial-3",
+        "visible-partial-1",
+        "visible-partial-2",
+        "reviewer",
+        "private-reason-canary",
+        "producer-result-canary",
+    ];
+    let probe = SupervisoryProbe {
+        app: &app,
+        idp: &idp,
+        with_source: true,
+        canaries: &canaries,
+    };
+
+    // Page 1 exhausts the scan budget on concealed open candidates and returns an empty partial
+    // page with an opaque continuation cursor.
+    let (_, empty_cursor) = probe
+        .continued_page(
+            "queue=review&state=open&limit=2",
+            PageStatus::BudgetExhausted,
+            &[],
+        )
+        .await;
+    assert!(
+        !all_tasks.contains(&empty_cursor),
+        "empty partial-page cursor must remain opaque"
+    );
+    probe
+        .refuse_changed_states(
+            "queue=review&limit=2",
+            empty_cursor,
+            &[Some("held"), Some("decided"), None],
+        )
+        .await;
+
+    // Resuming with the same state advances to a short partial page carrying its own opaque cursor.
+    let (short_page, short_cursor) = probe
+        .continued_page(
+            &format!("queue=review&state=open&limit=2&cursor={empty_cursor}"),
+            PageStatus::BudgetExhausted,
+            &[visible_1],
+        )
+        .await;
+    assert_supervisory_row(
+        &short_page.items[0],
+        "review",
+        SupervisoryReviewTaskState::Open,
+        false,
+    );
+    assert_ne!(short_cursor, empty_cursor);
+    assert!(
+        !all_tasks.contains(&short_cursor),
+        "short partial-page cursor must remain opaque"
+    );
+    probe
+        .refuse_changed_states(
+            "queue=review&limit=2",
+            short_cursor,
+            &[Some("held"), Some("decided"), None],
+        )
+        .await;
+
+    // Resuming the short partial cursor with the same state completes the filtered walk.
+    let final_page = probe
+        .complete_page(
+            &format!("queue=review&state=open&limit=2&cursor={short_cursor}"),
+            &[visible_2],
+        )
+        .await;
+    assert_supervisory_row(
+        &final_page.items[0],
+        "review",
+        SupervisoryReviewTaskState::Open,
+        false,
+    );
+
+    server.abort();
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn supervisory_state_filter_enforces_current_access_removal_between_pages_over_http() {
+    let idp = MockIdp::start().await;
+    let (app, _, revoked, _, _, _, database) =
+        app_with_project(&idp, bounded_supervisory_project(&idp.issuer())).await;
+
+    let concealed_1 = create_source_task(
+        &app,
+        &database,
+        &idp,
+        "concealed-access-1",
+        "access-concealed-1",
+    )
+    .await;
+    let concealed_2 = create_source_task(
+        &app,
+        &database,
+        &idp,
+        "concealed-access-2",
+        "access-concealed-2",
+    )
+    .await;
+    let (_, submitted_1) = create_answer_task(&app, &database, &idp, "access-submitted-1").await;
+    let source_1 = create_source_task(
+        &app,
+        &database,
+        &idp,
+        "access-source-canary-1",
+        "access-source-1",
+    )
+    .await;
+    let source_2 = create_source_task(
+        &app,
+        &database,
+        &idp,
+        "access-source-canary-2",
+        "access-source-2",
+    )
+    .await;
+    let (_, submitted_2) = create_answer_task(&app, &database, &idp, "access-submitted-2").await;
+    let all_tasks = [
+        concealed_1,
+        concealed_2,
+        submitted_1,
+        source_1,
+        source_2,
+        submitted_2,
+    ];
+
+    let canaries = [
+        "concealed-access-1",
+        "concealed-access-2",
+        "access-source-canary-1",
+        "access-source-canary-2",
+        "reviewer",
+    ];
+    let probe = SupervisoryProbe {
+        app: &app,
+        idp: &idp,
+        with_source: true,
+        canaries: &canaries,
+    };
+
+    // Capture an undisclosed partial-page checkpoint, a disclosed submitted anchor, and a
+    // disclosed current-source anchor while access is intact.
+    let (_, opaque_cursor) = probe
+        .continued_page(
+            "queue=review&state=open&limit=2",
+            PageStatus::BudgetExhausted,
+            &[],
+        )
+        .await;
+    assert!(!all_tasks.contains(&opaque_cursor));
+
+    let (_, submitted_cursor) = probe
+        .continued_page(
+            &format!("queue=review&state=open&limit=1&cursor={opaque_cursor}"),
+            PageStatus::Complete,
+            &[submitted_1],
+        )
+        .await;
+
+    let (_, source_cursor) = probe
+        .continued_page(
+            &format!("queue=review&state=open&limit=1&cursor={submitted_cursor}"),
+            PageStatus::Complete,
+            &[source_1],
+        )
+        .await;
+
+    // Revoking current-source access between pages expires a disclosed current-source anchor,
+    // while concealing later current-source rows behind submitted anchors, opaque checkpoints,
+    // and fresh reads.
+    revoked.store(true, Ordering::SeqCst);
+
+    probe
+        .problem(
+            &format!("queue=review&state=open&limit=1&cursor={source_cursor}"),
+            registry_casework::problem::ProblemCode::ReviewResultExpired,
+            &[],
+        )
+        .await;
+
+    let (_, after_revoked_cursor) = probe
+        .continued_page(
+            &format!("queue=review&state=open&limit=1&cursor={submitted_cursor}"),
+            PageStatus::BudgetExhausted,
+            &[],
+        )
+        .await;
+    assert!(!all_tasks.contains(&after_revoked_cursor));
+    probe
+        .complete_page(
+            &format!("queue=review&state=open&limit=1&cursor={after_revoked_cursor}"),
+            &[submitted_2],
+        )
+        .await;
+
+    let (_, after_source_1_cursor) = probe
+        .continued_page(
+            &format!("queue=review&state=open&limit=2&cursor={opaque_cursor}"),
+            PageStatus::BudgetExhausted,
+            &[submitted_1],
+        )
+        .await;
+    assert!(!all_tasks.contains(&after_source_1_cursor));
+    probe
+        .complete_page(
+            &format!("queue=review&state=open&limit=2&cursor={after_source_1_cursor}"),
+            &[submitted_2],
+        )
+        .await;
+
+    let mut fresh_cursor = None;
+    let mut fresh_ids = Vec::new();
+    for _ in 0..5 {
+        let query = match fresh_cursor {
+            Some(cursor) => format!("queue=review&state=open&limit=2&cursor={cursor}"),
+            None => "queue=review&state=open&limit=2".to_owned(),
+        };
+        let page = probe.page(&query).await;
+        fresh_ids.extend(supervisory_task_ids(&page));
+        fresh_cursor = page.next_cursor;
+        if fresh_cursor.is_none() {
+            assert_eq!(page.status, PageStatus::Complete);
+            break;
+        }
+        assert_eq!(page.status, PageStatus::BudgetExhausted);
+    }
+    assert_eq!(fresh_cursor, None);
+    assert_eq!(fresh_ids, [submitted_1, submitted_2]);
+
+    // Restoring source access confirms the current-source cursor remains valid until supervision
+    // membership is removed.
+    revoked.store(false, Ordering::SeqCst);
+    probe
+        .continued_page(
+            &format!("queue=review&state=open&limit=1&cursor={source_cursor}"),
+            PageStatus::Complete,
+            &[source_2],
+        )
+        .await;
+
+    // Removing directory supervision membership between pages expires every existing continuation
+    // and conceals all tasks on fresh filtered reads.
+    database
+        .execute(
+            "DELETE FROM casework_memberships WHERE subject='supervisor'",
+            &[],
+        )
+        .await
+        .expect("remove supervisor membership");
+
+    for (limit, cursor) in [
+        (2, opaque_cursor),
+        (1, submitted_cursor),
+        (1, source_cursor),
+    ] {
+        probe
+            .problem(
+                &format!("queue=review&state=open&limit={limit}&cursor={cursor}"),
+                registry_casework::problem::ProblemCode::ReviewResultExpired,
+                &[],
+            )
+            .await;
+    }
+    for fresh_query in ["queue=review&state=open&limit=10", "state=open&limit=10"] {
+        probe.complete_page(fresh_query, &[]).await;
+    }
+
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn supervisory_state_filter_reflects_claim_and_release_between_pages_without_stale_state_over_http(
+) {
+    let idp = MockIdp::start().await;
+    let (app, _, _, _, _, _, database) = app_with_database(&idp).await;
+    let (client, server) = native_review_client(app.clone()).await;
+
+    let reviewer = human_token(&idp, "reviewer", "staff");
+    let reviewer_source = source_token_for(&idp, "reviewer");
+
+    let mut tasks = Vec::new();
+    for index in 1..=4 {
+        tasks.push(
+            create_source_task(
+                &app,
+                &database,
+                &idp,
+                &format!("claim-release-source-canary-{index}"),
+                &format!("claim-release-{index}"),
+            )
+            .await,
+        );
+    }
+    let [task_1, task_2, task_3, task_4]: [Uuid; 4] = tasks.try_into().expect("four source tasks");
+
+    client
+        .claim_review_task(
+            source_auth(&reviewer, "staff", &reviewer_source),
+            task_3,
+            1,
+            "claim-initial-task-3",
+        )
+        .await
+        .expect("claim initial held task");
+
+    let canaries = [
+        "claim-release-source-canary-1",
+        "claim-release-source-canary-2",
+        "claim-release-source-canary-3",
+        "claim-release-source-canary-4",
+        "reviewer",
+    ];
+    let probe = SupervisoryProbe {
+        app: &app,
+        idp: &idp,
+        with_source: true,
+        canaries: &canaries,
+    };
+
+    // Walk state=open while claiming the anchor, claiming the next candidate, and releasing a
+    // later held task between pages.
+    let (open_page_1, open_cursor_1) = probe
+        .continued_page(
+            "queue=review&state=open&limit=1",
+            PageStatus::Complete,
+            &[task_1],
+        )
+        .await;
+    assert_supervisory_row(
+        &open_page_1.items[0],
+        "review",
+        SupervisoryReviewTaskState::Open,
+        false,
+    );
+    assert_eq!(open_page_1.items[0].revision, 1);
+
+    for (task_id, key) in [(task_1, "claim-open-anchor"), (task_2, "claim-open-next")] {
+        client
+            .claim_review_task(
+                source_auth(&reviewer, "staff", &reviewer_source),
+                task_id,
+                1,
+                key,
+            )
+            .await
+            .expect("claim open task");
+    }
+    client
+        .release_review_task(
+            CaseworkAuth::new(&reviewer, "staff"),
+            task_3,
+            2,
+            "release-into-open",
+        )
+        .await
+        .expect("release task into open state");
+
+    let (open_page_2, open_cursor_2) = probe
+        .continued_page(
+            &format!("queue=review&state=open&limit=1&cursor={open_cursor_1}"),
+            PageStatus::Complete,
+            &[task_3],
+        )
+        .await;
+    assert_supervisory_row(
+        &open_page_2.items[0],
+        "review",
+        SupervisoryReviewTaskState::Open,
+        false,
+    );
+    assert_eq!(open_page_2.items[0].revision, 3);
+
+    client
+        .claim_review_task(
+            source_auth(&reviewer, "staff", &reviewer_source),
+            task_4,
+            1,
+            "claim-open-tail",
+        )
+        .await
+        .expect("claim tail open task");
+
+    probe
+        .complete_page(
+            &format!("queue=review&state=open&limit=1&cursor={open_cursor_2}"),
+            &[],
+        )
+        .await;
+
+    // Walk state=held while releasing the anchor, releasing the next candidate, and claiming a
+    // later open task between pages.
+    let (held_page_1, held_cursor_1) = probe
+        .continued_page(
+            "queue=review&state=held&limit=1",
+            PageStatus::Complete,
+            &[task_1],
+        )
+        .await;
+    assert_supervisory_row(
+        &held_page_1.items[0],
+        "review",
+        SupervisoryReviewTaskState::Held,
+        false,
+    );
+    assert_eq!(held_page_1.items[0].revision, 2);
+
+    for (task_id, key) in [
+        (task_1, "release-held-anchor"),
+        (task_2, "release-held-next"),
+    ] {
+        client
+            .release_review_task(CaseworkAuth::new(&reviewer, "staff"), task_id, 2, key)
+            .await
+            .expect("release held task");
+    }
+    client
+        .claim_review_task(
+            source_auth(&reviewer, "staff", &reviewer_source),
+            task_3,
+            3,
+            "claim-into-held",
+        )
+        .await
+        .expect("claim task into held state");
+
+    let (held_page_2, held_cursor_2) = probe
+        .continued_page(
+            &format!("queue=review&state=held&limit=1&cursor={held_cursor_1}"),
+            PageStatus::Complete,
+            &[task_3],
+        )
+        .await;
+    assert_supervisory_row(
+        &held_page_2.items[0],
+        "review",
+        SupervisoryReviewTaskState::Held,
+        false,
+    );
+    assert_eq!(held_page_2.items[0].revision, 4);
+
+    client
+        .release_review_task(
+            CaseworkAuth::new(&reviewer, "staff"),
+            task_4,
+            2,
+            "release-held-tail",
+        )
+        .await
+        .expect("release tail held task");
+
+    probe
+        .complete_page(
+            &format!("queue=review&state=held&limit=1&cursor={held_cursor_2}"),
+            &[],
+        )
+        .await;
+
+    // Fresh filtered reads match the final live states without disclosing stale rows.
+    let final_open = probe
+        .complete_page(
+            "queue=review&state=open&limit=10",
+            &[task_1, task_2, task_4],
+        )
+        .await;
+    for task in &final_open.items {
+        assert_supervisory_row(task, "review", SupervisoryReviewTaskState::Open, false);
+        assert_eq!(task.revision, 3);
+    }
+    let final_held = probe
+        .complete_page("queue=review&state=held&limit=10", &[task_3])
+        .await;
+    assert_supervisory_row(
+        &final_held.items[0],
+        "review",
+        SupervisoryReviewTaskState::Held,
+        false,
+    );
+    assert_eq!(final_held.items[0].revision, 4);
+
+    server.abort();
+    idp.stop().await;
+}
+
 #[tokio::test]
 async fn decision_receipts_disclose_only_the_callers_retained_pinned_outcome_over_http() {
     let idp = MockIdp::start().await;

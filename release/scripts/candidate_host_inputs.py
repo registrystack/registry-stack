@@ -128,7 +128,7 @@ def expected_coordinator_workflow(stage, binding):
     # Coordinator uses the same checked definition at authoring and at runtime.
     project = stage / "source" / RECIPE / "coordinator/workflow"
     report = json.loads(subprocess.check_output([
-        str(tool), "--format", "json", "check", "--project", str(project), "--deny-warnings",
+        str(tool), "--format", "json", "check", str(project), "--deny-warnings",
     ], text=True, timeout=30, env={"LC_ALL": "C"}), object_pairs_hook=receipt_object)
     if (
         not isinstance(report, dict)

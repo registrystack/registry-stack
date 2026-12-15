@@ -66,6 +66,36 @@ function interfaceFields(name) {
   return [...body.matchAll(/^  (\w+)[?:]/gm)].map((match) => match[1]);
 }
 
+function exclusiveUnionFields(name) {
+  const declaration = clientDeclaration();
+  const start = declaration.indexOf(`export type ${name} = {`);
+  assert.notEqual(start, -1, `${name} is missing from client.d.ts`);
+  const split = declaration.indexOf('\n} & (\n', start);
+  assert.notEqual(split, -1, `${name} is missing its exclusive union arms in client.d.ts`);
+  const end = declaration.indexOf('\n)', split);
+  assert.notEqual(end, -1, `${name} has no closing parenthesis in client.d.ts`);
+
+  const shared = [...declaration.slice(start, split).matchAll(/^  (\w+)[?:]/gm)].map((match) => match[1]);
+  const unionBody = declaration.slice(split + '\n} & (\n'.length, end);
+  const arms = unionBody
+    .split(/^  \| \{\n/gm)
+    .slice(1)
+    .map((body) => {
+      const allowed = [];
+      const forbidden = [];
+      for (const [, field, optional, typeText] of body.matchAll(/^      (\w+)(\??):\s*(.+)$/gm)) {
+        if (optional === '?' && typeText.trim() === 'never') {
+          forbidden.push(field);
+        } else {
+          allowed.push(field);
+        }
+      }
+      return { allowed, forbidden };
+    });
+  assert.ok(arms.length > 0, `${name} declares no union arms in client.d.ts`);
+  return { shared, arms };
+}
+
 // The configuration members `client.d.ts` names by hand are only honest while
 // they are the members `src/convert.rs` actually reads out of the object a
 // caller passes. Both readers name every key as a string literal, either as
@@ -222,10 +252,17 @@ test('the handwritten request-batch input types preserve the common and item fie
 });
 
 test('the handwritten client configuration names exactly the keys the binding reads', () => {
-  // `token` is read by `token_provider_from_json`, which `config_from_json`
-  // delegates to, so it is added here rather than found in that body.
-  const read = [...configurationKeysRead('config_from_json'), 'token', 'authorization'].sort();
-  assert.deepEqual(interfaceFields('EvidenceClientConfig').sort(), read);
+  // `token` and `authorization` are read by `token_provider_from_json`, which
+  // `config_from_json` delegates to, and sit in mutually exclusive union arms.
+  const sharedRead = configurationKeysRead('config_from_json');
+  const { shared, arms } = exclusiveUnionFields('EvidenceClientConfig');
+  assert.deepEqual(shared.sort(), sharedRead);
+  assert.deepEqual(arms, [
+    { allowed: ['token'], forbidden: ['authorization'] },
+    { allowed: ['authorization'], forbidden: ['token'] },
+  ]);
+  const declared = [...new Set([...shared, ...arms.flatMap((arm) => arm.allowed)])].sort();
+  assert.deepEqual(declared, [...sharedRead, 'token', 'authorization'].sort());
 });
 
 test('the handwritten token configuration covers exactly the sources the binding accepts', () => {
@@ -315,4 +352,15 @@ test('the handwritten exchange context names exactly the keys the parser accepts
     interfaceFields('EvidenceExchangeContext').sort(),
     exchangeParserFields('Context'),
   );
+});
+
+test('the handwritten exchange authorization configuration names exactly the keys the parser accepts', () => {
+  const { shared, arms } = exclusiveUnionFields('EvidenceExchangeAuthorizationConfig');
+  assert.deepEqual(shared, ['client']);
+  assert.deepEqual(arms, [
+    { allowed: ['context', 'firstParty'], forbidden: ['remote'] },
+    { allowed: ['context', 'remote'], forbidden: ['firstParty'] },
+  ]);
+  const declared = [...new Set([...shared, ...arms.flatMap((arm) => arm.allowed)])].sort();
+  assert.deepEqual(declared, exchangeParserFields('Config'));
 });

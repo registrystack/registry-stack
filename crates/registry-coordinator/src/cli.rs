@@ -25,6 +25,11 @@ mod selected_binary;
 pub const CTL_REPORT_API_VERSION: &str =
     "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1";
 pub const CTL_REPORT_KIND: &str = "CoordinatorCtlReport";
+const RETAIN_PREVIEW_NOTICE: &str = "Preview only. Nothing was erased. Pass --apply to erase.";
+const RETAIN_PREVIEW_UNSUPPORTED_MESSAGE: &str =
+    "the Coordinator service refused the retention preview request";
+const RETAIN_PREVIEW_UNSUPPORTED_ADVICE: &str =
+    "This Coordinator does not support a retention preview. Nothing was erased. Upgrade the server, or pass --apply to erase.";
 #[derive(Parser)]
 #[command(
     name = "coordinatorctl",
@@ -150,7 +155,7 @@ enum Command {
     },
     /// Create a reviewed starter with a development plan in a new or empty directory.
     Init {
-        #[arg(long)]
+        #[arg(value_name = "DIRECTORY")]
         /// New or empty project directory; a directory with content is refused.
         directory: PathBuf,
         #[arg(long)]
@@ -164,9 +169,9 @@ enum Command {
     },
     /// Validate the workflow, Transforms and root YAML companions offline.
     ///
-    /// Supply `--project`, `--runtime-config`, or both. `--explain` requires `--project`.
+    /// Supply `PROJECT`, `--runtime-config`, or both. `--explain` requires `PROJECT`.
     Check {
-        #[arg(long)]
+        #[arg(value_name = "PROJECT")]
         /// Directory containing workflow.yaml and its declared code and contract assets.
         project: Option<PathBuf>,
         #[arg(long, requires = "project")]
@@ -186,7 +191,7 @@ enum Command {
     /// Explain a checked graph, mappings and execution bounds offline, or the helpers Transforms may call.
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Explain {
-        #[arg(long, required = true)]
+        #[arg(required = true, value_name = "PROJECT")]
         /// Directory containing workflow.yaml and its declared code and contract assets.
         project: Option<PathBuf>,
         #[command(subcommand)]
@@ -194,7 +199,7 @@ enum Command {
     },
     /// Export revision-pinned typed clients from the compiled workflow contract.
     Types {
-        #[arg(long)]
+        #[arg(value_name = "PROJECT")]
         /// Directory containing workflow.yaml and its declared code and contract assets.
         project: PathBuf,
         #[arg(long, value_enum)]
@@ -214,7 +219,7 @@ enum Command {
     },
     /// Run deterministic fixtures with a virtual clock and fake products offline.
     Test {
-        #[arg(long)]
+        #[arg(value_name = "PROJECT")]
         /// Directory containing workflow.yaml and its declared code and contract assets.
         project: PathBuf,
         #[arg(long)]
@@ -223,7 +228,7 @@ enum Command {
     },
     /// Build a new immutable package; existing output is never overwritten.
     Package {
-        #[arg(long)]
+        #[arg(value_name = "PROJECT")]
         /// Directory containing workflow.yaml and its declared code and contract assets.
         project: PathBuf,
         #[arg(long)]
@@ -427,14 +432,17 @@ enum Command {
         #[command(flatten)]
         service: Service,
     },
-    /// Erase eligible terminal payloads and preserve spent-key tombstones.
+    /// Preview eligible terminal payloads to erase, or pass --apply to erase them while preserving spent-key tombstones.
     Retain {
         #[arg(long)]
-        /// Erase only eligible terminal payloads older than this RFC 3339 timestamp.
+        /// Select eligible terminal payloads older than this RFC 3339 timestamp.
         before: chrono::DateTime<chrono::Utc>,
         #[arg(long,default_value_t=100,value_parser=clap::value_parser!(u32).range(1..=100))]
         /// Maximum number of records, from 1 through 100.
         limit: u32,
+        #[arg(long)]
+        /// Erase the eligible terminal payloads instead of previewing the eligible count.
+        apply: bool,
         #[command(flatten)]
         service: Service,
     },
@@ -492,7 +500,7 @@ fn check(
             "coordinator.command.usage",
             "check requires a project or runtime configuration",
         )
-        .suggest("Supply --project DIRECTORY, --runtime-config FILE, or both.")
+        .suggest("Supply PROJECT, --runtime-config FILE, or both.")
         .with_exit(2));
     }
     let mut report = Report::default();
@@ -737,14 +745,14 @@ fn probe_refusal(code: &'static str, message: &'static str) -> CoordinatorError 
     refusal
 }
 
-async fn remote(
+async fn remote_http(
     service: &Service,
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
     key: Option<&str>,
     peer_policy: PeerPolicy,
-) -> Result<Value> {
+) -> Result<(reqwest::StatusCode, Value)> {
     let mut url = service.url.clone().ok_or_else(|| {
         CoordinatorError::new(
             "service-required",
@@ -865,33 +873,120 @@ async fn remote(
         )
         .suggest("Check that --url names the Coordinator service origin, not another service.")
     })?;
+    Ok((status, value))
+}
+
+async fn remote(
+    service: &Service,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+    key: Option<&str>,
+    peer_policy: PeerPolicy,
+) -> Result<Value> {
+    let (status, value) = remote_http(service, method, path, body, key, peer_policy).await?;
     if !status.is_success() {
-        let (code, message, action) = if status.is_server_error() {
-            (
-                "service-unavailable",
-                "the service could not complete the operation",
-                "restore service availability and inspect the original run before attempting same-command recovery",
-            )
-        } else {
-            (
-                "service-refused",
-                "the authenticated service refused the operation",
-                "inspect caller policy and current run status before repeating the operation",
-            )
-        };
-        let problem = value["code"].as_str().and_then(ProblemCode::from_code);
-        let detail = value["detail"]
-            .as_str()
-            .map(escape_controls)
-            .filter(|text| text.len() <= 256)
-            .unwrap_or_else(|| message.to_owned());
-        return Err(CoordinatorError::new(
-            code,
-            with_reference(detail, problem, value["traceId"].as_str()),
-        )
-        .suggest(problem.and_then(refusal_advice).unwrap_or(action)));
+        return Err(remote_refusal(status, &value));
     }
     Ok(value)
+}
+
+fn remote_refusal(status: reqwest::StatusCode, value: &Value) -> CoordinatorError {
+    let (code, message, action) = if status.is_server_error() {
+        (
+            "service-unavailable",
+            "the service could not complete the operation",
+            "restore service availability and inspect the original run before attempting same-command recovery",
+        )
+    } else {
+        (
+            "service-refused",
+            "the authenticated service refused the operation",
+            "inspect caller policy and current run status before repeating the operation",
+        )
+    };
+    let problem = value["code"].as_str().and_then(ProblemCode::from_code);
+    let detail = value["detail"]
+        .as_str()
+        .map(escape_controls)
+        .filter(|text| text.len() <= 256)
+        .unwrap_or_else(|| message.to_owned());
+    CoordinatorError::new(
+        code,
+        with_reference(detail, problem, value["traceId"].as_str()),
+    )
+    .suggest(problem.and_then(refusal_advice).unwrap_or(action))
+}
+
+async fn retain(
+    service: &Service,
+    before: chrono::DateTime<chrono::Utc>,
+    limit: u32,
+    apply: bool,
+    peer_policy: PeerPolicy,
+) -> Result<Value> {
+    let body = if apply {
+        json!({"before": before, "limit": limit})
+    } else {
+        json!({"before": before, "limit": limit, "dryRun": true})
+    };
+    let (status, value) = remote_http(
+        service,
+        reqwest::Method::POST,
+        "/v1/retention",
+        Some(body),
+        None,
+        peer_policy,
+    )
+    .await?;
+    if !status.is_success() {
+        if !apply
+            && status == reqwest::StatusCode::BAD_REQUEST
+            && value["code"].as_str().and_then(ProblemCode::from_code)
+                == Some(ProblemCode::RequestInvalid)
+        {
+            return Err(CoordinatorError::new(
+                "service-refused",
+                with_reference(
+                    RETAIN_PREVIEW_UNSUPPORTED_MESSAGE.to_owned(),
+                    Some(ProblemCode::RequestInvalid),
+                    value["traceId"].as_str(),
+                ),
+            )
+            .suggest(RETAIN_PREVIEW_UNSUPPORTED_ADVICE));
+        }
+        return Err(remote_refusal(status, &value));
+    }
+    validate_retain_response(value, apply)
+}
+
+fn validate_retain_response(value: Value, apply: bool) -> Result<Value> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| malformed_retain_response(apply))?;
+    if apply {
+        if object.len() == 1 {
+            if let Some(erased) = object.get("erased").and_then(Value::as_u64) {
+                return Ok(json!({"applied": true, "erased": erased}));
+            }
+        }
+    } else if object.len() == 2 && object.get("dryRun").and_then(Value::as_bool) == Some(true) {
+        if let Some(eligible) = object.get("eligible").and_then(Value::as_u64) {
+            return Ok(json!({"applied": false, "dryRun": true, "eligible": eligible}));
+        }
+    }
+    Err(malformed_retain_response(apply))
+}
+
+fn malformed_retain_response(apply: bool) -> CoordinatorError {
+    let message = if apply {
+        "the service returned an unexpected retention response; retention outcome could not be confirmed"
+    } else {
+        "the service returned an unexpected retention preview response; retention outcome could not be confirmed"
+    };
+    CoordinatorError::new("service-unavailable", message).suggest(
+        "Check that --url names a matching Coordinator service and run coordinatorctl doctor before repeating the command.",
+    )
 }
 /// Name the problem code and trace identifier a refusal carries, so an
 /// operator can look the code up and find the request in the service's logs.
@@ -1373,18 +1468,9 @@ async fn execute(
         Command::Retain {
             before,
             limit,
+            apply,
             service,
-        } => {
-            remote(
-                service,
-                reqwest::Method::POST,
-                "/v1/retention",
-                Some(json!({"before":before,"limit":limit})),
-                None,
-                peer,
-            )
-            .await
-        }
+        } => retain(service, *before, *limit, *apply, peer).await,
     }
 }
 
@@ -1722,7 +1808,12 @@ pub async fn run() -> std::process::ExitCode {
                     }
                     print!("{}", render_human(&cli, &value));
                     print_explicit_settings(explicit_settings.as_deref().unwrap_or_default());
-                    Ok(())
+                    if matches!(cli.command, Command::Retain { apply: false, .. }) {
+                        use std::io::Write as _;
+                        writeln!(std::io::stderr().lock(), "{RETAIN_PREVIEW_NOTICE}")
+                    } else {
+                        Ok(())
+                    }
                 }
             };
             report_exit(written, u8::from(!ok))
@@ -1845,7 +1936,7 @@ fn render_human(cli: &Cli, value: &Value) -> String {
             for file in value["created"].as_array().into_iter().flatten() {
                 out.push_str(&format!("  {}\n", text(file)));
             }
-            out.push_str(&format!("next: coordinatorctl test --project {project}\n"));
+            out.push_str(&format!("next: coordinatorctl test {project}\n"));
             out
         }
         Command::Check { .. } | Command::Explain { .. } if value["steps"].is_array() => {

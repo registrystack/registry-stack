@@ -415,6 +415,7 @@ const UNKNOWN_QUEUE_MESSAGE: &str = "no queue in queues has this id";
 const UNKNOWN_QUEUE_ACTION: &str = "Name a queue declared under queues.";
 const UNKNOWN_CLOCK_MESSAGE: &str = "no clock in clocks has this id";
 const UNKNOWN_CLOCK_ACTION: &str = "Name a clock declared under clocks.";
+const INBOX_CONTINUATION_FLOOR_REASON: &str = "rechecking a current continuation anchor uses one source read and the next current task needs another";
 
 /// Refuses every `${...}` expression in `casework.yaml`: substitution applies
 /// to `runtime.yaml` only (CFG-SEC-2). The action names where the deployment
@@ -514,6 +515,20 @@ impl CaseworkProject {
         Reader::new(file)
             .with_hook(&mut hook)
             .decode::<Self>(bytes, &Expect::one(format))
+            .map_err(|mut report| {
+                for diagnostic in report.diagnostics_mut() {
+                    if diagnostic.code == "config.out-of-range"
+                        && matches!(
+                            diagnostic.path.as_str(),
+                            "/inbox/maximumSourceReads" | "/inbox/maximumCandidateScan"
+                        )
+                    {
+                        diagnostic.message.push_str(": ");
+                        diagnostic.message.push_str(INBOX_CONTINUATION_FLOOR_REASON);
+                    }
+                }
+                report
+            })
     }
 
     /// Discover exact local schema inputs without reading the filesystem.
@@ -2411,20 +2426,20 @@ pub struct InboxPolicy {
     pub default_page_size: usize,
     #[serde(
         default = "default_candidate_budget",
-        deserialize_with = "crate::typed::bounded_usize::<_, 1, 10_000>"
+        deserialize_with = "crate::typed::bounded_usize::<_, 2, 10_000>"
     )]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "registry_platform_yaml::BoundedU32<1, 10_000>")
+        schemars(with = "registry_platform_yaml::BoundedU32<2, 10_000>")
     )]
     pub maximum_candidate_scan: usize,
     #[serde(
         default = "default_source_read_budget",
-        deserialize_with = "crate::typed::bounded_usize::<_, 1, 10_000>"
+        deserialize_with = "crate::typed::bounded_usize::<_, 2, 10_000>"
     )]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "registry_platform_yaml::BoundedU32<1, 10_000>")
+        schemars(with = "registry_platform_yaml::BoundedU32<2, 10_000>")
     )]
     pub maximum_source_reads: usize,
     #[serde(
@@ -2475,11 +2490,16 @@ impl InboxPolicy {
         if self.default_page_size == 0 || self.default_page_size > 100 {
             out_of_range("defaultPageSize", "a whole number from 1 to 100");
         }
-        if self.maximum_candidate_scan > 10_000 {
-            out_of_range("maximumCandidateScan", "a whole number of at most 10000");
-        }
-        if self.maximum_source_reads == 0 {
-            out_of_range("maximumSourceReads", "a whole number of at least 1");
+        for (member, value) in [
+            ("maximumCandidateScan", self.maximum_candidate_scan),
+            ("maximumSourceReads", self.maximum_source_reads),
+        ] {
+            if !(2..=10_000).contains(&value) {
+                out_of_range(
+                    member,
+                    &format!("a whole number from 2 to 10000: {INBOX_CONTINUATION_FLOOR_REASON}"),
+                );
+            }
         }
         if self.maximum_concurrent_source_reads == 0 || self.maximum_concurrent_source_reads > 32 {
             out_of_range(

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use registry_casework_breg::{BregContextExport, PackageContextExportError};
 use registry_casework_core::{
-    valid_hook_destination_id, CaseworkProject, ConfigLoadError, SEALED_V052_PROJECT_API_VERSION,
+    valid_hook_destination_id, CaseworkProject, ConfigLoadError, TaskGrantBounds,
+    SEALED_V052_PROJECT_API_VERSION,
 };
 use registry_platform_audit::{
     AuditDestination, AuditDestinationError, AuditDestinationKind, MAX_AUDIT_RETAIN_DAYS,
@@ -40,7 +41,9 @@ use registry_platform_oidc::{
     IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError,
     TokenVerifierConfig,
 };
-use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Report, RetiredApiVersion};
+use registry_platform_yaml::{
+    escape_pointer_segment, Diagnostic, LocalId, Report, RetiredApiVersion,
+};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
@@ -1707,6 +1710,19 @@ impl RuntimeConfig {
                 "cannot grant a casework.yaml taskTemplates.TEMPLATE_ID.resource that is not an absolute URI without userinfo or a fragment",
                 "Write each taskTemplates.TEMPLATE_ID.resource in casework.yaml as the absolute URI of the resource the grant is for.",
             ));
+        }
+        for template in templates {
+            if matches!(template.bounds, TaskGrantBounds::Breg { .. })
+                && valid_resource_uri(&template.resource)
+                && !authority
+                    .status_clients
+                    .values()
+                    .any(|resource| resource == &template.resource)
+            {
+                findings.push(RuntimeConfigError::MissingTaskStatusClient {
+                    template_id: LocalId::new(&template.id).ok().map(LocalId::into_string),
+                });
+            }
         }
     }
 
@@ -4860,6 +4876,560 @@ mod tests {
         assert!(!conflict.in_file());
         assert!(conflict.to_string().contains("registry_actor_kind"));
     }
+
+    const MISSING_STATUS_CLIENT_CODE: &str = "casework.runtime.missing-status-client";
+
+    fn task_template_project(
+        templates: Vec<registry_casework_core::TaskTemplate>,
+    ) -> CaseworkProject {
+        let mut project = CaseworkProject::from_slice(STANDALONE.as_bytes()).unwrap();
+        project.teams.push(registry_casework_core::TeamPolicy {
+            id: "reviewers".to_owned(),
+            label: "Reviewers".to_owned(),
+            serves: vec!["decisions".to_owned()],
+            member_profiles: vec!["staff".to_owned()],
+            supervisor_profiles: vec!["supervisor".to_owned()],
+        });
+        project.task_templates = templates;
+        project
+            .check()
+            .expect("task template fixture must pass CaseworkProject::check");
+        project
+    }
+
+    fn base_task_template(
+        id: &str,
+        resource: &str,
+        scope: &str,
+        bounds: registry_casework_core::TaskGrantBounds,
+    ) -> registry_casework_core::TaskTemplate {
+        registry_casework_core::TaskTemplate {
+            id: id.to_owned(),
+            version: "1".to_owned(),
+            label: format!("Task {id}"),
+            eligible_teams: vec!["reviewers".to_owned()],
+            eligible_profiles: vec!["staff".to_owned()],
+            source: "standalone".to_owned(),
+            review_policies: vec!["decision".to_owned()],
+            agent: registry_casework_core::IssuerPrincipal {
+                issuer: "https://identity.example.test".to_owned(),
+                subject: "task-agent".to_owned(),
+            },
+            client: "agent-client".to_owned(),
+            resource: resource.to_owned(),
+            scopes: vec![scope.to_owned()],
+            purpose: "prepare.summary".to_owned(),
+            bounds,
+            evidence_context: None,
+            subjects: BTreeMap::from([("reference".to_owned(), "reference".to_owned())]),
+            authorization_mode: registry_casework_core::TaskAuthorizationMode::Immediate,
+            lifetime_seconds: 900,
+        }
+    }
+
+    fn breg_task_template(
+        id: &str,
+        resource: &str,
+        operations: &[&str],
+    ) -> registry_casework_core::TaskTemplate {
+        base_task_template(
+            id,
+            resource,
+            "registry:records:access",
+            registry_casework_core::TaskGrantBounds::Breg {
+                permissions: vec![registry_casework_core::TaskPermission {
+                    collection: "facilities".to_owned(),
+                    operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+                }],
+            },
+        )
+    }
+
+    fn evidence_task_template(id: &str, resource: &str) -> registry_casework_core::TaskTemplate {
+        let mut template = base_task_template(
+            id,
+            resource,
+            "evidence:assertion:read",
+            registry_casework_core::TaskGrantBounds::Evidence {
+                requirement: "urn:example:requirement:adult".to_owned(),
+            },
+        );
+        template.evidence_context = Some(registry_casework_core::EvidenceRequesterContext {
+            requester_tags: vec!["casework-reviewer".to_owned()],
+            audience: "https://relying-party.example.test".to_owned(),
+        });
+        template
+    }
+
+    fn scheduling_task_template(
+        id: &str,
+        resource: &str,
+        authorization_mode: registry_casework_core::TaskAuthorizationMode,
+        lifetime_seconds: u64,
+    ) -> registry_casework_core::TaskTemplate {
+        let mut template = base_task_template(
+            id,
+            resource,
+            "scheduling:appointment:write",
+            registry_casework_core::TaskGrantBounds::Scheduling {
+                permissions: vec![registry_casework_core::SchedulingTaskPermission {
+                    service: "inspection".to_owned(),
+                    location: "central".to_owned(),
+                    actions: vec!["appointment.book".to_owned()],
+                }],
+            },
+        );
+        template.authorization_mode = authorization_mode;
+        template.lifetime_seconds = lifetime_seconds;
+        template
+    }
+
+    fn write_task_authority_fixture(
+        project: &CaseworkProject,
+        allowed_clients: &[&str],
+        status_clients: serde_json::Value,
+        mutate: impl FnOnce(&mut serde_json::Value),
+    ) -> (tempfile::TempDir, PathBuf) {
+        let temp =
+            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let package = temp.path().join("package");
+        let policy_bytes = serde_norway::to_string(project).unwrap().into_bytes();
+        write_package(
+            &package,
+            &BTreeMap::from([(POLICY_FILE.to_owned(), policy_bytes)]),
+            None,
+            &package_limits(),
+            PACKAGE_COMMAND,
+        )
+        .unwrap();
+        let mut value = operator_value(&package, temp.path());
+        value["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
+            json!(allowed_clients);
+        value["taskAuthority"] = json!({
+            "issuer": "https://casework.example.test",
+            "exchangeAudience": "urn:example:exchange",
+            "signingKeyRef": "secret:file/task-signer",
+            "statusClients": status_clients,
+        });
+        mutate(&mut value);
+        let path = write_operator(&value, temp.path());
+        (temp, path)
+    }
+
+    fn load_refused(path: &Path, reason: &str) -> RuntimeConfigError {
+        match RuntimeConfig::load(path, TEST_POSTURE) {
+            Ok(_) => panic!("{reason}"),
+            Err(error) => error,
+        }
+    }
+
+    fn assert_uncovered_finding(
+        code: &str,
+        pointer: &str,
+        message: &str,
+        action: &str,
+        expected_template_id: &str,
+        forbidden_values: &[&str],
+    ) {
+        let template_path = format!("taskTemplates.{expected_template_id}.resource");
+        assert_eq!(code, MISSING_STATUS_CLIENT_CODE);
+        assert_eq!(pointer, "/taskAuthority/statusClients");
+        assert!(
+            message.contains(&template_path),
+            "message must point to {template_path}: {message:?}"
+        );
+        assert!(
+            action.contains("statusClients")
+                && action.contains("allowedClients")
+                && action.contains(&template_path),
+            "suggestedAction must name statusClients, allowedClients, and {template_path}: {action:?}"
+        );
+        for forbidden in forbidden_values {
+            assert!(
+                !message.contains(forbidden) && !action.contains(forbidden),
+                "CFG-SEC-3 violation: echoed configured value {forbidden:?}: message={message:?} action={action:?}"
+            );
+        }
+    }
+
+    fn assert_uncovered_diagnostic(
+        diagnostic: &Diagnostic,
+        expected_template_id: &str,
+        forbidden_values: &[&str],
+    ) {
+        assert_eq!(diagnostic.severity, registry_platform_yaml::Severity::Error);
+        assert!(
+            diagnostic
+                .source
+                .as_ref()
+                .and_then(|source| source.line)
+                .is_some(),
+            "expected source line on diagnostic: {diagnostic:?}"
+        );
+        assert_uncovered_finding(
+            &diagnostic.code,
+            &diagnostic.path,
+            &diagnostic.message,
+            &diagnostic.suggested_action,
+            expected_template_id,
+            forbidden_values,
+        );
+    }
+
+    fn assert_uncovered_refusal(
+        path: &Path,
+        project: &CaseworkProject,
+        expected_template_id: &str,
+        forbidden_values: &[&str],
+        reason: &str,
+    ) {
+        let error = load_refused(path, reason);
+        assert!(error.in_file(), "refusal must be in_file: {error:?}");
+        assert_uncovered_finding(
+            error.code(),
+            &error.pointer(),
+            &error.to_string(),
+            &error.suggested_action(),
+            expected_template_id,
+            forbidden_values,
+        );
+        let report = startup_report(path, &error, TEST_POSTURE)
+            .expect("startup_report must format statusClients coverage refusal");
+        let checked = check_runtime(path, Some(project), false, TEST_POSTURE);
+        for diagnostics in [report.diagnostics(), checked.diagnostics.as_slice()] {
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert_uncovered_diagnostic(&diagnostics[0], expected_template_id, forbidden_values);
+        }
+    }
+
+    fn assert_task_authority_passes(path: &Path, project: &CaseworkProject, reason: &str) {
+        if let Err(error) = RuntimeConfig::load(path, TEST_POSTURE) {
+            panic!("{reason}: {error:?}");
+        }
+        let checked = check_runtime(path, Some(project), false, TEST_POSTURE);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    }
+
+    #[test]
+    fn breg_task_template_without_status_client_mapping_is_refused_at_startup_and_check() {
+        let project = task_template_project(vec![breg_task_template(
+            "facility-write",
+            "urn:breg:facility-registry",
+            &["update"],
+        )]);
+        let (_temp, path) =
+            write_task_authority_fixture(&project, &["agent-client"], json!({}), |_| {});
+        assert_uncovered_refusal(
+            &path,
+            &project,
+            "facility-write",
+            &[
+                "urn:breg:facility-registry",
+                "agent-client",
+                "https://casework.example.test",
+                "urn:example:exchange",
+            ],
+            "startup must refuse a BReg task template without a statusClients mapping",
+        );
+    }
+
+    #[test]
+    fn breg_task_template_with_mismatched_status_client_resource_is_refused_without_echoing_values()
+    {
+        let project = task_template_project(vec![breg_task_template(
+            "facility-update",
+            "urn:breg:facility-registry",
+            &["update"],
+        )]);
+        let (_temp, path) = write_task_authority_fixture(
+            &project,
+            &["agent-client", "other-status-client"],
+            json!({"other-status-client": "urn:breg:other-registry"}),
+            |_| {},
+        );
+        let forbidden = [
+            "urn:breg:facility-registry",
+            "urn:breg:other-registry",
+            "other-status-client",
+            "agent-client",
+        ];
+        assert_uncovered_refusal(
+            &path,
+            &project,
+            "facility-update",
+            &forbidden,
+            "startup must refuse a BReg task template whose resource is not mapped",
+        );
+
+        let config = RuntimeConfig::loader(TEST_POSTURE)
+            .load::<RuntimeConfig>(&path)
+            .unwrap()
+            .config;
+        let mut unvalidated_project = project.clone();
+        unvalidated_project.task_templates[0].id = "UNVALIDATED secret/id".to_owned();
+        let findings = config.findings(Some(&unvalidated_project));
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_uncovered_finding(
+            findings[0].code(),
+            &findings[0].pointer(),
+            &findings[0].to_string(),
+            &findings[0].suggested_action(),
+            "TEMPLATE_ID",
+            &[
+                "UNVALIDATED",
+                "secret/id",
+                "urn:breg:facility-registry",
+                "other-status-client",
+            ],
+        );
+    }
+
+    #[test]
+    fn breg_read_task_template_requires_a_matching_status_client_mapping() {
+        let project = task_template_project(vec![breg_task_template(
+            "facility-read",
+            "urn:breg:facility-registry",
+            &["get", "list"],
+        )]);
+
+        let (_temp, uncovered_path) =
+            write_task_authority_fixture(&project, &["agent-client"], json!({}), |_| {});
+        assert_uncovered_refusal(
+            &uncovered_path,
+            &project,
+            "facility-read",
+            &["urn:breg:facility-registry", "agent-client"],
+            "startup must also require statusClients coverage for BReg read templates",
+        );
+
+        let (_temp, covered_path) = write_task_authority_fixture(
+            &project,
+            &["agent-client", "breg-status"],
+            json!({"breg-status": "urn:breg:facility-registry"}),
+            |_| {},
+        );
+        assert_task_authority_passes(
+            &covered_path,
+            &project,
+            "mapped BReg read task template must pass startup validation",
+        );
+    }
+
+    #[test]
+    fn shared_status_client_mapping_covers_multiple_breg_task_templates() {
+        let project = task_template_project(vec![
+            breg_task_template("facility-write", "urn:breg:facility-registry", &["update"]),
+            breg_task_template("facility-read", "urn:breg:facility-registry", &["get"]),
+        ]);
+
+        let (_temp, single_path) = write_task_authority_fixture(
+            &project,
+            &["agent-client", "breg-status"],
+            json!({"breg-status": "urn:breg:facility-registry"}),
+            |_| {},
+        );
+        assert_task_authority_passes(
+            &single_path,
+            &project,
+            "one statusClients mapping must cover multiple BReg templates on that resource",
+        );
+
+        let (_temp, multi_path) = write_task_authority_fixture(
+            &project,
+            &["agent-client", "breg-status-blue", "breg-status-green"],
+            json!({
+                "breg-status-blue": "urn:breg:facility-registry",
+                "breg-status-green": "urn:breg:facility-registry"
+            }),
+            |_| {},
+        );
+        assert_task_authority_passes(
+            &multi_path,
+            &project,
+            "multiple statusClients entries for one resource must pass startup validation",
+        );
+    }
+
+    #[test]
+    fn multiple_uncovered_breg_task_templates_are_all_reported_in_one_pass() {
+        let project = task_template_project(vec![
+            breg_task_template("covered-write", "urn:breg:covered-registry", &["update"]),
+            breg_task_template("facility-write", "urn:breg:facility-registry", &["update"]),
+            breg_task_template("permit-read", "urn:breg:permit-registry", &["get"]),
+        ]);
+        let (_temp, path) = write_task_authority_fixture(
+            &project,
+            &["agent-client", "covered-status"],
+            json!({"covered-status": "urn:breg:covered-registry"}),
+            |_| {},
+        );
+        let forbidden = [
+            "urn:breg:covered-registry",
+            "urn:breg:facility-registry",
+            "urn:breg:permit-registry",
+            "covered-status",
+            "agent-client",
+            "taskTemplates.covered-write.resource",
+        ];
+
+        let error = load_refused(
+            &path,
+            "startup must refuse when any BReg task template resource is uncovered",
+        );
+        assert!(error.in_file());
+        assert_uncovered_finding(
+            error.code(),
+            &error.pointer(),
+            &error.to_string(),
+            &error.suggested_action(),
+            "facility-write",
+            &forbidden,
+        );
+
+        let report = startup_report(&path, &error, TEST_POSTURE)
+            .expect("startup_report must report every uncovered BReg task template");
+        let checked = check_runtime(&path, Some(&project), false, TEST_POSTURE);
+        for diagnostics in [report.diagnostics(), checked.diagnostics.as_slice()] {
+            assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+            assert_uncovered_diagnostic(&diagnostics[0], "facility-write", &forbidden);
+            assert_uncovered_diagnostic(&diagnostics[1], "permit-read", &forbidden);
+        }
+    }
+
+    #[test]
+    fn evidence_only_task_templates_remain_exempt_from_status_client_coverage() {
+        let evidence_only = task_template_project(vec![evidence_task_template(
+            "adult-check",
+            "urn:evidence:adult",
+        )]);
+        let (_temp, path) =
+            write_task_authority_fixture(&evidence_only, &["agent-client"], json!({}), |_| {});
+        assert_task_authority_passes(
+            &path,
+            &evidence_only,
+            "Evidence-only task templates must not require a statusClients mapping",
+        );
+
+        let mixed_covered = task_template_project(vec![
+            breg_task_template("facility-write", "urn:breg:facility-registry", &["update"]),
+            evidence_task_template("adult-check", "urn:evidence:adult"),
+        ]);
+        let (_temp, path) = write_task_authority_fixture(
+            &mixed_covered,
+            &["agent-client", "breg-status"],
+            json!({"breg-status": "urn:breg:facility-registry"}),
+            |_| {},
+        );
+        assert_task_authority_passes(
+            &path,
+            &mixed_covered,
+            "mixed project must pass when BReg is mapped and Evidence stays unmapped",
+        );
+
+        // Sharing a resource URI with an Evidence template does not exempt a BReg template.
+        let shared_uncovered = task_template_project(vec![
+            breg_task_template("facility-write", "urn:breg:shared-registry", &["update"]),
+            evidence_task_template("adult-check", "urn:breg:shared-registry"),
+        ]);
+        let (_temp, path) =
+            write_task_authority_fixture(&shared_uncovered, &["agent-client"], json!({}), |_| {});
+        assert_uncovered_refusal(
+            &path,
+            &shared_uncovered,
+            "facility-write",
+            &[
+                "urn:breg:shared-registry",
+                "agent-client",
+                "taskTemplates.adult-check.resource",
+            ],
+            "a BReg template sharing an Evidence resource must still require coverage",
+        );
+    }
+
+    #[test]
+    fn scheduling_task_templates_remain_exempt_from_status_client_coverage() {
+        let scheduling_only = task_template_project(vec![
+            scheduling_task_template(
+                "slot-immediate",
+                "urn:scheduling:appointments",
+                registry_casework_core::TaskAuthorizationMode::Immediate,
+                900,
+            ),
+            scheduling_task_template(
+                "slot-deferred",
+                "urn:scheduling:appointments",
+                registry_casework_core::TaskAuthorizationMode::Deferred,
+                3600,
+            ),
+        ]);
+        let (_temp, path) =
+            write_task_authority_fixture(&scheduling_only, &["agent-client"], json!({}), |_| {});
+        assert_task_authority_passes(
+            &path,
+            &scheduling_only,
+            "Scheduling templates must remain exempt from statusClients coverage",
+        );
+
+        let mixed = task_template_project(vec![
+            breg_task_template("facility-write", "urn:breg:facility-registry", &["update"]),
+            scheduling_task_template(
+                "slot-deferred",
+                "urn:scheduling:appointments",
+                registry_casework_core::TaskAuthorizationMode::Deferred,
+                3600,
+            ),
+        ]);
+        let (_temp, path) = write_task_authority_fixture(
+            &mixed,
+            &["agent-client", "breg-status"],
+            json!({"breg-status": "urn:breg:facility-registry"}),
+            |_| {},
+        );
+        assert_task_authority_passes(
+            &path,
+            &mixed,
+            "Scheduling templates must stay exempt alongside a covered BReg template",
+        );
+    }
+
+    #[test]
+    fn deferred_status_client_resource_defers_only_status_client_coverage() {
+        let project = task_template_project(vec![breg_task_template(
+            "facility-write",
+            "urn:breg:facility-registry",
+            &["update"],
+        )]);
+
+        let (_temp, deferred_path) = write_task_authority_fixture(
+            &project,
+            &["agent-client", "breg-status"],
+            json!({"breg-status": "${CASEWORK_OFFLINE_CHECK_BREG_RESOURCE}"}),
+            |_| {},
+        );
+        let checked = check_runtime(&deferred_path, Some(&project), false, TEST_POSTURE);
+        assert!(
+            checked.diagnostics.is_empty(),
+            "deferred statusClients value must defer coverage without false refusal: {:?}",
+            checked.diagnostics
+        );
+
+        let (_temp, unrelated_path) =
+            write_task_authority_fixture(&project, &["agent-client"], json!({}), |value| {
+                value["taskAuthority"]["issuer"] = json!("${CASEWORK_OFFLINE_CHECK_TASK_ISSUER}");
+            });
+        let checked = check_runtime(&unrelated_path, Some(&project), false, TEST_POSTURE);
+        assert_eq!(
+            checked.diagnostics.len(),
+            1,
+            "deferred taskAuthority.issuer must not hide missing statusClients coverage: {:?}",
+            checked.diagnostics
+        );
+        assert_uncovered_diagnostic(
+            &checked.diagnostics[0],
+            "facility-write",
+            &["urn:breg:facility-registry", "agent-client"],
+        );
+    }
 }
 
 #[derive(Debug, Error)]
@@ -4958,6 +5528,11 @@ pub enum RuntimeConfigError {
         reason: &'static str,
         action: &'static str,
     },
+    #[error(
+        "taskAuthority.statusClients must map an admitted client to the resource named by casework.yaml taskTemplates.{}.resource",
+        template_id.as_deref().unwrap_or("TEMPLATE_ID")
+    )]
+    MissingTaskStatusClient { template_id: Option<String> },
     #[error("{path} {reason}")]
     InvalidDelegatedStaffReader {
         path: String,
@@ -5030,6 +5605,7 @@ impl RuntimeConfigError {
             Self::DevelopmentOnly(_) => "authentication.oidc.issuers",
             Self::InvalidAuditDestination(error) => audit_field(error),
             Self::InvalidContextProviders => "contextProviders",
+            Self::MissingTaskStatusClient { .. } => "taskAuthority.statusClients",
             Self::UnconfiguredReviewCompletionDestination => "destinations.hooks",
             Self::PackageDigest(_) => "package.expectedDigest",
             // Located by `pointer` itself.
@@ -5153,6 +5729,7 @@ impl RuntimeConfigError {
             Self::AllowedClientsRequired { .. } => "casework.runtime.allowed-clients-required",
             Self::UnknownIssuerAccessProfile { .. } => "casework.runtime.unknown-access-profile",
             Self::InvalidTaskAuthority { .. } => "casework.runtime.invalid-task-authority",
+            Self::MissingTaskStatusClient { .. } => "casework.runtime.missing-status-client",
             Self::InvalidDelegatedStaffReader { .. } => {
                 "casework.runtime.invalid-delegated-staff-reader"
             }
@@ -5237,6 +5814,12 @@ impl RuntimeConfigError {
             }
             Self::InvalidTaskAuthority { action, .. }
             | Self::InvalidDelegatedStaffReader { action, .. } => action,
+            Self::MissingTaskStatusClient { template_id } => {
+                let template_id = template_id.as_deref().unwrap_or("TEMPLATE_ID");
+                return format!(
+                    "Map a client listed in an issuer entry's allowedClients to the exact resource URI from casework.yaml taskTemplates.{template_id}.resource under taskAuthority.statusClients."
+                );
+            }
             Self::InvalidDatabaseReference => {
                 "Write database.runtimeUrlRef and database.migrationUrlRef as secret references."
             }

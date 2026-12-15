@@ -1310,7 +1310,7 @@ python3 release/scripts/candidate_host_inputs.py verify-coordinator-receipt \
 ```
 
 The verifier checks the staged `coordinatorctl` hash and uses its offline
-`check --project` report to derive the workflow ID and semantic revision from
+`check PROJECT` report to derive the workflow ID and semantic revision from
 the staged source. The receipt's `coordinator` object records `workflow_id`,
 `workflow_revision`, `run_id`, and `state`. They must agree with the
 authenticated GET projection in `coordinator_runtime`, which records
