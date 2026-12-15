@@ -1964,6 +1964,124 @@ async fn discovery_requires_authentication_and_returns_no_unentitled_definitions
     );
 }
 
+async fn discover_acceptance_bundle(edit: impl FnOnce(&Path)) -> Value {
+    let prepared = prepare_fixture_with_pack_variant(
+        &"x".repeat(32),
+        "https://source.example.org",
+        &FixtureCeilings::deployment_defaults(),
+        AcceptancePackVariant::Base,
+        edit,
+    );
+    let deployment = DeploymentInputs::load(
+        &prepared.runtime_path,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .expect("discovery bundle loads");
+    let runtime = EvidenceRuntime::initialize_from_with_authenticator(deployment, authenticator())
+        .await
+        .expect("discovery runtime initializes");
+    let document = runtime
+        .discover(&access_token(None))
+        .await
+        .expect("authenticated discovery succeeds");
+    serde_json::to_value(document).expect("definitions serialize")
+}
+
+fn published_entry<'a>(entries: &'a Value, handle: &str) -> &'a Value {
+    entries
+        .as_array()
+        .expect("discovery lists the entries")
+        .iter()
+        .find(|entry| entry["handle"] == handle)
+        .expect("the caller can discover the entry")
+}
+
+#[tokio::test]
+async fn discovery_publishes_authored_display_and_omits_it_when_absent() {
+    let handle = "professional-licence-status";
+    let plain = discover_acceptance_bundle(|_| {}).await;
+    let definition = published_entry(&plain["definitions"], handle);
+    assert!(plain.get("issuerDisplay").is_none());
+    assert!(definition.get("label").is_none());
+    assert!(definition.get("display").is_none());
+    let active = published_entry(&definition["concepts"], "licence-active");
+    assert!(active.get("label").is_none());
+
+    let issuer = json!({
+        "label": {"en": "Registry", "fr": "Registre"},
+        "logo": {"uri": "https://example.org/seal.png", "altText": "Seal"}
+    });
+    let label = json!({"en": "Licence", "fr": "Permis"});
+    let display = json!({
+        "order": ["licence-expiry-category", "licence-active"],
+        "logo": {"uri": "https://example.org/card.png?v=3", "altText": {"en": "Licence"}},
+        "backgroundColor": "#12107C",
+        "textColor": "#FFFFFF"
+    });
+    let published = discover_acceptance_bundle(|root| {
+        mutate_acceptance_configuration(&root.join("evidence.yaml"), |config| {
+            config["issuer"]["display"] = issuer.clone();
+            let requirement = configuration_requirement_mut(config, handle);
+            requirement["label"] = label.clone();
+            requirement["display"] = display.clone();
+            requirement["concepts"][0]["label"] = json!("Active");
+        });
+    })
+    .await;
+    let definition = published_entry(&published["definitions"], handle);
+    assert_eq!(published["issuerDisplay"], issuer);
+    assert_eq!(definition["label"], label);
+    assert_eq!(definition["display"], display);
+    let active = published_entry(&definition["concepts"], "licence-active");
+    let expiry = published_entry(&definition["concepts"], "licence-expiry-category");
+    assert_eq!(active["label"], "Active");
+    assert!(expiry.get("label").is_none());
+}
+
+#[tokio::test]
+async fn discovery_names_the_claim_of_a_projected_structured_value() {
+    let published = discover_acceptance_bundle(|root| {
+        fs::write(
+            root.join("schemas/closed-structure.schema.yaml"),
+            include_bytes!("../../../products/evidence/fixtures/conformance/supported-values/schemas/closed-structure.schema.yaml"),
+        )
+        .expect("the reviewed schema is included in the bundle");
+        mutate_acceptance_configuration(&root.join("evidence.yaml"), |config| {
+            let requirement = configuration_requirement_mut(config, "adult-status");
+            let concepts = requirement["concepts"].as_array_mut().expect("concepts");
+            let mut record = json!({
+                "handle": "record",
+                "uri": "urn:example:fixture:concept:record",
+                "type": "reviewed-structured-value",
+                "required": false,
+                "constraints": {
+                    "schema": "urn:example:fixture:schema:closed-structure:v1",
+                    "maximumSerializedBytes": 512
+                }
+            });
+            concepts.push(record.clone());
+            record["handle"] = json!("details");
+            record["uri"] = json!("urn:example:fixture:concept:details");
+            record["sdJwtVc"] = json!({"claim": "status_details", "disclosure": "top-level"});
+            concepts.push(record);
+        });
+    })
+    .await;
+    let concepts = &published_entry(&published["definitions"], "adult-status")["concepts"];
+    for handle in ["is_adult", "record"] {
+        assert!(published_entry(concepts, handle)
+            .get("sdJwtVcClaim")
+            .is_none());
+    }
+    assert_eq!(
+        published_entry(concepts, "details")["sdJwtVcClaim"],
+        "status_details"
+    );
+}
+
 #[tokio::test]
 async fn discovery_omits_an_authority_shape_that_the_runtime_would_deny_as_ambiguous() {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
