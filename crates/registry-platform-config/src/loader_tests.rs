@@ -1084,6 +1084,38 @@ mod files {
 
     #[cfg(unix)]
     #[test]
+    fn trusted_ownership_remedy_clears_both_write_bits_only_in_production() {
+        let path = Path::new("/operator's config");
+        for (mode, last) in [(0o666, true), (0o777, false)] {
+            for (posture, permission, remove) in [
+                (Posture::Production, "go-w", 0o022_u32),
+                (Posture::Development, "o-w", 0o002_u32),
+            ] {
+                let check =
+                    |mode| require_trusted_entry(path, posture, 1000, 1000, mode, false, last);
+                let error = check(mode).expect_err("others can write the entry");
+                let diagnostic = error.deciding_diagnostic();
+                assert_eq!(diagnostic.code, "platform.runtime-config.unsafe-file");
+                let action = &diagnostic.suggested_action;
+                let command = format!("chmod {permission} -- '/operator'\\''s config'");
+                assert!(action.contains(&command), "{mode:o}: {action}");
+                assert!(!action.contains("--posture development"), "{action}");
+                check(mode & !remove).expect("one chmod fixes the entry");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trusted_ownership_allows_a_root_owned_sticky_ancestor() {
+        for posture in [Posture::Production, Posture::Development] {
+            require_trusted_entry(Path::new("/shared"), posture, 1000, 0, 0o1777, true, false)
+                .expect("a root-owned sticky ancestor is allowed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn trusted_ownership_refuses_a_foreign_owner_in_both_postures() {
         let (_guard, root) = directory();
         let path = root.join("foreign owner's");
@@ -1104,6 +1136,27 @@ mod files {
                 )));
                 assert!(diagnostic.suggested_action.contains("sudo"));
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trusted_ownership_remedy_for_a_foreign_owned_file_requires_chown() {
+        let path = Path::new("/operator's runtime.yaml");
+        for posture in [Posture::Production, Posture::Development] {
+            let check =
+                |owner| require_trusted_entry(path, posture, 1000, owner, 0o644, false, true);
+            let error = check(1001).expect_err("a foreign-owned file is refused");
+            let diagnostic = error.deciding_diagnostic();
+            assert_eq!(diagnostic.code, "platform.runtime-config.unsafe-file");
+            let action = &diagnostic.suggested_action;
+            assert!(
+                action.contains("chown 1000 -- '/operator'\\''s runtime.yaml'"),
+                "{action}"
+            );
+            assert!(action.contains("sudo"), "{action}");
+            assert!(!action.contains("move the file"), "{action}");
+            check(1000).expect("changing the owner to the runtime user fixes the file");
         }
     }
 
