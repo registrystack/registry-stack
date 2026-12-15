@@ -9593,7 +9593,7 @@ fn required_filter_alternatives(
     if kind == CompiledQueryKind::List && !compiled.is_empty() {
         let projected = crate::model::project_required_filters(&compiled, entity);
         let problem_bytes = crate::problem::filter_required_problem_bytes(&projected);
-        if problem_bytes > crate::problem::MAXIMUM_PROBLEM_BYTES {
+        if problem_bytes > crate::problem::MAXIMUM_FILTER_REQUIRED_BYTES {
             errors.push(Diagnostic::error(
                 "breg.access-profile.required-filters-too-large",
                 format!(
@@ -9602,7 +9602,7 @@ fn required_filter_alternatives(
                 ),
                 &format!(
                     "requiredFilters produces a query.filter-required problem response of {problem_bytes} bytes, exceeding the {}-byte limit",
-                    crate::problem::MAXIMUM_PROBLEM_BYTES
+                    crate::problem::MAXIMUM_FILTER_REQUIRED_BYTES
                 ),
             ));
         }

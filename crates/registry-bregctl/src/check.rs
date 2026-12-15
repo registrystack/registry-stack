@@ -1930,7 +1930,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.access-profile.required-filters-duplicate" => "Keep each field once per alternative, and each alternative once under requiredFilters.",
         "breg.access-profile.required-filters-field-not-filterable" => "Add the field to this permission's filterableFields, or remove it from requiredFilters.",
         "breg.access-profile.required-filters-field-not-equality-filterable" => "Choose a field whose type supports an eq filter, or remove it from requiredFilters.",
-        "breg.access-profile.required-filters-too-large" => "Reduce the serialized requiredFilters size without weakening the required criteria: remove redundant alternatives, shorten the fields' API names, or split the grant across narrower access profiles so the query.filter-required problem response fits within 8192 bytes.",
+        "breg.access-profile.required-filters-too-large" => "Reduce the serialized requiredFilters size without weakening the required criteria. Remove redundant alternatives, shorten the fields' API names, or split the grant across narrower access profiles so the query.filter-required problem response fits within 8128 bytes.",
         "breg.access-profile.lookup-grants-required" => "Add at least one lookup entry under lookups, or remove lookup from this permission's operations.",
         "breg.access-profile.lookup-operation-required" => "Add lookup to this permission's operations, or remove lookups from it.",
         "breg.access-profile.lookup-duplicate" => "Keep each lookup selector once under lookups and remove the duplicate entry.",
@@ -2767,7 +2767,7 @@ mod tests {
             severity: DiagnosticSeverity::Error,
             code: "breg.access-profile.required-filters-too-large".to_owned(),
             path: "recordTypes[id=person].accessProfiles[id=registrar].requiredFilters".to_owned(),
-            message: "requiredFilters produces a query.filter-required problem response of 8193 bytes, exceeding the 8192-byte limit".to_owned(),
+            message: "requiredFilters produces a query.filter-required problem response of 8129 bytes, exceeding the 8128-byte limit".to_owned(),
             related: Vec::new(),
         };
         let placed = place(
@@ -2796,7 +2796,7 @@ mod tests {
             placed.suggested_action.contains("redundant alternatives")
                 && placed.suggested_action.contains("API names")
                 && placed.suggested_action.contains("narrower access profiles")
-                && placed.suggested_action.contains("8192")
+                && placed.suggested_action.contains("8128 bytes")
                 && !placed.suggested_action.contains("or fields"),
             "guidance must preserve chosen criteria without suggesting removing a required field: {}",
             placed.suggested_action

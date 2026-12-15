@@ -14,6 +14,9 @@ pub const PROBLEM_TYPE_BASE: &str = "https://id.registrystack.org/problems/regis
 /// `application/problem+json` response body admitted by the BReg client.
 pub(crate) const MAXIMUM_PROBLEM_BYTES: usize = 8 * 1024;
 
+/// Leave 64 bytes in the client budget for additions to the Problem body.
+pub(crate) const MAXIMUM_FILTER_REQUIRED_BYTES: usize = MAXIMUM_PROBLEM_BYTES - 64;
+
 /// Resolve one public problem code to its type URI.
 #[must_use]
 pub fn type_uri(code: &str) -> String {
