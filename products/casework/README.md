@@ -442,9 +442,11 @@ two or more issuer entries and no `--issuer`, a `scopeClaim` other than
 `scope`, or an existing output file, opens no secret, and prints only the
 output path and counts.
 
-`check --runtime-config` checks authored configuration offline. Projects with
-BReg task templates also require `taskAuthority.statusClients` coverage at
-runtime validation and service startup, as
+`check --runtime-config` checks authored configuration offline. At runtime
+validation and service startup, Casework requires a matching
+`taskAuthority.statusClients` entry for each BReg template unless it is
+limited to Record reads (`get`, `lookup`, `list`, `revisions`, `snapshot`).
+Proposal reads and writes require a mapping, as
 [Status clients](https://docs.registrystack.org/reference/casework-task-grants/#status-clients)
 describes. `check
 --production` also reads the exact package input closure and points an unpaired

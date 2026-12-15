@@ -501,7 +501,9 @@ Within one page, several task slots for one request share one source observation
 repeats the source and Directory checks, and a continuation charges its anchor observation to the
 same source budget. Both `maximumSourceReads` and `maximumCandidateScan` therefore require at least
 2, reserving one source read to re-observe a current-source continuation anchor and at least one for
-a candidate. A BReg human context reads each chunk in one bounded HTTP batch under the original
+a candidate. At the minimum budget, a current-source continuation advances only if the
+next candidate is visible and returns `review.query-too-broad` if that candidate is concealed.
+A BReg human context reads each chunk in one bounded HTTP batch under the original
 caller and source profile, and every subject in it still passes its own disclosure and audit checks.
 
 This minimum of 2 is a breaking change for older configurations. `caseworkctl check` and
@@ -527,7 +529,10 @@ Measure representative source latency before raising budgets. A caseload preview
     crates/registry-caseworkctl/src/project.rs, check_impl, plan, apply, doctor, load_package;
     crates/registry-casework/src/config.rs, read_sealed_with_schemas;
     crates/registry-casework/src/review/inbox.rs;
-    crates/registry-casework/tests/support/inbox_pagination.rs;
+    crates/registry-casework/tests/support/inbox_pagination.rs
+    ordinary_continuation_charges_its_anchor_to_the_source_budget,
+    consecutive_current_source_tasks_advance_at_minimum_inbox_budgets,
+    mixed_current_and_submitted_tasks_advance_at_minimum_inbox_budgets;
     crates/registry-casework/src/review.rs, QueryTooBroad;
     crates/registry-casework/src/review/staffing.rs, caseload preview bound. */}
 

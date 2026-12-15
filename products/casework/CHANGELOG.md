@@ -16,12 +16,14 @@
   in a struct literal. Add `state: None` to preserve the unfiltered query.
 
 - BREAKING: Casework runtime checks and `casework serve` startup now refuse
-  any BReg task template (`bounds.type: breg`, including read-only templates)
-  whose `taskTemplates.<id>.resource` has no matching
-  `taskAuthority.statusClients` entry (`casework.runtime.missing-status-client`
-  at `/taskAuthority/statusClients`). Evidence-only and Scheduling templates
-  stay exempt, and per-request status enforcement is unchanged. Admit the
-  resource server's service client in its issuer entry's `allowedClients` and
+  BReg task templates (`bounds.type: breg`) without a `taskAuthority.statusClients`
+  entry matching `taskTemplates.<id>.resource` unless the template grants
+  only Record reads (`get`, `lookup`, `list`, `revisions`, `snapshot`).
+  Writes and Proposal `get` and `list` require coverage even when combined
+  with Record reads. Evidence-only and Scheduling templates stay exempt from
+  this check. Per-request status enforcement is unchanged. To resolve
+  `casework.runtime.missing-status-client` at `/taskAuthority/statusClients`,
+  admit the resource server's service client in its issuer entry's `allowedClients` and
   map it to that exact audience under `taskAuthority.statusClients` (templates
   for one resource share a mapping). See
   [Status clients](../../docs/site/src/content/docs/reference/casework-task-grants.mdx#status-clients).

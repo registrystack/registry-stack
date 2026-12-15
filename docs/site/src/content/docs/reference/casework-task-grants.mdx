@@ -174,7 +174,9 @@ A token without the claim, such as the agent's client-credentials bootstrap, is 
 
 `statusClients` maps each resource server's service client to one exact resource audience.
 These clients use `casework:grants:status`.
-Every BReg task template (`bounds.type: breg`), including read-only BReg templates, requires a matching `statusClients` mapping for `taskTemplates.<id>.resource` in `casework.yaml`.
+A BReg task template (`bounds.type: breg`) needs no matching `statusClients` entry if it grants only Record reads (`get`, `lookup`, `list`, `revisions`, `snapshot`).
+Any other permission requires a mapping for `taskTemplates.<id>.resource` in `casework.yaml`.
+This includes writes and Proposal `get` and `list`, even when combined with Record reads.
 Multiple BReg templates for one resource share a single mapping, and more than one status client can map to the same resource.
 
 `caseworkctl check --runtime-config` and `casework serve` startup refuse an uncovered or mismatched BReg template with `casework.runtime.missing-status-client` at `/taskAuthority/statusClients`.
@@ -185,11 +187,11 @@ Then map that client to the exact audience URI from `taskTemplates.<id>.resource
 In offline `caseworkctl check --runtime-config`, an unresolved `${...}` value under `/taskAuthority/statusClients` defers coverage checking until substitution.
 Unresolved expressions on other `taskAuthority` fields do not hide a missing mapping.
 
-Evidence-only and Scheduling task templates have no `statusClients` coverage rule.
-A BReg template still requires coverage when an Evidence template uses the same resource URI.
+Evidence-only templates are exempt and do not change the rule for BReg templates sharing their resource URI.
+Casework skips this startup check for Scheduling templates, but Scheduling needs a matching `statusClients` entry when `taskGrantStatus` lists authorities.
 Per-request enforcement at `GET /v1/task-grants/{grantId}/status` is unchanged.
 Casework still checks `casework:grants:status`, an admitted `statusClients` client, and an exact resource match against the grant.
-Configure the matching BReg `taskGrantStatus` entry for governed writes, as [task grants and standing agents](../breg-task-grants/) describes.
+The [BReg runtime](../breg-task-grants/#configure-current-status) requires a `taskGrantStatus` entry for each source issuer used by a task profile, even for Record reads alone.
 
 {/* Evidence: crates/registry-casework/src/auth.rs casework:grants:status;
     crates/registry-casework/src/task_grants.rs task_status, status_clients;
@@ -197,7 +199,9 @@ Configure the matching BReg `taskGrantStatus` entry for governed writes, as [tas
     crates/registry-casework/src/config.rs RuntimeConfig::check_task_authority,
     RuntimeConfigError::MissingTaskStatusClient, check_runtime, startup_report,
     breg_task_template_without_status_client_mapping_is_refused_at_startup_and_check,
-    breg_read_task_template_requires_a_matching_status_client_mapping,
+    requires_breg_status_client,
+    breg_record_reads_pass_with_or_without_a_status_client_mapping,
+    breg_mixed_permissions_and_proposal_reads_require_a_status_client_mapping,
     shared_status_client_mapping_covers_multiple_breg_task_templates,
     evidence_only_task_templates_remain_exempt_from_status_client_coverage,
     scheduling_task_templates_remain_exempt_from_status_client_coverage,
@@ -313,8 +317,8 @@ Keep deferred lifetimes no longer than the work needs.
 
 ### Resource-side status checks
 
-Offline reads can continue until the earlier access-token or grant deadline.
-BReg checks fresh status before new writes, later approval and application.
+BReg Record reads can continue until the earlier access-token or grant deadline.
+BReg checks fresh status for Proposal `get` and `list`, new writes, later approval and application.
 Scheduling deployments using deferred work configure `taskGrantStatus` and check fresh exact status before every capacity command and receipt replay.
 A Scheduling deployment that instead writes `taskGrantStatus: unchecked-final-fifteen-minutes` permits only authorisation with at most 900 seconds remaining.
 The final fifteen minutes of a deferred grant can also use this offline path, with that bounded stale-authority window.
@@ -326,7 +330,10 @@ Evidence wallet-delivery deferred offers carrying a task grant remain refused.
 
 [Registry Scheduling task grants](../scheduling-task-grants/) describes the Scheduling side.
 
-{/* Evidence: crates/registry-scheduling/src/auth.rs unchecked-final-fifteen-minutes */}
+{/* Evidence: crates/registry-scheduling/src/auth.rs unchecked-final-fifteen-minutes;
+    crates/registry-scheduling/src/service.rs status.check;
+    crates/registry-breg/src/postgres/proposal.rs admitted_proposal_read_client, list_proposals;
+    crates/registry-breg/src/postgres/mutation.rs check_task_authority. */}
 
 ### How long authority outlives a change
 
@@ -336,12 +343,12 @@ This table gives the longest time each piece of authority can keep working after
 | Piece of authority | Longest life | What cuts it short |
 | --- | --- | --- |
 | Task assertion | 60 seconds, or the grant deadline if that is earlier | Nothing after it is issued. Revoking the grant stops any new assertion, because each request rechecks the grant. |
-| Access token from token exchange | At most 300 seconds, per the [exchange step](#preview-and-approve); the exchange issuer's configuration sets it. BReg refuses a token that carries a task grant and was issued for more than 900 seconds. | Shorten the lifetime at the issuer. BReg mutations check fresh status and refuse the token once the grant is revoked. Scheduling checks fresh status when `taskGrantStatus` lists authorities; with `unchecked-final-fifteen-minutes` it does not, and a revoked grant keeps working for its last 900 seconds. BReg reads and Evidence do not check status, so a read keeps working until the token or the grant expires. |
+| Access token from token exchange | At most 300 seconds, per the [exchange step](#preview-and-approve); the exchange issuer's configuration sets it. BReg refuses a token that carries a task grant and was issued for more than 900 seconds. | Shorten the lifetime at the issuer. BReg checks fresh status for Proposal reads and new mutations and refuses them once the grant is revoked. Scheduling checks fresh status when `taskGrantStatus` lists authorities; with `unchecked-final-fifteen-minutes` it does not, and a revoked grant keeps working for its last 900 seconds. BReg Record reads and Evidence do not check status, so a read keeps working until the token or the grant expires. |
 | Immediate grant | 900 seconds | Revoke the grant; release, reassign or decide the task; change the subject; retire the template. Casework applies each at the next assertion request or status check. |
 | Deferred grant | 7 days (604800 seconds), the ceiling for `lifetimeSeconds` | The same actions as an immediate grant; the decision on the review task ends it. Write a shorter `lifetimeSeconds`. Withdrawing the officer's source access alone does not end it. |
 | Offline read at Evidence | The grant deadline, checked at admission and again immediately before release (a late result is refused with 403); the access token expiry is checked once, at admission | Keep Evidence grants at the 900-second immediate window. Deferred grants cannot carry Evidence bounds. |
 | Signing key set cached by a resource server | 600 seconds, plus 900 seconds served from the old key set while the issuer is unreachable, so up to 1500 seconds. BReg reads both values from its runtime file, with the same defaults. | List the key in the issuer entry's `revokedKeyIds` (`authentication.oidc.issuers.ISSUER_ID.revokedKeyIds` in BReg and Casework) and restart every instance; the list is read at startup and is local to that service. Also revoke the key at the issuer and at every other relying party. |
-| BReg status check of a task grant | One fresh check per mutation attempt, never cached. Each HTTP request times out after 5 seconds (3 seconds to connect), and the whole attempt, including getting the service credential, is cut off after 10 seconds. A failure or timeout refuses the mutation. | Nothing to configure; revoking the grant takes effect at the next attempt. |
+| BReg status check of a task grant | BReg checks each Proposal read and new mutation without caching. The transport allows 3 seconds to connect, 5 seconds per HTTP request and 10 seconds overall, but BReg limits the entire check to 5 seconds including the service credential. A failure or timeout blocks the operation. | Revocation takes effect at the next check. |
 
 Revoking a grant at Casework does not recall a token already issued.
 A resource server learns of the revocation only when it asks for status.
@@ -353,6 +360,7 @@ A resource server learns of the revocation only when it asks for status.
     products/evidence/OPERATOR-CONTRACT.md evaluation deadline;
     crates/registry-platform-oidc/src/lib.rs JwksFetcherConfig::defaults, tolerated_age;
     crates/registry-breg/src/runtime_config.rs JWKS cache defaults;
+    crates/registry-breg/src/mutation.rs check_task_authority;
     crates/registry-platform-oidc/src/task_grant.rs status check timeouts. */}
 
 ## Resume deferred work
