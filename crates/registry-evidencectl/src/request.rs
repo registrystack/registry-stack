@@ -771,25 +771,27 @@ pub(crate) fn ask(
         [answer] => serde_json::to_value(&answer.value)?,
         answers => serde_json::to_value(answers)?,
     };
+    let answer = value.as_bool().map(|yes| if yes { "yes" } else { "no" });
     match format {
-        OutputFormat::Human => {
-            let answer = match &value {
-                serde_json::Value::Bool(true) => "yes".to_owned(),
-                serde_json::Value::Bool(false) => "no".to_owned(),
-                _ => value.to_string(),
-            };
-            println!(
-                "Purpose: {purpose}\nSignature and request binding verified.\nAnswer: {answer}"
-            );
-        }
-        OutputFormat::Json => print_report_with_posture(
-            &report::success(
-                "ask",
-                "verified",
-                serde_json::json!({"purpose": purpose, "value": value}),
+        OutputFormat::Human => match (answer, args.subject.as_slice()) {
+            (Some(answer), [subject]) if !subject.contains('=') => println!(
+                "{} about {subject}: {answer} (purpose {purpose}, signature and request binding verified)",
+                definition.handle
             ),
-            Some(declared),
-        ),
+            _ => {
+                let display = answer.map_or_else(|| value.to_string(), str::to_owned);
+                println!(
+                    "Purpose: {purpose}\nSignature and request binding verified.\nAnswer: {display}"
+                );
+            }
+        },
+        OutputFormat::Json => {
+            let mut members = serde_json::json!({"purpose": purpose, "value": value});
+            if let Some(answer) = answer {
+                members["answer"] = answer.into();
+            }
+            print_report_with_posture(&report::success("ask", "verified", members), Some(declared));
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

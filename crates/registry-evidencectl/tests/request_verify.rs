@@ -169,28 +169,79 @@ fn ask_without_a_local_run_reports_recovery_and_leaves_the_saved_connection_alon
 fn ask_verifies_each_local_answer() {
     let fixture = Fixture::new();
     let _lock = fixture.local_run();
-    for (definition, subject, purpose, value) in [
-        ("adult-status", "adult", "age-check", "yes"),
-        ("adult-status", "minor", "age-check", "no"),
-        ("residence-region", "adult", "residence-check", "north"),
-    ] {
-        let output = fixture.ask(definition, subject, false);
+    for (subject, answer) in [("adult", "yes"), ("minor", "no")] {
+        let output = fixture.ask("adult-status", subject, false);
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
-        let text = String::from_utf8(output.stdout).unwrap().to_lowercase();
-        for expected in [purpose, value, "verified", "signature", "request binding"] {
-            assert!(text.contains(expected), "missing {expected}");
-        }
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("adult-status about {subject}: {answer} (purpose age-check, signature and request binding verified)\n")
+        );
     }
-    let explicit = fixture.ask("adult-status", "person:person_id=minor", true);
-    assert!(explicit.status.success());
-    assert!(explicit.stderr.is_empty());
-    let report: Value = serde_json::from_slice(&explicit.stdout).unwrap();
-    assert_eq!(report["command"], "ask");
-    assert_eq!(report["status"], "complete");
-    assert_eq!(report["outcome"], "verified");
+}
+
+#[test]
+fn ask_reports_verified_boolean_answers_alongside_typed_values() {
+    let fixture = Fixture::new();
+    let _lock = fixture.local_run();
+    for (subject, answer, value) in [("adult", "yes", true), ("minor", "no", false)] {
+        let report = fixture.verified_report("adult-status", subject);
+        assert_eq!(report["purpose"], "age-check");
+        assert_eq!(report["value"], value);
+        assert_eq!(report["answer"], answer);
+    }
+}
+
+#[test]
+fn ask_preserves_non_boolean_values_without_a_yes_or_no_answer() {
+    let fixture = Fixture::new();
+    let _lock = fixture.local_run();
+    let output = fixture.ask("residence-region", "adult", false);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        output.stdout,
+        b"Purpose: residence-check\nSignature and request binding verified.\nAnswer: \"north\"\n"
+    );
+    let report = fixture.verified_report("residence-region", "adult");
+    assert_eq!(report["purpose"], "residence-check");
+    assert_eq!(report["value"], "north");
+    assert!(report.get("answer").is_none());
+}
+
+#[test]
+fn ask_does_not_reduce_multiple_verified_booleans_to_one_answer() {
+    let fixture = Fixture::new();
+    let _lock = fixture.local_run();
+    let report = fixture.verified_report("adult-status", "multiple");
+    assert_eq!(report["value"].as_array().unwrap().len(), 2);
+    assert_eq!(report["value"][0]["value"], true);
+    assert_eq!(report["value"][1]["value"], false);
+    assert!(report.get("answer").is_none());
+}
+
+#[test]
+fn ask_keeps_explicit_selectors_private() {
+    let fixture = Fixture::new();
+    let _lock = fixture.local_run();
+    for subject in [
+        "person_id=minor",
+        "person:person_id=minor",
+        "person@local-subject-adult-status-v1:person_id=minor",
+    ] {
+        let output = fixture.ask("adult-status", subject, false);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            output.stdout,
+            b"Purpose: age-check\nSignature and request binding verified.\nAnswer: no\n"
+        );
+    }
+    let report = fixture.verified_report("adult-status", "person:person_id=minor");
     assert_eq!(report["purpose"], "age-check");
     assert_eq!(report["value"], false);
+    assert!(!report.to_string().contains("minor"));
+    assert_eq!(report["answer"], "no");
     let args = fs::read_to_string(fixture.evidence.with_extension("prepare.args")).unwrap();
     assert!(!args
         .lines()
@@ -240,6 +291,7 @@ fn ask_keeps_refusals_distinct_and_withholds_unverified_answers() {
             };
             assert!(message.contains(cause), "missing {cause}");
             assert!(!message.contains("yes") && !message.contains("verified no"));
+            assert!(!message.contains(": no (purpose"));
             if cause == "unavailable" {
                 assert!(message.contains("nothing"));
                 if !json {
@@ -1438,6 +1490,15 @@ impl Drop for EvidenceServer {
     }
 }
 
+fn optional_age_output() -> Value {
+    json!({
+        "handle": "is_senior",
+        "concept": "urn:registrystack:evidence:local:concept:adult-status:is_senior",
+        "form": {"type": "boolean"},
+        "required": false
+    })
+}
+
 fn definitions_document() -> Value {
     let definition = |handle: &str,
                       purpose: &str,
@@ -1470,6 +1531,16 @@ fn definitions_document() -> Value {
             }]
         })
     };
+    let mut adult = definition(
+        "adult-status",
+        "age-check",
+        vec![("person", "local-subject-adult-status-v1", "person_id")],
+        ("is_adult", json!({"type": "boolean"})),
+    );
+    adult["concepts"]
+        .as_array_mut()
+        .unwrap()
+        .push(optional_age_output());
     json!({
         "schema": "registry.evidence-definitions/v1",
         "assuranceProfile": "local",
@@ -1477,12 +1548,7 @@ fn definitions_document() -> Value {
         "issuedBy": "urn:registrystack:evidence:local:issuer",
         "providedBy": "urn:registrystack:evidence:local:provider",
         "definitions": [
-            definition(
-                "adult-status",
-                "age-check",
-                vec![("person", "local-subject-adult-status-v1", "person_id")],
-                ("is_adult", json!({"type": "boolean"})),
-            ),
+            adult,
             definition(
                 "residence-region",
                 "residence-check",
@@ -1596,6 +1662,17 @@ impl Fixture {
         output
     }
 
+    fn verified_report(&self, definition: &str, subject: &str) -> Value {
+        let output = self.ask(definition, subject, true);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], "ask");
+        assert_eq!(report["status"], "complete");
+        assert_eq!(report["outcome"], "verified");
+        report
+    }
+
     fn local_run(&self) -> fs::File {
         self.server.development.store(true, Ordering::Relaxed);
         let state = self._temporary.path().join("state");
@@ -1654,7 +1731,7 @@ impl Fixture {
                     "concept": "urn:registrystack:evidence:local:concept:adult-status:is_adult",
                     "form": {"type": "boolean"},
                     "required": true
-                }]),
+                }, optional_age_output()]),
                 vec!["person"],
             ),
             "residence-region" => (
@@ -1840,7 +1917,7 @@ impl Fixture {
         } else {
             json!(subject != "minor")
         };
-        let payload = json!({
+        let mut payload = json!({
             "schema": "registry.assertion-evidence/v1",
             "assuranceProfile": "local",
             "subjectBinding": "audience-scoped",
@@ -1864,6 +1941,15 @@ impl Fixture {
                 "value": value
             }]
         });
+        if subject == "multiple" {
+            payload["supportedValues"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "providesValueFor": definition["concepts"][1]["concept"],
+                    "value": false
+                }));
+        }
         let protected = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&json!({
                 "alg": "ES256",
