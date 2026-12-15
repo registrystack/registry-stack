@@ -1780,17 +1780,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                     || successor_plan == Some(SuccessorPlanContent::LegacyDisplayOnly))
         })
         .map(|archive| {
-            let catalog = ExpectedManagedCatalog::compiled(
-                &request
-                    .package
-                    .registry()
-                    .with_migration_baseline_schema(archive.migration_baseline()),
-            );
-            if archive.predates_hook_retention_function() {
-                catalog.v059_predecessor()
-            } else {
-                catalog
-            }
+            ExpectedManagedCatalog::for_predecessor(request.package.registry(), archive)
         });
     let successor_catalog_check = || {
         if upgrades_proposal_store {
@@ -1798,11 +1788,14 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         } else {
             predecessor_catalog
                 .as_ref()
-                .map(|catalog| SuccessorCatalogCheck::RetainedRelease {
-                    catalog,
-                    migration_role: request.roles.migration,
-                    runtime_role: request.roles.runtime,
-                })
+                .map(
+                    |(catalog, current_installation)| SuccessorCatalogCheck::RetainedRelease {
+                        catalog,
+                        current_installation: current_installation.as_ref(),
+                        migration_role: request.roles.migration,
+                        runtime_role: request.roles.runtime,
+                    },
+                )
         }
     };
     // A fresh initial activation rehearses its begin, DDL, and grants in a

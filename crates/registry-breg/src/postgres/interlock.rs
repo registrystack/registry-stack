@@ -36,8 +36,8 @@ use crate::package::{CompiledRegistryMigrationBaseline, MAX_MIGRATION_STATEMENTS
 use super::{
     catalog::{
         fingerprint_catalog, install_registry_state_schema, managed_schema_fingerprint,
-        pre_1_0_attachment_verification_present, registry_state_shape, verify_managed_catalog,
-        ExpectedManagedCatalog, RegistryStateShape,
+        pre_1_0_attachment_verification_present, registry_state_shape, verify_active_catalog,
+        verify_managed_catalog, ExpectedManagedCatalog, RegistryStateShape,
     },
     config::ConnectionTls,
     migration_ledger::{
@@ -92,6 +92,7 @@ pub(crate) struct MaintenanceTransition<'a> {
 pub(crate) enum SuccessorCatalogCheck<'a> {
     RetainedRelease {
         catalog: &'a ExpectedManagedCatalog,
+        current_installation: Option<&'a ExpectedManagedCatalog>,
         migration_role: &'a SqlIdentifier,
         runtime_role: &'a SqlIdentifier,
     },
@@ -2651,28 +2652,51 @@ impl DedicatedApplyConnection {
         migration_role: &SqlIdentifier,
         runtime_role: &SqlIdentifier,
     ) -> Result<Option<&'static str>> {
+        self.active_catalog_finding(
+            expected,
+            expected_catalog,
+            None,
+            migration_role,
+            runtime_role,
+        )
+        .await
+        .map(|(_, finding)| finding)
+    }
+
+    /// Return the exact inventory to recheck if reconciliation reverts.
+    pub(crate) async fn active_catalog_finding<'a>(
+        &mut self,
+        expected: &ExpectedRegistryIdentity,
+        expected_catalog: &'a ExpectedManagedCatalog,
+        current_installation: Option<&'a ExpectedManagedCatalog>,
+        migration_role: &SqlIdentifier,
+        runtime_role: &SqlIdentifier,
+    ) -> Result<(&'a ExpectedManagedCatalog, Option<&'static str>)> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         expected.validate()?;
         let transaction = self.client.transaction().await?;
-        let finding = match verify_managed_catalog(
+        let assessment = match verify_active_catalog(
             &transaction,
             expected,
             expected_catalog,
+            current_installation,
             migration_role,
             runtime_role,
         )
         .await
         {
-            Ok(()) => None,
-            Err(PostgresKernelError::CatalogInvariant(finding)) => Some(finding),
+            Ok(catalog) => (catalog, None),
+            Err(PostgresKernelError::CatalogInvariant(finding)) => {
+                (expected_catalog, Some(finding))
+            }
             Err(PostgresKernelError::RegistryUnavailable)
             | Err(PostgresKernelError::SchemaFingerprintMismatch { .. }) => {
-                Some(SCHEMA_FINGERPRINT_FINDING)
+                (expected_catalog, Some(SCHEMA_FINGERPRINT_FINDING))
             }
             Err(error) => return Err(error),
         };
         transaction.rollback().await?;
-        Ok(finding)
+        Ok(assessment)
     }
 
     /// Reads how far a reviewed plan durably progressed. Chunked backfills and
@@ -3301,12 +3325,20 @@ async fn begin_successor_in(
     if fresh {
         if let Some(SuccessorCatalogCheck::RetainedRelease {
             catalog,
+            current_installation,
             migration_role,
             runtime_role,
         }) = &catalog_check
         {
-            verify_managed_catalog(transaction, current, catalog, migration_role, runtime_role)
-                .await?;
+            verify_active_catalog(
+                transaction,
+                current,
+                catalog,
+                *current_installation,
+                migration_role,
+                runtime_role,
+            )
+            .await?;
         }
         verify_import_run_admission_state(transaction, current.activation_uuid()?).await?;
         // A role change re-applies the active package, whose fingerprint
