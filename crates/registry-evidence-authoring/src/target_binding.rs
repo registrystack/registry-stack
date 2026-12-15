@@ -5,9 +5,11 @@
 //! validate against its security and operating invariants.
 
 use registry_platform_yaml::{
-    BoundedU32, BoundedU64, Digest, ExternalId, LocalId, SecretReference, UniqueList, Url,
+    BoundedU32, BoundedU64, Digest, ExternalId, LocalId, LocalizedText, SecretReference,
+    UniqueList, Url,
 };
 
+use crate::project::DisplayLogo;
 pub use crate::target_value::{TargetClaimName, TargetIssuerId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -77,8 +79,20 @@ pub struct TargetPackage {
 pub struct TargetService {
     pub provider_id: String,
     pub issuer: TargetIssuerId,
+    /// Public issuer name and optional logo for wallets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_display: Option<TargetIssuerDisplay>,
     pub public_origin: Url,
     pub trust_domain: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetIssuerDisplay {
+    pub label: LocalizedText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<DisplayLogo>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
