@@ -576,11 +576,8 @@ pub(crate) mod tests {
         assert!(metadata["claims"] == claims);
     }
 
-    #[test]
-    fn issuer_display_is_published_only_when_evidence_states_one() {
+    fn document_with_issuer_display() -> EvidenceDefinitionsDocument {
         let mut document = document();
-        assert!(issuer_metadata(&document).get("display").is_none());
-
         document.issuer_display = Some(
             serde_json::from_value(json!({
                 "label": {"fr": "Registre", "en": "Registry"},
@@ -588,7 +585,14 @@ pub(crate) mod tests {
             }))
             .expect("the issuer display parses"),
         );
-        let metadata = issuer_metadata(&document);
+        document
+    }
+
+    #[test]
+    fn issuer_display_is_published_only_when_evidence_states_one() {
+        assert!(issuer_metadata(&document()).get("display").is_none());
+
+        let metadata = issuer_metadata(&document_with_issuer_display());
         let display = json!([
             {
                 "name": "Registry", "locale": "en",
@@ -617,7 +621,22 @@ pub(crate) mod tests {
 
         // Pin the whole public document so extra fields fail without printing their contents.
         let metadata = issuer_metadata(&document);
-        let expected = json!({
+        let expected = expected_issuer_metadata(json!({
+            "display": [{
+                "name": "Certificate",
+                "background_color": "#12107C",
+                "text_color": "#FFFFFF"
+            }],
+            "claims": [{
+                "path": ["urn:example:concept:outcome"],
+                "display": [{"name": "Decision"}]
+            }]
+        }));
+        assert!(metadata == expected);
+    }
+
+    fn expected_issuer_metadata(credential_metadata: Value) -> Value {
+        json!({
             "credential_issuer": "https://wallet.example.org",
             "credential_endpoint": "https://wallet.example.org/credential",
             "nonce_endpoint": "https://wallet.example.org/nonce",
@@ -629,24 +648,14 @@ pub(crate) mod tests {
                     "vct": "urn:example:evidence-type:holder-bound",
                     "cryptographic_binding_methods_supported": ["jwk", "did:jwk"],
                     "credential_signing_alg_values_supported": ["ES256"],
+                    // An object keyed by proof type, never an array of type names.
                     "proof_types_supported": {
                         "jwt": {"proof_signing_alg_values_supported": ["ES256"]}
                     },
-                    "credential_metadata": {
-                        "display": [{
-                            "name": "Certificate",
-                            "background_color": "#12107C",
-                            "text_color": "#FFFFFF"
-                        }],
-                        "claims": [{
-                            "path": ["urn:example:concept:outcome"],
-                            "display": [{"name": "Decision"}]
-                        }]
-                    }
+                    "credential_metadata": credential_metadata
                 }
             }
-        });
-        assert!(metadata == expected);
+        })
     }
 
     #[test]
@@ -746,38 +755,15 @@ pub(crate) mod tests {
 
     #[test]
     fn the_published_metadata_states_the_frozen_profile() {
-        let config = crate::config::tests::valid_config();
-        let metadata = catalog().issuer_metadata(&config);
-
-        assert_eq!(
-            metadata["credential_issuer"],
-            json!("https://wallet.example.org")
-        );
-        assert_eq!(
-            metadata["credential_endpoint"],
-            json!("https://wallet.example.org/credential")
-        );
-        assert_eq!(
-            metadata["nonce_endpoint"],
-            json!("https://wallet.example.org/nonce")
-        );
-        let entry = &metadata["credential_configurations_supported"]
-            ["urn:example:requirement:holder-bound"];
-        assert_eq!(entry["format"], json!("dc+sd-jwt"));
-        assert_eq!(
-            entry["cryptographic_binding_methods_supported"],
-            json!(["jwk", "did:jwk"])
-        );
-        assert_eq!(
-            entry["credential_signing_alg_values_supported"],
-            json!(["ES256"])
-        );
-        // An object keyed by proof type, never an array of type names.
-        assert!(entry["proof_types_supported"].is_object());
-        assert_eq!(
-            entry["proof_types_supported"]["jwt"]["proof_signing_alg_values_supported"],
-            json!(["ES256"])
-        );
+        let metadata = issuer_metadata(&document());
+        let expected = expected_issuer_metadata(json!({
+            "display": [{"name": "Holder bound"}],
+            "claims": [{
+                "path": ["urn:example:concept:outcome"],
+                "display": [{"name": "Outcome"}]
+            }]
+        }));
+        assert!(metadata == expected);
     }
 
     /// The published batch ceiling is the effective backing Evidence ceiling,
@@ -832,32 +818,44 @@ pub(crate) mod tests {
 
     #[test]
     fn metadata_advertises_no_capability_outside_the_frozen_profile() {
-        let config = crate::config::tests::valid_config();
-        let issuer = catalog().issuer_metadata(&config);
-        let authorization = authorization_server_metadata(&config);
-        assert_eq!(
-            issuer
+        fn keys(metadata: &Value) -> Vec<&str> {
+            metadata
                 .as_object()
-                .expect("issuer metadata")
+                .expect("metadata object")
                 .keys()
-                .cloned()
-                .collect::<Vec<_>>(),
+                .map(String::as_str)
+                .collect()
+        }
+
+        let issuer = issuer_metadata(&document_with_issuer_display());
+        let authorization = authorization_server_metadata(&crate::config::tests::valid_config());
+        assert_eq!(
+            keys(&issuer),
             [
                 "authorization_servers",
                 "batch_credential_issuance",
                 "credential_configurations_supported",
                 "credential_endpoint",
                 "credential_issuer",
+                "display",
                 "nonce_endpoint",
             ]
         );
+        let configuration =
+            &issuer["credential_configurations_supported"]["urn:example:requirement:holder-bound"];
         assert_eq!(
-            authorization
-                .as_object()
-                .expect("authorization metadata")
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>(),
+            keys(configuration),
+            [
+                "credential_metadata",
+                "credential_signing_alg_values_supported",
+                "cryptographic_binding_methods_supported",
+                "format",
+                "proof_types_supported",
+                "vct",
+            ]
+        );
+        assert_eq!(
+            keys(&authorization),
             [
                 "grant_types_supported",
                 "issuer",
