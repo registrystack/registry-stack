@@ -89,6 +89,29 @@
       ],
       "type": "object"
     },
+    "AskOnStart": {
+      "additionalProperties": false,
+      "properties": {
+        "as": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Test person declared in people."
+        },
+        "definition": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Assertion definition in the Evidence project."
+        },
+        "subject": {
+          "description": "Test subject passed to Evidence.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "definition",
+        "subject",
+        "as"
+      ],
+      "type": "object"
+    },
     "AuthoredPerson": {
       "additionalProperties": false,
       "properties": {
@@ -828,6 +851,19 @@
       "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
       "type": "string"
     },
+    "SourceMock": {
+      "additionalProperties": false,
+      "properties": {
+        "configFile": {
+          "description": "Mock configuration inside the Evidence project, relative to dev.yaml.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "configFile"
+      ],
+      "type": "object"
+    },
     "TaskGrant": {
       "additionalProperties": false,
       "properties": {
@@ -964,6 +1000,10 @@
       "$ref": "#/$defs/ApplicationPlan",
       "description": "A built local application this run prepares, starts, checks and stops. Its artifact root is supplied to `rstack dev start`."
     },
+    "askOnStart": {
+      "$ref": "#/$defs/AskOnStart",
+      "description": "Question to ask the sole Evidence project once the run is ready. Omit to skip the question."
+    },
     "audiences": {
       "additionalProperties": {
         "$ref": "#/$defs/ExternalId"
@@ -1068,6 +1108,16 @@
       },
       "default": {},
       "description": "Chooses the test person for a BReg fixture step in tests/journeys.yaml, keyed by journey identifier and then step identifier. Needed only when several people could run the step; every named person needs a BReg grant.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "sourceMocks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SourceMock"
+      },
+      "description": "Source mocks keyed by connection in the sole Evidence project's local-target.yaml. Omit to use the project's own sources.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },

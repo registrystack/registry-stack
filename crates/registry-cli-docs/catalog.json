@@ -24530,6 +24530,15 @@
                       "environment": null
                     },
                     {
+                      "display": "--bearer-token-file <FILE>",
+                      "description": "Require a bearer token on every request. Read the token once at startup",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
                       "display": "--seed <SEED>",
                       "description": "Deterministic unsigned generation seed. Ephemeral mode defaults to zero",
                       "always_required": false,
