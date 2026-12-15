@@ -1270,12 +1270,21 @@ fn generate_with_function_keys(
         .map(String::as_str)
         .collect();
     service
-        .validate_references(&assigned_roles, |product, profile| {
-            facts
-                .products
-                .get(product)
-                .map(|facts| facts.access_profiles.contains_key(profile))
-        })
+        .validate_instance_references(
+            &assigned_roles,
+            |reference, profile| {
+                facts
+                    .products
+                    .get(reference)
+                    .map(|facts| facts.access_profiles.contains_key(profile))
+            },
+            |product| {
+                facts
+                    .products
+                    .values()
+                    .any(|facts| facts.product == product)
+            },
+        )
         .map_err(service_refusal)?;
     let assign = |findings: &mut Findings<'_>, pointer: &str, ids: &[String]| {
         assign_roles(&service.roles, ids).map_or_else(
