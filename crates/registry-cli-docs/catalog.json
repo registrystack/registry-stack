@@ -31575,7 +31575,7 @@
                 },
                 {
                   "display": "--session-runtime-config <FILE>",
-                  "description": "Check Session exchange clients against this runtime file. Requires --facts",
+                  "description": "Check Session exchange clients against this runtime file. Requires a deployment file and --facts",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
