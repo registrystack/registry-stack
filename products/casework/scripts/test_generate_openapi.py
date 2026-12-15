@@ -57,6 +57,14 @@ class PublishedReleaseContractTests(unittest.TestCase):
                     self.assertEqual(queries[name]["schema"], {"type": "string", "format": "uuid"})
                 self.assertIn("state", queries)
                 self.assertEqual(queries["state"]["schema"], state)
+                for name, terms in (
+                    ("state", ("before pagination", "open", "held", "decided", "closed", "all states")),
+                    ("queue", ("queue ID",)),
+                    ("requestId", ("review request ID",)),
+                ):
+                    with self.subTest(parameter=name):
+                        for term in terms:
+                            self.assertIn(term, queries[name]["description"])
                 for name in ("queue", "requestId", "cursor", "limit", "state"):
                     self.assertFalse(queries[name].get("required", False), name)
 
