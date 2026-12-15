@@ -1142,7 +1142,7 @@ fn check_of_a_deployment_with_an_exchange_client_needs_the_session_runtime_file(
 }
 
 #[test]
-fn check_without_facts_warns_once_for_all_exchange_clients_without_a_runtime() {
+fn check_without_facts_or_a_runtime_does_not_warn_about_exchange_clients() {
     let workspace = exchange_workspace(
         "
   - id: second-exchange
@@ -1151,8 +1151,13 @@ fn check_without_facts_warns_once_for_all_exchange_clients_without_a_runtime() {
     roles: []
 ",
     );
-    assert_runtime_warning(&check_exchange(&workspace, &[]), 0);
-    assert_runtime_warning(&check_exchange(&workspace, &["--deny-warnings"]), 1);
+    for options in [&[][..], &["--deny-warnings"]] {
+        let run = check_exchange(&workspace, options);
+        assert_eq!(run.status.code(), Some(0), "{options:?}");
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(report["warnings"], 0);
+        assert!(report["diagnostics"].as_array().unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -1181,26 +1186,56 @@ fn check_without_a_session_runtime_still_refuses_an_invalid_client_role() {
 }
 
 #[test]
-fn check_refuses_an_explicit_unreadable_session_runtime_with_or_without_facts() {
+fn check_refuses_an_explicit_unreadable_session_runtime_with_facts() {
     let workspace = exchange_workspace("");
-    for facts in [&[][..], &["--facts", "facts.yaml"]] {
-        let mut options = vec!["--session-runtime-config", "absent.yaml"];
-        options.extend_from_slice(facts);
-        let run = check_exchange(&workspace, &options);
-        assert_eq!(run.status.code(), Some(1), "{options:?}");
+    let run = check_exchange(
+        &workspace,
+        &[
+            "--session-runtime-config",
+            "absent.yaml",
+            "--facts",
+            "facts.yaml",
+        ],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["severity"], "error");
+    assert_eq!(diagnostics[0]["code"], "platform.check.unreadable");
+    assert_eq!(diagnostics[0]["source"]["file"], "absent.yaml");
+}
+
+fn registers_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../registry-thunderid-tooling/fixtures/identity/registers")
+}
+
+#[test]
+fn check_with_a_session_runtime_and_no_facts_is_refused() {
+    let workspace = exchange_workspace("");
+    let runtime = "session-runtime.yaml";
+    fs::copy(registers_fixture().join(runtime), workspace.path(runtime)).unwrap();
+    for file in ["absent.yaml", runtime] {
+        let run = check_exchange(&workspace, &["--session-runtime-config", file]);
+        assert_eq!(run.status.code(), Some(1), "{file}");
         let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
         let diagnostics = report["diagnostics"].as_array().unwrap();
         assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0]["severity"], "error");
-        assert_eq!(diagnostics[0]["code"], "platform.check.unreadable");
-        assert_eq!(diagnostics[0]["source"]["file"], "absent.yaml");
+        let error = &diagnostics[0];
+        assert_eq!(error["severity"], "error");
+        assert_eq!(error["code"], "identity.facts.none");
+        assert_eq!(error["path"], "facts");
+        assert!(
+            error["message"]
+                == "the Session runtime checks need the identity facts. Add --facts FILE for each product."
+        );
     }
 }
 
 fn check_with_session_runtime(extra_client: &str) -> Output {
     let workspace = Workspace::new();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../registry-thunderid-tooling/fixtures/identity/registers");
+    let fixture = registers_fixture();
     let deployment = fs::read_to_string(fixture.join("deployment.yaml")).unwrap();
     fs::write(workspace.deployment(), deployment + extra_client).unwrap();
     for file in ["service.yaml", "keys/farm-office.jwks.json"] {
