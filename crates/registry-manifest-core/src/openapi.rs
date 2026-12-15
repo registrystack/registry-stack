@@ -473,7 +473,9 @@ impl Context {
             Self::Names => Self::OpenApi,
             Self::SchemaNames => Self::Schema,
             Self::Schema => match key {
-                "const" | "enum" | "default" | "discriminator" => Self::Literal,
+                "const" | "enum" | "default" | "discriminator" | "dependentRequired" => {
+                    Self::Literal
+                }
                 "properties" | "patternProperties" | "$defs" | "definitions"
                 | "dependentSchemas" | "dependencies" => Self::SchemaNames,
                 "allOf"
