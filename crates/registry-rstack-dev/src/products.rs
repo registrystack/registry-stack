@@ -114,7 +114,14 @@ struct SchemaCredential {
 #[derive(Clone, Eq, PartialEq)]
 enum RuntimeKind {
     Product(Product),
-    Project { id: String, name: String },
+    Project {
+        id: String,
+        name: String,
+    },
+    SourceMock {
+        connection: LocalId,
+        authenticated: bool,
+    },
     Application,
     ApplicationUi,
     DevUi,
@@ -122,14 +129,28 @@ enum RuntimeKind {
 }
 
 impl RuntimeKind {
-    fn name(&self) -> &str {
+    fn name(&self) -> String {
         match self {
-            Self::Product(product) => product.name(),
-            Self::Project { name, .. } => name,
-            Self::Application => "application",
-            Self::ApplicationUi => "application-ui",
-            Self::DevUi => "ui-dev",
-            Self::Session => "session",
+            Self::Product(product) => product.name().to_owned(),
+            Self::Project { name, .. } => name.clone(),
+            Self::SourceMock { connection, .. } => format!("source-mock-{connection}"),
+            Self::Application => "application".into(),
+            Self::ApplicationUi => "application-ui".into(),
+            Self::DevUi => "ui-dev".into(),
+            Self::Session => "session".into(),
+        }
+    }
+
+    fn accepts_readiness(&self, status: reqwest::StatusCode) -> bool {
+        match self {
+            Self::SourceMock { authenticated, .. } => {
+                if *authenticated {
+                    status == reqwest::StatusCode::UNAUTHORIZED
+                } else {
+                    status == reqwest::StatusCode::NOT_FOUND
+                }
+            }
+            _ => status.is_success(),
         }
     }
 }
@@ -1291,17 +1312,6 @@ impl<'a> ProductRunner<'a> {
             ) {
                 command.arg("serve");
             }
-            let log = open_log(self.root, &format!("{name}-runtime"))?;
-            command.stdout(log.try_clone()?).stderr(log);
-            // Released runtimes own their listeners, so the reservation is
-            // released before the spawn. A competing process can take the port
-            // in that gap; the runtime then fails to bind and exits, which the
-            // readiness wait reports along with the end of its log.
-            drop(reservation);
-            let child = command
-                .spawn()
-                .with_context(|| format!("cannot start {name}"))
-                .map_err(operational)?;
             let kind = entry
                 .id
                 .as_ref()
@@ -1309,11 +1319,34 @@ impl<'a> ProductRunner<'a> {
                     id: id.as_str().to_owned(),
                     name,
                 });
-            self.children.push((kind.clone(), child));
-            self.record_processes()?;
-            self.ready(kind, url, "/ready", READINESS_WAIT)?;
+            self.start_runtime(kind, command, reservation, "/ready")?;
         }
         Ok(urls)
+    }
+
+    fn start_runtime(
+        &mut self,
+        kind: RuntimeKind,
+        mut command: guard::Command,
+        reservation: TcpListener,
+        readiness_path: &str,
+    ) -> Result<()> {
+        let name = kind.name();
+        let origin = format!("http://{}", reservation.local_addr()?);
+        let log = open_log(self.root, &format!("{name}-runtime"))?;
+        command.stdout(log.try_clone()?).stderr(log);
+        // Released runtimes own their listeners, so the reservation is
+        // released before the spawn. A competing process can take the port
+        // in that gap; the runtime then fails to bind and exits, which the
+        // readiness wait reports along with the end of its log.
+        drop(reservation);
+        let child = command
+            .spawn()
+            .with_context(|| format!("cannot start {name}"))
+            .map_err(operational)?;
+        self.children.push((kind.clone(), child));
+        self.record_processes()?;
+        self.ready(kind, &origin, readiness_path, READINESS_WAIT)
     }
 
     fn singleton_urls(&self, urls: &BTreeMap<String, String>) -> BTreeMap<Product, String> {
@@ -4331,7 +4364,7 @@ impl<'a> ProductRunner<'a> {
             if self
                 .runtime
                 .block_on(async { self.http.get(&url).send().await })
-                .is_ok_and(|response| response.status().is_success())
+                .is_ok_and(|response| kind.accepts_readiness(response.status()))
             {
                 self.ensure_alive(&kind)?;
                 return Ok(());
@@ -4410,7 +4443,7 @@ impl<'a> ProductRunner<'a> {
         let mut failures = Vec::new();
         self.children.retain_mut(|(kind, child)| {
             if child.stop().is_err() {
-                failures.push(kind.name().to_owned());
+                failures.push(kind.name());
                 true
             } else {
                 false
@@ -4844,7 +4877,8 @@ fn write_processes(root: &Path, children: &[(RuntimeKind, u32)]) -> Result<()> {
                 json!({"product": product.name(), "pid": pid, "pgid": pid})
             }
             RuntimeKind::Project { id, .. } => json!({"product": id, "pid": pid, "pgid": pid}),
-            RuntimeKind::Application
+            RuntimeKind::SourceMock { .. }
+            | RuntimeKind::Application
             | RuntimeKind::ApplicationUi
             | RuntimeKind::DevUi
             | RuntimeKind::Session => {
@@ -9942,6 +9976,36 @@ mod tests {
     }
 
     #[test]
+    fn source_mock_readiness_requires_the_expected_unauthenticated_response() {
+        use reqwest::StatusCode;
+
+        let mock = |authenticated| RuntimeKind::SourceMock {
+            connection: LocalId::new("register").unwrap(),
+            authenticated,
+        };
+        for status in [
+            StatusCode::OK,
+            StatusCode::NO_CONTENT,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::NOT_FOUND,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert_eq!(
+                mock(true).accepts_readiness(status),
+                status == StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                mock(false).accepts_readiness(status),
+                status == StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                RuntimeKind::Product(Product::Evidence).accepts_readiness(status),
+                status.is_success()
+            );
+        }
+    }
+
+    #[test]
     fn spawned_processes_record_products_and_application_groups() {
         let scratch = tempfile::tempdir().unwrap();
         write_processes(
@@ -9950,6 +10014,13 @@ mod tests {
                 (RuntimeKind::Product(Product::Breg), 4242),
                 (RuntimeKind::Product(Product::Casework), 4343),
                 (RuntimeKind::Application, 4444),
+                (
+                    RuntimeKind::SourceMock {
+                        connection: LocalId::new("register").unwrap(),
+                        authenticated: true,
+                    },
+                    4545,
+                ),
             ],
         )
         .unwrap();
@@ -9959,7 +10030,8 @@ mod tests {
             json!([
                 {"product": "breg", "pid": 4242, "pgid": 4242},
                 {"product": "casework", "pid": 4343, "pgid": 4343},
-                {"application": "application", "pid": 4444, "pgid": 4444}
+                {"application": "application", "pid": 4444, "pgid": 4444},
+                {"application": "source-mock-register", "pid": 4545, "pgid": 4545}
             ])
         );
         assert_eq!(
