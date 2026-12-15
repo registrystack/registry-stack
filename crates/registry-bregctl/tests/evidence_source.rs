@@ -115,7 +115,30 @@ fn prepare_source_uses_the_lookup_flag() {
         .contains("unexpected argument --selector-profile"));
 }
 
-fn ready_source_run(project: &Path, state: &Path, run_id: &str) {
+const SOURCE_RUN_ID: &str = "0123456789abcdef0123456789abcdef";
+const SOURCE_SELECTION: &[&str] = &[
+    "--record-type",
+    "record",
+    "--selector-field",
+    "code",
+    "--readable-fields",
+    "label",
+    "--all-records",
+    "--client",
+    "source-client",
+    "--access-profile",
+    "source-reader",
+    "--lookup",
+    "source-by-code",
+];
+
+fn source_apply_flags() -> Vec<&'static str> {
+    let mut flags = SOURCE_SELECTION.to_vec();
+    flags.push("--apply");
+    flags
+}
+
+fn ready_source_run(state: &Path) {
     use registry_breg::package::{
         prepare_package, PackageBuildRequest, PackageMigrationPlanInput, PackageSourceFile,
         FIXTURE_JOURNEYS_PATH,
@@ -125,9 +148,10 @@ fn ready_source_run(project: &Path, state: &Path, run_id: &str) {
 
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/evidence/registry");
-    let run = state.join(run_id);
+    let project = state.join("registry");
+    let run = state.join(SOURCE_RUN_ID);
     fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
-    fs::create_dir(project).unwrap();
+    fs::create_dir(&project).unwrap();
     for file in ["registry.yaml", "dev.yaml", "service.yaml"] {
         fs::copy(fixture.join(file), project.join(file)).unwrap();
     }
@@ -156,7 +180,7 @@ fn ready_source_run(project: &Path, state: &Path, run_id: &str) {
     .unwrap();
 
     let input = json!({
-        "run_id": run_id, "project": project, "ttl_seconds": 120,
+        "run_id": SOURCE_RUN_ID, "project": project, "ttl_seconds": 120,
         "authored_digests": {
             "dev": sha256_uri(&dev),
             "service": sha256_uri(&fs::read(project.join("service.yaml")).unwrap())
@@ -180,36 +204,42 @@ fn ready_source_run(project: &Path, state: &Path, run_id: &str) {
     fs::write(run.join("breg-runtime.yaml"), runtime.to_string()).unwrap();
 }
 
+fn source_files(state: &Path) -> [Vec<u8>; 3] {
+    let project = state.join("registry");
+    ["registry.yaml", "service.yaml", "dev.yaml"].map(|file| fs::read(project.join(file)).unwrap())
+}
+
+fn prepare_source(state: &Path, flags: &[&str], exit: i32) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .env("RSTACK_DEV_STATE_DIR", state)
+        .args(["--format", "json", "prepare-source"])
+        .arg(state.join("registry"))
+        .args(["--run-id", SOURCE_RUN_ID])
+        .args(flags)
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty());
+    assert_eq!(output.status.code(), Some(exit));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 #[test]
 fn prepare_source_reports_applied_only_when_it_edits_the_project() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().canonicalize().unwrap();
-    let project = state.join("registry");
-    let run_id = "0123456789abcdef0123456789abcdef";
-    ready_source_run(&project, &state, run_id);
-    let lock = state.join(run_id).join("prepare-source.lock");
-    let authored = || {
-        ["registry.yaml", "service.yaml", "dev.yaml"]
-            .map(|file| fs::read(project.join(file)).unwrap())
-    };
-    let before = authored();
+    ready_source_run(&state);
+    let lock = state.join(SOURCE_RUN_ID).join("prepare-source.lock");
+    let before = source_files(&state);
     let prepare = |flags: &[&str], outcome: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
-            .env_remove("REGISTRY_STACK_POSTURE")
-            .env("RSTACK_DEV_STATE_DIR", &state)
-            .args(["--format", "json", "prepare-source"])
-            .arg(&project)
-            .args(["--run-id", run_id])
-            .args(flags)
-            .output()
-            .unwrap();
-        assert!(output.stderr.is_empty());
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(output.status.success(), "{}", report["diagnostics"]);
+        let report = prepare_source(&state, flags, 0);
         assert_eq!(report["status"], "complete");
         assert_eq!(report["outcome"], outcome);
         if outcome != "prepared" {
-            assert!(authored() == before, "{outcome} changed authored files");
+            assert!(
+                source_files(&state) == before,
+                "{outcome} changed authored files"
+            );
             assert!(
                 !lock.try_exists().unwrap(),
                 "{outcome} created a write lock"
@@ -220,29 +250,15 @@ fn prepare_source_reports_applied_only_when_it_edits_the_project() {
     let inspect = prepare(&[], "inspect");
     assert_eq!(inspect["applied"], false);
 
-    let mut selection = vec![
-        "--record-type",
-        "record",
-        "--selector-field",
-        "code",
-        "--readable-fields",
-        "label",
-        "--all-records",
-        "--client",
-        "source-reader",
-        "--access-profile",
-        "source-reader",
-    ];
-    let preview = prepare(&selection, "preview");
+    let preview = prepare(SOURCE_SELECTION, "preview");
     assert_eq!(preview["applied"], false);
     assert_eq!(preview["requiresRestart"], false);
 
-    selection.push("--apply");
-    let prepared = prepare(&selection, "prepared");
+    let prepared = prepare(&source_apply_flags(), "prepared");
     assert_eq!(prepared["applied"], true);
     assert_eq!(prepared["requiresRestart"], true);
     let [registry, service, dev] =
-        authored().map(|bytes| serde_norway::from_slice::<Value>(&bytes).unwrap());
+        source_files(&state).map(|bytes| serde_norway::from_slice::<Value>(&bytes).unwrap());
     let grant = &registry["accessProfiles"]["source-reader"]["permissions"]["records"][0];
     assert_eq!(grant["operations"], json!(["lookup"]));
     assert_eq!(
@@ -250,9 +266,157 @@ fn prepare_source_reports_applied_only_when_it_edits_the_project() {
         json!(["source-reader"])
     );
     assert_eq!(
-        dev["people"]["source-reader"]["roles"],
+        dev["people"]["source-client"]["roles"],
         json!(["source-reader"])
     );
+}
+
+// Capture the real edits, then replay an interruption after only the registry
+// was published. Older compatible journals predate the applied flag.
+fn interrupted_source_run(state: &Path) -> [Vec<u8>; 3] {
+    use registry_platform_config::sha256_uri;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    ready_source_run(state);
+    let before = source_files(state);
+    let mut report = prepare_source(state, &source_apply_flags(), 0);
+    let after = source_files(state);
+    let members = report.as_object_mut().unwrap();
+    for key in [
+        "apiVersion",
+        "kind",
+        "version",
+        "posture",
+        "diagnostics",
+        "outcome",
+        "applied",
+    ] {
+        members.remove(key);
+    }
+    report["status"] = json!("prepared");
+    let edit = |i: usize| {
+        assert!(before[i] != after[i]);
+        json!({"before_sha256": sha256_uri(&before[i]), "after": after[i]})
+    };
+    let journal =
+        json!({"registry": edit(0), "service": edit(1), "plan": edit(2), "report": report});
+    let run = state.join(SOURCE_RUN_ID);
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(run.join("source-preparation.json"))
+        .unwrap();
+    serde_json::to_writer(file, &journal).unwrap();
+    fs::write(state.join("registry/service.yaml"), &before[1]).unwrap();
+    fs::write(state.join("registry/dev.yaml"), &before[2]).unwrap();
+    // Start without a lock file so even creating one on a read is visible.
+    fs::remove_file(run.join("prepare-source.lock")).unwrap();
+    after
+}
+
+fn refused_preparation(state: &Path, flags: &[&str]) -> String {
+    let run = state.join(SOURCE_RUN_ID);
+    let journal = run.join("source-preparation.json");
+    let pending = fs::read(&journal).unwrap();
+    let before = source_files(state);
+    let report = prepare_source(state, flags, 1);
+    assert!(
+        source_files(state) == before,
+        "refusal changed authored files"
+    );
+    assert!(
+        fs::read(journal).unwrap() == pending,
+        "refusal changed the journal"
+    );
+    if !flags.contains(&"--apply") {
+        assert!(
+            !run.join("prepare-source.lock").try_exists().unwrap(),
+            "created a write lock"
+        );
+    }
+    report["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn assert_recovery_command(message: &str) {
+    for part in [
+        "bregctl prepare-source",
+        "--run-id",
+        "--apply",
+        "--all-records",
+        "--client source-client",
+        "--access-profile source-reader",
+        "--lookup source-by-code",
+    ] {
+        assert!(
+            message.contains(part),
+            "missing recovery instruction {part}"
+        );
+    }
+}
+
+#[test]
+fn prepare_source_pending_inspection_requires_explicit_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    interrupted_source_run(&state);
+    assert_recovery_command(&refused_preparation(&state, &[]));
+}
+
+#[test]
+fn prepare_source_pending_preview_requires_explicit_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    interrupted_source_run(&state);
+    assert_recovery_command(&refused_preparation(&state, SOURCE_SELECTION));
+}
+
+#[test]
+fn prepare_source_recovery_refuses_a_different_recorded_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    interrupted_source_run(&state);
+    for flag in ["--lookup", "--client", "--access-profile"] {
+        let mut flags = source_apply_flags();
+        let index = flags.iter().position(|arg| *arg == flag).unwrap();
+        flags[index + 1] = "different-id";
+        assert_recovery_command(&refused_preparation(&state, &flags));
+    }
+}
+
+#[test]
+fn prepare_source_matching_apply_finishes_an_older_journal() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().canonicalize().unwrap();
+    let after = interrupted_source_run(&state);
+    let report = prepare_source(&state, &source_apply_flags(), 0);
+    assert!(
+        source_files(&state) == after,
+        "recovery left incomplete edits"
+    );
+    assert!(!state
+        .join(SOURCE_RUN_ID)
+        .join("source-preparation.json")
+        .try_exists()
+        .unwrap());
+    assert_eq!(report["outcome"], "prepared");
+    assert_eq!(report["requiresRestart"], true);
+    assert_eq!(report["applied"], true);
+}
+
+#[test]
+fn prepare_source_recovery_checks_every_edit_before_writing() {
+    for file in ["registry.yaml", "service.yaml", "dev.yaml"] {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().canonicalize().unwrap();
+        interrupted_source_run(&state);
+        fs::write(state.join("registry").join(file), b"# concurrent edit\n").unwrap();
+        let message = refused_preparation(&state, &source_apply_flags());
+        assert!(message.contains("cannot replace changed authoring file"));
+    }
 }
 
 #[test]
