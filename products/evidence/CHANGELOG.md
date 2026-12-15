@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- BREAKING: Definition and Output labels now require 1 to 256 UTF-8 bytes
+- BREAKING: Definition and Output labels now require 1 to 256 characters
   per text. Authenticated callers see these labels for definitions they can
   use, even without wallet delivery. Before repackaging, remove empty labels,
   shorten any over the limit and move reviewer notes to `description`.

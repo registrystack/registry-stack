@@ -132,7 +132,7 @@ service:
 ```
 
 Write each `label` as plain text or a map of language tags to text.
-Use 1 to 256 UTF-8 bytes per text and up to 32 languages.
+Use 1 to 256 characters per label or translation and up to 32 languages.
 Use each tag once, ignoring case. Tags such as `en` or `pt-BR` can be up to 35 bytes long.
 Plain text has no language tag. Translations keep their tags and appear in tag order.
 The service leaves missing translations out so the wallet can choose a fallback.
@@ -153,6 +153,7 @@ the bundle digest.
 For a running service, follow the [coordinated restart](#serve).
 
 {/* Evidence: crates/registry-evidence-authoring/src/project.rs, AssertionDefinition, Output;
+    crates/registry-platform-yaml/src/types.rs, localized_text_checks_character_and_language_counts;
     crates/registry-evidence-authoring/src/target_binding.rs, TargetService;
     products/evidence/reference/authoring-projects/CONFIG.md;
     products/evidence/contracts/oid4vci-profile.yaml, issuerDisplay;
@@ -376,6 +377,7 @@ Waiting for the catalogue cache to expire cannot replace this cutover.
 3. [Inspect the metadata](#inspect-what-wallets-will-read) before restarting the adapter.
    Check the public names, including defaults, and the claim paths.
 4. Restart the adapter only when the metadata is correct. Issue replacement offers as needed.
+
 :::
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/main.rs, openapi;
@@ -537,12 +539,16 @@ Two observations apply to that build and setup.
 - A labelled fact disappeared from the details view when its claim name contained a dot.
   For this build, choose concept identifiers without dots, such as `urn:example:permit:valid` (a URN).
 - The wallet matched language tags exactly. A device set to `fil` did not select `fil-PH` as a match.
+  For fact labels, this build fell back to the first language published in tag order, so you
+  cannot choose the fallback.
 
 With the adapter's own metadata, this build omitted the label for a structured value and
 showed its fields after the wallet's own rows.
+This build did not request or show either logo published as `logo.uri`.
 
 {/* Evidence: products/evidence/fixtures/interoperability/inji-oid4vci/display-receipt.json,
-    runs, remainingWalletBehaviour. */}
+    runs, remainingWalletBehaviour;
+    crates/registry-evidence-oid4vci/src/metadata.rs, display_entries. */}
 
 ### Check your deployment
 
