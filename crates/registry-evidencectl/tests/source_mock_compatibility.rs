@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead as _, BufReader, Read as _, Write as _},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::Mutex,
@@ -728,12 +728,15 @@ fn source_mock_check_reports_json_diagnostics() {
     );
 }
 
+fn format_example() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/evidence/examples/formats/source-mock")
+}
+
 #[test]
 fn the_maintained_format_example_mock_plan_checks() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/evidence/examples/formats/source-mock");
     let checked = run(
-        &example,
+        &format_example(),
         &[
             "--format",
             "json",
@@ -747,6 +750,127 @@ fn the_maintained_format_example_mock_plan_checks() {
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).expect("json report");
     assert_eq!(report["diagnostics"], serde_json::json!([]));
     assert_eq!(report["cases"], 1);
+}
+
+fn assert_unauthorized(response: HttpResponse) {
+    assert_eq!(response.status, 401);
+    assert!(response.challenge.as_deref() == Some("Bearer"));
+    assert!(
+        response.body
+            == br#"{"type":"about:blank","title":"unauthorized","status":401,"code":"source-mock.unauthorized"}"#
+    );
+}
+
+fn protected_config_args<'a>(address: &'a str, token_file: &'a Path) -> [&'a str; 9] {
+    [
+        "source",
+        "mock",
+        "serve",
+        "--config",
+        "mocks/source.yaml",
+        "--http-addr",
+        address,
+        "--bearer-token-file",
+        token_file.to_str().expect("token path"),
+    ]
+}
+
+#[test]
+fn a_request_without_the_bearer_token_is_refused_before_route_matching() {
+    let _server_test = SERVER_TEST_LOCK.lock().expect("lock server test");
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let token_file = temporary.path().join("token");
+    fs::write(&token_file, b"x\n").expect("write synthetic token");
+    let address = reserve_loopback();
+    let mut server = start_server(
+        &format_example(),
+        &protected_config_args(&address.to_string(), &token_file),
+    );
+    let listed = request(address, "GET", "/places", &[]);
+    let unlisted = request(address, "GET", "/", &[]);
+    let authorized = request(address, "GET", "/places", &[("Authorization", "Bearer x")]);
+    stop_server(&mut server);
+    assert_unauthorized(listed);
+    assert_unauthorized(unlisted);
+    assert_eq!(authorized.status, 200);
+}
+
+#[test]
+fn a_wrong_token_or_scheme_is_refused_and_the_right_token_is_admitted() {
+    let _server_test = SERVER_TEST_LOCK.lock().expect("lock server test");
+    let temporary = tempfile::tempdir().expect("tempdir");
+    copy_fixture_tree(temporary.path());
+    let token = "z".repeat(4096);
+    let token_file = temporary.path().join("token");
+    fs::write(&token_file, format!("{token} \t\r\n")).expect("write synthetic token");
+    let address = reserve_loopback();
+    let mut server = start_server(
+        temporary.path(),
+        &[
+            "source",
+            "mock",
+            "serve",
+            "--openapi",
+            "awkward.openapi.yaml",
+            "--http-addr",
+            &address.to_string(),
+            "--bearer-token-file",
+            "token",
+        ],
+    );
+    fs::write(&token_file, b"changed").expect("replace token after readiness");
+    let get = |value: &str| {
+        request(
+            address,
+            "GET",
+            "/people/special",
+            &[("Authorization", value)],
+        )
+    };
+    let wrong = get("Bearer changed");
+    let scheme = get(&format!("Basic {token}"));
+    let duplicate = request(
+        address,
+        "GET",
+        "/people/special",
+        &[
+            ("Authorization", &format!("Bearer {token}")),
+            ("Authorization", "Bearer changed"),
+        ],
+    );
+    let right = get(&format!("Bearer {token}"));
+    stop_server(&mut server);
+    assert_unauthorized(wrong);
+    assert_unauthorized(scheme);
+    assert_unauthorized(duplicate);
+    assert_eq!(right.status, 200);
+}
+
+#[test]
+fn an_empty_oversized_or_unprintable_token_file_refuses_startup_without_printing_it() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let token_file = temporary.path().join("token");
+    // Keep the command bounded even if it mistakenly accepts the file.
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("hold loopback port");
+    let address = held.local_addr().expect("held address");
+    for contents in [
+        &b""[..],
+        b" \t\r\n",
+        &[b'z'; 4097],
+        b"unprintable\x00canary",
+        b"two words",
+        b" leading",
+        b"non-ascii\xff",
+    ] {
+        fs::write(&token_file, contents).expect("write invalid token");
+        let output = run(
+            &format_example(),
+            &protected_config_args(&address.to_string(), &token_file),
+        );
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr == b"evidencectl: --bearer-token-file must hold one token of 1 to 4096 visible ASCII characters\n");
+    }
 }
 
 #[test]
@@ -974,6 +1098,29 @@ fn normalized_project_source_and_target_connection_drive_bare_mock_serve_create_
         200
     );
     stop_server(&mut server);
+
+    fs::write(temporary.path().join("token"), b"synthetic").expect("write synthetic token");
+    let mut server = start_server(
+        &project,
+        &[
+            "source",
+            "mock",
+            "serve",
+            ".",
+            "--bearer-token-file",
+            "../token",
+        ],
+    );
+    let missing = request(address, "GET", "/v1/people/person-123", &[]);
+    let admitted = request(
+        address,
+        "GET",
+        "/v1/people/person-123",
+        &[("Authorization", "Bearer synthetic")],
+    );
+    stop_server(&mut server);
+    assert_unauthorized(missing);
+    assert_eq!(admitted.status, 200);
 }
 
 fn reserve_loopback() -> SocketAddr {
@@ -1022,6 +1169,7 @@ fn stop_server(child: &mut Child) {
 
 struct HttpResponse {
     status: u16,
+    challenge: Option<String>,
     body: Vec<u8>,
 }
 
@@ -1066,6 +1214,11 @@ fn request(
         .expect("HTTP response status");
     HttpResponse {
         status,
+        challenge: head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("www-authenticate")
+                .then(|| value.trim().to_owned())
+        }),
         body: response[split + 4..].to_vec(),
     }
 }
