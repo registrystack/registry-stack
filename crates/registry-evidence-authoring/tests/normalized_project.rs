@@ -353,8 +353,8 @@ fn a_repeated_language_points_at_the_later_key_in_source_order() {
 
 #[test]
 fn a_label_over_its_bounds_is_refused() {
-    let maximum = "é".repeat(128);
-    let over = format!("{maximum}x");
+    let maximum = "ก".repeat(256);
+    let over = "ก".repeat(257);
     let languages = |count| {
         Value::Object(
             (1..=count)
@@ -367,18 +367,20 @@ fn a_label_over_its_bounds_is_refused() {
         json!(""),
         json!({}),
         json!({"en": "Status", "fr": ""}),
-        json!({"en": "Status", "fr": over}),
+        json!({"en": "Status", "th": over}),
         languages(33),
     ] {
         assert_label_refusal(
             label,
             "",
             "evidence.project.display-label",
-            "write a label of 1 to 256 bytes, in at most 32 languages",
+            "write a label of 1 to 256 characters, in at most 32 languages",
         );
     }
     for label in [
         json!("A"),
+        json!("é".repeat(128)),
+        json!({"en": "Status", "fr": format!("{}x", "é".repeat(128))}),
         json!(maximum),
         json!({"abcdefgh-abcdefgh-abcdefgh-abcdefgh": maximum}),
         languages(32),
@@ -714,13 +716,15 @@ fn bounded_outputs_and_sd_jwt_projection_retain_constraints() {
             output["type"]
         );
     }
-    let mut document = serde_json::to_value(project()).unwrap();
+    let mut document = project_document();
     document["assertionDefinitions"]["active-status"]["outputs"]["active"] = json!({"concept":"urn:example:out","type":"reviewed-structured-value","schema":"schemas/projected.json","maximumSerializedBytes":1024});
     document["assertionDefinitions"]["active-status"]["outputs"]["active"]["sdJwtVc"] =
         json!({"claim":"active","disclosure":"top-level"});
     document["assertionDefinitions"]["active-status"]["representations"] =
         json!(["signed-jws", "sd-jwt-vc", "unsigned-json"]);
-    let project = serde_json::from_value(document).unwrap();
+    let project = project::read_project("evidence.json", &serde_json::to_vec(&document).unwrap())
+        .unwrap()
+        .value;
     let mut scripts = scripts();
     scripts.insert("schemas/projected.json".to_owned(),json!({"$id":"urn:example:schema:projected","type":"object","required":["active"],"properties":{"active":{"type":"boolean"}},"additionalProperties":false}).to_string());
     let compiled = compile_project(&project, &scripts).unwrap();
@@ -731,6 +735,15 @@ fn bounded_outputs_and_sd_jwt_projection_retain_constraints() {
     assert_eq!(
         compiled.model["requirements"][0]["representations"],
         json!(["signed-jws", "sd-jwt-vc", "unsigned-json"])
+    );
+
+    let path = "/assertionDefinitions/active-status/outputs/active/sdJwtVc/claim";
+    *document.pointer_mut(path).unwrap() = json!("subjectBinding");
+    assert_project_refusal(
+        &serde_json::to_vec_pretty(&document).unwrap(),
+        path,
+        "evidence.project.output-projection-claim",
+        "declare a distinct bounded SD-JWT VC claim name",
     );
 }
 

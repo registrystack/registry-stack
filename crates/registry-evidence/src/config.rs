@@ -2359,7 +2359,7 @@ fn validate_display_label(label: &LocalizedText, field: &'static str) -> Result<
     label.validate().map_err(|error| {
         let reason = match error {
             LocalizedTextError::Bounds => {
-                "write a label of 1 to 256 bytes, in at most 32 languages"
+                "write a label of 1 to 256 characters, in at most 32 languages"
             }
             LocalizedTextError::Locale(_) | LocalizedTextError::DuplicateLocale(_, _) => {
                 "write each language as a language tag such as en or pt-BR, once"
@@ -6594,7 +6594,7 @@ fn valid_local_id(value: &str) -> bool {
 }
 
 fn valid_sd_jwt_claim_name(value: &str) -> bool {
-    const RESERVED: [&str; 24] = [
+    const RESERVED: [&str; 25] = [
         "iss",
         "sub",
         "aud",
@@ -6617,6 +6617,7 @@ fn valid_sd_jwt_claim_name(value: &str) -> bool {
         "observedAt",
         "configurationRevision",
         "requestNonce",
+        "subjectBinding",
         "subjects",
         "structuredValues",
     ];
@@ -8503,8 +8504,10 @@ mod tests {
         };
         let tag = "en-abcdefgh-abcdefgh-abcdefgh-abcde";
         for (case, value, accepted) in [
-            ("one byte", json!("A"), true),
-            ("256 bytes", json!({"en": "é".repeat(128)}), true),
+            ("one character", json!("A"), true),
+            ("128 accents", json!({"en": "é".repeat(128)}), true),
+            ("256 Thai characters", json!({"th": "ก".repeat(256)}), true),
+            ("257 Thai characters", json!({"th": "ก".repeat(257)}), false),
             ("257 characters", json!("x".repeat(257)), false),
             ("empty map", json!({}), false),
             ("32 languages", languages(32), true),
@@ -8552,15 +8555,21 @@ mod tests {
         }
 
         // JSON Schema counts characters and cannot compare language or output names.
-        for (case, value) in [
-            ("257 bytes", json!(format!("{}x", "é".repeat(128)))),
-            ("repeated language", json!({"pt-BR": "A", "pt-br": "B"})),
-        ] {
-            assert!(
-                EvidenceConfig::parse_projection(&replace(label, value)).is_err(),
-                "{case}"
-            );
-        }
+        EvidenceConfig::parse_projection(&replace(label, json!(format!("{}x", "é".repeat(128)))))
+            .expect("257 bytes fit within the character limit");
+        let oversized = replace(label, json!({"th": "ก".repeat(257)}));
+        assert!(matches!(
+            EvidenceConfig::parse_yaml_reporting_rule(oversized.to_string().as_bytes()),
+            Err(ConfigError::InvalidField(
+                "write a label of 1 to 256 characters, in at most 32 languages",
+                "concept label"
+            ))
+        ));
+        let repeated = replace(label, json!({"pt-BR": "A", "pt-br": "B"}));
+        assert!(
+            EvidenceConfig::parse_projection(&repeated).is_err(),
+            "repeated language"
+        );
         let alt = "/requirements/0/display/logo/altText";
         let plain = json!({"label": "Registry", "logo": {"uri": uri, "altText": {"en": "Seal"}}});
         for (field, path, value) in [
@@ -9676,15 +9685,22 @@ mod tests {
             });
         config.validate().expect("generic claim name is accepted");
 
-        config.requirements[0].concepts[structured_index]
-            .sd_jwt_vc
-            .as_mut()
-            .expect("projection exists")
-            .claim = "iss".to_owned();
-        assert!(
-            config.validate().is_err(),
-            "profile claim names are reserved"
-        );
+        for reserved in ["iss", "subjectBinding"] {
+            config.requirements[0].concepts[structured_index]
+                .sd_jwt_vc
+                .as_mut()
+                .expect("projection exists")
+                .claim = reserved.to_owned();
+            assert!(
+                matches!(
+                    config.validate(),
+                    Err(ConfigError::Invalid(
+                        "SD-JWT VC structured claim name is invalid"
+                    ))
+                ),
+                "profile claim names are reserved: {reserved}"
+            );
+        }
 
         config.requirements[0].concepts[structured_index]
             .sd_jwt_vc

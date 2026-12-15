@@ -777,6 +777,7 @@ fn target_issuer_display_preserves_plain_and_translated_names_and_optional_brand
     check(&document);
     for display in [
         serde_json::json!({"label": "Registry"}),
+        serde_json::json!({"label": {"fr": "é".repeat(129), "th": "ก".repeat(256)}}),
         serde_json::json!({"label": "Registry", "logo": {"uri": uri}}),
         serde_json::json!({"label": names, "logo": {"uri": uri, "altText": "Seal"}}),
         serde_json::json!({"label": names, "logo": {"uri": uri, "altText": {"fr": "Sceau"}}}),
@@ -795,7 +796,7 @@ fn target_issuer_display_checks_the_label_and_each_translation() {
     for label in [
         serde_json::json!(""),
         serde_json::json!({}),
-        serde_json::json!({"fr": "é".repeat(129)}),
+        serde_json::json!({"th": "ก".repeat(257)}),
         Value::Object(languages),
     ] {
         document["service"]["issuerDisplay"] = serde_json::json!({"label": label});
@@ -803,7 +804,7 @@ fn target_issuer_display_checks_the_label_and_each_translation() {
             &document,
             "/label",
             "evidence.target.display-label",
-            "write a label of 1 to 256 bytes, in at most 32 languages",
+            "write a label of 1 to 256 characters, in at most 32 languages",
         );
     }
     for tag in ["pt_BR", "pt-br"] {
@@ -877,7 +878,7 @@ fn target_issuer_display_checks_alt_text_against_the_issuer_languages() {
             serde_json::json!({"en": ""}),
             "/logo/altText",
             "evidence.target.display-label",
-            "write a label of 1 to 256 bytes, in at most 32 languages",
+            "write a label of 1 to 256 characters, in at most 32 languages",
         ),
     ] {
         document["service"]["issuerDisplay"] = serde_json::json!({

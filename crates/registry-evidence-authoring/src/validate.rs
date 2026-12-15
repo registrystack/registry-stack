@@ -65,7 +65,7 @@ pub fn validate_output_schema_document(document: &Value) -> Vec<Finding> {
 /// response format has already given a meaning.
 #[must_use]
 pub fn validate_sd_jwt_claim_name(value: &str) -> Vec<Finding> {
-    const RESERVED: [&str; 24] = [
+    const RESERVED: [&str; 25] = [
         "iss",
         "sub",
         "aud",
@@ -88,6 +88,7 @@ pub fn validate_sd_jwt_claim_name(value: &str) -> Vec<Finding> {
         "observedAt",
         "configurationRevision",
         "requestNonce",
+        "subjectBinding",
         "subjects",
         "structuredValues",
     ];
