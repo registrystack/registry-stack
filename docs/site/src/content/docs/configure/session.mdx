@@ -602,6 +602,9 @@ sessionExchangeClients:
 ```
 
 Each entry pairs one external sign-in kind's `productTokens.clientId` and `identityProvider.id` with the products whose audiences the kind reaches and the human roles in `service.yaml` it grants.
+In `products`, list product names for single instances and
+[names from `audiences`](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product)
+for products with several instances.
 Use `roles: []` for a scope-free sign-in kind.
 When you run the [identity generator](../../operate/advanced/generate-identity-configuration/) with `--session-runtime-config FILE`, it checks exact agreement on pairing, provider, audiences, human claim-free roles, and per-audience scopes in one run, records `sessionExchangeClients` in `identity-receipt.json`, and prints a plain-language summary line for each entry.
 With the pinned ThunderID 1.0.3 issuer, the generator refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`), so keep `roles: []` and every requested scope list empty until a proven issuer enforces exchange grants.
@@ -612,7 +615,9 @@ Register each product audience as a ThunderID resource server.
     crates/registry-session/src/issuer.rs exchange_identity, exchange_token_accepted;
     crates/registry-session/tests/external_identity.rs product_exchange_scopes_follow_the_requested_audience, widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in;
     crates/registry-thunderid-tooling/src/identity_deployment.rs SessionExchangeClient;
-    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project, PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS. */}
+    crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
+    crates/registry-thunderid-tooling/fixtures/identity/registers/deployment.yaml;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project, apply, PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS. */}
 
 In BReg's issuer entry, include `citizen-product-exchange` in `allowedClients` and declare its kind as `human` in `clientActorKinds`.
 Give it a profile that selects `sub` as the principal and names only this client in `requesterClients`.

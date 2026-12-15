@@ -1656,7 +1656,10 @@ To adapt a plan to your own project, change these parts and leave the structure 
 - `audiences` gives each project its token audience, keyed by its project ID (the member name
   under `projects`, or the product kind for a single `path`).
   For repeated kinds, use each project ID under the roles' `accessProfiles` and give each
-  project a distinct audience. A function names each project in `asCaller` and uses its
+  project a distinct audience.
+  For [hosted identity generation](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product),
+  use the same project IDs under `audiences` in the deployment file.
+  A function names each project in `asCaller` and uses its
   generated member, for example `ctx.asCaller.civilRegister`. To preview these functions,
   use `preview.actors`. The page's generated BReg client uses the first BReg project in ID
   order. Kind-based Stack journey steps and product bindings require a single project of the
@@ -1692,6 +1695,8 @@ test, because that test has no key. Exercise those Record types in an authored S
 file instead.
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs journeyFile, schemaTestPeople;
+    crates/registry-platform-config/src/service_compiler.rs project_dev;
+    crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
     crates/registry-rstack-dev/src/products.rs field-key, local-file. */}
 
 A plan can also start one already-built local application beside the products

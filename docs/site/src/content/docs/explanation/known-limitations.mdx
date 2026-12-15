@@ -125,6 +125,10 @@ linked here. Configuration and operation pages state the rest next to the settin
 
 ## Stack-wide boundaries at a glance
 
+- A function's `asService` role can reach a product only if you supply exactly one identity facts file
+  for that product.
+- Each [external sign-in kind](../../configure/session/#configure-a-separate-sign-in-provider)
+  must reach one to four distinct audiences, including any Casework source audience it uses.
 - No source mutation: Registry Evidence reads its fixed sources read-only, and persists nothing it
   read.
 - A published manifest grants nothing: Publishing a dataset, policy, or evidence offering in a
@@ -132,6 +136,11 @@ linked here. Configuration and operation pages state the rest next to the settin
   Discovery metadata is not a trust anchor: a published manifest does not bind a consumer to trust
   a JWKS endpoint or a service host.
   Trust bootstrap stays in the consumer's local policy.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs generate_with_function_keys;
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs a_function_service_identity_does_not_reach_a_repeated_product;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project;
+    crates/registry-session/src/config.rs audience_set, MAXIMUM_AUDIENCES_PER_KIND, more_than_four_audiences_in_one_kind_are_refused. */}
 
 ## Security-model operator boundary
 
