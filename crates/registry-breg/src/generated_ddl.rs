@@ -14,6 +14,7 @@ use crate::contract::{
     FieldTypeSource, Operation, RowBoundaryOperand, UniqueWhenPredicate, ValidTimeRole,
     MAX_CRS84_POLYGON_POSITIONS, MAX_CRS84_PRECISION, MIN_CRS84_POLYGON_POSITIONS,
 };
+use crate::membership::MembershipLocks;
 use crate::model::{
     CompiledAction, CompiledActionInventory, CompiledActionTargetUse,
     CompiledActionTargetUseSource, CompiledEntity, CompiledLogicalField, CompiledMandateCheck,
@@ -246,7 +247,18 @@ pub(crate) fn generate_ddl_with_actions(
     actions: &CompiledActionInventory,
     mandate_checks: &[CompiledMandateCheck],
 ) -> DdlInventory {
-    let membership_probes = crate::membership::probes(entities, actions);
+    generate_ddl_with_locks(entities, names, actions, MembershipLocks::Current)
+}
+
+/// Historical locks select the function, policy and grant inventory for
+/// catalog comparison only. Executable statements use the current compiler.
+pub(crate) fn generate_ddl_with_locks(
+    entities: &BTreeMap<String, CompiledEntity>,
+    names: &PhysicalNameInventory,
+    actions: &CompiledActionInventory,
+    locks: MembershipLocks,
+) -> DdlInventory {
+    let membership_probes = crate::membership::probes(entities, actions, locks);
     let mut statements = vec![DdlStatement {
         id: "schema.registry_data".to_owned(),
         kind: DdlStatementKind::Schema,
@@ -3747,8 +3759,11 @@ mod tests {
         for automatic in [false, true] {
             let source = crate::proposal_hooks::test_model::source(json!([]));
             let (registry, actions) = super::membership_targets::proposal(source, automatic);
-            let lockable =
-                crate::membership::lockable_membership_tables(registry.entities(), &actions);
+            let lockable = crate::membership::lockable_membership_tables(
+                registry.entities(),
+                &actions,
+                super::MembershipLocks::Current,
+            );
             // Both manual-apply and automatic-apply Proposals include membership-bounded
             // Proposal writes (edit, submit, cancel, apply), each of which locks admitting
             // membership rows FOR SHARE so audit records their revisions.

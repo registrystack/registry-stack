@@ -794,6 +794,13 @@ impl VerifiedPredecessorPackage {
         sealed_by_an_earlier_release(&self.manifest.compiler, "0.60.0")
     }
 
+    pub(crate) fn membership_locks(&self) -> crate::membership::MembershipLocks {
+        match self.compiler_release().and_then(parse_compiler_release) {
+            Some([0, 58, _]) => crate::membership::MembershipLocks::V058,
+            _ => crate::membership::MembershipLocks::Current,
+        }
+    }
+
     /// Historical v0.55.x development compatibility: while the compiler version
     /// remained on v0.55.x, a predecessor could carry legacy display blocks
     /// with the same reported release. On v0.56.0 and later, v0.55.x

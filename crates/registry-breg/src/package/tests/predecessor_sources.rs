@@ -1369,6 +1369,57 @@ fn predecessor_sources_still_refuse_an_unrelated_retired_key() {
 }
 
 #[test]
+fn v058_membership_plans_install_the_candidate_lock_from_the_sealed_baseline() {
+    for (fixture, had_lock) in [
+        ("v0.58.0-membership-predecessor", false),
+        ("v0.58.0-membership-apply-predecessor", true),
+    ] {
+        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixture)
+            .join("package");
+        let context = PackageLoadContext {
+            posture: registry_platform_config::Posture::Development,
+        };
+        let seal = load_predecessor_package(&archive, &context).unwrap();
+        let mut project = registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(&fs::read(archive.join("source/registry.yaml")).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        project["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
+        let candidate = prepare_membership_candidate(&project).registry;
+        let changes = compiled_registry_change_set_from_baseline(
+            seal.migration_baseline(),
+            &candidate,
+            seal.package_digest(),
+        );
+        let plan = change_set_to_applicable_migration_plan(&changes).unwrap();
+        let lock = crate::membership::lock_function_name("clerk", "membership");
+        let id = format!("registry_context.{lock}");
+        let helper = candidate
+            .ddl()
+            .statements
+            .iter()
+            .find(|statement| statement.id == id)
+            .unwrap();
+        assert!(helper
+            .sql
+            .contains("RETURNS TABLE(record_id uuid, record_revision bigint)"));
+        let install = plan
+            .statements
+            .iter()
+            .position(|statement| statement == helper)
+            .unwrap();
+        if had_lock {
+            assert!(plan.statements[..install]
+                .iter()
+                .any(|statement| statement.id == format!("{id}.drop")));
+        }
+    }
+}
+
+#[test]
 fn v058_locked_membership_declaration_rehearses_only_with_its_original_digest() {
     let mut project = membership_source();
     let record = project["recordTypes"]
@@ -2355,19 +2406,27 @@ fn historical_formats_requiring_a_fresh_baseline_stay_separate_from_unmarked_v1_
 
 #[test]
 fn predates_hook_retention_function_stops_at_v0600() {
+    use crate::membership::MembershipLocks;
+
     let parent = tempfile::tempdir().unwrap();
     let context = PackageLoadContext {
         posture: registry_platform_config::Posture::Production,
     };
 
-    for release in ["0.58.0", "0.59.0", "0.59.1"] {
+    for (release, locks) in [
+        ("0.58.0", MembershipLocks::V058),
+        ("0.58.7", MembershipLocks::V058),
+        ("0.59.0", MembershipLocks::Current),
+        ("0.59.1", MembershipLocks::Current),
+    ] {
         let root = package_sealed_by(parent.path(), release, |_| {});
         let predecessor = load_predecessor_package(&root, &context)
             .expect("pre-v0.60.0 predecessor package loads");
         assert_eq!(predecessor.compiler_release(), Some(release));
+        assert_eq!(predecessor.membership_locks(), locks);
         assert!(
             predecessor.predates_hook_retention_function(),
-            "v{release} must select the v0.59 predecessor catalog"
+            "v{release} must select the pre-retention hook inventory"
         );
     }
 
@@ -2375,6 +2434,7 @@ fn predates_hook_retention_function_stops_at_v0600() {
     let mut v060 =
         load_predecessor_package(&root, &context).expect("v0.60.0 package loads as a predecessor");
     assert_eq!(v060.compiler_release(), Some("0.60.0"));
+    assert_eq!(v060.membership_locks(), MembershipLocks::Current);
     assert_eq!(
         validate_predecessor_compiler_release(&v060.manifest.compiler, "0.60.1"),
         Ok(()),
