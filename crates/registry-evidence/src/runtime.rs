@@ -1134,6 +1134,7 @@ impl EvidenceRuntime {
             audience: context.evidence_audience().to_owned(),
             issued_by: self.bundle().config.issuer.id.clone(),
             provided_by: self.bundle().config.service.provider_id.clone(),
+            issuer_display: self.bundle().config.issuer.display.clone(),
             maximum_holder_bound_batch_size: self.bundle().config.holder_bound_batch_ceiling(),
             definitions,
         };
@@ -1210,6 +1211,8 @@ impl EvidenceRuntime {
 
         Ok(EvidenceDefinition {
             handle: requirement.handle.clone(),
+            label: requirement.label.clone(),
+            display: requirement.display.clone(),
             requirement: requirement.id.clone(),
             configuration_revision,
             kind: requirement_kind_name(requirement.kind).to_owned(),
@@ -1291,7 +1294,12 @@ impl EvidenceRuntime {
         };
         Ok(EvidenceDefinitionConcept {
             handle: concept.handle.clone(),
+            label: concept.label.clone(),
             concept: concept.id.clone(),
+            sd_jwt_vc_claim: concept
+                .sd_jwt_vc
+                .as_ref()
+                .map(|projection| projection.claim.clone()),
             required: concept.required,
             form,
         })

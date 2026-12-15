@@ -10,6 +10,13 @@ properties:
   audience: {type: string, format: uri, maxLength: 512}
   issuedBy: {type: string, format: uri, maxLength: 512}
   providedBy: {type: string, format: uri, maxLength: 512}
+  issuerDisplay:
+    type: object
+    additionalProperties: false
+    required: [label]
+    properties:
+      label: {$ref: '#/$defs/LocalizedText'}
+      logo: {$ref: '#/$defs/display-logo'}
   maximumHolderBoundBatchSize:
     description: >-
       The effective deployment ceiling for one holder-bound batch. A protocol
@@ -23,6 +30,40 @@ properties:
     uniqueItems: true
     items: {$ref: '#/$defs/definition'}
 $defs:
+  display-label:
+    description: Display text of 1 to 256 UTF-8 bytes.
+    type: string
+    minLength: 1
+    maxLength: 256
+    not:
+      pattern: '[\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\ufdd0-\ufdef\ufffe\uffff]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿'
+  LocalizedText:
+    description: Plain text or translations keyed by language tags that are unique without regard to case.
+    oneOf:
+      - $ref: '#/$defs/display-label'
+      - type: object
+        minProperties: 1
+        maxProperties: 32
+        propertyNames:
+          pattern: '^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$'
+          maxLength: 35
+        additionalProperties:
+          $ref: '#/$defs/display-label'
+  display-logo:
+    type: object
+    additionalProperties: false
+    required: [uri]
+    properties:
+      uri:
+        description: Public HTTPS logo URL without user information. A query is allowed.
+        type: string
+        format: uri
+        maxLength: 2048
+        pattern: '^[Hh][Tt][Tt][Pp][Ss]://[^/?#@\u005C\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+([/?#][^\u005C\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*)?$'
+      altText: {$ref: '#/$defs/LocalizedText'}
+  display-color:
+    type: string
+    pattern: '^#[0-9A-Fa-f]{6}$'
   definition:
     type: object
     additionalProperties: false
@@ -39,6 +80,23 @@ $defs:
       - concepts
     properties:
       handle: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
+      label: {$ref: '#/$defs/LocalizedText'}
+      display:
+        type: object
+        additionalProperties: false
+        dependentRequired:
+          backgroundColor: [textColor]
+          textColor: [backgroundColor]
+        properties:
+          order:
+            description: Preferred output handles in display order. Remaining outputs follow in handle order.
+            type: array
+            maxItems: 16
+            uniqueItems: true
+            items: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
+          logo: {$ref: '#/$defs/display-logo'}
+          backgroundColor: {$ref: '#/$defs/display-color'}
+          textColor: {$ref: '#/$defs/display-color'}
       requirement: {type: string, format: uri, maxLength: 512}
       configurationRevision:
         description: >-
@@ -196,9 +254,21 @@ $defs:
     type: object
     additionalProperties: false
     required: [handle, concept, required, form]
+    if:
+      properties:
+        form:
+          properties:
+            type: {const: structured}
+    else:
+      not: {required: [sdJwtVcClaim]}
     properties:
       handle: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
+      label: {$ref: '#/$defs/LocalizedText'}
       concept: {type: string, format: uri, maxLength: 512}
+      sdJwtVcClaim:
+        description: Claim name replacing the concept URI for a projected structured value.
+        type: string
+        pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$'
       required: {type: boolean}
       form:
         oneOf:
