@@ -2987,6 +2987,11 @@ fn live_project_runs(project: &Path, state: &Path) -> Result<(PathBuf, Vec<Proje
     Ok((project, runs))
 }
 
+/// A project shortcut could not select one live run.
+#[derive(Debug, thiserror::Error)]
+#[error("This project has multiple live runs ({0}). The shortcut needs exactly one. Check rstack dev status . and stop each unwanted run with rstack dev stop RUN_ID.")]
+pub struct MultipleProjectRuns(String);
+
 fn project_run_id(project: &Path, state: &Path) -> Result<String> {
     let (_, runs) = live_project_runs(project, state)?;
     match runs.as_slice() {
@@ -2994,10 +2999,9 @@ fn project_run_id(project: &Path, state: &Path) -> Result<String> {
         [] => anyhow::bail!(
             "There is no live run for this project. The shortcut needs exactly one. Check rstack dev status . or start a run with rstack dev start."
         ),
-        _ => anyhow::bail!(
-            "This project has multiple live runs ({}). The shortcut needs exactly one. Check rstack dev status . and stop each unwanted run with rstack dev stop RUN_ID.",
+        _ => anyhow::bail!(MultipleProjectRuns(
             runs.iter().map(|run| run.run_id.as_str()).collect::<Vec<_>>().join(", ")
-        ),
+        )),
     }
 }
 
@@ -5359,6 +5363,7 @@ exit {exit}
             let error = LocalIdentity::at(&project, &state, Product::Breg, "editor")
                 .err()
                 .unwrap();
+            assert_eq!(error.is::<MultipleProjectRuns>(), count == 2);
             let message = error.to_string();
             assert!(message.contains(recovery), "{message}");
             assert!(message.contains("exactly one"), "{message}");

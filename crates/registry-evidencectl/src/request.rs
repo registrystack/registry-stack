@@ -727,6 +727,18 @@ pub(crate) fn ask(
         // A decoding error can quote private values from the captured run.
         if error.is::<serde_json::Error>() {
             anyhow!("Cannot read this development run. Check rstack dev status .")
+        } else if error.is::<registry_rstack_dev::MultipleProjectRuns>() {
+            // Startup displays only the public diagnostic, never the lookup's cause.
+            crate::SafeCliFailure {
+                operational: false,
+                code: "evidencectl.domain-refusal".to_owned(),
+                artifact: "ask".to_owned(),
+                path: "$".to_owned(),
+                message: "This project has multiple live runs. Asking for evidence requires exactly one.".to_owned(),
+                suggested_action: "Check rstack dev status . If several runs are listed, stop only the unwanted ones with rstack dev stop RUN_ID and retry rstack evidence ask on the remaining run.".to_owned(),
+                cause: None,
+            }
+            .into()
         } else {
             anyhow!("{error}")
         }
