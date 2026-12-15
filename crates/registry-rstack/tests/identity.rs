@@ -196,6 +196,70 @@ modules: [{"audience": "urn:citizen"}]
     assert!(!workspace.path("generated").exists());
 }
 
+#[test]
+fn identity_generation_passes_all_three_registers_and_the_session_runtime_to_the_key_host() {
+    let workspace = Workspace::new();
+    let fixture = registers_fixture();
+    let farmers = fixture.join("facts-farmers.yaml");
+    let host = workspace.stub_writing("bregctl", VERSION, &farmers);
+    let mut script = fs::read_to_string(&host).unwrap();
+    script.insert_str(
+        script.find("set -euo pipefail\n").unwrap() + "set -euo pipefail\n".len(),
+        r#"
+if [[ "$1" == rstack-dev ]]; then
+    [[ "$2" == hosted-function-identity && "$3" == --deployment ]]
+    fixture=${4%/*}
+    shift 6
+    while (($#)); do
+        case "$1:$2" in
+        --facts:"$fixture/facts-farmers.yaml") printf '%s\n' farmers >&2 ;;
+        --facts:"$fixture/facts-land.yaml") printf '%s\n' land >&2 ;;
+        --facts:"$fixture/facts-vehicles.yaml") printf '%s\n' vehicles >&2 ;;
+        --facts:*/breg-identity-facts.yaml)
+            cmp -s "$2" "$fixture/facts-farmers.yaml"
+            printf '%s\n' breg >&2
+            ;;
+        --session-runtime-config:"$fixture/session-runtime.yaml") printf '%s\n' runtime >&2 ;;
+        *) exit 2 ;;
+        esac
+        shift 2
+    done
+    exit 1
+fi
+"#,
+    );
+    fs::write(&host, script).unwrap();
+    let deployment = fixture.join("deployment.yaml");
+    let runtime = fixture.join("session-runtime.yaml");
+    let land = fixture.join("facts-land.yaml");
+    let vehicles = fixture.join("facts-vehicles.yaml");
+    let check = |inputs: &[&str], expected: &str| {
+        let mut args = vec!["identity", "generate", "thunderid", "--output", "generated"];
+        args.extend(["--deployment", deployment.to_str().unwrap()]);
+        args.extend(["--session-runtime-config", runtime.to_str().unwrap()]);
+        args.extend(["--facts", land.to_str().unwrap()]);
+        args.extend(["--facts", vehicles.to_str().unwrap()]);
+        args.extend_from_slice(inputs);
+        let run = workspace.rstack(&args, Some(&host));
+        assert_eq!(run.status.code(), Some(1));
+        let stderr = text(&run.stderr);
+        let mut received: Vec<_> = stderr.lines().collect();
+        received.sort_unstable();
+        assert_eq!(received, [expected, "land", "runtime", "vehicles"]);
+        assert!(!workspace.path("generated").exists());
+    };
+    check(&["--facts", farmers.to_str().unwrap()], "farmers");
+    check(
+        &[
+            "--breg-project",
+            "project",
+            "--breg-runtime-config",
+            "runtime.yaml",
+        ],
+        "breg",
+    );
+}
+
 /// A scratch directory with a private temp area, the example deployment and
 /// its key file, and room for stubs and output.
 struct Workspace {
