@@ -1065,13 +1065,9 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
   return planDir
 }
 
-function stageEvidencePlan(root: string, sourcePort: number): string {
+function stageEvidencePlan(root: string): string {
   const planDir = join(root, 'plan-evidence')
   cpSync(join(repoRoot, 'products/evidence/examples/standalone'), planDir, { recursive: true })
-  const targetPath = join(planDir, 'local-target.yaml')
-  const updatedTarget = readFileSync(targetPath, 'utf8')
-    .replace('origin: http://127.0.0.1:8081', `origin: http://127.0.0.1:${sourcePort}`)
-  writeFileSync(targetPath, updatedTarget)
   return planDir
 }
 
@@ -1108,20 +1104,10 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
   })
 
   try {
-    // 1. Start local synthetic upstreams and OIDC issuer.
+    // 1. Start the local synthetic upstream and OIDC issuer.
     throwIfAborted(signal)
     const dhis2 = await startDhis2Upstream()
     tracker.addCloser('dhis2 upstream', () => dhis2.close())
-
-    throwIfAborted(signal)
-    const evidenceSourcePort = await freePort()
-    const evidenceSource = spawn(
-      'python3',
-      [join(repoRoot, 'products/evidence/tests/fixtures/serve-source.py'), '--port', String(evidenceSourcePort)],
-      { env, stdio: ['ignore', 'pipe', 'pipe'] },
-    )
-    tracker.addChild('evidence synthetic source', evidenceSource)
-    await waitForReady(`http://127.0.0.1:${evidenceSourcePort}/healthz`, 'evidence synthetic source', evidenceSource, 20_000, signal)
 
     throwIfAborted(signal)
     const issuer = await startLocalIssuer()
@@ -1143,7 +1129,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
 
     // 3. Start rstack dev Run 2 (Evidence alone; needs no Docker or Postgres).
     throwIfAborted(signal)
-    const evidencePlanDir = stageEvidencePlan(root, evidenceSourcePort)
+    const evidencePlanDir = stageEvidencePlan(root)
     const evidenceReport = await runRstackJson(rstackBin, ['dev', 'start', evidencePlanDir, '--ttl', '30m'], env, tracker, signal) as {
       run_id: string
       products: Record<string, string>
