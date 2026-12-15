@@ -4426,10 +4426,7 @@ fn init_evidence_starter() -> tempfile::TempDir {
     let store = registry_rstack::GenerationStore::new(root.join("install"), &bin);
     let mutation = store.lock_mutation().unwrap();
     let stage = mutation.stage_generation("starter").unwrap();
-    let tool = stage.path().join("components/evidence/evidencectl");
-    fs::create_dir_all(&tool).unwrap();
     fs::hard_link(env!("CARGO_BIN_EXE_rstack"), stage.path().join("rstack")).unwrap();
-    fs::hard_link(host("evidencectl"), tool.join("evidencectl")).unwrap();
 
     let platform = registry_rstack::install::platform().unwrap();
     let version = env!("CARGO_PKG_VERSION");
@@ -4439,22 +4436,29 @@ fn init_evidence_starter() -> tempfile::TempDir {
     } else {
         ""
     };
-    let asset = json!({
-        "name": format!("evidencectl-{release}-{platform}{suffix}"),
-        "size": 1, "sha256": "a".repeat(64)
+    let assets = ["evidencectl", "evidence"].map(|binary| {
+        let directory = stage.path().join("components/evidence").join(binary);
+        fs::create_dir_all(&directory).unwrap();
+        fs::hard_link(host(binary), directory.join(binary)).unwrap();
+        json!({
+            "name": format!("{binary}-{release}-{platform}{suffix}"),
+            "size": 1, "sha256": "a".repeat(64)
+        })
     });
-    let mut payload = asset.clone();
-    payload["kind"] = json!("binary");
+    let mut payloads = assets.clone();
+    for payload in &mut payloads {
+        payload["kind"] = json!("binary");
+    }
     let manifest = json!({
         "schema_version": "registry-stack.release-candidate.v2",
         "repository": "registrystack/registry-stack",
         "release": {"tag": release, "version": version, "source_sha": "a".repeat(40), "release_id": "test"},
-        "payloads": [payload],
+        "payloads": payloads,
         "components": {
             "schema_version": "registry-stack.components.v1", "release": release, "launcher": {},
             "components": {"evidence": {
                 "entrypoint": "evidencectl", "dependencies": [],
-                "platforms": {(platform): {"assets": [asset], "capabilities": {"tooling": true}}}
+                "platforms": {(platform): {"assets": assets, "capabilities": {"tooling": true, "runtime": true}}}
             }}
         }
     });
@@ -4468,17 +4472,23 @@ fn init_evidence_starter() -> tempfile::TempDir {
     mutation.activate(&generation).unwrap();
     drop(mutation);
 
-    let init = Command::new(env!("CARGO_BIN_EXE_rstack"))
+    let init = starter_launcher(root)
         .current_dir(root)
-        .arg("--install-root")
-        .arg(store.install_root())
-        .arg("--bin-dir")
-        .arg(bin)
         .args(["evidence", "init", "age-check"])
         .output()
         .unwrap();
     assert!(init.status.success(), "evidence init: {}", init.status);
     scratch
+}
+
+fn starter_launcher(root: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));
+    command
+        .arg("--install-root")
+        .arg(root.join("install"))
+        .arg("--bin-dir")
+        .arg(root.join("bin"));
+    command
 }
 
 fn stop_evidence_runs(state: &std::path::Path, runs: &[String]) {
@@ -4621,11 +4631,20 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
     }
 }
 
-#[test]
-fn start_output_holds_no_birth_date_token_or_source_record() {
-    let scratch = init_evidence_starter();
-    let project = scratch.path().join("age-check");
-    let state = scratch.path().join("state");
+fn read_source_token_and_stop(state: &std::path::Path, runs: &[String]) -> String {
+    // Stop removes the run's private copy, including the actual source token.
+    let token = runs.first().map(|id| {
+        fs::read_to_string(
+            state
+                .join(id)
+                .join("evidence-project/.generated/secrets/synthetic-source-token"),
+        )
+    });
+    stop_evidence_runs(state, runs);
+    token.expect("live Evidence run").expect("source token")
+}
+
+fn assert_no_source_data(project: &std::path::Path, token: &str, output: &std::process::Output) {
     let person = |name: &str| {
         let case = project.join(format!("mocks/cases/people-{name}.json"));
         let body: serde_json::Value = serde_json::from_slice(&fs::read(case).unwrap()).unwrap();
@@ -4633,6 +4652,25 @@ fn start_output_holds_no_birth_date_token_or_source_record() {
     };
     let adult = person("adult");
     let minor = person("minor");
+    for bytes in [&output.stdout, &output.stderr] {
+        let text = std::str::from_utf8(bytes).unwrap();
+        for forbidden in [
+            adult["birth_date"].as_str().unwrap(),
+            minor["birth_date"].as_str().unwrap(),
+            adult["address_canary"].as_str().unwrap(),
+            "birth",
+            token.trim_end(),
+        ] {
+            assert!(!text.contains(forbidden), "command disclosed source data");
+        }
+    }
+}
+
+#[test]
+fn start_output_holds_no_birth_date_token_or_source_record() {
+    let scratch = init_evidence_starter();
+    let project = scratch.path().join("age-check");
+    let state = scratch.path().join("state");
 
     for json in [false, true] {
         let started = evidence_only_dev(&state, None, json)
@@ -4641,29 +4679,9 @@ fn start_output_holds_no_birth_date_token_or_source_record() {
             .output()
             .unwrap();
         let runs = live_runs(&state);
-        // Stop removes the run's private copy, including the actual source token.
-        let token = runs.first().map(|id| {
-            fs::read_to_string(
-                state
-                    .join(id)
-                    .join("evidence-project/.generated/secrets/synthetic-source-token"),
-            )
-        });
-        stop_evidence_runs(&state, &runs);
+        let token = read_source_token_and_stop(&state, &runs);
         assert!(started.status.success(), "dev start: {}", started.status);
-        let token = token.expect("live Evidence run").expect("source token");
-        for bytes in [&started.stdout, &started.stderr] {
-            let text = std::str::from_utf8(bytes).unwrap();
-            for forbidden in [
-                adult["birth_date"].as_str().unwrap(),
-                minor["birth_date"].as_str().unwrap(),
-                adult["address_canary"].as_str().unwrap(),
-                "birth",
-                token.trim_end(),
-            ] {
-                assert!(!text.contains(forbidden), "dev start disclosed source data");
-            }
-        }
+        assert_no_source_data(&project, &token, &started);
     }
 }
 
@@ -4687,8 +4705,24 @@ fn a_failed_ask_on_start_exits_1_keeps_the_run_and_prints_recovery() {
             .args(["status", id])
             .output()
     });
-    stop_evidence_runs(&state, &runs);
+    let asks = ["missing", "ambiguous"].map(|subject| {
+        [false, true].map(|json| {
+            let mut command = starter_launcher(scratch.path());
+            if json {
+                command.args(["--format", "json"]);
+            }
+            command
+                .current_dir(&project)
+                .env("RSTACK_DEV_STATE_DIR", &state)
+                .env_remove("EVIDENCE_BIN")
+                .args(["evidence", "ask", "adult-status"])
+                .args(["--subject", subject, "--as", "caller"])
+                .output()
+        })
+    });
+    let token = read_source_token_and_stop(&state, &runs);
     assert_eq!(started.status.code(), Some(1));
+    assert_no_source_data(&project, &token, &started);
     let status = status.expect("live Evidence run").unwrap();
     assert!(status.status.success(), "dev status: {}", status.status);
     let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
@@ -4701,8 +4735,30 @@ fn a_failed_ask_on_start_exits_1_keeps_the_run_and_prints_recovery() {
     assert!(output
         .lines()
         .any(|line| line == "  Asked adult-status about missing as caller: no verified answer"));
-    assert!(output.contains("Evidence unavailable. This says nothing about the subject."));
+    let message = "Evidence unavailable. This says nothing about the subject.";
+    assert!(output.contains(message));
     assert!(output.lines().last() == Some(recovery.as_str()));
+
+    let action = "Check the test subject before asking again.";
+    let [missing, ambiguous] = asks.map(|pair| {
+        let [human, json] = pair.map(|result| {
+            let output = result.unwrap();
+            assert_no_source_data(&project, &token, &output);
+            assert_eq!(output.status.code(), Some(1));
+            output
+        });
+        assert!(human.stdout.is_empty());
+        assert!(human.stderr == format!("Purpose: age-check\n{message} {action}\n").as_bytes());
+        assert!(json.stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert!(report["ok"] == false && report["outcome"] == "not-available");
+        assert!(report["purpose"] == "age-check");
+        assert!(report.get("answer").is_none() && report.get("value").is_none());
+        assert!(report["diagnostics"][0]["message"] == message);
+        assert!(report["diagnostics"][0]["suggestedAction"] == action);
+        report
+    });
+    assert!(missing["diagnostics"] == ambiguous["diagnostics"]);
 }
 
 #[test]
