@@ -203,6 +203,13 @@ test('the client tutorial ends the contacts run after the last request', () => {
   assert.doesNotMatch(tutorial.slice(stop), /--clean/);
 });
 
+test('resuming the registry refreshes both settings before returning to the client', () => {
+  const tutorial = read('../src/content/docs/tutorials/query-breg-client.mdx');
+  const resume = tutorial.split('Run <run-id> stopped')[1];
+  assert.ok(resume.includes('](#set-the-registry-address-and-editor-file)'));
+  assert.match(resume, /rstack dev start.*`REGISTRY_URL`.*`EDITOR_FILE`.*`contacts-app`/su);
+});
+
 test('the Action exercise runs shipped scenarios against the contacts project without editing or restarting it', () => {
   const { steps, errors } = readJourney(read('../src/content/docs/tutorials/change-a-registry-with-an-action.mdx'));
   assert.deepEqual(errors, []);

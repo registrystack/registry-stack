@@ -24,6 +24,14 @@ test('the first answer can be repeated without a separate register or caller cre
   assert.ok(startup.includes('Repeat it with ' + commands[1].code));
 });
 
+test('the development guide directs other values to a separate question after startup', () => {
+  const guide = readFileSync(new URL('../src/content/docs/configure/run-a-project-with-rstack-dev.mdx', import.meta.url), 'utf8');
+  const startup = guide.split('\n`askOnStart`')[1].split('\n\n')[0];
+  assert.ok(startup.includes('one `yes` or `no` answer'));
+  assert.ok(startup.includes('`rstack evidence ask`'));
+  assert.ok(startup.includes(`(../../tutorials/${access}/#check-the-allowed-regions)`));
+});
+
 test('the deployment starts its protected source with the same token file as the target', () => {
   const { steps: journey, errors } = readJourney(tutorial('build-and-deploy-evidence-project'));
   assert.deepEqual(errors, []);
@@ -69,6 +77,14 @@ test('the two applications use values from the development run without parsing t
   const sends = accessSteps.filter((step) => step.code?.includes('--input .evidence/requests/region-request/request.json'));
   assert.equal(sends.length, 1);
   assert.ok(sends[0].code.includes('--header "@<age-headers>"'));
+});
+
+test('the application comparison cites the adult mock for the verified region', () => {
+  const comparison = accessPage.split('## Compare the two applications')[1].split('## ')[0];
+  const file = 'products/evidence/examples/standalone/mocks/cases/people-adult.json';
+  const { record } = JSON.parse(readFileSync(new URL('../../../' + file, import.meta.url), 'utf8'));
+  assert.ok(comparison.includes(file + ', residence_region'));
+  assert.ok(comparison.includes('`' + record.residence_region + '`'));
 });
 
 test('the local application reuses the age checker from the access tutorial', () => {
@@ -137,6 +153,11 @@ test('the application checks both the original decision and a changed payload af
 test('requesting a fresh decision after offline replay starts with a new run and token', () => {
   const retry = application.slice(application.indexOf('python3 replay_adult_status.py'));
   assert.ok(retry.includes('(#use-the-age-checker)'));
+});
+
+test('retry precautions cover the optional verification output before restarting', () => {
+  const retry = application.split('python3 replay_adult_status.py')[1].split('](#use-the-age-checker)')[0];
+  assert.match(retry, /If .*`adult-status\.replayed\.json`.*move/iu);
 });
 
 test('the starter can issue an SD-JWT VC and refuse a changed disclosure before switching to holder binding', () => {

@@ -520,5 +520,11 @@ rstack dev stop
 Run <run-id> stopped
 ```
 
-To resume, run `rstack dev start` in `contacts` and request a fresh editor token.
+To resume, run `rstack dev start` in `contacts`.
+The port can change and a fresh editor token has its own header file.
+Use the new run ID to [set `REGISTRY_URL` and `EDITOR_FILE` again](#set-the-registry-address-and-editor-file)
+before returning to `contacts-app`.
 For other operations, see the [client reference](../../reference/breg-client-capabilities/).
+
+{/* Evidence: crates/registry-rstack-dev/src/products.rs, start;
+    crates/registry-rstack-dev/src/lib.rs, token_from_report. */}

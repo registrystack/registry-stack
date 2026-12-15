@@ -232,6 +232,8 @@ If the original fails, check the code on `VerificationError` and restore the thr
 Use a client version that can read the retained context.
 A replay checks the earlier decision only.
 For a fresh decision, move the three files to a private directory so the script cannot overwrite them.
+If you created `adult-status.replayed.json`, move it there too.
+`rstack evidence verify` refuses to overwrite an existing file.
 [Start the project again and get a fresh token](#use-the-age-checker).
 Use the new run's URL, header file and runtime file.
 Prepare the request with a different `--name` to get a fresh nonce, then pass that directory to the program.
@@ -239,7 +241,8 @@ Prepare the request with a different `--name` to get a fresh nonce, then pass th
 In Node.js, `evidence.verifyRetainedAsOf` takes milliseconds.
 Multiply the stored time by 1,000.
 
-{/* Evidence: crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi,
+{/* Evidence: crates/registry-evidencectl/src/verify.rs, validate_output_path;
+    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi,
     verify_retained, verify_retained_as_of, VerificationError;
     crates/registry-evidence-client/src/retained.rs, from_slice and verify_as_of;
     crates/registry-evidence-client-node/index.d.ts, verifyRetainedAsOf;
