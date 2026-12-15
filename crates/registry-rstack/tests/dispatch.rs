@@ -34,22 +34,22 @@ fn write_release_launcher(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn fixture(directory: &Path) -> (PathBuf, PathBuf, PathBuf) {
+fn fixture(directory: &Path, product: &str) -> (PathBuf, PathBuf, PathBuf) {
     let release = current_release();
     let platform = platform();
     let archived = platform == "macos-arm64";
     let suffix = if archived { ".tar.gz" } else { "" };
     let launcher_name = format!("rstack-{release}-{platform}{suffix}");
-    let evidence_name = format!("evidencectl-{release}-{platform}{suffix}");
+    let tool_name = format!("{product}ctl-{release}-{platform}{suffix}");
     let launcher = directory.join(&launcher_name);
-    let evidence = directory.join(&evidence_name);
-    let script = format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"${{1:-}}\" == '--version' ]]; then printf 'evidencectl {CURRENT_VERSION}\\n'; exit 0; fi\nif [[ \"${{1:-}}\" == 'hold' ]]; then printf 'ready\\n'; sleep 5; exit 0; fi\nprintf 'generation:%s\\n' \"${{RSTACK_GENERATION_DIR:-}}\"\nprintf 'release:%s\\n' \"${{RSTACK_RELEASE_TAG:-}}\"\nprintf 'selected-evidencectl:%s\\n' \"${{RSTACK_EVIDENCECTL_BIN:-}}\"\nprintf 'selected-bregctl:%s\\n' \"${{RSTACK_BREGCTL_BIN:-}}\"\nprintf 'cwd:%s\\n' \"$PWD\"\nprintf 'arg:%s\\n' \"$@\"\nexit 7\n");
+    let tool = directory.join(&tool_name);
+    let script = format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"${{1:-}}\" == '--version' ]]; then printf '{product}ctl {CURRENT_VERSION}\\n'; exit 0; fi\nif [[ \"${{1:-}}\" == 'hold' ]]; then printf 'ready\\n'; sleep 5; exit 0; fi\nprintf 'generation:%s\\n' \"${{RSTACK_GENERATION_DIR:-}}\"\nprintf 'release:%s\\n' \"${{RSTACK_RELEASE_TAG:-}}\"\nprintf 'selected-evidencectl:%s\\n' \"${{RSTACK_EVIDENCECTL_BIN:-}}\"\nprintf 'selected-bregctl:%s\\n' \"${{RSTACK_BREGCTL_BIN:-}}\"\nprintf 'cwd:%s\\n' \"$PWD\"\nprintf 'arg:%s\\n' \"$@\"\nexit 7\n");
     if archived {
         let launcher_binary = format!("rstack-{release}-macos-arm64");
-        let evidence_binary = format!("evidencectl-{release}-macos-arm64");
+        let tool_binary = format!("{product}ctl-{release}-macos-arm64");
         for (asset, binary, executable) in [
             (&launcher, launcher_binary.as_str(), None),
-            (&evidence, evidence_binary.as_str(), Some(script.as_bytes())),
+            (&tool, tool_binary.as_str(), Some(script.as_bytes())),
         ] {
             let contents = directory.join(binary);
             fs::create_dir(&contents).unwrap();
@@ -78,11 +78,11 @@ fn fixture(directory: &Path) -> (PathBuf, PathBuf, PathBuf) {
         }
     } else {
         write_release_launcher(&launcher);
-        fs::write(&evidence, script.as_bytes()).unwrap();
-        fs::set_permissions(&evidence, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&tool, script.as_bytes()).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let launcher_bytes = fs::read(&launcher).unwrap();
-    let evidence_bytes = fs::read(&evidence).unwrap();
+    let tool_bytes = fs::read(&tool).unwrap();
     let manifest_name = format!("registry-stack-{release}-release-manifest.json");
     let manifest_path = directory.join(&manifest_name);
     let manifest = json!({
@@ -91,16 +91,16 @@ fn fixture(directory: &Path) -> (PathBuf, PathBuf, PathBuf) {
         "release": {"tag":release.as_str(),"version":CURRENT_VERSION,"source_sha":"a".repeat(40),"release_id":"test"},
         "payloads": [
             {"name":launcher_name,"kind":"binary","size":launcher_bytes.len(),"sha256":digest(&launcher_bytes)},
-            {"name":evidence_name,"kind":"binary","size":evidence_bytes.len(),"sha256":digest(&evidence_bytes)}
+            {"name":tool_name,"kind":"binary","size":tool_bytes.len(),"sha256":digest(&tool_bytes)}
         ],
         "components": {
             "schema_version":"registry-stack.components.v1",
             "release":release.as_str(),
             "launcher":{(platform):{"name":launcher_name,"size":launcher_bytes.len(),"sha256":digest(&launcher_bytes)}},
-            "components":{"evidence":{
-                "entrypoint":"evidencectl","dependencies":[],
+            "components":{(product):{
+                "entrypoint":format!("{product}ctl"),"dependencies":[],
                 "platforms":{(platform):{
-                    "assets":[{"name":evidence_name,"size":evidence_bytes.len(),"sha256":digest(&evidence_bytes)}],
+                    "assets":[{"name":tool_name,"size":tool_bytes.len(),"sha256":digest(&tool_bytes)}],
                     "capabilities":{"tooling":true}
                 }}
             }}
@@ -112,9 +112,9 @@ fn fixture(directory: &Path) -> (PathBuf, PathBuf, PathBuf) {
     fs::write(
         &checksums,
         format!(
-            "{}  {launcher_name}\n{}  {evidence_name}\n{}  {manifest_name}\n",
+            "{}  {launcher_name}\n{}  {tool_name}\n{}  {manifest_name}\n",
             digest(&launcher_bytes),
-            digest(&evidence_bytes),
+            digest(&tool_bytes),
             digest(&manifest_bytes)
         ),
     )
@@ -122,10 +122,10 @@ fn fixture(directory: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (manifest_path, checksums, launcher)
 }
 
-fn install_products(directory: &Path, products: &[&str]) -> (PathBuf, PathBuf) {
+fn install_product(directory: &Path, product: &str) -> (PathBuf, PathBuf) {
     let assets = directory.join("assets");
     fs::create_dir(&assets).unwrap();
-    let (manifest, checksums, launcher) = fixture(&assets);
+    let (manifest, checksums, launcher) = fixture(&assets, product);
     let root = directory.join("lib");
     let bin = directory.join("bin");
     let installed = Command::new(env!("CARGO_BIN_EXE_rstack"))
@@ -141,7 +141,7 @@ fn install_products(directory: &Path, products: &[&str]) -> (PathBuf, PathBuf) {
         .arg(&root)
         .arg("--bin-dir")
         .arg(&bin)
-        .args(products)
+        .arg(product)
         .output()
         .unwrap();
     assert!(installed.status.success(), "{installed:?}");
@@ -159,9 +159,44 @@ fn installed_command(bin: &Path, root: &Path) -> Command {
 }
 
 #[test]
+fn junit_is_forwarded_to_breg_test_casework_test_and_the_two_evidence_commands() {
+    for (product, action) in [
+        ("breg", &["test"][..]),
+        ("casework", &["test"][..]),
+        ("evidence", &["test"][..]),
+        ("evidence", &["fixtures", "run"][..]),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, bin) = install_product(scratch.path(), product);
+        for arguments in [
+            [&["--format", "junit", product][..], action, &["project"]].concat(),
+            [&[product, "--format=junit"][..], action, &["project"]].concat(),
+            [&[product][..], action, &["project", "--format", "junit"]].concat(),
+        ] {
+            let output = installed_command(&bin, &root)
+                .args(&arguments)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(7), "{arguments:?}: {output:?}");
+            assert!(output.stderr.is_empty(), "{arguments:?}: {output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let forwarded: Vec<_> = stdout
+                .lines()
+                .filter_map(|line| line.strip_prefix("arg:"))
+                .collect();
+            assert_eq!(
+                forwarded,
+                [action, &["project", "--format", "junit"]].concat(),
+                "{arguments:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn evidence_junit_format_reaches_only_the_supported_commands() {
     let scratch = tempfile::tempdir().unwrap();
-    let (root, bin) = install_products(scratch.path(), &["evidence"]);
+    let (root, bin) = install_product(scratch.path(), "evidence");
 
     for arguments in [
         &["--format", "junit", "evidence", "test", "project"][..],
@@ -178,26 +213,25 @@ fn evidence_junit_format_reaches_only_the_supported_commands() {
         assert!(!stdout.contains("arg:human\n"), "{stdout}");
     }
 
-    let unsupported = installed_command(&bin, &root)
-        .args(["evidence", "check", "project", "--format", "junit"])
-        .output()
-        .unwrap();
-    assert_eq!(unsupported.status.code(), Some(2), "{unsupported:?}");
-    assert!(unsupported.stdout.is_empty(), "{unsupported:?}");
-
-    let management = installed_command(&bin, &root)
-        .args(["components", "list", "--format", "junit"])
-        .output()
-        .unwrap();
-    assert_eq!(management.status.code(), Some(2), "{management:?}");
-    assert!(management.stdout.is_empty(), "{management:?}");
-
-    let other_product = installed_command(&bin, &root)
-        .args(["render", "validate", "--format", "junit"])
-        .output()
-        .unwrap();
-    assert_eq!(other_product.status.code(), Some(2), "{other_product:?}");
-    assert!(other_product.stdout.is_empty(), "{other_product:?}");
+    for arguments in [
+        &["breg", "check", "project"][..],
+        &["casework", "check", "project"][..],
+        &["evidence", "check", "project"][..],
+        &["components", "list"][..],
+        &["render", "validate"][..],
+    ] {
+        let refusal = installed_command(&bin, &root)
+            .args(arguments)
+            .args(["--format", "junit"])
+            .output()
+            .unwrap();
+        assert_eq!(refusal.status.code(), Some(2), "{arguments:?}: {refusal:?}");
+        assert!(refusal.stdout.is_empty(), "{arguments:?}: {refusal:?}");
+        assert_eq!(
+            String::from_utf8(refusal.stderr).unwrap(),
+            "rstack: --format junit is supported only by breg test, casework test, evidence test and evidence fixtures run\n"
+        );
+    }
 
     let duplicate = installed_command(&bin, &root)
         .args([
@@ -207,12 +241,16 @@ fn evidence_junit_format_reaches_only_the_supported_commands() {
         .unwrap();
     assert_eq!(duplicate.status.code(), Some(2), "{duplicate:?}");
     assert!(duplicate.stdout.is_empty(), "{duplicate:?}");
+    assert_eq!(
+        duplicate.stderr,
+        b"rstack: --format may be supplied only once\n"
+    );
 }
 
 #[test]
 fn evidence_runtime_help_dispatches_after_the_opaque_runtime_leaf() {
     let scratch = tempfile::tempdir().unwrap();
-    let (root, bin) = install_products(scratch.path(), &["evidence"]);
+    let (root, bin) = install_product(scratch.path(), "evidence");
 
     let wrapper_help = installed_command(&bin, &root)
         .args(["evidence", "runtime", "--help"])
@@ -242,7 +280,7 @@ fn evidence_runtime_help_dispatches_after_the_opaque_runtime_leaf() {
 #[test]
 fn evidence_runtime_global_format_placements_reach_the_same_native_command() {
     let scratch = tempfile::tempdir().unwrap();
-    let (root, bin) = install_products(scratch.path(), &["evidence"]);
+    let (root, bin) = install_product(scratch.path(), "evidence");
 
     for arguments in [
         &[
@@ -310,7 +348,7 @@ fn old_invocation_keeps_its_generation_while_new_one_activates() {
     let scratch = tempfile::tempdir().unwrap();
     let assets = scratch.path().join("assets");
     fs::create_dir(&assets).unwrap();
-    let (manifest, checksums, launcher) = fixture(&assets);
+    let (manifest, checksums, launcher) = fixture(&assets, "evidence");
     let root = scratch.path().join("lib");
     let bin = scratch.path().join("bin");
     let bootstrap = || {
@@ -374,7 +412,7 @@ fn selected_product_preserves_arguments_directory_and_exit_status() {
     };
     let assets = scratch.path().join("assets");
     fs::create_dir(&assets).unwrap();
-    let (manifest, checksums, launcher) = fixture(&assets);
+    let (manifest, checksums, launcher) = fixture(&assets, "evidence");
     let root = scratch.path().join("lib");
     let bin = scratch.path().join("bin");
     let installed = Command::new(env!("CARGO_BIN_EXE_rstack"))

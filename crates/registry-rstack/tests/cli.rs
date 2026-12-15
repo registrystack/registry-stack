@@ -258,6 +258,32 @@ fn offline_evidence_runtime_help_does_not_advertise_wrapper_format() {
 }
 
 #[test]
+fn junit_help_names_only_the_four_supported_commands() {
+    let output = run(&["--help"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        help.contains("Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit [default: human]"),
+        "{help}"
+    );
+}
+
+#[test]
+fn junit_help_remains_offline_for_breg_and_casework_test() {
+    for product in ["breg", "casework"] {
+        let output = run(&[product, "test", "--help", "--format=junit"]);
+        assert!(output.status.success(), "{product}: {output:?}");
+        assert!(output.stderr.is_empty(), "{product}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(&format!("rstack {product} test")),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
 fn evidence_junit_help_remains_offline_for_supported_commands() {
     for arguments in [
         &["--format", "junit", "evidence", "test", "--help"][..],

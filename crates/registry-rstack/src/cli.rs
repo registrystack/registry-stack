@@ -82,6 +82,18 @@ enum RequestedReportFormat {
     Invalid,
 }
 
+const JUNIT_COMMANDS: [&[&str]; 4] = [
+    &["breg", "test"],
+    &["casework", "test"],
+    &["evidence", "test"],
+    &["evidence", "fixtures", "run"],
+];
+
+fn junit_command_list() -> String {
+    let [breg, casework, evidence, fixtures] = JUNIT_COMMANDS.map(|path| path.join(" "));
+    format!("{breg}, {casework}, {evidence} and {fixtures}")
+}
+
 #[derive(Parser)]
 #[command(
     name = "rstack",
@@ -90,9 +102,11 @@ enum RequestedReportFormat {
     about = "Registry Stack command and component manager"
 )]
 struct Cli {
-    /// Report encoding. Defaults to human even when stdout is piped.
-    /// Supply `--format` at most once.
-    /// Only forwarded evidence test and evidence fixtures run commands accept junit.
+    #[arg(help = format!(
+        "Report encoding. Defaults to human even when stdout is piped. \
+         Supply `--format` at most once. Only forwarded {} commands accept junit",
+        junit_command_list()
+    ))]
     #[arg(long, global = true, value_enum, action = ArgAction::Append, default_value = "human")]
     format: Vec<ReportFormat>,
 
@@ -826,12 +840,15 @@ pub fn run() -> i32 {
     if duplicate_format {
         return emit_failure(2, "--format may be supplied only once", json_requested);
     }
-    let evidence_junit = match requested_format {
-        Some(RequestedReportFormat::Junit) if evidence_supports_junit(&arguments) => true,
+    let forward_junit = match requested_format {
+        Some(RequestedReportFormat::Junit) if supports_junit(&arguments) => true,
         Some(RequestedReportFormat::Junit) => {
             return emit_failure(
                 2,
-                "--format junit is supported only by evidence test and evidence fixtures run",
+                &format!(
+                    "--format junit is supported only by {}",
+                    junit_command_list()
+                ),
                 json_requested,
             );
         }
@@ -840,7 +857,7 @@ pub fn run() -> i32 {
         }
         _ => false,
     };
-    let arguments = if evidence_junit {
+    let arguments = if forward_junit {
         remove_report_format(arguments)
     } else {
         arguments
@@ -856,7 +873,7 @@ pub fn run() -> i32 {
             return code;
         }
     };
-    if let Err(error) = execute(cli, format_supplied, evidence_junit) {
+    if let Err(error) = execute(cli, format_supplied, forward_junit) {
         if error.reported {
             return error.code;
         }
@@ -901,12 +918,9 @@ fn requested_report_format(value: &OsString) -> RequestedReportFormat {
     }
 }
 
-fn evidence_supports_junit(arguments: &[OsString]) -> bool {
+fn supports_junit(arguments: &[OsString]) -> bool {
     let command = command_tokens(arguments);
-    matches!(
-        command.as_slice(),
-        ["evidence", "test", ..] | ["evidence", "fixtures", "run", ..]
-    )
+    JUNIT_COMMANDS.iter().any(|path| command.starts_with(path))
 }
 
 fn command_tokens(arguments: &[OsString]) -> Vec<&str> {
@@ -1040,7 +1054,7 @@ impl From<&str> for CliFailure {
     }
 }
 
-fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), CliFailure> {
+fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), CliFailure> {
     if cli.format.len() > 1 {
         return Err("--format may be supplied only once".into());
     }
@@ -1491,7 +1505,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     product,
                     &arguments[1..],
                     format_supplied,
-                    evidence_junit,
+                    forward_junit,
                 )?;
             }
         }
@@ -2913,7 +2927,7 @@ fn dispatch_product(
     product: &str,
     arguments: &[OsString],
     format_supplied: bool,
-    evidence_junit: bool,
+    forward_junit: bool,
 ) -> Result<(), CliFailure> {
     let Some((lease, selection, manifest)) = selected_state(cli)? else {
         return Err(CliFailure::domain(format!(
@@ -2965,8 +2979,7 @@ fn dispatch_product(
                 .to_str()
                 .is_some_and(|value| value.starts_with("--format="))
     });
-    if evidence_junit {
-        debug_assert_eq!(product, "evidence");
+    if forward_junit {
         command.args(&arguments[..delimiter]);
         command.args(["--format", "junit"]);
         command.args(&arguments[delimiter..]);
