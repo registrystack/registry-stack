@@ -2829,7 +2829,9 @@ async fn required_filters_shape_matches_across_problem_metadata_and_query_profil
 
 #[tokio::test]
 async fn real_client_accepts_live_largest_valid_filter_required_problem() {
-    let target = required_filters_support::MAXIMUM_PROBLEM_BYTES;
+    use registry_platform_config::Posture;
+
+    let target = required_filters_support::MAXIMUM_FILTER_REQUIRED_BYTES;
     let fixture = required_filters_support::build_exact_problem_size_fixture(target)
         .expect("largest valid requiredFilters fixture builds");
     let project = registry_breg::parse_project_json(&serde_json::to_vec(&fixture.project).unwrap())
@@ -2838,6 +2840,17 @@ async fn real_client_accepts_live_largest_valid_filter_required_problem() {
         compile_project(&project, &[], CompileProfile::Authoring)
             .expect("largest valid requiredFilters compiles"),
     );
+    for posture in [Posture::Production, Posture::Development] {
+        assert_live_filter_required_problem(registry.clone(), &fixture.required_filters, posture)
+            .await;
+    }
+}
+
+async fn assert_live_filter_required_problem(
+    registry: Arc<registry_breg::CompiledRegistry>,
+    required_filters: &Value,
+    posture: registry_platform_config::Posture,
+) {
     let records = Arc::new(RecordingReadService::default());
     let readiness = Arc::new(ControlledReadiness(AtomicBool::new(true)));
     let service = HttpService::new(
@@ -2846,7 +2859,11 @@ async fn real_client_accepts_live_largest_valid_filter_required_problem() {
         records.clone(),
         readiness,
         cursor_codec(),
-    );
+    )
+    .with_declared_posture_for_test(registry_platform_config::DeclaredPosture {
+        posture,
+        source: registry_platform_config::PostureSource::Flag,
+    });
     let app = router(Arc::new(service));
 
     // Verify exact live response bytes (no truncation, no request value disclosure).
@@ -2858,15 +2875,27 @@ async fn real_client_accepts_live_largest_valid_filter_required_problem() {
     raw_request.extensions_mut().insert(public_claims());
     let raw_response = app.clone().call(raw_request).await.unwrap();
     assert_eq!(raw_response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        raw_response.headers().contains_key("registry-posture"),
+        posture == registry_platform_config::Posture::Development
+    );
     let raw_bytes = to_bytes(raw_response.into_body(), 16 * 1024).await.unwrap();
     assert_eq!(
         raw_bytes.len(),
-        target,
-        "live 400 query.filter-required body must reach the exact 8 KiB budget without truncation"
+        required_filters_support::MAXIMUM_FILTER_REQUIRED_BYTES,
+        "{posture:?} must serve the largest admitted 400 query.filter-required body without truncation"
     );
     let raw_json: Value = serde_json::from_slice(&raw_bytes).unwrap();
-    assert_eq!(raw_json["requiredFilters"], fixture.required_filters);
+    assert_eq!(&raw_json["requiredFilters"], required_filters);
     assert!(!raw_json.to_string().contains("CANARY-SECRET"));
+    let trace_id = raw_json["traceId"]
+        .as_str()
+        .expect("Problem carries a traceId");
+    assert_eq!(
+        raw_json,
+        required_filters_support::expected_problem(required_filters, trace_id),
+        "{posture:?} must not add members to query.filter-required"
+    );
 
     // Drive the real BaseRegistryClient over loopback HTTP against the live BReg router.
     let served = app.layer(axum::middleware::from_fn(
