@@ -73,6 +73,23 @@ pub(super) struct PrepareSourceArgs {
     apply: bool,
 }
 
+impl PrepareSourceArgs {
+    fn row_scope(&self) -> Option<Value> {
+        match (
+            self.all_records,
+            &self.row_field,
+            &self.row_claim,
+            &self.row_value_file,
+        ) {
+            (true, None, None, None) => Some(json!({"kind":"all-records"})),
+            (false, Some(field), Some(claim), Some(_)) => {
+                Some(json!({"kind":"claim","field":field,"claim":claim}))
+            }
+            _ => None,
+        }
+    }
+}
+
 fn evidence_source_options(
     args: &PrepareSourceArgs,
     entity: String,
@@ -218,12 +235,19 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
         run.synthetic_issuer(),
         "Run prepare-source with the runner's synthetic issuer."
     );
-    let _lock = private::lock(&run.state.join("prepare-source.lock"))?;
+    let _lock = args
+        .apply
+        .then(|| private::lock(&run.state.join("prepare-source.lock")))
+        .transpose()?;
     let journal = run.state.join("source-preparation.json");
-    if journal.exists() {
+    if journal.try_exists()? {
+        ensure!(
+            args.apply,
+            "An interrupted apply must be completed first. Rerun prepare-source with the original selection and --apply."
+        );
         let pending = Pending::decode(&private::read(&journal, 13 * MAX_BYTES)?)?;
-        pending.finish(&run, &journal)?;
-        return Ok(pending.report);
+        pending.check_recovery(&args)?;
+        return pending.finish(&run, &journal);
     }
     let captured = crate::capture_project_source(&run.project)
         .map_err(|_| anyhow::anyhow!("The authored registry could not be captured."))?;
@@ -252,9 +276,12 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
         }
     }
     let docs = documents(&files)?;
-    let report = json!({"ok":true, "command":"prepare-source", "project":run.project,
+    let mut report = json!({"ok":true, "command":"prepare-source", "project":run.project,
         "status":"inspect", "entities":inventory(&docs, &compiled)?, "bregUrl":run.origin,
         "issuer":run.issuer, "audience":run.audience});
+    if !args.apply {
+        report["applied"] = json!(false);
+    }
     if args.entity.is_none() {
         ensure!(
             !args.apply
@@ -289,7 +316,7 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
     )?;
     if args.apply {
         private::replace(&journal, &serde_json::to_vec(&pending)?)?;
-        pending.finish(&run, &journal)?;
+        return pending.finish(&run, &journal);
     }
     Ok(pending.report)
 }
@@ -329,11 +356,9 @@ fn prepare_successor(
     {
         bail!("select 1..16 distinct --readable-fields explicitly");
     }
-    if !args.all_records && args.row_field.is_none() {
-        bail!(
-            "select --all-records or an explicit --row-field, --row-claim and --row-value-file binding"
-        );
-    }
+    let row_scope = args.row_scope().context(
+        "select --all-records or an explicit --row-field, --row-claim and --row-value-file binding",
+    )?;
     if docs.values().any(|doc| {
         doc["accessProfiles"]
             .as_object()
@@ -373,7 +398,7 @@ fn prepare_successor(
     }
     let mut row_boundaries = vec![];
     let mut claims = BTreeMap::<String, Value>::new();
-    let row_scope = if let Some(field) = &args.row_field {
+    if let Some(field) = &args.row_field {
         let claim = args.row_claim.as_ref().context("row claim missing")?;
         if !row_claim_name(claim) {
             bail!("row claim must be a bounded nonreserved direct authority name");
@@ -409,10 +434,7 @@ fn prepare_successor(
         }
         claims.insert(claim.clone(), value);
         row_boundaries.push(json!({"field":field,"claim":claim,"operator":"equals"}));
-        json!({"kind":"claim","field":field,"claim":claim})
-    } else {
-        json!({"kind":"all-records"})
-    };
+    }
     if entity["lookups"].is_null() {
         entity["lookups"] = json!([]);
     }
@@ -573,7 +595,8 @@ struct Pending {
 
 impl Pending {
     fn decode(bytes: &[u8]) -> Result<Self> {
-        let pending: Self = serde_json::from_slice(bytes)?;
+        let pending: Self = serde_json::from_slice(bytes)
+            .map_err(|_| anyhow::anyhow!("Cannot decode the interrupted apply journal."))?;
         ensure!(
             pending.service.is_some()
                 && pending.report["lookup"].is_string()
@@ -583,7 +606,22 @@ impl Pending {
         Ok(pending)
     }
 
-    fn finish(&self, run: &BregRun, journal: &Path) -> Result<()> {
+    fn check_recovery(&self, args: &PrepareSourceArgs) -> Result<()> {
+        ensure!(
+            args.entity.as_ref().is_some_and(|id| !id.is_empty())
+                && args.selector_field.as_ref().is_some_and(|id| !id.is_empty())
+                && !args.readable_fields.is_empty()
+                && args.readable_fields.iter().all(|id| !id.is_empty())
+                && self.report["lookup"] == args.lookup
+                && self.report["client"] == args.client
+                && self.report["accessProfile"] == args.access_profile
+                && args.row_scope().is_some_and(|scope| self.report["rowScope"] == scope),
+            "The selection is incomplete or differs from the interrupted apply. Rerun prepare-source with the original selection and --apply."
+        );
+        Ok(())
+    }
+
+    fn finish(mut self, run: &BregRun, journal: &Path) -> Result<Value> {
         let registry = run.project.join("registry.yaml");
         let service_path = run.dev_yaml.with_file_name("service.yaml");
         let service = self
@@ -605,7 +643,8 @@ impl Pending {
         }
         fs::remove_file(journal)?;
         fs::File::open(&run.state)?.sync_all()?;
-        Ok(())
+        self.report["applied"] = json!(true);
+        Ok(self.report)
     }
 }
 
