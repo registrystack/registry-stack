@@ -166,11 +166,15 @@ fn query_metadata_states_the_inclusive_last_day() {
             .bytes,
     )
     .unwrap();
-    let rendered = openapi.to_string();
-    assert!(
-        !rendered.contains("start-inclusive-end-exclusive"),
-        "a last-day interval never claims an exclusive end"
-    );
+    for path in ["/v1/records/licences:current", "/v1/records/licences:as-of"] {
+        let temporal =
+            &openapi["paths"][path]["get"]["x-registry-queryProfiles"]["reader"]["temporal"];
+        assert_eq!(
+            temporal["semantics"], "start-inclusive-last-day-inclusive",
+            "{path}"
+        );
+        assert_eq!(temporal["endProperty"], "validThrough", "{path}");
+    }
     let effective: Value = serde_json::from_slice(
         &registry
             .artifacts()
