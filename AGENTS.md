@@ -188,7 +188,7 @@ backed by `registry-evidence-client` and `registry-evidence-verifier` only;
 the trusted provider is operator configuration, BReg inherits no Evidence
 authorization, and the retained assertion is a bounded relying-party record
 erased after 24 hours by the supervised sweeper (`bregctl evidence-retention
-erase-expired` for manual use), never a credential lifecycle. No Evidence
+erase-expired --apply` for manual erasure), never a credential lifecycle. No Evidence
 crate depends on `registry-breg`, and `registry-breg` never depends on the
 `registry-evidence` runtime crate.
 
