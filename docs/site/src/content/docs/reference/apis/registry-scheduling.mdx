@@ -58,10 +58,12 @@ Deployments can also configure separate opt-in profile scopes for `/v1/operation
 | Explain | `/v1/availability/explain` (exposes `resource.unavailable` instead of generic `capacity.exhausted`) | Separate `explainScope` (default `scheduling:explain`, never `readsScope`) |
 | Commitment | Hold create/release, appointment create/reschedule/cancel, attendance recording | Complete task grant (no product scope) |
 
-Two routes accept a narrower permission without `readsScope`.
+Two routes accept other permissions when the token lacks `readsScope`.
 
 - `GET /v1/availability` accepts a distinct `availabilityScope` if configured.
-- `GET /v1/appointments/{appointmentId}` accepts an online-verified `appointment.read` grant for that service and location. A source-managed appointment also requires the matching manager. [Check who can read a self-booked appointment](../../scheduling-task-grants/#source-managed-assisted-bookings).
+- `GET /v1/appointments/{appointmentId}` accepts an online-verified `appointment.read` grant for that service and location.
+  A caller with this grant can read another owner's self-booked appointment if they know its ID.
+  [Source-managed appointments](../../scheduling-task-grants/#source-managed-assisted-bookings) also require the matching manager and source issuer.
 
 `POST /v1/appointments/receipt` takes read authority, the original `Idempotency-Key`, and the exact original `CreateAppointmentRequest` body (`{"hold": "<id>", "admission": null}` for hold confirmations) from the same verified issuer and subject.
 It returns `200` with the retained creation projection without creating capacity or requiring a live task grant.
@@ -77,6 +79,8 @@ Missing, expired, changed, wrong-caller, or refused attempts return `409 receipt
     preview_source_busy(), apply_source_busy();
     crates/registry-scheduling/src/service.rs, get_appointment(), appointment_receipt(),
     APPOINTMENT_READ_ACTION, require_current_task_grant();
+    crates/registry-scheduling/tests/postgres_commitments/booking_party.rs,
+    a_current_appointment_read_grant_reads_a_self_booked_appointment_only_within_its_bounds;
     crates/registry-scheduling/src/store.rs, appointment_receipt();
     crates/registry-scheduling-core/src/problem.rs, ReceiptUnresolved;
     crates/registry-scheduling/tests/postgres_commitments.rs,
