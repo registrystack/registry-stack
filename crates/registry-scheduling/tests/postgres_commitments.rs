@@ -28,6 +28,11 @@ use registry_platform_crypto::delivery_signature::{
 use registry_platform_hooks::delivery::DeliveryOutcome;
 use registry_platform_hooks::{EnvelopeLimits, HookEnvelope, HookHandlerSource};
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
+use registry_platform_oidc::call_context::{
+    CallContextCall, CallContextFunction, CallContextPerson, CallContextSigner,
+    CallContextSigningInput, CallContextVerifier, SignedCallContext, ACTING_FOR_ACTOR_HEADER,
+    ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
 use registry_platform_oidc::{
     task_grant::{TaskGrantStatusEndpoint, TaskGrantStatusRegistry},
     DeclaredKinds, JwksFetcher, JwksFetcherConfig, TokenVerifierConfig,
@@ -345,6 +350,10 @@ async fn commit_current_test_writer(client: &tokio_postgres::Client) {
         .expect("commit the current test writer");
 }
 
+fn fixture_audit_hasher() -> AuditKeyHasher {
+    AuditKeyHasher::Keyed(AuditHashSecret::new(vec![0x42; 32]).expect("the test audit hash secret"))
+}
+
 /// A fresh deployment in its own schema: migrated, adopted, seeded, published
 /// with every pool the policy names, and serving through the same router the
 /// runtime serves.
@@ -490,7 +499,6 @@ async fn fixture_publishing_with_hook_and_status(
         .apply_policy(SCHEDULING_ID, &digest, pool_ids, &policy)
         .await
         .expect("publish the scheduling policy");
-    let keying = AuditHashSecret::new(vec![0x42; 32]).expect("the test audit hash secret");
     let declarations = policy.hook_declarations();
     let mut hook_destinations = BTreeMap::new();
     for destination_id in declarations.iter().filter_map(|hook| match &hook.handler {
@@ -537,7 +545,7 @@ async fn fixture_publishing_with_hook_and_status(
             SCHEDULING_ID.to_owned(),
             revision,
             digest,
-            AuditKeyHasher::Keyed(keying),
+            fixture_audit_hasher(),
             audit.clone(),
             7,
             &authenticator(),
@@ -4980,6 +4988,382 @@ async fn a_start_at_the_edge_of_representable_time_answers_instead_of_panicking(
         explained["publicCode"].is_string(),
         "a start past every opening explains as a refusal: {explained}"
     );
+}
+
+fn call_context_keys() -> (CallContextSigner, CallContextVerifier) {
+    let key = registry_platform_testing::access_token_test_key(Algorithm::ES256);
+    let keys = registry_platform_testing::jwks_from_private_jwk(&key).to_string();
+    let signer = CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap();
+    let verifier =
+        CallContextVerifier::from_jwks_bytes(signer.trust_domain(), keys.as_bytes()).unwrap();
+    (signer, verifier)
+}
+
+fn person_function_context(
+    audience: &str,
+    function: &str,
+    service_role: &str,
+) -> CallContextSigningInput {
+    CallContextSigningInput {
+        call_id: Uuid::new_v4().simple().to_string(),
+        audience: audience.to_owned(),
+        call: CallContextCall::PersonFunction {
+            person: CallContextPerson {
+                sign_in_issuer: ISSUER.to_owned(),
+                subject: "portal-person".to_owned(),
+                sign_in: "main".to_owned(),
+            },
+            function: CallContextFunction {
+                function: function.to_owned(),
+                service: "portal".to_owned(),
+                declaration_digest: format!("sha256:{}", "a".repeat(64)),
+            },
+            service_role: Some(service_role.to_owned()),
+            acting_for: None,
+        },
+    }
+}
+
+async fn signed_call_context(
+    signer: &CallContextSigner,
+    bearer: &str,
+    audience: &str,
+) -> SignedCallContext {
+    let input = person_function_context(audience, "list-services", "reader");
+    signer.sign(&input, bearer, 60).await.unwrap()
+}
+
+fn services_request(bearer: &str, context: Option<&str>) -> Request<Body> {
+    let mut request = Request::builder()
+        .uri("/v1/services")
+        .header("authorization", format!("Bearer {bearer}"));
+    if let Some(context) = context {
+        request = request.header(TXN_TOKEN_HEADER, context);
+    }
+    request.body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn invalid_call_context_follows_bearer_verification_and_is_ignored_without_a_key() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let fx = fixture().await;
+    let request = |bearer: &str| services_request(bearer, Some("malformed-context-canary"));
+    let response = fx.http.clone().oneshot(request(&fx.reader)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let (_, verifier) = call_context_keys();
+    let app = fx.http_authenticating(authenticator().with_call_context_verifier(Some(verifier)));
+    let response = app.clone().oneshot(request("invalid")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        problem_members(response).await["code"],
+        "authentication.refused"
+    );
+
+    let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+    let response = app
+        .oneshot(request(&fx.reader))
+        .with_subscriber(logs.subscriber())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let problem = problem_members(response).await;
+    assert_eq!(problem["code"], "call-context.invalid");
+    let body = Value::Object(problem).to_string();
+    assert!(!body.contains("malformed-context-canary"));
+    assert!(!body.contains("malformed-token"));
+    let logs = logs.text();
+    assert!(logs.contains("malformed-token"));
+    assert!(!logs.contains("malformed-context-canary"));
+}
+
+#[tokio::test]
+async fn signed_call_context_binds_the_service_bearer_and_accepted_audience() {
+    let fx = fixture().await;
+    let (signer, verifier) = call_context_keys();
+    let app = fx.http_authenticating(authenticator().with_call_context_verifier(Some(verifier)));
+    let direct = get_as(app.clone(), "/v1/services", &fx.reader).await;
+    assert_eq!(direct.status(), StatusCode::OK);
+
+    // The person named by the function differs from the service bearer.
+    let signed = signed_call_context(&signer, &fx.reader, AUDIENCE).await;
+    let response = app
+        .clone()
+        .oneshot(services_request(&fx.reader, Some(signed.as_str())))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let other_audience = signed_call_context(&signer, &fx.reader, "urn:other").await;
+    for (case, bearer, context) in [
+        ("wrong bearer", &fx.agent, &signed),
+        ("wrong audience", &fx.reader, &other_audience),
+    ] {
+        let request = services_request(bearer, Some(context.as_str()));
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        assert_eq!(
+            problem_members(response).await["code"],
+            "call-context.invalid",
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn audit_records_call_context_with_pseudonyms_only() {
+    use registry_platform_audit::{derive_client_pseudonym, derive_principal_pseudonym};
+    use registry_platform_oidc::call_context::CallContextService;
+
+    let fx = fixture().await;
+    let (signer, verifier) = call_context_keys();
+    let app = fx.http_authenticating(authenticator().with_call_context_verifier(Some(verifier)));
+    let hasher = fixture_audit_hasher();
+    let (first, second) = first_overlapping_pair(&fx, OFFERING, 90, 260).await;
+    let book = |slot, context: Option<&SignedCallContext>| {
+        let body = json!({"hold": null, "admission": admission(&fx, OFFERING, slot)});
+        let mut request = Request::post("/v1/appointments")
+            .header("authorization", format!("Bearer {}", fx.agent))
+            .header("content-type", "application/json")
+            .header("idempotency-key", "context-booking");
+        if let Some(context) = context {
+            request = request.header(TXN_TOKEN_HEADER, context.as_str());
+        }
+        app.clone()
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+    };
+
+    let person = person_function_context(AUDIENCE, "book-appointment", "booker");
+    let page = signer.sign(&person, &fx.agent, 60).await.unwrap();
+    let response = book(first, Some(&page)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    // A changed booking under the same key leaves the commitment unfinished.
+    let machine = CallContextSigningInput {
+        call_id: Uuid::new_v4().simple().to_string(),
+        audience: AUDIENCE.to_owned(),
+        call: CallContextCall::ServiceFunction {
+            service: CallContextService::Machine {
+                client: "booking-client".to_owned(),
+                caller_role: Some("partner".to_owned()),
+            },
+            function: CallContextFunction {
+                function: "batch-book".to_owned(),
+                service: "portal".to_owned(),
+                declaration_digest: format!("sha256:{}", "b".repeat(64)),
+            },
+            service_role: Some("booker".to_owned()),
+        },
+    };
+    let batch = signer.sign(&machine, &fx.agent, 60).await.unwrap();
+    let response = book(second, Some(&batch)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        problem_members(response).await["code"],
+        "idempotency.key-reused"
+    );
+
+    // The same bearer replaying the original booking has no inherited context.
+    let response = book(first, None).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let entries = fx.capture.entries();
+    assert_eq!(entries.len(), 6);
+    for entry in &entries {
+        let line = entry.to_string();
+        for raw in [
+            "portal-person",
+            ISSUER,
+            "booking-client",
+            "principal-agent",
+            CLIENT,
+            page.as_str(),
+            batch.as_str(),
+            &fx.agent,
+        ] {
+            assert!(
+                !line.contains(raw),
+                "the audit exposed an identity or token"
+            );
+        }
+        assert_eq!(entry["schema"], "registry-scheduling-audit/v1");
+        if entry["phase"] == "response" {
+            assert!(entry["record"].get("callContext").is_none());
+        }
+    }
+    let allowed = one_request_and_one_response(&entries[..2]);
+    assert_eq!(allowed["operation"], "appointment.create");
+    assert_eq!(allowed["outcome"], "allowed");
+    one_unfinished_response(&entries[2..4], "idempotency.key-reused");
+    one_request_and_one_response(&entries[4..]);
+    let mut original = entries[0]["record"].clone();
+    assert_eq!(
+        original.as_object_mut().unwrap().remove("callContext"),
+        Some(json!({
+            "callerKind": "person",
+            "via": "page",
+            "callId": person.call_id,
+            "function": "book-appointment",
+            "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+            "serviceRole": "booker",
+            "signIn": "main",
+            "principalPseudonym": derive_principal_pseudonym(&hasher, ISSUER, "portal-person").unwrap(),
+        }))
+    );
+    assert_eq!(
+        entries[2]["record"]["callContext"],
+        json!({
+            "callerKind": "service",
+            "via": "machine",
+            "callId": machine.call_id,
+            "function": "batch-book",
+            "declarationDigest": format!("sha256:{}", "b".repeat(64)),
+            "serviceRole": "booker",
+            "callerRole": "partner",
+            "clientPseudonym": derive_client_pseudonym(&hasher, "booking-client").unwrap(),
+        })
+    );
+
+    assert_eq!(entries[4]["record"], original);
+}
+
+#[tokio::test]
+async fn unsupported_product_refuses_party_header_with_and_without_context_key() {
+    let fx = fixture().await;
+    let (signer, verifier) = call_context_keys();
+    let signed = signed_call_context(&signer, &fx.reader, AUDIENCE).await;
+    let configured =
+        fx.http_authenticating(authenticator().with_call_context_verifier(Some(verifier)));
+    let context = Some(signed.as_str());
+    for name in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+        // The all-routes test covers bare headers without a key.
+        for (app, context) in [
+            (&fx.http, context),
+            (&configured, context),
+            (&configured, None),
+        ] {
+            let mut request = services_request(&fx.reader, context);
+            request
+                .headers_mut()
+                .insert(name, Uuid::new_v4().to_string().parse().unwrap());
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+            assert_eq!(
+                problem_members(response).await["code"],
+                "acting-for.unsupported",
+                "{name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn scheduling_refuses_a_party_header_on_every_route() {
+    let fx = fixture().await;
+    let http = source_busy::source_router(&fx, &source_busy::profiles());
+
+    // The guard follows bearer verification. The health and readiness probes
+    // are unauthenticated and never enter the product's admission path.
+    let party = Uuid::new_v4().to_string();
+    let request = Request::builder()
+        .uri("/v1/scheduling")
+        .header("authorization", "Bearer invalid")
+        .header("Registry-Acting-For", party.as_str())
+        .body(Body::empty())
+        .unwrap();
+    let response = http.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        problem_members(response).await["code"],
+        "authentication.refused"
+    );
+
+    let agent = &fx.agent;
+    let desk = operational_token("desk", "scheduling-appointments-desk");
+    let importer = operational_token("calendar-importer", "scheduling-busy-write");
+    let slot = first_slot(&fx, OFFERING, 300, 440).await;
+    let availability = availability_uri(OFFERING, 300, 440);
+    let explain = format!(
+        "/v1/availability/explain?offering={OFFERING}&start={}",
+        stamp(slot)
+    );
+    let preview = json!({"offering": OFFERING, "start": stamp(slot)});
+    let busy = source_busy::reconciliation(0, "fresh", slot, json!([]));
+    let busy_preview = "/v1/source-busy/preview?accessProfile=calendar-a";
+    let busy_apply = "/v1/source-busy/apply?accessProfile=calendar-a";
+    let operations = operational_reads::operational_uri(pinned_now(), slot, "desk");
+    let hold = format!("/v1/holds/{}", Uuid::new_v4());
+    let appointments = appointments_by_reference_uri("case-one", 1, None);
+    let appointment = format!("/v1/appointments/{}", Uuid::new_v4());
+    let history = format!("{appointment}/history");
+    let reschedule_uri = format!("{appointment}/reschedule");
+    let cancel_uri = format!("{appointment}/cancel");
+    let attendance_uri = format!("{appointment}/attendance");
+    let booking = admission(&fx, OFFERING, slot);
+    let create = json!({"admission": booking});
+    let reschedule = json!({"observedRevision": 1, "admission": booking});
+    let cancel = json!({"observedRevision": 1});
+    let attendance = json!({
+        "observedAppointmentRevision": 1,
+        "observedRevision": 0,
+        "state": "arrived",
+        "observedAt": stamp(pinned_now()),
+    });
+
+    let routes: &[(&str, &str, &str, Option<&Value>)] = &[
+        ("GET", "/v1/scheduling", agent, None),
+        ("GET", "/v1/services", agent, None),
+        ("GET", "/v1/offerings", agent, None),
+        ("GET", "/v1/resources", agent, None),
+        ("GET", "/v1/locations", agent, None),
+        ("GET", &availability, agent, None),
+        ("GET", &explain, agent, None),
+        ("POST", "/v1/availability/preview", agent, Some(&preview)),
+        ("POST", busy_preview, &importer, Some(&busy)),
+        ("POST", busy_apply, &importer, Some(&busy)),
+        ("GET", &operations, &desk, None),
+        ("POST", "/v1/holds", agent, Some(&booking)),
+        ("DELETE", &hold, agent, None),
+        ("GET", &appointments, agent, None),
+        ("POST", "/v1/appointments", agent, Some(&create)),
+        ("POST", "/v1/appointments/receipt", agent, Some(&create)),
+        ("GET", &appointment, agent, None),
+        ("GET", &history, agent, None),
+        ("POST", &reschedule_uri, agent, Some(&reschedule)),
+        ("POST", &cancel_uri, agent, Some(&cancel)),
+        ("PUT", &attendance_uri, agent, Some(&attendance)),
+    ];
+    for &(verb, uri, bearer, body) in routes {
+        for (header, value) in [
+            ("Registry-Acting-For", party.as_str()),
+            ("Registry-Acting-For-Actor", "stated-actor"),
+        ] {
+            let case = format!("{verb} {uri} with {header}");
+            let mut request = Request::builder()
+                .method(verb)
+                .uri(uri)
+                .header("authorization", format!("Bearer {bearer}"))
+                .header("content-type", "application/json")
+                .header(header, value);
+            if body.is_some() && (uri == "/v1/holds" || uri.starts_with("/v1/appointments")) {
+                request = request.header("idempotency-key", "party-refused");
+            }
+            let payload = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+            let request = request.body(payload).unwrap();
+            let response = http.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{case}");
+            let problem = problem_members(response).await;
+            assert_eq!(problem["code"], "acting-for.unsupported", "{case}");
+            assert_eq!(problem["status"], 403, "{case}");
+            assert_eq!(
+                problem["type"],
+                registry_scheduling_core::type_uri("acting-for.unsupported"),
+                "{case}"
+            );
+        }
+    }
+    assert_eq!(claims_and_receipts(&fx).await, (0, 0));
 }
 
 #[tokio::test]

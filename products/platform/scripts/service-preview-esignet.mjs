@@ -409,7 +409,7 @@ export async function esignetPreview(browser, project, dev, productionCheck) {
 }
 
 const documentsAudience = 'urn:example:business-documents'
-const documentsProjectFixture = `apiVersion: id.registrystack.org/formats/documents/project/v1alpha1
+const documentsProjectFixture = `apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
 kind: DocumentsProject
 project:
   id: business-documents
@@ -420,16 +420,16 @@ accessProfiles:
     requiredScopes: [documents:own]
     requesterClients: [applicant-cli, business-applicant]
     actorKind: human
-    actsAs: represented-principal
+    actsAs: person
 documentPolicies:
   applicant-upload:
     version: "1"
     label: Applicant upload
     custodyProfiles: [citizen]
     grantingProfiles: []
-    representedPrincipalProfile: citizen
-    representedPrincipalGrants: refused
-    custodian: represented-principal
+    personProfile: citizen
+    personGrants: refused
+    custodian: person
     recipientProfiles: []
     operatorProfiles: []
     recoveryProfiles: []

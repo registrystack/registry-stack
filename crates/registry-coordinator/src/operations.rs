@@ -4,7 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{Operation, RecoverySemantics};
+use crate::{
+    definition::MANDATE_NOT_HELD,
+    protocol::{Operation, RecoverySemantics},
+};
 
 // These are host policy, consumed by Dispatch and by the compiled contract.
 // A local Operation alias cannot increase them or claim stronger recovery.
@@ -430,6 +433,7 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         "decision-uncertain" => Some("decision-uncertain"),
         "decision-refused" => Some("decision-refused"),
         "in-force-ambiguous" => Some("in-force-ambiguous"),
+        MANDATE_NOT_HELD => Some(MANDATE_NOT_HELD),
         "proposal-unreadable" => Some("proposal-unreadable"),
         "proposal-handoff-refused" => Some("proposal-handoff-refused"),
         "payment-invalid-response" => Some("payment-invalid-response"),
@@ -870,6 +874,8 @@ mod tests {
     fn operation_diagnostics_allow_only_reviewed_value_free_categories() {
         for code in [
             "action-unavailable",
+            "mandate-not-held",
+            "proposal-unreadable",
             "prepared-command-mismatch",
             "external-invalid-command",
             "external-destination-refused",
@@ -882,6 +888,7 @@ mod tests {
         ] {
             assert_eq!(failure_code(code), Some(code));
         }
+        assert!(failure_code("mandate-not-held-private-canary").is_none());
         assert!(failure_code("remote error carrying private-canary-value").is_none());
     }
 

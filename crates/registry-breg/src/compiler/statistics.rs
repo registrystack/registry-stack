@@ -788,7 +788,7 @@ fn canonical_json_string_bytes(value: &str) -> usize {
         .len()
 }
 
-fn authentication_profile(
+pub(super) fn authentication_profile(
     profile: &crate::contract::ProjectAccessProfileSource,
     entities: &BTreeMap<String, CompiledEntity>,
 ) -> AccessProfileSource {
@@ -813,6 +813,7 @@ fn authentication_profile(
     });
     AccessProfileSource {
         id: profile.id.clone(),
+        acting_for: None,
         display: profile.display(),
         default: profile.default,
         actor_kind: profile.actor_kind,

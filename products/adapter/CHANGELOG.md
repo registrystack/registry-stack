@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Remove `Registry-Acting-For` and `Registry-Acting-For-Actor` from direct
+  facade and payment calls. After bearer and optional context checks pass,
+  either header triggers HTTP 403 even without a verifier.
+  Configure `authentication.callContext` to verify Session's optional `Txn-Token`.
+  See [call context and refusal codes](../../docs/site/src/content/docs/configure/adapter.mdx#verify-call-context-from-session).
+- The facade records verified context only on `exchangeCreated`. GovStack
+  records the trace ID from the response `traceparent` as `detail.traceId`
+  there even on exact replay.
+- [Trace a payment request](../../docs/site/src/content/docs/configure/adapter.mdx#trace-a-payment-request)
+  by matching the response `traceparent` trace ID to `trace_id` on every
+  event the request writes, including status reads and receipt lookups.
+  Payment responses continue a valid incoming trace or return a generated one.
+  Both payment event tables also record verified context in `call_context`.
+  Background events leave both columns `NULL`.
+
 - The `openspp-api-v2` pack and [OpenSPP Consultation example](examples/openspp-consultation/README.md)
   support Retrieve and Lookup by external identifier. The example exposes only
   `active` in the Record's data. Synthetic fixtures cover the source exchanges.

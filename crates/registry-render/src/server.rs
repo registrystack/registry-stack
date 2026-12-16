@@ -27,6 +27,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
+use registry_platform_audit::CallContextAudit;
 use registry_platform_authcommon::{
     parse_bearer_token, validate_api_key_entropy, DeclaredScope, FailedCheck, RefusalClass,
     RefusalNote, RefusalRecorder, MIN_API_KEY_ENTROPY_BYTES,
@@ -35,9 +36,13 @@ use registry_platform_canonical_json::parse_json_preserving_integers;
 use registry_platform_config::{DeclaredPosture, PostureReport};
 use registry_platform_httpsec::{request_body_limit, security_headers, CspBuilder};
 use registry_platform_httputil::{validate_response_headers, PeerPolicy};
+use registry_platform_oidc::call_context::{
+    refuse_unsupported_acting_for, CallContextVerificationError, VerifiedCallContext,
+    ACTING_FOR_UNSUPPORTED_CODE, CALL_CONTEXT_INVALID_CODE, TXN_TOKEN_HEADER,
+};
 
 use crate::audit::{RenderAudit, RenderAuditEvent};
-use crate::auth::{Callers, Route};
+use crate::auth::{Authenticated, Callers, Route};
 use crate::bundle::Bundle;
 use crate::hash::sha256_label;
 use crate::metrics::{Metrics, Operation, METRICS_PATH};
@@ -564,7 +569,7 @@ async fn require_bearer(
     next: axum::middleware::Next,
     route: Route,
 ) -> Response {
-    let caller = match authorized(&service, request.headers(), route).await {
+    let (caller, bearer) = match authorized(&service, request.headers(), route).await {
         Ok(caller) => caller,
         Err(error) => {
             use crate::auth::AuthenticationError;
@@ -630,13 +635,86 @@ async fn require_bearer(
             path,
             headers,
             &problem,
-            &caller.fingerprint,
+            &caller.caller_fingerprint,
             RefusalNote::new(FailedCheck::Operation),
         )
         .await;
     }
-    request.extensions_mut().insert(caller);
+    let call_context = match verify_call_context(&service, request.headers(), &caller, bearer) {
+        Err((problem, note)) => {
+            return refuse_access(
+                &service,
+                request.uri().path(),
+                request.headers(),
+                &problem,
+                &caller.caller_fingerprint,
+                note,
+            )
+            .await;
+        }
+        Ok(Some(context)) if request.method() == Method::POST => {
+            match crate::audit::call_context(&context) {
+                Ok(record) => Some(Arc::new(record)),
+                Err(error) => {
+                    let problem = RenderProblem::new(ProblemKind::AuditFailed, error.to_string());
+                    return problem_response(&problem, trace_id(request.headers()).as_deref());
+                }
+            }
+        }
+        Ok(_) => None,
+    };
+    request.extensions_mut().insert(Caller {
+        fingerprint: caller.caller_fingerprint,
+        client_id: caller.client_id,
+        call_context,
+    });
     next.run(request).await
+}
+
+fn verify_call_context(
+    service: &Service,
+    headers: &HeaderMap,
+    caller: &Authenticated,
+    bearer: &str,
+) -> Result<Option<VerifiedCallContext>, (Box<RenderProblem>, RefusalNote)> {
+    let invalid = |error: CallContextVerificationError| {
+        let problem = RenderProblem::new(ProblemKind::InvalidArgument, error.to_string())
+            .with_reason(error.code())
+            .with_public_detail("The call context is invalid.");
+        let note = RefusalNote::new(error.failed_check()).with_remedy(error.reason());
+        (Box::new(problem), note)
+    };
+    let verifier = service
+        .oidc
+        .as_ref()
+        .and_then(|oidc| oidc.call_context.as_ref());
+    let context = match (verifier, caller.accepted_audience.as_deref()) {
+        (Some(verifier), Some(audience)) => verifier
+            .verify_optional_header(headers, audience, bearer)
+            .map_err(invalid)?,
+        (Some(_), None) if headers.contains_key(TXN_TOKEN_HEADER) => {
+            return Err(invalid(
+                CallContextVerificationError::TargetAudienceMismatch,
+            ));
+        }
+        _ => None,
+    };
+    refuse_unsupported_acting_for(headers).map_err(|error| {
+        let check = error.failed_check();
+        let problem = RenderProblem::new(refusal_problem_kind(check), error.to_string())
+            .with_reason(error.code())
+            .with_public_detail("Render does not support acting for a party.");
+        (Box::new(problem), RefusalNote::new(check))
+    })?;
+    if context
+        .as_ref()
+        .is_some_and(|verified| verified.acting_for.is_some())
+    {
+        return Err(invalid(
+            CallContextVerificationError::MissingActingForHeader,
+        ));
+    }
+    Ok(context)
 }
 
 /// Audit an access refusal as one response entry, then answer with it. The
@@ -711,11 +789,13 @@ async fn record_refusals(
 /// The verified caller of an API route.
 #[derive(Clone)]
 struct Caller {
-    /// The credential fingerprint, the only caller value the audit records.
+    /// The credential fingerprint, the only bearer value the audit records.
     fingerprint: String,
     /// The verified OIDC client, for a seal's `allowedClients`; never
     /// audited. `None` for the shared API key or a token naming no client.
     client_id: Option<String>,
+    /// Only the request audit fields survive call context verification.
+    call_context: Option<Arc<CallContextAudit>>,
 }
 
 /// Post-auth body-framing refusal, before any body byte is read (a healthy
@@ -925,7 +1005,13 @@ fn problem_answer(problem: &RenderProblem, trace: Option<&str>) -> Response {
             ProblemKind::SealClientNotAllowed => "This client is not allowed to use this document type's seal.",
             _ => "The request was refused; use the problem code and the operator diagnostics to correct it.",
         }),
-        code: problem.kind.http_code(),
+        // Keep Render's slugs and CLI exits. Only the shared refusals have
+        // their own public codes. Other audit reasons stay private.
+        code: match (&problem.kind, problem.reason()) {
+            (ProblemKind::Forbidden, Some(ACTING_FOR_UNSUPPORTED_CODE)) => ACTING_FOR_UNSUPPORTED_CODE,
+            (ProblemKind::InvalidArgument, Some(CALL_CONTEXT_INVALID_CODE)) => CALL_CONTEXT_INVALID_CODE,
+            _ => problem.kind.http_code(),
+        },
         trace_id: context.trace_id.clone(),
     };
     let status = StatusCode::from_u16(body.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -1126,11 +1212,11 @@ fn normalize_api_key(raw: Vec<u8>) -> Result<Vec<u8>, RenderProblem> {
     Ok(text.into_bytes())
 }
 
-async fn authorized(
+async fn authorized<'a>(
     service: &Service,
-    headers: &HeaderMap,
+    headers: &'a HeaderMap,
     route: Route,
-) -> Result<Caller, crate::auth::AuthenticationError> {
+) -> Result<(Authenticated, &'a str), crate::auth::AuthenticationError> {
     use crate::auth::AuthenticationError;
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values.next().ok_or(AuthenticationError::refused_by(
@@ -1146,19 +1232,19 @@ async fn authorized(
         .map_err(|error| AuthenticationError::refused_by(error.failed_check()))?;
     if let Some(callers) = &service.oidc {
         let verified = callers.authenticate(token, route).await?;
-        return Ok(Caller {
-            fingerprint: verified.caller_fingerprint,
-            client_id: verified.client_id,
-        });
+        return Ok((verified, token));
     }
     let expected = service.api_key.as_slice();
     let presented = token.as_bytes();
-    (presented.len() == expected.len() && bool::from(presented.ct_eq(expected)))
-        .then(|| Caller {
-            fingerprint: service.caller_fingerprint.clone(),
-            client_id: None,
-        })
-        .ok_or(AuthenticationError::refused_by(FailedCheck::SharedSecret))
+    if presented.len() != expected.len() || !bool::from(presented.ct_eq(expected)) {
+        return Err(AuthenticationError::refused_by(FailedCheck::SharedSecret));
+    }
+    let caller = Authenticated {
+        caller_fingerprint: service.caller_fingerprint.clone(),
+        client_id: None,
+        accepted_audience: None,
+    };
+    Ok((caller, token))
 }
 
 /// Caller-supplied trace id from a W3C traceparent header, fully
@@ -1202,6 +1288,7 @@ async fn render_route(
     RoutePath(document_type): RoutePath<String>,
     axum::Extension(Caller {
         fingerprint: caller,
+        call_context,
         ..
     }): axum::Extension<Caller>,
     headers: HeaderMap,
@@ -1273,7 +1360,11 @@ async fn render_route(
     // The request entry is accepted before the render starts; a refused one
     // means the render never starts and no response entry follows. A call
     // dropped from here on writes its unfinished response.
-    let _request = match service.audit.request(&envelope, started.clone()).await {
+    let _request = match service
+        .audit
+        .request_with_context(&envelope, started.clone(), call_context.as_deref())
+        .await
+    {
         Ok(request) => request,
         Err(audit_problem) => return problem_response(&audit_problem, trace.as_deref()),
     };
@@ -1500,7 +1591,15 @@ async fn seal_route(
     // As on the render route: the request entry is accepted before the
     // render starts, and a call dropped from here on writes its unfinished
     // response.
-    let _request = match service.audit.request(&call.envelope, started.clone()).await {
+    let _request = match service
+        .audit
+        .request_with_context(
+            &call.envelope,
+            started.clone(),
+            caller.call_context.as_deref(),
+        )
+        .await
+    {
         Ok(request) => request,
         Err(audit_problem) => return problem_response(&audit_problem, call.trace.as_deref()),
     };
@@ -2256,6 +2355,191 @@ pub(crate) mod tests {
                     .is_some_and(|detail| !detail.is_empty()));
                 assert!(!String::from_utf8_lossy(&body.to_string().into_bytes())
                     .contains("canary-principal"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_product_refuses_party_header_with_and_without_context_key() {
+        use tracing::instrument::WithSubscriber as _;
+
+        let lines = AuditLines::new(None);
+        let mut service = service(&lines, 1);
+        Arc::get_mut(&mut service)
+            .expect("fixture owns service")
+            .oidc = Some(crate::auth::tests::test_callers());
+        let app = refusal_stack(service, &Arc::new(Metrics::default()));
+        let admitted = crate::auth::tests::token(serde_json::json!({}));
+        let direct = axum::http::Request::get("/v1/document-types")
+            .header(header::AUTHORIZATION, format!("Bearer {admitted}"))
+            .header(TXN_TOKEN_HEADER, "canary-invalid-context")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        assert_eq!(
+            app.clone().oneshot(direct).await.expect("router").status(),
+            StatusCode::OK
+        );
+        assert!(lines.accepted().is_empty());
+        for (authorization, status, code) in [
+            (None, StatusCode::UNAUTHORIZED, "render.unauthorized"),
+            (
+                token_header(serde_json::json!({"aud":"urn:other"})),
+                StatusCode::UNAUTHORIZED,
+                "render.unauthorized",
+            ),
+            (
+                token_header(serde_json::json!({"scope":"other"})),
+                StatusCode::FORBIDDEN,
+                "render.forbidden",
+            ),
+            (
+                Some(format!("Bearer {admitted}")),
+                StatusCode::FORBIDDEN,
+                "acting-for.unsupported",
+            ),
+        ] {
+            for name in ["Registry-Acting-For", "Registry-Acting-For-Actor"] {
+                let mut request =
+                    axum::http::Request::get("/v1/document-types").header(name, "canary-party");
+                if let Some(value) = authorization.as_deref() {
+                    request = request.header(header::AUTHORIZATION, value);
+                }
+                let request = request.body(axum::body::Body::empty()).expect("request");
+                let before = lines.accepted().len();
+                let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+                let response = app
+                    .clone()
+                    .oneshot(request)
+                    .with_subscriber(logs.subscriber())
+                    .await
+                    .expect("router");
+                assert_eq!(response.status(), status, "{name}");
+                assert_eq!(
+                    response.headers().contains_key(header::WWW_AUTHENTICATE),
+                    status == StatusCode::UNAUTHORIZED,
+                    "{name}"
+                );
+                let trace = registry_platform_httpsec::response_trace_id(response.headers())
+                    .expect("response trace");
+                let bytes = axum::body::to_bytes(response.into_body(), 16384)
+                    .await
+                    .expect("body");
+                let problem: serde_json::Value = serde_json::from_slice(&bytes).expect("problem");
+                assert_eq!(problem["code"], code, "{name}");
+                assert_eq!(problem["traceId"], trace.as_str(), "{name}");
+
+                let entries = lines.accepted();
+                assert_eq!(entries.len(), before + 1, "{name}");
+                let entry = entries.last().expect("audited refusal");
+                assert_eq!(entry["phase"], "response");
+                let record = &entry["record"];
+                assert_eq!(record["outcome"], "refused");
+                assert_eq!(record["problem"], problem["title"]);
+                assert_eq!(record["traceId"], trace.as_str());
+                assert!(record.get("callContext").is_none());
+                let written = logs.text();
+                assert!(!written.contains("canary-party"));
+                assert!(!entry.to_string().contains("canary-party"));
+                assert!(!problem.to_string().contains("canary-party"));
+                if code == "acting-for.unsupported" {
+                    assert_eq!(record["reason"], code);
+                    assert_eq!(
+                        record["caller"],
+                        registry_platform_authcommon::fingerprint_api_key(&admitted)
+                    );
+                    let mut refusals = written
+                        .lines()
+                        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("log"))
+                        .filter(|line| line["fields"]["message"] == "request refused");
+                    let line = refusals.next().expect("operator refusal");
+                    assert_eq!(line["fields"]["failed_check"], "operation");
+                    assert_eq!(line["fields"]["trace_id"], trace.as_str());
+                    assert!(refusals.next().is_none());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn development_key_mode_ignores_a_context_and_refuses_a_party_header() {
+        use registry_platform_config::{Posture, PostureSource};
+        use registry_platform_oidc::call_context::TXN_TOKEN_HEADER;
+        use tracing::instrument::WithSubscriber as _;
+
+        let lines = AuditLines::new(None);
+        let posture = PostureReport::new(DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        });
+        let service = service_with_posture(&lines, 1, posture);
+        let app = refusal_stack(service, &Arc::new(Metrics::default()));
+        for party in [
+            None,
+            Some("Registry-Acting-For"),
+            Some("Registry-Acting-For-Actor"),
+        ] {
+            let mut request = axum::http::Request::get("/v1/document-types")
+                .header(header::AUTHORIZATION, format!("Bearer {TEST_API_KEY}"))
+                .header(TXN_TOKEN_HEADER, "canary-invalid-context");
+            if let Some(name) = party {
+                request = request.header(name, "canary-party");
+            }
+            let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+            let response = app
+                .clone()
+                .oneshot(request.body(axum::body::Body::empty()).expect("request"))
+                .with_subscriber(logs.subscriber())
+                .await
+                .expect("router");
+            if let Some(name) = party {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+                let answer = frozen_answer(response).await;
+                assert_eq!(answer["body"]["code"], "acting-for.unsupported", "{name}");
+                assert!(logs.text().contains("request refused"), "{name}");
+            } else {
+                assert_eq!(response.status(), StatusCode::OK);
+                assert!(lines.accepted().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn party_headers_are_refused_before_render_and_seal_read_the_body() {
+        for (mode, path, credential) in [
+            (
+                Mode::SharedKey,
+                "/v1/render/receipt",
+                TEST_API_KEY.to_owned(),
+            ),
+            (
+                Mode::OidcSealed,
+                "/v1/seal/receipt",
+                crate::auth::tests::token(serde_json::json!({"scope":"render:seal"})),
+            ),
+        ] {
+            let app = refusal_stack(refusal_service(mode).await, &Arc::new(Metrics::default()));
+            for name in ["Registry-Acting-For", "Registry-Acting-For-Actor"] {
+                let request = axum::http::Request::post(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {credential}"))
+                    .header(name, "")
+                    .header(
+                        "traceparent",
+                        "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+                    )
+                    .body(axum::body::Body::empty())
+                    .expect("request");
+                let response = app.clone().oneshot(request).await.expect("router");
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+                assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+                let trace = registry_platform_httpsec::response_trace_id(response.headers())
+                    .expect("trace");
+                assert_eq!(trace.as_str(), "0123456789abcdef0123456789abcdef");
+                let bytes = axum::body::to_bytes(response.into_body(), 16384)
+                    .await
+                    .expect("body");
+                let problem: serde_json::Value = serde_json::from_slice(&bytes).expect("problem");
+                assert_eq!(problem["code"], "acting-for.unsupported");
+                assert_eq!(problem["traceId"], trace.as_str());
             }
         }
     }
@@ -3544,6 +3828,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn served_openapi_describes_call_context_refusals_on_mounted_operations() {
+        for sealing in [false, true] {
+            let openapi: serde_json::Value =
+                serde_json::from_str(crate::openapi::served(sealing)).unwrap();
+            let paths = &openapi["paths"];
+            assert_eq!(paths.get(crate::openapi::SEAL_PATH).is_some(), sealing);
+            for (path, method) in [
+                ("/v1/document-types", "get"),
+                ("/v1/render/{documentType}", "post"),
+                (crate::openapi::SEAL_PATH, "post"),
+            ] {
+                if path == crate::openapi::SEAL_PATH && !sealing {
+                    continue;
+                }
+                let responses = &paths[path][method]["responses"];
+                for (status, code) in [
+                    ("400", "call-context.invalid"),
+                    ("403", "acting-for.unsupported"),
+                ] {
+                    let response = &responses[status];
+                    assert_eq!(
+                        response["content"]["application/problem+json"]["schema"]["$ref"],
+                        "#/components/schemas/Problem",
+                        "{method} {path} {status}"
+                    );
+                    assert!(
+                        response["description"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(code)),
+                        "{method} {path} {status} should describe {code}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_failed_check_maps_through_refusal_class() {
         for check in FailedCheck::ALL {
             let kind = refusal_problem_kind(check);
@@ -3562,27 +3883,24 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn load_service_wires_declared_posture_into_oidc_callers() {
-        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
-        use registry_platform_oidc::POSTURE_CLAIM;
+    fn write_oidc_runtime(
+        dir: &tempfile::TempDir,
+        authentication: &str,
+        public_sets: &[(&str, serde_json::Value)],
+    ) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().canonicalize().expect("canonical tempdir");
         let secrets_dir = root.join("secrets");
         std::fs::create_dir(&secrets_dir).expect("secrets dir");
         std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o700))
             .expect("private secrets dir");
-        let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
-        let jwks_path = secrets_dir.join("jwks.json");
-        std::fs::write(
-            &jwks_path,
-            registry_platform_testing::jwks_from_private_jwk(&key).to_string(),
-        )
-        .expect("write jwks");
-        std::fs::set_permissions(&jwks_path, std::fs::Permissions::from_mode(0o600))
-            .expect("private jwks");
+        for (name, keys) in public_sets {
+            let jwks_path = secrets_dir.join(name);
+            std::fs::write(&jwks_path, keys.to_string()).expect("write jwks");
+            std::fs::set_permissions(&jwks_path, std::fs::Permissions::from_mode(0o600))
+                .expect("private jwks");
+        }
         let audit_dir = root.join("audit");
         std::fs::create_dir(&audit_dir).expect("audit dir");
         std::fs::set_permissions(&audit_dir, std::fs::Permissions::from_mode(0o700))
@@ -3595,15 +3913,86 @@ pub(crate) mod tests {
         std::fs::write(
             &runtime_path,
             format!(
-                "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:0\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\naudit:\n  path: {}\n",
+                "apiVersion: {}\nkind: {}\nlistener:\n  bind: {}:0\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n{authentication}\naudit:\n  path: {}\n",
                 crate::runtime::RUNTIME_API_VERSION,
                 crate::runtime::RUNTIME_KIND,
+                std::net::Ipv4Addr::LOCALHOST,
                 package.display(),
                 secrets_dir.display(),
                 audit_dir.join("render.jsonl").display(),
             ),
         )
         .expect("write runtime");
+        runtime_path
+    }
+
+    const OIDC_AUTHENTICATION: &str = "  oidc:
+    issuers:
+      main:
+        issuer: https://issuer.example.test
+        audience: urn:render:test
+        allowedClients: [portal]
+        jwksSource:
+          type: static
+          documentRef: secret:file/jwks.json";
+
+    #[tokio::test]
+    async fn load_service_refuses_missing_or_unusable_call_context_keys() {
+        let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let authentication = format!(
+            "{OIDC_AUTHENTICATION}
+  callContext:
+    trustDomain: https://canary-session.example.test
+    jwksSource:
+      type: static
+      documentRef: secret:file/canary-session.json"
+        );
+        for document in [
+            None,
+            Some(
+                serde_json::json!({"keys": [{"kty":"OKP", "kid":"canary-key", "crv":"canary-curve"}]}),
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut sets = vec![(
+                "jwks.json",
+                registry_platform_testing::jwks_from_private_jwk(&key),
+            )];
+            if let Some(keys) = document {
+                sets.push(("canary-session.json", keys));
+            }
+            let path = write_oidc_runtime(&dir, &authentication, &sets);
+            let problem = load_service(&path, runtime::DEFAULT_POSTURE)
+                .await
+                .err()
+                .expect("the configured call context key set must load at startup");
+            assert_eq!(problem.kind, ProblemKind::RuntimeInvalid);
+            assert!(problem
+                .detail
+                .contains("authentication.callContext.jwksSource.documentRef"));
+            assert!(problem.detail.contains("ES256"));
+            assert!(!problem.detail.contains("canary-"));
+            assert!(!problem
+                .detail
+                .contains(dir.path().to_str().expect("temp path")));
+        }
+    }
+
+    #[tokio::test]
+    async fn load_service_wires_declared_posture_into_oidc_callers() {
+        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+        use registry_platform_oidc::POSTURE_CLAIM;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let runtime_path = write_oidc_runtime(
+            &dir,
+            OIDC_AUTHENTICATION,
+            &[(
+                "jwks.json",
+                registry_platform_testing::jwks_from_private_jwk(&key),
+            )],
+        );
 
         let now = chrono::Utc::now().timestamp();
         let marked = registry_platform_testing::sign_compact_jwt_with_key(
@@ -3670,6 +4059,422 @@ pub(crate) mod tests {
             .await
             .expect("router");
         assert_eq!(dev_response.status(), StatusCode::OK);
+    }
+
+    fn session_signer() -> registry_platform_oidc::call_context::CallContextSigner {
+        let mut session =
+            registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        session.kid = Some("session".to_owned());
+        registry_platform_oidc::call_context::CallContextSigner::from_private_jwk(
+            "https://session.example.test",
+            session,
+        )
+        .expect("session signer")
+    }
+
+    #[tokio::test]
+    async fn render_and_seal_audit_verified_call_context_only_on_the_request() {
+        use crate::auth::tests::{Deployment, RECORDS_ISSUER};
+        use registry_platform_oidc::call_context::{
+            CallContextCall, CallContextFunction, CallContextPerson, CallContextService,
+            CallContextSigningInput, CallContextVerifier, RunCorrelation,
+        };
+        use registry_platform_testing::CapturedDiagnosticLogs;
+        use serde_json::json;
+        use tracing::instrument::WithSubscriber as _;
+
+        let deployment = Deployment::new(&["records", "open"]);
+        let mut service = two_issuer_sealed_service(&deployment).await;
+        let inner = Arc::get_mut(&mut service).expect("fixture owns service");
+        let signer = session_signer();
+        let keys = json!({"keys": [signer.public_jwk()]});
+        inner.oidc.as_mut().unwrap().call_context = Some(
+            CallContextVerifier::from_jwks_bytes(
+                signer.trust_domain(),
+                keys.to_string().as_bytes(),
+            )
+            .expect("session verifier"),
+        );
+        let lines = AuditLines::new(None);
+        inner.audit = RenderAudit::new(AuditWriter::from_line_sink(
+            Box::new(lines.clone()),
+            inner.posture.posture(),
+        ));
+        // Fail after the request entry on both routes, before starting a worker.
+        inner.concurrency.close();
+        let app = refusal_stack(service, &Arc::new(Metrics::default()));
+        let bearer = deployment.token(
+            "records",
+            "at+jwt",
+            json!({
+                "iss": RECORDS_ISSUER,
+                "client_id": "records-service",
+                "scope": "render:render render:seal",
+            }),
+        );
+        let function = CallContextFunction {
+            function: "print".into(),
+            service: "canary-service".into(),
+            declaration_digest: format!("sha256:{}", "a".repeat(64)),
+        };
+        let person = CallContextCall::PersonFunction {
+            person: CallContextPerson {
+                sign_in_issuer: "https://identity.example.test".into(),
+                subject: "canary-person".into(),
+                sign_in: "staff".into(),
+            },
+            function: function.clone(),
+            service_role: None,
+            acting_for: None,
+        };
+        let webhook = CallContextCall::ServiceFunction {
+            service: CallContextService::QueuedWebhook {
+                client: "canary-client".into(),
+                caller_role: Some("runner".into()),
+                run: RunCorrelation {
+                    id: "run-1".into(),
+                    step: "print".into(),
+                    attempt: 2,
+                },
+                event_id: "event-1".into(),
+            },
+            function: function.clone(),
+            service_role: Some("printer".into()),
+        };
+        let trace = "fedcba9876543210fedcba9876543210";
+        for (path, call, mut expected) in [
+            (
+                "/v1/render/receipt",
+                person,
+                json!({
+                    "callerKind": "person", "via": "page", "signIn": "staff",
+                }),
+            ),
+            (
+                "/v1/seal/receipt",
+                webhook,
+                json!({
+                    "callerKind": "service", "via": "webhook", "callerRole": "runner",
+                    "serviceRole": "printer", "runId": "run-1", "runStep": "print",
+                    "runAttempt": 2, "webhookEventId": "event-1",
+                }),
+            ),
+        ] {
+            let input = CallContextSigningInput {
+                call_id: "0123456789abcdef0123456789abcdef".into(),
+                audience: "urn:render:test".into(),
+                call,
+            };
+            let signed = signer.sign(&input, &bearer, 60).await.expect("context");
+            expected["callId"] = json!(input.call_id);
+            expected["function"] = json!(function.function);
+            expected["declarationDigest"] = json!(function.declaration_digest);
+            let logs = CapturedDiagnosticLogs::default();
+            let before = lines.accepted().len();
+            let body = r#"{"issuedAt":"2026-09-16T10:32:00Z","data":{}}"#;
+            for (body, context, status) in [
+                (
+                    body,
+                    Some(signed.as_str()),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                ),
+                (body, None, StatusCode::INTERNAL_SERVER_ERROR),
+                ("{}", Some(signed.as_str()), StatusCode::BAD_REQUEST),
+            ] {
+                let mut request = axum::http::Request::post(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::CONTENT_LENGTH, body.len())
+                    .header("traceparent", format!("00-{trace}-0123456789abcdef-01"));
+                if let Some(context) = context {
+                    request = request.header(TXN_TOKEN_HEADER, context);
+                }
+                let response = app
+                    .clone()
+                    .oneshot(request.body(axum::body::Body::from(body)).unwrap())
+                    .with_subscriber(logs.subscriber())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), status, "{path}");
+                assert_eq!(
+                    registry_platform_httpsec::response_trace_id(response.headers())
+                        .unwrap()
+                        .as_str(),
+                    trace
+                );
+            }
+            let entries = lines.accepted();
+            let entries = &entries[before..];
+            assert_eq!(entries.len(), 5);
+            let audited = serde_json::to_string(entries).unwrap();
+            let written = logs.text();
+            for raw in [
+                bearer.as_str(),
+                signed.as_str(),
+                "canary-",
+                "records-service",
+                ".example.test",
+            ] {
+                assert!(!audited.contains(raw) && !written.contains(raw));
+            }
+            assert!(written.contains(trace));
+            assert!(!written.contains(&input.call_id));
+            let (refusal, entries) = entries.split_last().unwrap();
+            assert_eq!(refusal["phase"], "response");
+            assert_eq!(refusal["record"]["problem"], "invalid-argument");
+            assert!(refusal["record"].get("callContext").is_none());
+            for pair in entries.chunks_exact(2) {
+                assert_eq!(pair[0]["phase"], "request");
+                assert_eq!(pair[1]["phase"], "response");
+                assert_eq!(pair[0]["correlation"], pair[1]["correlation"]);
+                assert_eq!(pair[0]["record"]["traceId"], trace);
+                assert_eq!(pair[1]["record"]["traceId"], trace);
+                assert_eq!(pair[1]["record"]["outcome"], "refused");
+                assert_eq!(pair[1]["record"]["problem"], "internal");
+                assert!(pair[1]["record"].get("callContext").is_none());
+            }
+            assert!(entries[2]["record"].get("callContext").is_none());
+            let mut request = entries[2]["record"].clone();
+            request["callContext"] = expected;
+            assert_eq!(entries[0]["record"], request, "{path}");
+            assert_eq!(entries[1]["record"], entries[3]["record"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn context_binds_to_the_audience_of_the_verifying_issuer_entry() {
+        use registry_platform_oidc::call_context::{
+            ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+            CallContextService, CallContextSigningInput, TXN_TOKEN_HEADER,
+        };
+        use registry_platform_testing::{
+            access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+            CapturedDiagnosticLogs,
+        };
+        use serde_json::{json, Value};
+        use std::io::Read as _;
+        use tracing::instrument::WithSubscriber as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let alpha = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let beta = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let signer = session_signer();
+        let runtime_path = write_oidc_runtime(
+            &dir,
+            &format!(
+                "  oidc:
+    issuers:
+      alpha:
+        issuer: https://alpha.example.test
+        audience: urn:render:alpha
+        allowedClients: [portal]
+        jwksSource:
+          type: static
+          documentRef: secret:file/alpha.json
+      beta:
+        issuer: https://beta.example.test
+        audience: urn:render:beta
+        allowedClients: [canary-service]
+        jwksSource:
+          type: static
+          documentRef: secret:file/beta.json
+  callContext:
+    trustDomain: {}
+    jwksSource:
+      type: static
+      documentRef: secret:file/session.json",
+                signer.trust_domain()
+            ),
+            &[
+                ("alpha.json", jwks_from_private_jwk(&alpha)),
+                ("beta.json", jwks_from_private_jwk(&beta)),
+                ("session.json", json!({"keys": [signer.public_jwk()]})),
+            ],
+        );
+        let (runtime, _, service) = load_service(&runtime_path, runtime::DEFAULT_POSTURE)
+            .await
+            .unwrap_or_else(|problem| {
+                let code = problem
+                    .diagnostics
+                    .first()
+                    .map_or(problem.kind.slug(), |d| d.code.as_str());
+                panic!("production OIDC fixture refused with {code}");
+            });
+        let mut audit =
+            std::fs::File::open(runtime.audit.path.expect("file audit")).expect("audit");
+        let app = refusal_stack(service, &Arc::new(Metrics::default()));
+
+        // Alpha is first in both lists, but only Beta verified the bearer.
+        let now = chrono::Utc::now().timestamp();
+        let issue = |id: &str| {
+            sign_compact_jwt_with_key(
+                &beta,
+                "at+jwt",
+                beta.kid.as_deref().expect("issuer key id"),
+                json!({
+                    "iss": "https://beta.example.test",
+                    "aud": ["urn:render:alpha", "urn:render:beta"],
+                    "client_id": "canary-service", "sub": "canary-subject",
+                    "scope": "render:render", "jti": id, "iat": now, "exp": now + 300,
+                }),
+            )
+        };
+        let bearer = issue("first");
+        let other = issue("second");
+        let mut input = CallContextSigningInput {
+            call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            audience: "urn:render:beta".to_owned(),
+            call: CallContextCall::ServiceFunction {
+                service: CallContextService::Machine {
+                    client: "canary-machine".to_owned(),
+                    caller_role: Some("reader".to_owned()),
+                },
+                function: CallContextFunction {
+                    function: "list".to_owned(),
+                    service: "receipts".to_owned(),
+                    declaration_digest: format!("sha256:{}", "a".repeat(64)),
+                },
+                service_role: Some("renderer".to_owned()),
+            },
+        };
+        let valid = signer
+            .sign_at(&input, &bearer, now, now + 60)
+            .await
+            .expect("sign for beta");
+        input.audience = "urn:render:alpha".to_owned();
+        let wrong = signer
+            .sign_at(&input, &bearer, now, now + 60)
+            .await
+            .expect("sign for alpha");
+        input.audience = "urn:render:beta".to_owned();
+        input.call = CallContextCall::DirectPageParty {
+            person: CallContextPerson {
+                sign_in_issuer: "https://identity.example.test".to_owned(),
+                sign_in: "staff".to_owned(),
+                subject: "canary-person".to_owned(),
+            },
+            acting_for: ActingForContext {
+                register: "urn:canary-register".to_owned(),
+                party: "01234567-89ab-4cde-89ab-0123456789ab".to_owned(),
+            },
+        };
+        let party = signer
+            .sign_at(&input, &bearer, now, now + 60)
+            .await
+            .expect("sign for a party");
+        let request = |access: &str, context: &str| {
+            axum::http::Request::get("/v1/document-types")
+                .header(header::AUTHORIZATION, format!("Bearer {access}"))
+                .header(TXN_TOKEN_HEADER, context)
+                .body(axum::body::Body::empty())
+                .expect("request")
+        };
+        let direct = bearer_request(
+            Method::GET,
+            "/v1/document-types",
+            &[format!("Bearer {bearer}").into_bytes()],
+        );
+        assert_eq!(
+            app.clone().oneshot(direct).await.expect("router").status(),
+            StatusCode::OK
+        );
+        let response = app
+            .clone()
+            .oneshot(request(&bearer, valid.as_str()))
+            .await
+            .expect("router");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(registry_platform_httpsec::response_trace_id(response.headers()).is_ok());
+        assert_eq!(audit.metadata().expect("audit").len(), 0);
+
+        for (access, context, check, reason) in [
+            (
+                &bearer,
+                wrong.as_str(),
+                "token-audience",
+                "target-audience-mismatch",
+            ),
+            (&other, valid.as_str(), "token-claims", "ath-mismatch"),
+            (
+                &bearer,
+                party.as_str(),
+                "token-claims",
+                "missing-acting-for-header",
+            ),
+        ] {
+            let logs = CapturedDiagnosticLogs::default();
+            let response = app
+                .clone()
+                .oneshot(request(access, context))
+                .with_subscriber(logs.subscriber())
+                .await
+                .expect("router");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{reason}");
+            assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+            let trace =
+                registry_platform_httpsec::response_trace_id(response.headers()).expect("trace");
+            let bytes = axum::body::to_bytes(response.into_body(), 16384)
+                .await
+                .expect("body");
+            let problem: Value = serde_json::from_slice(&bytes).expect("problem");
+            assert!(problem["code"] == "call-context.invalid");
+            assert!(problem["traceId"] == trace.as_str());
+            assert!(problem.get("failedCheck").is_none());
+            let body = problem.to_string();
+            assert!(!body.contains(check) && !body.contains(reason));
+
+            let mut audited = String::new();
+            audit.read_to_string(&mut audited).expect("read refusal");
+            let entry: Value = serde_json::from_str(&audited).expect("one audit entry");
+            assert!(entry["phase"] == "response");
+            let record = &entry["record"];
+            assert!(record["outcome"] == "refused");
+            assert!(record["problem"] == problem["title"]);
+            assert!(record["reason"] == "call-context.invalid");
+            assert!(record["caller"] == registry_platform_authcommon::fingerprint_api_key(access));
+            assert!(record["traceId"] == trace.as_str());
+            assert!(record.get("callContext").is_none());
+
+            let written = logs.text();
+            let mut refusals = written
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("log"))
+                .filter(|line| line["fields"]["message"] == "request refused");
+            let line = refusals.next().expect("operator refusal");
+            assert!(refusals.next().is_none());
+            assert!(line["fields"]["failed_check"] == check);
+            assert!(line["fields"]["trace_id"] == trace.as_str());
+            assert!(line.to_string().contains(reason));
+            for value in [
+                access.as_str(),
+                context,
+                "canary-",
+                "01234567-89ab-4cde-89ab-0123456789ab",
+                input.call_id.as_str(),
+                "urn:render:",
+                ".example.test",
+            ] {
+                assert!(
+                    !body.contains(value) && !audited.contains(value) && !written.contains(value)
+                );
+            }
+        }
+        for name in ["Registry-Acting-For", "Registry-Acting-For-Actor"] {
+            let mut req = request(&bearer, party.as_str());
+            req.headers_mut()
+                .insert(name, HeaderValue::from_static("canary-party"));
+            let logs = CapturedDiagnosticLogs::default();
+            let response = app
+                .clone()
+                .oneshot(req)
+                .with_subscriber(logs.subscriber())
+                .await
+                .expect("router");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+            let answer = frozen_answer(response).await;
+            assert_eq!(answer["body"]["code"], "acting-for.unsupported");
+            assert!(!logs.text().contains("canary-"));
+        }
     }
 
     /// The stack `serve` builds around the router, for the refusal tests.

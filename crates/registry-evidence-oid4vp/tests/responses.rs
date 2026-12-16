@@ -1839,3 +1839,107 @@ async fn per_person_sessions_refuse_wrong_resident_status_and_read() {
         json!({"issuer": issuer, "subject": "resident-b"})
     );
 }
+
+#[tokio::test]
+async fn read_refuses_acting_for_headers_without_consuming_the_presentation_and_preserves_wallet_responses(
+) {
+    use common::{
+        assert_acting_for_unsupported, ACTING_FOR_CANARY_ACTOR, ACTING_FOR_HEADER_CASES,
+        ACTING_FOR_PARTY,
+    };
+    use registry_platform_config::Posture;
+
+    let harness = Harness::new(&Options {
+        evidence_read_burst: 1,
+        ..Options::default()
+    })
+    .await;
+    let (server, service) = harness.server().await;
+    let exchange = start(&harness, &server, &service, "national-id", "user-1").await;
+    let payload = national_id_payload(&exchange);
+    let jwe = seal_to_session(&exchange, &payload);
+
+    // Anonymous wallet response route is unaffected by acting-for headers.
+    server
+        .post(&format!("/v1/responses/{}", exchange.request_id))
+        .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+        .add_header("Registry-Acting-For-Actor", ACTING_FOR_CANARY_ACTOR)
+        .content_type("application/x-www-form-urlencoded")
+        .bytes(format!("response={jwe}").into())
+        .await
+        .assert_status_ok();
+    let held_before = service.store().held_presentation_bytes();
+    assert!(held_before > 0);
+
+    let issuer = harness.idp.issuer();
+    let evidence_token = harness.evidence_token();
+    let wrong_client = harness.token("portal", "user-1", READ_SCOPE);
+    let wrong_scope = harness.token("evidence", "evidence-service", "something:else");
+    let read_body = json!({
+        "reference": exchange.reference,
+        "principal": {"issuer": issuer, "subject": "user-1"},
+    });
+
+    // Ordinary authentication precedence runs before the acting-for guard on read.
+    let anonymous = server
+        .post("/v1/presentations/read")
+        .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+        .json(&read_body)
+        .await;
+    anonymous.assert_status_unauthorized();
+    assert_eq!(anonymous.header("www-authenticate"), "Bearer");
+
+    for bad_token in [&wrong_client, &wrong_scope] {
+        let refused = server
+            .post("/v1/presentations/read")
+            .add_header("authorization", bearer(bad_token))
+            .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+            .json(&read_body)
+            .await;
+        refused.assert_status_forbidden();
+        assert_eq!(
+            refused.json::<Value>()["type"],
+            "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
+        );
+    }
+
+    // Authenticated reads carrying either acting-for header in any shape are refused with
+    // 403 acting-for.unsupported before rate limiting, body parsing, or consumption.
+    for headers in ACTING_FOR_HEADER_CASES {
+        let mut req = server
+            .post("/v1/presentations/read")
+            .add_header("authorization", bearer(&evidence_token));
+        for &(name, value) in *headers {
+            req = req.add_header(name, value);
+        }
+        let refused = req.json(&read_body).await;
+        let _ = assert_acting_for_unsupported(&refused, Posture::Production);
+        assert!(
+            !refused.text().contains(PID_VALUE),
+            "presentation content must not leak into refusal body"
+        );
+    }
+
+    // Held presentation bytes are untouched and the burst-1 read budget is unspent, so the
+    // normal read succeeds and delivers the presentation.
+    assert_eq!(service.store().held_presentation_bytes(), held_before);
+    let journal_before = harness.audit_journal();
+    assert!(
+        !journal_before.contains("evidence_read"),
+        "refused reads must not record an evidence_read audit entry"
+    );
+    let delivered = read(
+        &server,
+        &evidence_token,
+        &exchange.reference,
+        &issuer,
+        "user-1",
+    )
+    .await;
+    delivered.assert_status_ok();
+    assert_eq!(
+        delivered.json::<Value>()["presentation"],
+        payload["vp_token"]
+    );
+    assert_eq!(service.store().held_presentation_bytes(), 0);
+}

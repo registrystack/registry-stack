@@ -83,6 +83,33 @@ for (const [operation, status, call] of calls) {
   })
 }
 
+for (const problem of [
+  {
+    type: 'https://id.registrystack.org/problems/registry-casework/call-context/invalid',
+    title: 'Invalid call context',
+    detail: 'The call context is invalid. Obtain a fresh context for this bearer and audience.',
+    code: 'call-context.invalid', status: 400, traceId,
+  },
+  {
+    type: 'https://id.registrystack.org/problems/registry-casework/acting-for/unsupported',
+    title: 'Acting for a party is unsupported',
+    detail: 'Casework does not support acting for a party. Retry without a represented party.',
+    code: 'acting-for.unsupported', status: 403, traceId,
+  },
+]) {
+  test('Casework getReviewResult requires a matching type and trace for ' + problem.code, async () => {
+    const { status, code } = problem
+    const call = (body: typeof problem) => client(status, JSON.stringify(body), {
+      'content-type': 'application/problem+json', traceparent,
+    }).call('getReviewResult', { path: request })
+    const unexpected = { kind: 'unexpected', status, problem: undefined, code: undefined }
+    await assert.rejects(call(problem), { kind: 'refused', status, code, traceId, problem })
+    const type = 'https://id.registrystack.org/problems/registry-casework/profile/not-authorized'
+    await assert.rejects(call({ ...problem, type }), unexpected)
+    await assert.rejects(call({ ...problem, traceId: '3'.repeat(32) }), unexpected)
+  })
+}
+
 test('Casework returns an empty pending answer and rejects an undeclared bare status', async () => {
   const { status, data } = await client(202).call('getReviewResult', { path: request })
   assert.equal(status, 202)

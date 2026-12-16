@@ -4276,6 +4276,141 @@ fn casework_alone_runs_end_to_end() {
     );
 }
 
+fn represented_policy_project(project: &std::path::Path) {
+    use serde_json::json;
+
+    let starter = example_project("documents/examples/development-starter");
+    let guardian = example_project("breg/examples/guardian-for-child");
+    // Stage only the projects and their journeys. Both runtime files belong to the run.
+    copy_tree(&guardian.join("tests"), &project.join("registry/tests"));
+    let read = |file: &std::path::Path| {
+        registry_platform_yaml::Reader::new(utf8(file))
+            .scan(&fs::read(file).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+    let mut register = read(&guardian.join("registry.yaml"));
+    register["accessProfiles"]["checker"] = json!({
+        "actorKind": "service", "principalClaim": "sub",
+        "requesterClients": ["check-client"], "requiredScopes": ["mandates:verify"],
+        "permissions": {"mandateChecks": ["guardianship"]}
+    });
+    let mut documents = read(&starter.join("documents.yaml"));
+    documents["documentPolicies"]["citizen-delivery"]["representation"] = json!({
+        "register": "civil-register", "mandateSources": ["guardianship"],
+        "representativeProfiles": ["citizen"]
+    });
+    let mut service = read(&starter.join("service.yaml"));
+    service["roles"]["checker"] = json!({
+        "actorKind": "service", "accessProfiles": {"breg": ["checker"]}
+    });
+    let mut dev = read(&starter.join("dev.yaml"));
+    for actor in ["registrar", "guardian"] {
+        service["roles"][actor] = json!({
+            "actorKind": "human", "accessProfiles": {"breg": [actor]}
+        });
+        dev["people"][actor] = json!({
+            "subject": format!("synthetic-{actor}"), "client": "registry-portal", "roles": [actor]
+        });
+    }
+    dev["issuer"] = json!("run");
+    dev["products"]["breg"] = json!({"projects": {"civil-register": {"path": "registry"}}});
+    dev["audiences"]["civil-register"] = json!("urn:test:register");
+    dev["people"]["checker"] = json!({
+        "subject": "service", "client": "check-client", "roles": ["checker"]
+    });
+    for (name, value) in [
+        ("registry/registry.yaml", register),
+        ("documents.yaml", documents),
+        ("service.yaml", service),
+        ("dev.yaml", dev),
+    ] {
+        fs::write(project.join(name), serde_norway::to_string(&value).unwrap()).unwrap();
+    }
+    fs::copy(
+        starter.join("dev-journeys.yaml"),
+        project.join("dev-journeys.yaml"),
+    )
+    .unwrap();
+}
+
+fn represented_policy_run() -> serde_json::Value {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let project = scratch.path().join("project");
+    represented_policy_project(&project);
+    let command = |arguments: &[&str]| {
+        rstack_dev(&state, true)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("RSTACK_BREG_BIN", host("breg"))
+            .env("RSTACK_DOCUMENTSCTL_BIN", host("documentsctl"))
+            .env("RSTACK_DOCUMENTS_BIN", host("documents"))
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    let start = command(&["start", utf8(&project)]);
+    assert!(
+        start.status.success(),
+        "dev start exited with {}",
+        start.status
+    );
+    let report: serde_json::Value = serde_json::from_slice(&start.stdout).unwrap();
+    let id = report["run_id"].as_str().unwrap();
+    let root = state.join(id);
+    // Capture the run files while live, then clean up before any content assertion.
+    let saved = ["report.json", "input.json", "processes.json"]
+        .map(|file| fs::read_to_string(root.join(file)));
+    let stop = command(&["stop", id, "--clean"]);
+    assert!(stop.status.success());
+    let stopped: serde_json::Value = serde_json::from_slice(&stop.stdout).unwrap();
+    assert!(stopped["status"] == "stopped" && stopped["cleaned"] == true);
+    assert!(live_runs(&state).is_empty());
+
+    let stdout = std::str::from_utf8(&start.stdout).unwrap();
+    for output in std::iter::once(stdout).chain(saved.iter().map(|file| file.as_deref().unwrap())) {
+        for marker in [
+            "callContext",
+            "mandateChecks",
+            "session-call-context-",
+            "documents-mandate-",
+            "secret:file/",
+            "privateKeyRef",
+            "key_file",
+            "\"kty\"",
+            "\"eyJ",
+        ] {
+            assert!(
+                !output.contains(marker),
+                "run output disclosed binding material"
+            );
+        }
+    }
+    assert!(report["status"] == "ready");
+    report
+}
+
+#[test]
+#[ignore = "requires managed PostgreSQL in Docker and built BReg and Documents tools and runtimes"]
+fn a_run_with_a_represented_policy_starts_with_no_authored_runtime_file() {
+    let report = represented_policy_run();
+    for product in ["breg", "documents"] {
+        assert!(report["products"][product].is_string());
+        assert!(report["runtimeConfigs"][product].is_string());
+    }
+    assert!(report.get("clients").is_none());
+}
+
+#[test]
+#[ignore = "requires managed PostgreSQL in Docker and built BReg and Documents tools and runtimes"]
+fn a_run_without_a_preview_starts_with_a_represented_policy() {
+    let report = represented_policy_run();
+    assert!(report.get("application").is_none());
+    assert!(report["runtimeConfigs"].get("session").is_none());
+    assert!(report["scenarios"][0]["steps"][0]["status"] == 200);
+}
+
 #[test]
 fn coordinator_starter_initializes_checks_and_passes_product_check_positionally() {
     let scratch = tempfile::tempdir().unwrap();
@@ -5220,6 +5355,8 @@ impl SyntheticSource {
             .args(["--port", &port.to_string()])
             .current_dir(project)
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let source = Self(child);
@@ -5242,8 +5379,73 @@ impl Drop for SyntheticSource {
     }
 }
 
+fn assert_no_session_private_key(directory: &std::path::Path, secret: &[u8]) {
+    for entry in fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            assert_no_session_private_key(&entry.path(), secret);
+        } else {
+            let bytes = fs::read(entry.path()).unwrap();
+            assert!(
+                !bytes.windows(secret.len()).any(|window| window == secret),
+                "Evidence received Session's private signing key"
+            );
+        }
+    }
+}
+
+fn assert_evidence_call_context(run: &std::path::Path, config: &std::path::Path) {
+    use registry_platform_config::{CallContextVerifierConfig, SecretProvidersConfig};
+
+    let read = |file: &std::path::Path| {
+        registry_platform_yaml::Reader::new(utf8(file))
+            .scan(&fs::read(file).unwrap())
+            .unwrap_or_else(|_| panic!("invalid Evidence configuration"))
+            .expect("empty Evidence configuration")
+            .to_json_value()
+    };
+    let candidate = config.parent().unwrap();
+    let work = candidate.parent().unwrap();
+    let project = work.join("evidence-project");
+    let target = read(&work.join("evidence-target/target.yaml"));
+    let runtime = read(config);
+    // The run reserves a fresh Session origin even without a browser preview.
+    let context = &runtime["authentication"]["callContext"];
+    assert!(
+        context == &target["authentication"]["callContext"],
+        "packaging changed the run's call-context verifier"
+    );
+    let verifier: CallContextVerifierConfig = serde_json::from_value(context.clone())
+        .unwrap_or_else(|_| panic!("invalid Evidence call-context verifier"));
+    assert!(verifier.document_ref().as_str() == "secret:file/session-call-context-jwks");
+    let providers: SecretProvidersConfig =
+        serde_json::from_value(runtime["secretProviders"].clone())
+            .unwrap_or_else(|_| panic!("invalid Evidence secret providers"));
+    assert!(providers.file.as_ref().unwrap().root == project.join(".generated/secrets"));
+    let jwks = providers
+        .resolver(None)
+        .unwrap()
+        .resolve_reference(verifier.document_ref())
+        .unwrap();
+    assert!(
+        jwks.expose_secret() == fs::read(run.join("session-call-context-jwks")).unwrap(),
+        "Evidence resolved a different Session key set"
+    );
+
+    // Match the private scalar even if the JWK is reformatted or embedded in another file.
+    let key: serde_json::Value =
+        serde_json::from_slice(&fs::read(run.join("session-call-context-key")).unwrap()).unwrap();
+    let secret = key["d"]
+        .as_str()
+        .expect("Session private key member")
+        .as_bytes();
+    for directory in [project.as_path(), candidate] {
+        assert_no_session_private_key(directory, secret);
+    }
+}
+
 /// Starts the standalone Evidence example alone and stops it, returning the
-/// ready report and the state directory's remaining runs.
+/// ready report after checking the state directory's remaining runs.
 fn run_evidence_alone(
     scratch: &std::path::Path,
     docker_state: Option<&std::path::Path>,
@@ -5265,40 +5467,55 @@ fn run_evidence_alone(
         .unwrap();
     let after = unix_seconds();
     let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
-    let run_id = report["run_id"].as_str().unwrap_or_default().to_owned();
+    let run_id = report["run_id"].as_str().unwrap_or_default();
     let stop = || {
         evidence_only_dev(&state, docker_state, true)
-            .args(["stop", &run_id])
+            .args(["stop", run_id])
             .output()
             .unwrap()
     };
     if !started.status.success() {
-        let cleanup = stop();
-        panic!("dev start: {}, cleanup: {}", started.status, cleanup.status);
+        let stopped = stop();
+        panic!(
+            "Evidence start exited with {}, stop with {}",
+            started.status, stopped.status
+        );
     }
-    let origin = report["products"]["evidence"]
-        .as_str()
-        .expect("Evidence origin");
-    let readiness = Command::new(system_binary("curl"))
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            &format!("{origin}/ready"),
-        ])
-        .output()
-        .unwrap();
+    // Stop removes the candidate, so inspect it live and propagate failures after cleanup.
+    let checked = std::panic::catch_unwind(|| {
+        // The report names the runtime configuration the run wrote, so a user can
+        // hand it to `evidencectl request prepare --runtime-config`.
+        let config = report["runtimeConfigs"]["evidence"].as_str().unwrap();
+        assert!(
+            std::path::Path::new(config).is_absolute()
+                && config.ends_with("/evidence-candidate/runtime.yaml"),
+            "unexpected Evidence runtime config path"
+        );
+        assert_evidence_call_context(&state.join(run_id), std::path::Path::new(config));
+        let origin = report["products"]["evidence"]
+            .as_str()
+            .expect("Evidence origin");
+        Command::new(system_binary("curl"))
+            .args([
+                "--fail",
+                "--silent",
+                "--show-error",
+                &format!("{origin}/ready"),
+            ])
+            .output()
+            .unwrap()
+    });
     let stopped = stop();
     if !stopped.status.success() {
-        let cleanup = stop();
-        panic!("dev stop: {}, cleanup: {}", stopped.status, cleanup.status);
+        let retry = stop();
+        panic!(
+            "Evidence stop exited with {}, retry with {}",
+            stopped.status, retry.status
+        );
     }
     assert_eq!(live_runs(&state), Vec::<String>::new());
-    assert!(
-        readiness.status.success(),
-        "curl /ready: {}",
-        readiness.status
-    );
+    let readiness = checked.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    assert!(readiness.status.success(), "Evidence /ready request failed");
     let ready: serde_json::Value =
         serde_json::from_slice(&readiness.stdout).expect("Evidence /ready JSON");
     assert!(ready["posture"] == "development", "Evidence /ready posture");
@@ -5327,14 +5544,6 @@ fn evidence_alone_runs_end_to_end() {
         .unwrap()
         .starts_with("http://127.0.0.1:"));
     assert!(report["database"]["mode"] == "none");
-    // The report names the runtime configuration the run wrote, so a user can
-    // hand it to `evidencectl request prepare --runtime-config`.
-    let config = report["runtimeConfigs"]["evidence"].as_str().unwrap();
-    assert!(
-        std::path::Path::new(config).is_absolute()
-            && config.ends_with("/evidence-candidate/runtime.yaml"),
-        "unexpected Evidence runtime config path"
-    );
 }
 
 #[test]
@@ -5346,7 +5555,7 @@ fn evidence_only_plan_never_calls_docker() {
 
     assert!(report["status"] == "ready");
     let calls = fs::read_to_string(docker_state.join("argv.log")).unwrap_or_default();
-    assert_eq!(calls, "", "Evidence alone ran Docker: {calls}");
+    assert!(calls.is_empty(), "Evidence alone ran Docker");
 }
 
 fn snapshot_tree(

@@ -1,0 +1,238 @@
+---
+title: Let a person name a delegate with an invitation code
+description: Issue a one-use invitation code, let the delegate redeem it to read the person's Record, and end or withdraw the mandate later.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-12-16"
+doc_type: how-to
+locale: en
+standards_referenced: []
+---
+
+If you run a registry where a person may name someone they trust to see their Record, use the `delegate-invitation` example with Base Registry Engine (BReg) and Registry Session.
+The person, or a registrar for them, issues a one-use code and passes it on privately.
+The delegate signs in, enters the code, and can then read the person's Record until the mandate ends.
+
+## When to use this
+
+Use an invitation code when a person names a relative, an agent or a carer, and your office does not need to record each appointment.
+Record the mandate as a registrar instead when the law requires a court order, a notarised power or a staff check of the delegate.
+Read the mandate from its own registry when one already holds it.
+
+A code belongs to whoever enters it first.
+Keep the validity short, deliver the code privately, and check the person's delegations after sharing one.
+
+## What each person can do
+
+The example declares four BReg Actions and four access profiles.
+
+| Action | Who may run it | Limit BReg enforces |
+| --- | --- | --- |
+| `issue-delegation-invitation` | `resident`, `registrar` | Recorded under the issuer's own subject, and by a resident only for their own party |
+| `redeem-delegation-invitation` | `delegation-redeemer` (the redeem function) | An open code on or before its last valid day, with the party and mandate end it was issued for |
+| `withdraw-delegation-invitation` | `resident`, `registrar` | An open code, and by a resident only for their own party |
+| `end-delegation` | `resident`, `delegate`, `registrar` | An active delegation, by a resident over their own party and by a delegate over their own rows |
+
+The profiles:
+
+- `resident`: a person who holds a party's account in `person-account`. Reads that person, the invitations issued for them, and their delegations. Never reads a code or its digest.
+- `delegate`: a person named in an active `delegation`. Reads the party's name and their own delegations. Cannot issue a code.
+- `registrar`: staff with the `registry:delegation:register` scope. Registers people, links accounts, and issues, withdraws and ends for any party.
+- `delegation-redeemer`: the redeem function's service profile, with the `registry:delegation:redeem` scope. Looks up a code by its digest, checks whether the redeemer holds the party's account, and runs the redeem Action.
+
+The resident's end grant reaches every delegation over that party, whoever created it.
+Keep a mandate the party must not end, such as one under a court order, in a separate membership source.
+See [Require a current membership](../breg-access/#require-a-current-membership).
+
+A code works only once.
+Redemption marks the invitation `redeemed`, clears the digest from the invitation, and creates the `delegation` row in one transaction.
+A second attempt, also a concurrent one, is refused.
+BReg allows one active delegation per party and delegate, and refuses a second with `409 membership.validity-overlap`.
+The plaintext code is never stored. The current invitation holds only its SHA-256 digest until redemption or withdrawal clears it.
+
+{/* Evidence: products/platform/examples/service-previews/delegate-invitation/project/registry.yaml accessProfiles, commitGuards, requiredScopes, readableFields;
+    crates/registry-breg/src/commit_guard.rs OnOrAfter;
+    products/breg/scripts/test-delegate-invitation.py compete, redemption_state, end_and_check;
+    crates/registry-breg/src/problem.rs MembershipValidityOverlap. */}
+
+## Before you start
+
+- The `delegate-invitation` example from `products/platform/examples/service-previews/` in the matching Stack source, prepared as in [Preview a browser service](../run-a-project-with-rstack-dev/#preview-a-browser-service).
+- The PostgreSQL `btree_gist` extension, because the delegation's validity window forbids overlapping active rows. `rstack dev` installs it in its managed database. For your own server, see [Provision PostgreSQL](../../operate/breg/#provision-postgresql).
+- A `project.timezone` in the BReg project. The example uses `UTC`. A code's last valid day is a date in that timezone.
+
+{/* Evidence: crates/registry-breg/src/startup.rs;
+    crates/registry-breg/src/generated_ddl.rs requires_btree_gist;
+    crates/registry-rstack-dev/src/database.rs btree_gist. */}
+
+## Issue, redeem and end in rstack dev
+
+Run `rstack dev start ./delegate-invitation`.
+The run registers one party, `Example resident`, and links the `resident` person's account to it.
+Open the application URL and sign in as `resident`.
+Sign in as `delegate` and as `registrar` in separate browser profiles, because each person needs their own session.
+
+Steps 1, 5 and 6 call BReg from a signed-in person's page, the way the example's own page does.
+Open the browser's developer console on that person's application tab and run the `fetch` shown, with the `Registry-Client: page` header.
+The browser adds the session cookie and the `Origin` itself.
+Do not copy the session cookie into another tool or set `Origin` by hand.
+
+1. Find the party's Record ID. As the registrar, list the people and take the `recordId` of `Example resident`:
+
+   ```js
+   await (await fetch('/registry/people/v1/records/people?accessProfile=registrar',
+     { headers: { 'Registry-Client': 'page' } })).json()
+   ```
+
+2. As the resident, choose **Resident** under **Issue as**. Enter the party's Record ID in **Party UUID** and a date in **When should the delegate's access end? (UTC)**, then select **Issue invitation**.
+   The page shows a 16-character code in groups of four. Its last valid day is 7 days after today.
+   If the page says **We could not issue the invitation. Check your profile and the party UUID.**, check that the Record ID is the resident's own party.
+3. Pass the code to the delegate privately, then select **Clear code**.
+   The code cannot be shown again. If it is lost, withdraw the invitation and issue a new one.
+4. As the delegate, enter the code in **Invitation code** and select **Redeem invitation**.
+   The page shows **Invitation redeemed. You represent Example resident.** after reading the party's Record under the `delegate` profile.
+   An unknown, used, withdrawn or expired code, a code issued by the person entering it, and a code for a person whose account they hold all give **The code could not be used.** after the same minimum delay.
+5. End the mandate with the `end-delegation` Action. The example page has no control for it.
+   As the resident, list the party's delegations and take the `recordId` of the active row whose `principal` is the delegate's subject, `synthetic-delegate` in the example:
+
+   ```js
+   await (await fetch('/registry/people/v1/records/delegations?accessProfile=resident',
+     { headers: { 'Registry-Client': 'page' } })).json()
+   ```
+
+   Then end it, replacing `RECORD_ID`:
+
+   ```js
+   await fetch('/registry/people/v1/actions/end-delegation?accessProfile=resident', {
+     method: 'POST',
+     headers: { 'Registry-Client': 'page', 'Content-Type': 'application/json',
+       'Idempotency-Key': crypto.randomUUID() },
+     body: JSON.stringify({ input: { delegation: 'RECORD_ID' } }),
+   })
+   ```
+
+6. As the delegate, read the party again with `fetch('/registry/people/v1/records/people/PARTY_ID?accessProfile=delegate', { headers: { 'Registry-Client': 'page' } })`.
+   BReg answers `404 resource.not-found`, the same answer a stranger gets.
+
+The preview routes only the paths `dev.yaml` lists under `preview.actors`.
+In the example, these are the registrar's list of people, the resident's party read, delegation list and `end-delegation` call, and the delegate's party read.
+The delegate can end their own delegation, and the registrar can end any, with the same Action under the `delegate` or `registrar` profile.
+Those calls, withdrawal and most recovery checks below are BReg requests that the profile authorizes but the example preview does not route.
+Send them to BReg under the named profile with that person's own authorization, or add the path under that person in your copy of `dev.yaml` to try it in the preview.
+
+{/* Evidence: products/platform/examples/service-previews/delegate-invitation/web/public/index.html;
+    products/platform/examples/service-previews/delegate-invitation/web/src/page.ts showParty;
+    products/platform/examples/service-previews/delegate-invitation/dev.yaml;
+    products/platform/examples/service-previews/delegate-invitation/dev-journeys.yaml;
+    products/platform/examples/service-previews/delegate-invitation/functions/issue-invitation/issue.ts invitationCode;
+    products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem.ts refusalFloorMs, redeemInvitation;
+    products/platform/scripts/test-service-previews.mjs delegateInvitation. */}
+
+## Withdraw an open code
+
+Withdraw a code that was lost, sent to the wrong person, or no longer wanted.
+Under the `resident` or `registrar` profile, list the party's invitations with `GET /v1/records/delegation-invitations?accessProfile=resident` (or `registrar`) and take the `recordId` of the `open` one.
+Invoke `POST /v1/actions/withdraw-delegation-invitation?accessProfile=resident` (or `registrar`) with `{"input": {"invitation": "<recordId>"}}` and a fresh `Idempotency-Key`.
+The example preview routes neither request, as described above.
+BReg sets the status to `withdrawn` and clears the digest from the invitation, so the code no longer resolves.
+An invitation that is no longer `open` is refused with `412 precondition.failed`.
+
+{/* Evidence: products/breg/scripts/test-delegate-invitation.py redemption_state;
+    products/platform/examples/service-previews/delegate-invitation/project/registry.yaml withdraw-delegation-invitation. */}
+
+## Recover when the outcome is unknown
+
+The page says **The request may have gone through. Check the register before reloading this page to try again.** when it cannot tell whether a call committed.
+Check the register before trying again, because a second attempt runs as a new request.
+In the example preview, only the resident's delegation list from step 5 is routed for these checks.
+
+- After an uncertain issue, list the party's invitations. Withdraw any `open` invitation whose code you never saw, then issue a new one.
+- After an uncertain redemption, list the delegate's own delegations under the `delegate` profile, or ask the party to list theirs under `resident`. An active row for the delegate's subject means the redemption committed. If the invitation is still `open`, the delegate can enter the same code again.
+- If the invitation is `redeemed` and the delegation names someone else, the code reached another person. End that delegation and issue a new code.
+
+If the page shows **Invitation redeemed, but we could not load the record.**, the redemption committed. The delegate's own delegations name the party's Record ID.
+
+{/* Evidence: products/platform/examples/service-previews/delegate-invitation/web/src/page.ts uncertain;
+    products/platform/examples/service-previews/delegate-invitation/functions/issue-invitation/issue.ts issueInvitation;
+    products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem.ts outcomeUnknown. */}
+
+## Deploy behind an external sign-in
+
+A person who signs in through an external provider holds no roles in the deployment identity in this release.
+So both functions admit every signed-in person of the service, and `rstack service check` prints the warning `rstack.service.function-any-signed-in-person` once for each.
+The two warnings are expected. BReg still bounds what each person can do through the `resident` and `delegate` profiles.
+
+1. In BReg's issuer entry, add your Session exchange client to `allowedClients` and declare it `human` in `clientActorKinds`.
+   Name the same client in `requesterClients` of both the `resident` and `delegate` profiles. The example uses `delegate-invitation-exchange`.
+   Keep both profiles without scopes, with `principalClaim: sub`.
+2. In `identity-deployment.yaml`, add one `sessionExchangeClients` entry for that client with `products: [breg]` and `roles: []`.
+   See [Configure a separate sign-in provider](../session/#configure-a-separate-sign-in-provider).
+3. In the `service.yaml` you deploy, remove the `resident` and `delegate` roles.
+   They exist so `rstack dev` can give its test people those profiles. Keep `registrar` and `redeem-service`.
+4. If your external sign-in kind is not named `citizen`, add its name to the `signInKinds` list in both functions. The functions refuse a person signed in through any kind not in that list.
+5. Generate the deployment identity:
+
+   ```sh
+   rstack identity generate thunderid --deployment identity-deployment.yaml \
+     --breg-project project --breg-runtime-config breg.yaml \
+     --session-runtime-config session.yaml --output generated
+   ```
+
+   The generator leaves `resident` and `delegate` out of the BReg identity facts because they require no scope, and its report does not list them.
+   To see the omissions, run `bregctl generate identity-facts project --runtime-config breg.yaml --output facts.yaml`. Its report names both profiles as left out.
+6. Generate Session's functions block, paste it into the Session runtime file, and run the same command with `--check`:
+
+   ```sh
+   rstack service session-functions --service service.yaml --session session.yaml \
+     --identity generated/identity-receipt.json
+   ```
+
+   [Generate Session's functions block](../run-a-project-with-rstack-dev/#generate-sessions-functions-block) explains the drift check.
+
+Everyone who signs in through that provider can use both people profiles.
+BReg limits each to the person's own account or own delegations.
+Every request names its profile with `accessProfile`, because BReg answers `400 access-profile.ambiguous` when two profiles admit the caller.
+
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs any_signed_in_person;
+    crates/registry-rstack/tests/service_plan.rs checks_a_service_offline_with_a_configuration_report;
+    crates/registry-rstack/tests/session_functions.rs unroled_page_functions_admit_an_external_sign_in_with_no_exchange_roles;
+    crates/registry-bregctl/tests/identity_facts.rs delegate_invitation_names_both_scope_free_profiles_and_omits_them_from_facts;
+    crates/registry-rstack/src/identity.rs generate_report_human;
+    crates/registry-breg/tests/membership_authoring.rs a_scopeless_profile_may_run_a_revoke_only_action, a_scopeless_revoke_only_target_left_unrestricted_is_refused;
+    crates/registry-breg/src/correlation.rs;
+    products/platform/examples/service-previews/delegate-invitation/service.yaml;
+    products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem.ts signInKinds. */}
+
+## Limits
+
+- The redeem function, not BReg, checks that the redeemer is neither the issuer nor a holder of the party's account. You cannot read that check in a signed project file.
+- An issuer who hands the code to someone else gets a delegation for that person. The invitation keeps the issuer's subject and the delegation keeps the delegate's, and the party can see and end the row.
+- A code is valid through the end of its last day in the project's timezone. The function issues codes valid for 1 to 30 days, 7 by default.
+- In the `rstack dev` preview a person acts under one profile. A person who is both a resident and a delegate is checked against BReg directly, not in the preview.
+
+{/* Evidence: products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem.ts redeemInvitation;
+    products/platform/examples/service-previews/delegate-invitation/project/plans/issue-delegation-invitation.rhai;
+    products/platform/examples/service-previews/delegate-invitation/functions/issue-invitation/issue.ts issueInvitation. */}
+
+## What was checked
+
+- In `rstack dev`: the resident issued and cleared a code in the page, the delegate redeemed it and read the party, and the resident listed and ended the delegation. The delegate's next read was refused with `404`.
+- Against BReg with PostgreSQL: two concurrent redemptions, of which one wins and one gets `412`, replay, digest clearing, absence of the code from stored data, revisions and audit, expiry, withdrawal by the resident for their own party and by the registrar, a wrong party, an overlapping delegation, and ending by the party, the delegate and the registrar. A resident who tries to withdraw another party's invitation gets `412 precondition.failed` with no change, and the invitation stays `open` with its digest still resolving. A delegate who tries to end another delegate's row gets `412` and nothing changes.
+- In the function host: the uniform refusal, its minimum delay, and refusal of callers other than a signed-in page person.
+- On a copy of the example: removing the two roles, generating the identity and the Session functions block, and the `--check` run against the untouched receipt.
+
+The recipe was not run behind a deployed Session with a real external provider.
+
+{/* Evidence: products/platform/scripts/test-service-previews.mjs delegateInvitation;
+    products/breg/scripts/test-delegate-invitation.py compete, end_and_check, redemption_state, withdraw_and_check;
+    products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem.test.mjs;
+    products/platform/examples/service-previews/delegate-invitation/functions/redeem-invitation/redeem-host.test.mjs;
+    products/platform/examples/service-previews/delegate-invitation/project/tests/journeys.yaml. */}
+
+## Next
+
+- [Let a person claim an existing Record](../breg-claim-record/)
+- [Control access and reads](../breg-access/)
+- [Configure Registry Session](../session/)

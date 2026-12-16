@@ -115,7 +115,7 @@ fn serve_jwks(mut stream: TcpStream, body: &[u8]) {
 }
 
 /// The listener stays reserved while the run generates its connection tokens.
-struct ReservedSourceMock {
+pub(super) struct ReservedSourceMock {
     connection: LocalId,
     listener: TcpListener,
     token_file: Option<PathBuf>,
@@ -203,7 +203,7 @@ impl ProductRunner<'_> {
             (bind, &jwks_uri),
             &secrets,
             &package_root,
-            &entry.audience,
+            entry,
         )?;
         for name in missing {
             self.tool(
@@ -378,13 +378,13 @@ impl ProductRunner<'_> {
 
     /// Rewrites the generated target for this run and returns the names of the
     /// missing development secrets and the reservations for declared mocks.
-    fn point_target_at_run(
+    pub(super) fn point_target_at_run(
         &self,
         target_file: &Path,
         (bind, jwks_uri): (&str, &str),
         secrets: &Path,
         package: &Path,
-        audience: &str,
+        entry: &plan::ProductPlan,
     ) -> Result<(Vec<String>, Vec<ReservedSourceMock>)> {
         let mut target = read_yaml(target_file)?;
         let oidc = &mut target["authentication"]["oidc"];
@@ -395,9 +395,11 @@ impl ProductRunner<'_> {
             oidc,
             &self.input.plan.issuer,
             jwks_uri,
-            audience,
+            &entry.audience,
             self.input.plan.jwks_uri().is_some(),
         )?;
+        target["authentication"]["callContext"] = self.call_context()?.verifier();
+        copy_session_jwks(self.root, secrets, entry.key())?;
         target["listener"]["bind"] = json!(bind);
         target["service"]["publicOrigin"] = json!(format!("http://{bind}"));
         target["package"]["root"] = json!(package);
@@ -435,6 +437,42 @@ impl ProductRunner<'_> {
             .filter(|name| !secrets.join(name).exists())
             .collect();
         Ok((missing, mocks))
+    }
+}
+
+/// Evidence resolves file references under its own project copy. Keep that
+/// root and place only Session's public key set beside its existing files.
+fn copy_session_jwks(run: &Path, secrets: &Path, project: &str) -> Result<()> {
+    use session_run::PreviewCallContext;
+
+    let bytes = crate::read_private(&PreviewCallContext::public_jwks_path(run))?
+        .context("missing Session call-context public key set")?;
+    crate::ensure_private(
+        secrets.parent().context("missing generated directory")?,
+        true,
+    )?;
+    crate::ensure_private(secrets, true)?;
+    let path = PreviewCallContext::public_jwks_path(secrets);
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+    {
+        Ok(mut file) => file
+            .write_all(&bytes)
+            .context("cannot write Session's public key set"),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let collision = format!(
+                "Evidence project {project} already has .generated/secrets/session-call-context-jwks. \
+                 rstack dev writes Session's public key set under that name. \
+                 Rename or delete that file in the project."
+            );
+            let existing = crate::read_private(&path).with_context(|| collision.clone())?;
+            ensure!(existing == Some(bytes), "{collision}");
+            Ok(())
+        }
+        Err(error) => Err(error).context("cannot create Session's public key set for Evidence"),
     }
 }
 
@@ -596,7 +634,9 @@ mod tests {
         }))
         .unwrap();
         let terminate = AtomicBool::new(false);
-        let runner = ProductRunner::new(Arc::new(input), root, &terminate).unwrap();
+        let mut runner = ProductRunner::new(Arc::new(input), root, &terminate).unwrap();
+        runner.call_context = Some(session_run::PreviewCallContext::unserved(root).unwrap());
+        let entry = &runner.input.plan.products[0];
         let mut target = read_yaml(
             &Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../products/evidence/examples/standalone/local-target.yaml"),
@@ -617,7 +657,7 @@ mod tests {
                 (&bind, &format!("{issuer}/jwks")),
                 &root.join("secrets"),
                 &root.join(PACKAGE_DIRECTORY),
-                audience,
+                entry,
             )
         };
         let (missing, mocks) = point_target().unwrap();

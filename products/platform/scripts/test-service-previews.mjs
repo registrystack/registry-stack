@@ -100,6 +100,8 @@ export async function previewRuntimeSnapshot(root) {
   assert.equal(session.cookieNamespace, runId)
   assert.equal(host.runId, runId)
   assert.equal(session.secretProviders.file.root, root)
+  assert.ok(session.callContext?.signingKeyRef === 'secret:file/session-call-context-key',
+    'Session must use the run-owned call context signing key.')
   const bundle = run.preview.bundleDigest
   assert.match(bundle, /^[a-f0-9]{64}$/u)
   assert.equal(host.preview.bundleDigest, bundle)
@@ -1141,6 +1143,104 @@ async function scopeFreeBusinessRead(browser, url, _journey, report, actor) {
     return { status: answer.status, sessionServiceAuthority: true, browserBearer: false }
   } finally {
     await page.close()
+  }
+}
+
+// The resident issues a code for their own party in the page, clears it from
+// the screen, and the delegate redeems it in a separate signed-in context and
+// reads the party's name. The resident then ends the delegation and the
+// delegate's read is refused. The code, the session cookies and the response
+// bodies stay out of every assertion message.
+async function delegateInvitation(browser, url, _journey, report) {
+  assert.ok(report.runtimeConfigs?.session, 'The delegate invitation must use Registry Session.')
+  assert.equal(report.previewActors, undefined)
+  assert.deepEqual([...report.signInAs].sort(), ['delegate', 'registrar', 'resident'])
+  const people = {}
+  const errors = []
+  const requests = []
+  try {
+    for (const actor of ['registrar', 'resident', 'delegate']) {
+      const page = people[actor] = await browser.newPage({ viewport: { width: 390, height: 900 } })
+      page.setDefaultTimeout(8_000)
+      page.on('pageerror', () => errors.push('uncaught page error'))
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname
+        if (path.startsWith('/registry/') || path.startsWith('/api/functions/')) requests.push(request)
+      })
+      await signInPreview(page, report, actor)
+    }
+    const call = (actor, path, init) => actorCall(url, path, init, browserFetch(people[actor]))
+    const subject = async actor => (await call(actor, '/session/me')).body?.claims?.sub
+    const delegate = await subject('delegate')
+    assert.ok(delegate, 'The delegate has no signed-in subject.')
+
+    // The startup journey registered one party and linked the resident's account.
+    const listed = await call('registrar', '/registry/people/v1/records/people?accessProfile=registrar')
+    assert.equal(listed.status, 200, 'The registrar could not list people.')
+    assert.equal(listed.body?.items?.length, 1, 'The startup journey must register exactly one party.')
+    const [{ recordId: party, domainData: { name } }] = listed.body.items
+    assert.equal(uuid.test(party), true, 'The party ID is not a UUID.')
+    const own = await call('resident', `/registry/people/v1/records/people/${party}?accessProfile=resident`)
+    assert.equal(own.status, 200, 'The resident cannot read their own party.')
+
+    const resident = people.resident
+    await resident.goto(url.href)
+    await resident.getByLabel('Issue as').selectOption('resident')
+    await resident.getByLabel('Party UUID').fill(party)
+    await resident.getByLabel("When should the delegate's access end? (UTC)").fill('2099-01-01T00:00')
+    const issued = resident.waitForResponse(response => response.url().endsWith('/api/functions/issue-invitation'))
+    await resident.getByRole('button', { name: 'Issue invitation' }).click()
+    assert.equal((await issued).status(), 200, 'The resident could not issue an invitation.')
+    const shown = resident.locator('#issued-code')
+    await shown.waitFor()
+    const code = await shown.textContent()
+    assert.equal(/^[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}$/u.test(code ?? ''), true, 'The page did not show a grouped code.')
+    await resident.getByRole('button', { name: 'Clear code' }).click()
+    assert.equal(await shown.textContent() === '', true, 'Clearing left the code on the page.')
+    assert.equal(await resident.locator('#invitation').isHidden(), true, 'Clearing left the invitation shown.')
+
+    const page = people.delegate
+    await page.goto(url.href)
+    const input = page.getByLabel('Invitation code')
+    await input.fill(code)
+    const redeemed = page.waitForResponse(response => response.url().endsWith('/api/functions/redeem-invitation'))
+    const read = page.waitForResponse(response => {
+      const target = new URL(response.url())
+      return target.pathname === `/registry/people/v1/records/people/${party}`
+        && target.searchParams.get('accessProfile') === 'delegate'
+    })
+    await page.getByRole('button', { name: 'Redeem invitation' }).click()
+    assert.equal((await redeemed).status(), 200, 'The delegate could not redeem the code.')
+    assert.equal((await read).status(), 200, "The delegate's page could not read the party.")
+    await page.waitForFunction(expected => document.getElementById('redeem-status')?.textContent === expected,
+      'Invitation redeemed. You represent ' + name + '.')
+    assert.equal(await input.inputValue() === '', true, 'Redeeming left the code in the field.')
+
+    // The party ends the mandate through the register; the delegate loses the read.
+    const rows = await call('resident', '/registry/people/v1/records/delegations?accessProfile=resident')
+    assert.equal(rows.status, 200, "The resident could not list the party's delegations.")
+    const active = (rows.body?.items ?? []).filter(row => row.domainData.active && row.domainData.principal === delegate)
+    assert.equal(active.length, 1, 'The redemption must create one active delegation for the delegate.')
+    const ended = await call('resident', '/registry/people/v1/actions/end-delegation?accessProfile=resident', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+      body: JSON.stringify({ input: { delegation: active[0].recordId } }),
+    })
+    assert.equal(ended.status, 200, 'The resident could not end the delegation.')
+    const refused = await call('delegate', `/registry/people/v1/records/people/${party}?accessProfile=delegate`)
+    assert.equal(refused.status, 404, 'The delegate still reads the party after the delegation ended.')
+    assert.equal(refused.body?.code, 'resource.not-found', 'The ended read was refused for another reason.')
+
+    assert.deepEqual(errors, [])
+    for (const request of requests) {
+      const headers = await request.allHeaders()
+      assert.equal(Boolean(headers.authorization), false, 'The browser sent an Authorization header.')
+      assert.equal(headers['registry-client'], 'page')
+    }
+    return { issuedInPage: true, codeCleared: true, redeemedInPage: true, delegateRead: true,
+      endedStatus: ended.status, endedReadStatus: refused.status, browserBearer: false }
+  } finally {
+    for (const page of Object.values(people)) await page.close()
   }
 }
 
@@ -2326,6 +2426,36 @@ document.documentElement.dataset.previewLoaded = 'true'
     await seedBusinessClaim(claimProject)
     const registered = await runProject(businessProject, 'register-business', business)
     const claimed = await runProject(claimProject, 'claim-business', claim, undefined, sessionClaim)
+    // A managed candidate built before the delegate invitation example ships
+    // without it; the source examples always carry it.
+    const delegateShipped = await stat(join(examples, 'delegate-invitation')).then(() => true, error => {
+      if (error.code !== 'ENOENT' || !managed) throw error
+      return false
+    })
+    const delegateProject = delegateShipped ? await installProject('delegate-invitation') : undefined
+    if (!managed && !process.env.RSTACK_PREVIEW_EXAMPLES_DIR) {
+      assert.ok(delegateProject, 'Source preview smoke requires the delegate-invitation example.')
+      const before = await treeDigest(delegateProject)
+      const output = join(scratch, 'export-delegate-invitation')
+      await exportBundle({
+        rstack, devArgs, env, project: delegateProject, output,
+        state: join(scratch, 'export-delegate-invitation-state'),
+      })
+      await command(process.execPath, [
+        '--test', '--test-timeout=30000',
+        join(delegateProject, 'functions', 'issue-invitation', 'issue.test.mjs'),
+        join(delegateProject, 'functions', 'redeem-invitation', 'redeem.test.mjs'),
+        join(delegateProject, 'functions', 'redeem-invitation', 'redeem-host.test.mjs'),
+      ], {
+        ...env,
+        INVITATION_FUNCTION_BUNDLE: output,
+        INVITATION_REFERENCE_HOST: join(scratch, 'reference-host', 'host.mjs'),
+      })
+      assert.equal(await treeDigest(delegateProject), before, 'Delegate invitation function tests modified the authored project.')
+    }
+    const delegated = delegateProject
+      ? await runProject(delegateProject, 'redeem-invitation', null, undefined, delegateInvitation)
+      : undefined
     let scopeFreeRead
     if (!managed) {
       const project = await installProject('business-registration', 'scope-free-business-read')
@@ -2416,6 +2546,9 @@ document.documentElement.dataset.previewLoaded = 'true'
       { name: 'medical-renewal', ...medical.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
       { name: 'business-registration', ...registered.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
       { name: 'business-claim', ...claimed.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
+      delegated
+        ? { name: 'delegate-invitation', ...delegated.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
+        : { name: 'delegate-invitation', skipped: 'This release ships no delegate invitation example.' },
       permit
         ? { name: 'permit-review', ...permit.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
         : { name: 'permit-review', skipped: 'This release ships no Coordinator.' },

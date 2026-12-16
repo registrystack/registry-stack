@@ -117,7 +117,7 @@ use thiserror::Error;
 use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
 
-use crate::audit::{MessagingAudit, MESSAGING_AUDIT_SCHEMA};
+use crate::audit::{MessagingAudit, RequestAudit, MESSAGING_AUDIT_SCHEMA};
 use crate::http_provider::MAXIMUM_RATE_PER_SECOND;
 use crate::limits::{LimitRefusal, PacedSlot, ProviderPacer, PACING_ALLOWANCE};
 use crate::metrics::{AttemptOutcome, LimitKind, Metrics};
@@ -394,6 +394,7 @@ fn captured_actor() -> Actor {
 pub struct MessageAuditContext {
     actor: Actor,
     invocation_id: Uuid,
+    request: Option<RequestAudit>,
 }
 
 /// What a claim decodes: the provider and sender profile the message was
@@ -656,6 +657,7 @@ impl DispatchStore for MessageDispatchStore {
         MessageAuditContext {
             actor: captured_actor(),
             invocation_id: Uuid::new_v4(),
+            request: RequestAudit::current(),
         }
     }
 
@@ -892,22 +894,26 @@ impl DispatchStore for MessageDispatchStore {
             Transition::LeaseLapsed(_) => JobState::Leased.as_str(),
             Transition::Cancelled => JobState::Pending.as_str(),
         };
+        let mut record = json!({
+            "event": DISPATCH_TRANSITION_EVENT,
+            "messageId": audit.key.id().to_string(),
+            "generation": audit.generation,
+            "attempt": audit.attempt,
+            "transition": audit.transition.as_str(),
+            "from": from,
+            "outcome": "requested",
+            "disposition": audit.transition.disposition().as_str(),
+            "senderProfile": audit.record.sender_profile,
+            "actor": context.actor.to_json(),
+        });
+        if let Some(request) = &context.request {
+            request.add_to(&mut record);
+        }
         self.audit
             .append(AuditEntry::request(
                 MESSAGING_AUDIT_SCHEMA,
                 transition_correlation(audit, context),
-                json!({
-                    "event": DISPATCH_TRANSITION_EVENT,
-                    "messageId": audit.key.id().to_string(),
-                    "generation": audit.generation,
-                    "attempt": audit.attempt,
-                    "transition": audit.transition.as_str(),
-                    "from": from,
-                    "outcome": "requested",
-                    "disposition": audit.transition.disposition().as_str(),
-                    "senderProfile": audit.record.sender_profile,
-                    "actor": context.actor.to_json(),
-                }),
+                record,
             ))
             .await
             .map_err(|_| DispatchError::Unavailable)
@@ -1618,10 +1624,12 @@ mod tests {
         let first = MessageAuditContext {
             actor: Actor::Worker,
             invocation_id: Uuid::from_u128(11),
+            request: None,
         };
         let second = MessageAuditContext {
             actor: Actor::Worker,
             invocation_id: Uuid::from_u128(12),
+            request: None,
         };
 
         assert_ne!(

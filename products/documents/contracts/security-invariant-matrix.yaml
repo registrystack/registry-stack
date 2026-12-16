@@ -160,14 +160,17 @@ invariants:
       reads the whole content and checks it against the recorded digest and
       length before the first byte is sent.
     refusal: >-
-      Answer 409 document-version.not-releasable for a pending, suspended, or
-      rejected version, and 503 service.unavailable, with a storage-integrity
-      audit entry and no byte released, when stored content no longer matches
-      or is gone from a version not under removal. A content read that fails
+      For a pending, suspended, or rejected version answer the custodian
+      409 document-version.not-releasable and conceal the download from grant
+      holders and representatives. Answer 503 service.unavailable and release
+      no bytes when stored content no longer matches or is gone from a
+      version not under removal. A content read that fails
       because the database or object storage is unavailable, an object body
-      lost or stalled in transit included, answers the same 503 with a
-      storage-unavailable audit entry; content removed while it is read is
-      answered as a version under removal.
+      lost or stalled in transit included, answers the same 503. The audit
+      distinguishes storage-integrity from storage-unavailable on ordinary
+      downloads and records unavailable for either on a representative
+      download. Content removed while it is read is answered as a version
+      under removal.
     negativeTest:
       path: crates/registry-documents/tests/postgres_documents.rs
       name: an_uploaded_document_is_released_only_after_it_is_verified
@@ -182,17 +185,32 @@ invariants:
       before it reads the body or the store. The principal the profile's
       claim names must be an external identifier (1 to 512 characters, no
       control character), so nothing is stored under a principal the Store
-      could not render back. A document the caller holds no standing on
-      answers exactly as a document that does not exist, on read, download,
-      and every grant route.
+      could not render back. A policy declaring representation requires
+      authentication.callContext and a mandateChecks binding for its register
+      at startup. Only document list, read and download accept
+      Registry-Acting-For. On each request for a party, even on a cache hit,
+      Session's signed Txn-Token must bind the verified bearer and audience
+      and name a person and the header's party.
+      The signed register selects a binding by audience. A policy naming that
+      binding must list the caller's person profile in representativeProfiles.
+      The context never supplies missing scopes or changes the bearer profile.
     refusal: >-
       Answer 401 authentication.refused with a Bearer challenge without a
       verified token or with a principal outside that grammar, 403
-      profile.not-authorized for a token no profile admits, 404
-      resource.not-found for every document the caller may not see, and 403
-      profile.not-authorized to a caller who sees the document but whose
-      standing does not reach the action, the owning system's download
-      included.
+      profile.not-authorized for a token no profile admits. On the three
+      reads a party header without a Txn-Token or a configured verifier answers
+      400 call-context.required. An invalid Txn-Token with a verifier configured
+      answers 400 call-context.invalid. The same applies if the verified
+      party and header differ or only one is present. With no registers configured
+      or no person, answer 403 acting-for.unsupported. Otherwise an unmatched
+      register answers 400 call-context.invalid. No eligible policy or a party
+      header on another document route answers 403 acting-for.unsupported.
+      After admission, conceal documents outside the caller's standing exactly
+      like missing documents on read, download and every grant route
+      (404 resource.not-found). Answer 403
+      profile.not-authorized for an action beyond the caller's standing on
+      a visible document, including a non-custodial reserving system's
+      download. DOCUMENTS-SEC-24 governs mandate checks and release.
     negativeTest:
       path: crates/registry-documents/tests/postgres_startup.rs
       name: a_prepared_runtime_serves_documents_only_to_a_verified_caller
@@ -371,15 +389,22 @@ invariants:
     threat: >-
       A caller places a document in custody it may not hold: a profile the
       policy does not list as a custody profile reserves, or a human caller
-      reserves into another person's custody.
+      reserves into another person's custody. A caller assigns a party
+      without authority or learns the party through custody or a grant.
     enforcementPoint: >-
       Reservation requires the caller's access profile among the policy's
       custodyProfiles. A service must name a custodian and may name any; a
       human caller may name only itself, compared by issuer, subject, and kind,
       and a human body that omits the custodian places custody in the caller.
+      Only a service may supply the optional party, and only under a policy
+      declaring representation. Reservation fixes the canonical lowercase,
+      hyphenated UUID and register audience together. Migration leaves
+      existing documents without a party. Only the reserving service and an authorized
+      representative see party in a document view.
     refusal: >-
       Answer 403 custody.not-permitted, or 422 request.unprocessable when a
-      service names no custodian, and reserve nothing.
+      service names no custodian, and reserve nothing. Refuse an invalid or
+      disallowed party with 400 request.invalid and reserve nothing.
     negativeTest:
       path: crates/registry-documents/tests/postgres_documents.rs
       name: custody_is_placed_only_by_a_custody_profile_and_a_human_only_into_its_own
@@ -423,18 +448,44 @@ invariants:
     threat: >-
       A grant releases more than it names: another version of the document,
       another recipient, a recipient under another profile, or any recipient
-      after the grant expired or was revoked.
+      after the grant expired or was revoked. A party selection exposes
+      personal documents or grants, or a representative reads under the
+      wrong register, party, policy or mandate.
     enforcementPoint: >-
-      Download releases a version only to its custodian, or to a caller holding
-      an unrevoked, unexpired grant whose version, recipient issuer, subject,
-      and kind match exactly, under a profile with the recipient role. The
-      grant request names the recipient's actor kind, stored with the grant;
-      the database keeps a grant only on a version of its own document and
+      Without a party selection, download releases a version only to its
+      custodian or to a caller holding an unrevoked, unexpired grant whose
+      version, recipient issuer, subject and kind match exactly, under one of
+      the policy's recipientProfiles.
+      The grant request names the recipient's actor kind, stored with the grant.
+      The database keeps a grant only on a version of its own document and
       only of a known kind. The grant expiry is fixed at issue within the
       policy maximum and never extended.
+      Before looking up documents for a representative, the Store checks
+      every distinct source in the eligible policies' mandateSources for the
+      selected register and profile. All checks share a 10-second budget.
+      The Store sends the signed context, its sign-in issuer and subject,
+      the party, source and operation under person-context using its own
+      service credential. It never forwards the caller's bearer.
+      Only allowed answers are cached in memory, at most 4,096 per process,
+      by register, issuer, subject, party, source, operation and basis. Reuse
+      ends 60 seconds from the start of the checks or at validUntil if earlier,
+      so a revoked mandate can admit another request for at most 60 seconds.
+      The stored register audience and party must match the selection.
+      The current document policy must name an allowed source for this
+      register and profile. Never fall back to personal custody, reservation
+      or grants. Representation allows no writes or grant listing. Every
+      download still requires the exact version and current verification
+      under DOCUMENTS-SEC-09 and DOCUMENTS-SEC-27.
     refusal: >-
-      Answer 404 resource.not-found to every other caller, and record the
-      refusal in the audit journal.
+      Any unavailable check takes precedence even over an allowed source.
+      Answer 503 mandate.unavailable with Retry-After: 5 for list, read and
+      download, for existing and missing documents alike. The operator note
+      records a value-free reason omitted from the problem. If all sources
+      refuse, answer 403 mandate.refused on list and 404 resource.not-found
+      on read and download. Otherwise omit out-of-scope documents from the
+      list and conceal them on read and download. Journal download refusals,
+      including 404 for a caller with no standing and 403 for a reserving
+      system with only metadata access.
     negativeTest:
       path: crates/registry-documents/tests/postgres_documents.rs
       name: a_grant_releases_one_exact_version_to_its_named_recipient_until_expiry_or_revocation
@@ -459,8 +510,9 @@ invariants:
       grants, or learns from the answer that the document exists.
     enforcementPoint: >-
       Grant issue and revoke require the custodian, under a granting
-      profile the policy lists or as the represented principal when the policy
-      permits it; a reserving system that is not the custodian never grants;
+      profile the policy lists or as the person the document was placed for
+      when the policy permits it; a reserving system that is not the custodian
+      never grants;
       the grant list is the custodian's alone, so the owning system that is not
       the custodian is refused it and is not offered list-shares; a caller with
       no standing on the document gets the answer an unknown identifier gets.
@@ -525,21 +577,33 @@ invariants:
     threat: >-
       An upload is finalized, a reservation or grant is made, or bytes are
       released without an audit record because the audit journal could not be
-      written, or a probe of an upload goes unrecorded.
+      written, a probe of an upload goes unrecorded, or a representative
+      read discloses a document without recording the mandate decision.
     enforcementPoint: >-
-      Every audited request writes its request entry before it acts: the
-      upload before it looks up its reservation, the download before it sends
-      the first byte. The response entry is written after the operation
-      commits. A download's response entry is written once its content is
-      read and checked, before the body streams, so its released outcome and
-      byte count mean the content was admitted for transfer, not that the
-      caller received it.
+      Audited mutations write the request before acting and the response
+      after commit. Upload writes the request before reservation lookup.
+      Only the request entry carries callContext, built from verified
+      context when present. A representative list, read or download records
+      both entries after the decision and before returning a view or bytes.
+      The request records the keyed bearer actor, documentId on read and
+      download, and versionId on download. The callContext includes callId,
+      actingForRegister and the keyed principalPseudonym and actingForReference.
+      Only an allowed decision adds memberships to the request, with
+      source recordType, register-scoped keyed
+      recordReference, recordRevision and copyAgeSeconds when supplied.
+      Concealment, refusal and outage omit memberships. The response records
+      allowed, refused or unavailable, with itemCount for a list and byteCount
+      for a download. An ordinary download records released and byteCount
+      on success. Both forms audit checked content before streaming, so the
+      count measures admission for transfer, not receipt.
     refusal: >-
       A request entry that cannot be written answers 503 service.unavailable
       and changes nothing. A response entry that cannot be written after the
       operation committed answers 503 service.unavailable; the committed state
       stands, its request entry is in the journal, and a retry with the same
-      Idempotency-Key answers the committed result.
+      Idempotency-Key answers the committed result. If either audit write
+      fails on a representative read, withhold the entire result and answer
+      503 service.unavailable.
     negativeTest:
       path: crates/registry-documents/tests/postgres_documents.rs
       name: a_request_audit_failure_refuses_the_upload_and_the_download
@@ -568,9 +632,9 @@ invariants:
     enforcementPoint: >-
       A document policy's custodian rule decides. Under institution, a service
       that names another subject keeps custody itself and records the named
-      subject only as the represented principal, who holds no standing. Under
-      represented-principal, a service places custody in the subject it names.
-      A human caller only ever places custody in itself.
+      subject on the document with no standing. Under person, a service
+      places custody in the subject it names. A human caller only ever places
+      custody in itself.
     refusal: >-
       Answer 404 resource.not-found to the named person under institutional
       custody on read, download, and every grant route until the institution

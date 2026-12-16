@@ -321,6 +321,146 @@ startup and never rotates, so to change keys, replace the secret and restart `se
     a_static_key_set_with_unknown_public_members_loads;
     crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames (registry_actor_kind). */}
 
+## Verify Session call contexts
+
+Configure verification before a page calls the Document Store directly for a selected party.
+Also configure it for non-public Session functions, even when nobody has selected a party.
+For bearer-only calls you can omit `authentication.callContext` if no policy declares
+[`representation`](../../reference/documents-configuration/#representative-access).
+
+If your audit reader rejects unknown fields, update it before upgrading the Document Store.
+Accept an optional `record.callContext` object on `request` entries under the existing `registry-documents-audit/v1` schema.
+For representative access, also accept the [membership and outcome fields](../../security/documents/#what-the-journal-records).
+Without verification configured or without a context, the journal format stays the same.
+You need no additional audit key.
+
+1. Follow [Configure call context signing](../../configure/session/#configure-call-context-signing) to export Session's public key set.
+   Mount only the public output under the Document Store's file provider root.
+2. Add the [Session verification keys](../../reference/documents-configuration/#session-verification-keys) to the runtime file.
+   `documentsctl check --runtime-config <file>` checks the configuration without reading the key set.
+3. For a first deployment, continue with [Create the secret files](#create-the-secret-files) below.
+   For an existing deployment, restart `documents --runtime-config <absolute-file> serve`.
+   If startup refuses `authentication.callContext.jwksSource.documentRef`, check file access and the exported set.
+   Use only EC P-256 public keys for ES256 with distinct, nonblank `kid` values.
+   After startup, confirm that an authorised call through Session succeeds.
+   Use a function or make a direct page request for a selected party.
+   For an audited call, look for `record.callContext.callId` on the request entry.
+
+The journal adds `callContext` to an audited request entry when the Document Store verifies Session's context.
+For a direct page request for a selected party, the context omits `function` and `declarationDigest`.
+For a function call, it includes both fields.
+
+Only three operations accept a representative's party selection.
+The request can come directly from a page or through a function acting as the caller.
+
+- Document lists (`documents.document-list`)
+- Metadata reads (`documents.document-read`)
+- Content downloads (`documents.content-download`)
+
+Without a party selection, the journal can record a verified function context for these operations.
+
+- Upload reservation, content upload, or content download
+- Grant issue or revocation
+- Erasure request
+- Operator replay or discard (`documents.operator-action`)
+
+Listing or reading your own document metadata writes no audit entry.
+A `call-context.invalid` refusal occurs before the operation writes a request entry.
+When a request has no context, the journal omits the field entirely and never writes `null`.
+Use the journal correlation to match the response to the request, even for an `unfinished` outcome.
+Responses and subsequent worker entries omit the context.
+
+For a planned rotation, export the next key with a fresh `kid`.
+Combine the current and next public keys in one JWKS `keys` array.
+Mount it and restart every Document Store instance before switching Session to the next signer.
+The running process never refreshes this file.
+
+When the Document Store asks the register to check a mandate, both verify the same signed context.
+Mount the combined set and restart every register instance too.
+Switch Session to the next signer only once both services trust the next public key.
+If the register missed the rotation, the Document Store can return `503 mandate.unavailable`
+with `register-rejected-request` in the Document Store log.
+Restore the combined set on the register and restart the affected instances.
+
+Keep the previous key until every context it signed has expired.
+Allow for the 60-second lifetime and 30 seconds of clock leeway.
+Then mount the next set alone and restart each verifier again.
+
+- For `400 call-context.invalid` after rotation, restore the combined set and restart any instance that missed it.
+  If the failure persists, check the Session origin, clocks, and whether the gateway forwarded the original bearer and `Txn-Token` together.
+- For `400 call-context.required` on list, read, or download with a bare `Registry-Acting-For` header, check that verification is configured and the request went through Session.
+  Never add the header yourself.
+- If both `Txn-Token` and the party header arrived, check the log for `call-context-key-not-configured`.
+  This reason for `400 call-context.required` means the store lacks `authentication.callContext`.
+
+{/* Evidence: crates/registry-session/src/check/pass_door.rs, sign_call_context;
+    crates/registry-session/src/check.rs, supports_direct_acting_for, sign_direct_party_allow;
+    crates/registry-session/src/runtime.rs, call_context_public_jwks;
+    crates/registry-documentsctl/src/lib.rs, check;
+    crates/registry-documents/src/config.rs, call_context_checks_the_source_offline_without_reading_the_key_set, call_context_loads_only_the_configured_public_key_set;
+    crates/registry-documents/src/runtime.rs, prepare_with;
+    crates/registry-platform-oidc/src/call_context/verification.rs, from_config, from_jwks_bytes, parse_es256_jwk_member;
+    crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-documents/src/http.rs, authenticate_request, scoped_read, list_documents, read,
+    reserve, upload, download, issue_grant, revoke_grant, request_erasure, operator_action,
+    invalid_call_context_follows_bearer_checks_and_requires_a_key, documents_bare_party_header_on_representative_route_is_call_context_required;
+    crates/registry-documents/src/service.rs, for_request, begin, audit_representative_read;
+    crates/registry-documents/src/audit.rs, DOCUMENTS_AUDIT_SCHEMA, begin_with_context, call_context, upload_reservation_records_verified_context_only_on_the_request;
+    crates/registry-platform-audit/src/call_context.rs, direct_page, person_function;
+    crates/registry-documents/tests/postgres_documents.rs, call_context_on_request_phase_only;
+    assert_party_audit, representative_cannot_reserve_upload_grant_revoke_or_erase, document_writes_record_call_context_on_request_phase_only,
+    representative_list_read_and_download_audit_the_mandate_and_the_outcome, txn_token_without_a_context_key_notes_the_missing_block,
+    mandate_unavailable_note_names_the_reason_and_no_value,
+    crates/registry-breg/tests/runtime_config.rs, call_context_loads_the_mounted_session_key_set_only_at_startup,
+    crates/registry-breg/src/api/mandate_checks.rs, verify_forwarded_token_at,
+    crates/registry-platform-oidc/src/mandate.rs, RegisterRejectedRequest,
+    crates/registry-platform-audit/src/writer.rs, AuditRequest;
+    crates/registry-documents-core/src/problem.rs, call_context_and_party_refusals_pin_their_codes_and_statuses. */}
+
+### Diagnose mandate checks
+
+If every source refuses the mandate, a list returns `403 mandate.refused` with `membership` as the failed check in the log.
+Reads and downloads return `404 resource.not-found` to conceal whether the document exists.
+Check the person's mandate for the selected party with the register owner.
+
+If even one source is unavailable, the store stops before looking up documents.
+The caller receives `503 mandate.unavailable` with `Retry-After: 5`.
+In the Document Store's `request refused` log entry, look for `fields.failed_check` set to `mandate-check`.
+Read the reason in `fields.remedy`. The response omits this reason.
+The [refusal counter](#watch-the-metrics) counts each failure even when the log rate limit applies.
+
+For connection and credential failures, check the
+[register binding](../../reference/documents-configuration/#register-binding).
+
+| Reason | What happened | What to check |
+| --- | --- | --- |
+| `credential-unavailable` | The store could not get a service token | Check `tokenEndpoint`, `clientId`, `clientAssertionAudience`, and the registered key. |
+| `register-unreachable` | Connection failure, including a connect timeout or TLS failure | Check `baseUrl`, network access, and `caBundleRef`. |
+| `register-timeout` | A request exceeded five seconds or the checks exhausted their shared ten seconds | Check the register's health and response times. |
+| `development-peer` | A production store received a response marked as development | Point `baseUrl` at the production register. |
+
+For a response from the register, compare the status and body with the
+[mandate check contract](../../reference/mandate-checks/#register-responses).
+
+| Reason | Register response | What to check |
+| --- | --- | --- |
+| `register-rejected-credential` | `401` | Check that `audience` matches the register's token audience. |
+| `register-rejected-client` | `403` | Check the service profile's `requesterClients`, `requiredScopes`, and source in `permissions.mandateChecks` with the register owner. |
+| `register-route-missing` | `404` | Check `baseUrl` and whether the deployed register serves `POST /v1/mandate-checks`. |
+| `register-rejected-request` | `400`, `413`, `415`, or `422` | Compare the two services' `authentication.callContext` trust domains and public keys, clocks, and release versions. |
+| `register-error` | Any other status except `200` | Check the register's operational log. |
+| `answer-malformed` | Invalid headers or body | Check that the register version returns strict `application/json` within 64 KiB and each allowed mandate matches the source and has not expired. |
+
+{/* Evidence: crates/registry-documents/src/http.rs, check_mandates,
+    crates/registry-documents/src/config.rs, peer_policy,
+    crates/registry-documents/tests/postgres_documents.rs, assert_operator_note, assert_mandate_problem,
+    refused_mandate_is_403_on_list_and_concealed_404_on_read_and_download,
+    unavailable_register_answers_503_for_an_existing_and_a_missing_document_alike and mandate_unavailable_note_names_the_reason_and_no_value,
+    crates/registry-platform-oidc/src/mandate/config.rs, REQUEST_TIMEOUT and CONNECT_TIMEOUT,
+    crates/registry-platform-oidc/src/mandate.rs, UnavailableReason, observe(), BUDGET and MandateCheckAnswer::parse,
+    crates/registry-platform-oidc/src/mandate/tests.rs, mandate_check_connect_failure_and_timeout_are_unavailable,
+    mandate_check_401_403_404_400_and_5xx_are_unavailable_each_with_its_reason and mandate_check_wrong_content_type_oversized_or_unknown_member_is_unavailable. */}
+
 ## Create the secret files
 
 Create each file under the `secretProviders.file.root` directory as the user that runs `documents`,
@@ -376,15 +516,16 @@ posture. To change postures, apply to a fresh database.
 Check the file and the package before you deploy them:
 
 ```sh
-documentsctl check --project "<project-directory>" --runtime-config /etc/registry-documents/runtime.yaml
+documentsctl check "<project-directory>" --runtime-config /etc/registry-documents/runtime.yaml
 ```
 
 ```text
 checked: 0 errors, 0 warnings in 2 files
 ```
 
-Add `--environment` to check `${VAR}` values against the current environment. Then package the
-project, review what activation would change, and record the package:
+Pass `"<project-directory>"` alone to check only the project, or `--runtime-config` alone to check
+only the runtime file. Add `--environment` to check `${VAR}` values against the current
+environment. Then package the project, review what activation would change, and record the package:
 
 ```sh
 documentsctl package "<project-directory>" --output /srv/registry-documents/package
@@ -395,6 +536,10 @@ documentsctl plan --runtime-config /etc/registry-documents/runtime.yaml
 package digest: sha256:ec47e52f55cd2071a8ba59ac0796816356caa521b6823e2fd54a1bc8a4e7971c
 change: activate
 ```
+
+`documentsctl package "<project-directory>"` takes exactly one of `--output DIR` or `--dry-run`.
+Pass `--dry-run` with no `--output` flag to check the project and print the package digest with no
+output path and no writes.
 
 ```sh
 documentsctl apply --runtime-config /etc/registry-documents/runtime.yaml \
@@ -407,18 +552,24 @@ change: activate
 restart documents serve to load the activated package
 ```
 
-`plan` writes nothing. `apply` applies the schema, records the package digest as active, and grants
-the runtime role; applying the active package again records nothing. `status` shows the result:
+`plan` writes nothing.
+`apply` runs pending migrations, records the package digest as active, and grants the runtime role.
+Run `apply` on upgrade even if the package digest has not changed.
+Check the result with `status`.
 
 ```sh
 documentsctl status --runtime-config /etc/registry-documents/runtime.yaml
 ```
 
-```text
-active: sha256:ec47e52f55cd2071a8ba59ac0796816356caa521b6823e2fd54a1bc8a4e7971c
-schema version: 100
-runtime role mode: split
-```
+Check that the active digest matches your package and the schema version is `102`.
+With separate migration and runtime roles, the runtime role mode is `split`.
+Migration `102` adds the register and party fields. It leaves existing documents without a party.
+
+{/* Evidence: crates/registry-documents/src/store.rs, MIGRATIONS and DOCUMENT_PARTY_MIGRATION,
+    crates/registry-documents/src/activation.rs, schema_versions_applied,
+    crates/registry-documentsctl/src/lib.rs, render_activation,
+    crates/registry-documents/tests/postgres_operator.rs, status_reports_the_active_package_and_its_history and apply_requires_the_migration_credential,
+    crates/registry-documents/tests/postgres_documents.rs, the_party_migration_leaves_existing_custody_unassigned. */}
 
 Start the service:
 
@@ -439,8 +590,8 @@ a request, such as the database, is logged where it happens. Every audited opera
 upload, a download, or a grant, is in the audit journal.
 
 `serve` never applies the schema. Before it connects to the database, it refuses a runtime file
-that `documentsctl check --project` refuses against the package's project, such as a hook
-destination `destinations.hooks` does not bind, with the same diagnostic on the same line. It
+that `documentsctl check PROJECT --runtime-config FILE` refuses against the package's project, such
+as a hook destination `destinations.hooks` does not bind, with the same diagnostic on the same line. It
 refuses to start on a database with no active package, an active package other than the configured
 one, a schema from another release, or a runtime role that has lost its grants, and names every
 finding before it binds the socket. If its verification, event delivery, or erasure worker, or its
@@ -492,9 +643,9 @@ commands write their own audit journal beside the service's.
 ## Choose who may grant
 
 Each document policy decides who can issue and revoke grants on its documents. The `custodian`
-rule names who holds a document placed for a named person: `represented-principal` makes that
+rule names who holds a document placed for a named person: `person` makes that
 person the custodian, and `institution` keeps custody with the reserving service. Only the
-custodian grants. `representedPrincipalGrants` (`permitted` or `refused`) says whether the named
+custodian grants. `personGrants` (`permitted` or `refused`) says whether the named
 person may grant when that person is the custodian. `grantingProfiles` lists the custodian
 profiles that may grant on documents they hold in custody; it may be empty, and a reserving
 service that is not the custodian never grants, even if its profile is listed. The starter's
@@ -522,6 +673,126 @@ change for a quiet period.
     policy; crates/registry-documents/src/service/grants.rs, a grant stores only its expiry;
     crates/registry-platform-config/src/package.rs, an existing output directory is refused; observed
     with documentsctl 0.43.0-dev on 2026-10-22. */}
+
+## Migrate a v1alpha1 project to v1alpha2
+
+Projects authored for v0.59.0 used `id.registrystack.org/formats/documents/project/v1alpha1` and
+named the person a document is held for `represented-principal`. The project format now uses
+`id.registrystack.org/formats/documents/project/v1alpha2` and replaces that spelling with `person`
+in four places.
+
+| `v1alpha1` | `v1alpha2` | Meaning |
+| --- | --- | --- |
+| `apiVersion: id.registrystack.org/formats/documents/project/v1alpha1` | `apiVersion: id.registrystack.org/formats/documents/project/v1alpha2` | Project document format version |
+| `actsAs: represented-principal` | `actsAs: person` | Profile for the person a document is held for, signing in as themselves |
+| `representedPrincipalProfile` | `personProfile` | Policy key naming that `actsAs: person` profile |
+| `representedPrincipalGrants` | `personGrants` | Policy key (`permitted` or `refused`) for whether that person may grant as custodian |
+| `custodian: represented-principal` | `custodian: person` | Custody rule placing custody in the named person (`custodian: institution` is unchanged) |
+
+Compare the renamed lines from the v0.59.0 (`v1alpha1`) and current (`v1alpha2`) starter
+`documents.yaml` files (`citizen` and `citizen-delivery`). Unchanged members and blocks
+(`project`, the other profiles and policies, `mandatoryRestrictions`, and `hooks`) are omitted
+from the excerpts. Update the `# yaml-language-server` `$schema` line too when your file carries
+one. An institutional policy such as `institutional-custody` keeps `custodian: institution` and
+still renames both `representedPrincipalProfile` to `personProfile` and
+`representedPrincipalGrants` to `personGrants`.
+
+Before (`v1alpha1` starter excerpt):
+
+```yaml
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/documents/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/documents/project/v1alpha1
+kind: DocumentsProject
+
+accessProfiles:
+  citizen:
+    actsAs: represented-principal
+
+documentPolicies:
+  citizen-delivery:
+    representedPrincipalProfile: citizen
+    representedPrincipalGrants: permitted
+    custodian: represented-principal
+```
+
+After (`v1alpha2` starter excerpt):
+
+```yaml
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
+kind: DocumentsProject
+
+accessProfiles:
+  citizen:
+    actsAs: person
+
+documentPolicies:
+  citizen-delivery:
+    personProfile: citizen
+    personGrants: permitted
+    custodian: person
+```
+
+Access rules stay the same. Under `custodian: person`, the named person holds custody and grants
+only when `personGrants` is `permitted`. The reserving service sees metadata and status only. Under
+`custodian: institution`, the reserving service keeps custody and the named person has no standing
+without a grant. See [Choose who may grant](#choose-who-may-grant).
+
+The rename itself needs no SQL migration or backfill.
+The [database upgrade](#check-apply-and-start) adds party fields separately.
+To allow a guardian to read a child's documents, configure
+[representative access](../../reference/documents-configuration/#representative-access) before reserving them.
+
+Moving a project to `v1alpha2` changes the digest of every document policy, even when its
+`version` is the same. Every policy requires `personProfile` and `personGrants`, so the canonical
+body hashed under `registry-documents-document-policy/v1` changes even for policies with
+`custodian: institution`. Documents reserved before keep the digest they were reserved under. Two
+documents with the same policy id and version can therefore show different digests across the
+upgrade. Raise the policy `version` when you migrate if you want the pair id and version to name
+one body.
+
+Check the migrated project offline before packaging it:
+
+```sh
+documentsctl check "<project-directory>" --runtime-config /etc/registry-documents/runtime.yaml
+```
+
+Pass `"<project-directory>"` alone (`documentsctl check "<project-directory>"`) to check `documents.yaml` without a runtime file.
+`documentsctl check` exits 0 when the migrated project is valid. For these unmigrated or partially
+migrated inputs, it exits 1 with the following diagnostics:
+
+- Unmigrated `v1alpha1` file: `config.retired-api-version` at `/apiVersion`. The suggested action
+  names `id.registrystack.org/formats/documents/project/v1alpha2` and all four renames. Because the
+  envelope check stops before decoding the body, update `apiVersion` and the four renamed spellings
+  together before running `check` again.
+- `v1alpha2` file still writing `representedPrincipalProfile` or `representedPrincipalGrants` in
+  place of the new key: `documentsctl check` reports both `config.missing-key` at
+  `/documentPolicies/<policy-id>` (for the absent `personProfile` or `personGrants`) and
+  `config.removed-key` at `/documentPolicies/<policy-id>/representedPrincipalProfile` or
+  `/documentPolicies/<policy-id>/representedPrincipalGrants`. Those two diagnostics describe one
+  rename, not two separate fields to add.
+- `v1alpha2` file still writing `actsAs: represented-principal` or
+  `custodian: represented-principal`: `config.unknown-variant` at
+  `/accessProfiles/<profile-id>/actsAs` or `/documentPolicies/<policy-id>/custodian`, naming
+  `person` among the accepted values.
+
+Once `documentsctl check` succeeds, package the migrated project into a new directory, update
+`package.root` and `package.expectedDigest`, run `documentsctl plan` and `documentsctl apply`, and
+restart `documents serve`, as [Change the project](#change-the-project) describes.
+
+{/* Evidence: crates/registry-documents-core/src/project.rs, DOCUMENTS_PROJECT_FORMAT,
+    RETIRED_DOCUMENTS_PROJECT_API_VERSION, ActsAs, CustodianRule, PersonGrants,
+    a_v1alpha1_project_is_refused_as_retired_naming_every_rename,
+    half_migrated_represented_principal_keys_name_their_v1alpha2_replacements, and
+    retired_represented_principal_enum_values_are_refused_and_guide_to_person;
+    crates/registry-platform-yaml/src/messages.rs, CodeInfo;
+    crates/registry-documents-core/src/custody.rs, DOCUMENT_POLICY_DIGEST_SCHEMA and
+    DocumentPolicy::binding;
+    crates/registry-documents/tests/postgres_documents.rs,
+    v059_rename_changes_policy_digests_and_pins_serialized_members and
+    pre_migration_frozen_policy_digests_survive_rename_on_read;
+    crates/registry-documentsctl/src/lib.rs, CheckArgs;
+    products/documents/examples/starter/documents.yaml. */}
 
 ## Recover stuck work
 
@@ -1115,7 +1386,11 @@ answers the series below and nothing else. The document listener does not route 
 | `documents_hook_oldest_overdue_age_seconds` | none | Gauge of how many seconds the oldest pending hook delivery is past its due time. Zero when none is overdue |
 | `documents_worker_last_success_age_seconds` | `worker`: `cleanup` | Gauge of seconds since the cleanup pass last finished without leaving an orphaned object unconfirmed |
 | `documents_metrics_sample_failures_total` | `sample`: `verification-jobs`, `erasure-jobs`, `hook-deliveries` | Scrapes in which that queue could not be read |
-| `documents_request_refusals_total` | `check`: the closed set of 45 failed checks, every value published at zero | Requests refused, by the check that failed. Each refusal also writes one `request refused` log line with `failed_check`, at most five per check per minute, with `suppressed` counting what a window held back. Neither carries a token, claim, client, subject or identifier |
+| `documents_request_refusals_total` | `check` includes the shared checks plus `membership` and `mandate-check`, each published at zero | Requests refused, by the check that failed |
+
+The store logs at most five `request refused` lines per check per minute.
+The `suppressed` field counts refusals that the log limit held back.
+Neither the counter nor the log line carries a token, claim value, client ID, or subject.
 
 Every state is listed, with a zero when no row is in it. Watch the `dead-lettered` state of each
 gauge, the work that gave up and needs a person, and clear it as
@@ -1140,7 +1415,9 @@ database, so every replica reports the same values. When the runtime stops, the 
 has ten seconds to finish a scrape in flight. A scrape that overruns is closed and logged, and it
 never delays the document listener or changes the exit status.
 
-{/* Evidence: crates/registry-documents/src/metrics.rs, Metrics, Sampler and render;
+{/* Evidence: crates/registry-documents/src/metrics.rs, Metrics, Sampler, render,
+    document_refusals_count_membership_and_mandate_outages_separately and the_refusal_counter_lists_every_check_from_zero_and_counts_by_check,
+    crates/registry-platform-authcommon/src/refusal.rs, with_additional_checks and REFUSAL_LOG_LINES_PER_WINDOW,
     crates/registry-documents/src/runtime.rs, serve_metrics_until_stopped and Cleanup;
     crates/registry-documents/tests/postgres_metrics.rs,
     every_queue_gauge_counts_what_the_operator_lists_show_state_by_state;

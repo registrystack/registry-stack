@@ -600,7 +600,7 @@
   "registryId": "labelled-directory",
   "requiresPostgis": false,
   "reviewAuthorities": [],
-  "revision": "sha256:2bf3a31d9b0ce29473c3946547561741994c9d4f9eae03cbb6548c18749a3995",
+  "revision": "sha256:72b581e7bba6dbfa318e82cd2b34e737b3c1effb995f52b5fa902fd079acf9bc",
   "statisticalDatasets": [
     {
       "accessProfiles": {

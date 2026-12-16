@@ -37,9 +37,9 @@ use crate::compiler::{compile_project_with_assets, CompileProfile};
 use crate::contract::{
     current_party_from_legacy_ownership, parse_module_yaml, parse_predecessor_module_yaml,
     parse_predecessor_project_yaml, parse_project_yaml, parse_sealed_module_yaml,
-    parse_sealed_project_yaml, ConstraintSource, FieldTypeSource, MembershipBoundarySource,
-    ModuleAssetSource, PredecessorMemberships, RegistryModule, RegistryProject,
-    ALPHA_MODULE_API_VERSION, ALPHA_PROJECT_API_VERSION,
+    parse_sealed_project_yaml, AccessProfileSource, ConstraintSource, FieldTypeSource,
+    MembershipBoundarySource, ModuleAssetSource, PredecessorMemberships, RegistryModule,
+    RegistryProject, ALPHA_MODULE_API_VERSION, ALPHA_PROJECT_API_VERSION,
 };
 use crate::derived_sql::MAX_DERIVED_SQL_BYTES;
 use crate::generated_ddl::{
@@ -334,6 +334,15 @@ where
 }
 
 impl CompiledRegistryMigrationBaseline {
+    pub(crate) fn generated_ddl(&self) -> DdlInventory {
+        generate_ddl_with_actions(
+            &self.entities,
+            &self.physical_names,
+            &self.actions,
+            &self.access.mandate_checks,
+        )
+    }
+
     /// The baseline of a registry this compiler compiled, so the script it
     /// states is the one this compiler generates.
     pub fn from_compiled(package_digest: &str, compiled: &CompiledRegistry) -> Self {
@@ -1472,16 +1481,18 @@ pub(crate) fn statistical_dataset_behavior_eq(
     before == after
 }
 
+fn access_profile_behavior(profile: &AccessProfileSource) -> AccessProfileSource {
+    let mut profile = profile.clone();
+    profile.display = Default::default();
+    profile
+}
+
 #[cfg(feature = "tooling")]
 pub(crate) fn access_profile_behavior_eq(
-    before: &crate::contract::AccessProfileSource,
-    after: &crate::contract::AccessProfileSource,
+    before: &AccessProfileSource,
+    after: &AccessProfileSource,
 ) -> bool {
-    let mut before = before.clone();
-    before.display = Default::default();
-    let mut after = after.clone();
-    after.display = Default::default();
-    before == after
+    access_profile_behavior(before) == access_profile_behavior(after)
 }
 
 impl CompiledRegistryChangeCode {
@@ -1719,28 +1730,25 @@ fn compare_entities(
                 changes,
             );
         }
-        let previous_access_profiles = previous_entity
-            .access_profiles
-            .iter()
-            .map(|(id, profile)| {
-                let mut profile = profile.clone();
-                profile.display = Default::default();
-                (id.clone(), profile)
-            })
-            .collect();
-        let candidate_access_profiles = candidate_entity
-            .access_profiles
-            .iter()
-            .map(|(id, profile)| {
-                let mut profile = profile.clone();
-                profile.display = Default::default();
-                (id.clone(), profile)
-            })
-            .collect();
+        // A profile can hold both Record and mandate grants for the same source.
+        // Compare them independently under the one access profile target.
+        let access_profiles = |entity: &CompiledEntity, access: &CompiledAccessInventory| {
+            let mut profiles = BTreeMap::new();
+            for (id, profile) in &entity.access_profiles {
+                profiles.insert(id.clone(), (Some(access_profile_behavior(profile)), None));
+            }
+            for grant in &access.mandate_checks {
+                if grant.sources.contains(entity_id) {
+                    let (_, mandate) = profiles.entry(grant.profile.id.clone()).or_default();
+                    *mandate = Some(access_profile_behavior(&grant.profile));
+                }
+            }
+            profiles
+        };
         compare_map(
             entity_id,
-            &previous_access_profiles,
-            &candidate_access_profiles,
+            &access_profiles(previous_entity, &previous.access),
+            &access_profiles(candidate_entity, &candidate.access),
             CompiledRegistryChangeTargetKind::AccessProfile,
             CompiledRegistryChangeCode::AccessProfileAdded,
             CompiledRegistryChangeCode::AccessProfileRemoved,
@@ -2758,11 +2766,7 @@ fn additive_migration_plan(
     let mut replacement_statement_ids = BTreeSet::<String>::new();
     let mut added_columns = BTreeMap::<String, Vec<DdlStatement>>::new();
     let mut widened_checks = BTreeMap::<String, Vec<DdlStatement>>::new();
-    let previous_ddl = generate_ddl_with_actions(
-        &previous.entities,
-        &previous.physical_names,
-        &previous.actions,
-    );
+    let previous_ddl = previous.generated_ddl();
     // The statements below compare this compiler's DDL for the baseline model
     // with its DDL for the candidate, which is the installed schema only when
     // this compiler also generated the baseline package's script. A baseline
@@ -3598,11 +3602,7 @@ fn reviewed_successor_migration_plan(
                 .cloned(),
         );
     }
-    let previous_ddl = generate_ddl_with_actions(
-        &baseline.entities,
-        &baseline.physical_names,
-        &baseline.actions,
-    );
+    let previous_ddl = baseline.generated_ddl();
     let (_, policy_creates) = successor_managed_policy_delta(&previous_ddl, candidate.ddl());
     statements.extend(policy_creates);
     Ok(MigrationPlan {
@@ -6180,7 +6180,7 @@ fn verify_predecessor_membership_columns(
 
 /// Rebuild the rehearsal view over the same retained inventories that
 /// successor planning uses. As in the migration baseline schema projection,
-/// generate DDL from the historical entities, names and Actions.
+/// generate DDL from the historical entities, names, Actions and mandate grants.
 #[cfg(feature = "tooling")]
 fn project_archived_registry(
     mut model: Value,
@@ -6206,11 +6206,7 @@ fn project_archived_registry(
     {
         return Err(PackageError::Derivation);
     }
-    let ddl = generate_ddl_with_actions(
-        &baseline.entities,
-        &baseline.physical_names,
-        &baseline.actions,
-    );
+    let ddl = baseline.generated_ddl();
     Ok(CompiledRegistry::new(
         baseline.registry_id.clone(),
         baseline.registry_version.clone(),

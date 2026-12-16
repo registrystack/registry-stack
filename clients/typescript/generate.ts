@@ -189,6 +189,7 @@ const bregRoutes = [
   'external-views/' + record + '/' + record + '/records(?:/\\{root\\}(?:/refresh)?)?',
   'external-refresh-plans/\\{plan\\}/source-changes',
   'acting-for/parties',
+  'mandate-checks',
   'review-completions',
 ]
 const bregRoute = new RegExp('^/v1/(?:' + bregRoutes.join('|') + ')$')
@@ -224,6 +225,13 @@ const bregPatchOperationValue = new RegExp(
   'u',
 )
 const bregAsOfRoute = new RegExp('^/v1/records/' + record + ':as-of$', 'u')
+// BReg actor-statement headers are omitted from generated TypeScript inputs because a statement is one validated value.
+const bregOmittedHeaders = new Set([
+  'registry-acting-for-actor',
+  'registry-run-id',
+  'registry-run-step',
+  'registry-run-attempt',
+])
 
 const isJson = (media: string) => /(?:\/json|\+json)(?:;|$)/u.test(media)
 const members = (value: Node | undefined): [string, any][] => Object.entries(value ?? {})
@@ -698,7 +706,8 @@ export function generate(source: string, settings: Settings = {}): string {
         let required = false
         for (const { value, pointer: at } of parameterMap.values()) {
           if (value.in !== location) continue
-          if (location === 'header' && value.name.toLowerCase() === 'idempotency-key') {
+          const headerName = location === 'header' ? value.name.toLowerCase() : undefined
+          if (headerName === 'idempotency-key') {
             audit(value.schema, child(at, 'schema'))
             continue
           }
@@ -706,11 +715,14 @@ export function generate(source: string, settings: Settings = {}): string {
             fail(at, 'unsupported parameter serialization')
           }
           const declaredType = describe(value.schema, child(at, 'schema'))
+          if (breg && headerName !== undefined && bregOmittedHeaders.has(headerName)) continue
           const profileType = breg && value.name === 'accessProfile' && profiles?.length ? profile : undefined
           const field = quote(value.name)
           const type = profileType ?? declaredType
           const requiredParameter = (asOfQuery && value.name === 'asOf') ||
-            (value.required === true && !(location === 'query' && value.name === 'accessProfile'))
+            (value.required === true
+              && !(location === 'query' && value.name === 'accessProfile')
+              && !(breg && headerName === 'registry-acting-for'))
           fields.push(asOfQuery && value.name === 'cursor' ? field + '?: never'
             : field + (requiredParameter ? '' : '?') + ': ' + type)
           if (asOfQuery) continuationFields.push(value.name === 'cursor' ? field + ': ' + type
@@ -744,11 +756,12 @@ export function generate(source: string, settings: Settings = {}): string {
       const headerKey = [...parameterMap.values()].find(({ value }) =>
         value.in === 'header' && value.name.toLowerCase() === 'idempotency-key')
       const batchGet = breg && method === 'post' && bregBatchGet.test(path) && operation['x-registry-operation'] === 'get_many'
+      const mandateCheck = breg && method === 'post' && path === '/v1/mandate-checks'
       const receiptLookup = listedReceipts.has(method + ' ' + path)
       if (receiptLookup) {
         if (headerKey?.value.required !== true) fail(pointer, 'listed receipt lookup does not require Idempotency-Key')
         seenReceipts.add(method + ' ' + path)
-      } else if (headerKey && (adapterReadOnly === true || batchGet || looksLikeRead(id, path, operation))) {
+      } else if (headerKey && (adapterReadOnly === true || batchGet || mandateCheck || looksLikeRead(id, path, operation))) {
         fail(pointer, 'keyed read is not a listed receipt lookup')
       }
       definition.keyed = Boolean(headerKey)
@@ -774,7 +787,7 @@ export function generate(source: string, settings: Settings = {}): string {
       }
       const govstackCapability = operation['x-govstack-digital-registries']?.capability
       const safePost = /^(target-conditions|availability)$/u.test(operation['x-registry-routeKind'] ?? '')
-        || batchGet || breg && operation['x-registry-operation'] === 'lookup'
+        || batchGet || mandateCheck || breg && operation['x-registry-operation'] === 'lookup'
         || govstackCapability === 'lookup' || govstackCapability === 'search'
         || adapterReadOnly === true
         || /^(checkDocument|createEvidence|createEvidenceRequestBatch|getTaskAssertion|preview\w+)$/u.test(id)

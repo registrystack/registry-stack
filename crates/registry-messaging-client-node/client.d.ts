@@ -96,7 +96,9 @@ export interface MessagingOutcome<T> { kind: 'complete'; value: T; traceId: stri
 
 /** The closed catalogue: the client answers any other code as a protocol failure. */
 export type MessagingProblemCode =
+  | 'acting-for.unsupported'
   | 'authentication.refused'
+  | 'call-context.invalid'
   | 'callback.unreadable'
   | 'callback.unverified'
   | 'content.invalid'

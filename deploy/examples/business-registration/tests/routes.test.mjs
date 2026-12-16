@@ -74,6 +74,7 @@ test('the reference session forwards exactly the preview declaration', async t =
   const { parse, parseDocument } = await import(pathToFileURL(module))
   const read = async url => parse(await readFile(url, 'utf8'))
   const session = await read(new URL('../session.yaml', import.meta.url))
+  assert.ok(session.callContext?.signingKeyRef === 'secret:file/call-context.jwk')
   const bytes = await readFile(new URL(
     '../../../../products/platform/examples/service-previews/business-registration/service.yaml',
     import.meta.url,

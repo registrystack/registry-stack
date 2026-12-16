@@ -1,0 +1,497 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: delegate-invitation
+  canonicalBaseIri: https://delegate-invitation.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  timezone: UTC
+  label: Delegate invitations
+  description: A resident or registrar can invite a delegate to read a person's Record.
+
+package:
+  sourceRevision: delegate-invitation-0.1.0
+
+datasets:
+  people:
+    label: People
+    description: People, their accounts, invitations and delegations.
+
+recordTypes:
+  person:
+    route: people
+    primaryDataset: people
+    mutationMode: mutable
+    fields:
+      - id: name
+        type: string
+        minimumLength: 1
+        maximumLength: 80
+        required: true
+        classification: internal
+
+  person-account:
+    route: person-accounts
+    primaryDataset: people
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: person
+      principal: principal
+      active: active
+      profiles: [resident]
+    fields:
+      - id: person
+        type: reference
+        target: person
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        minimumLength: 1
+        maximumLength: 255
+        required: true
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+    lookups:
+      - id: by-person-and-principal
+        fields: [person, principal]
+
+  delegation:
+    route: delegations
+    primaryDataset: people
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: party
+      principal: principal
+      active: active
+      validity:
+        until: valid-until
+      profiles: [delegate]
+    fields:
+      - id: party
+        type: reference
+        target: person
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        minimumLength: 1
+        maximumLength: 255
+        required: true
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        required: true
+        classification: internal
+
+  delegation-invitation:
+    route: delegation-invitations
+    primaryDataset: people
+    mutationMode: mutable
+    classification: restricted
+    fields:
+      - id: party
+        type: reference
+        target: person
+        required: true
+        classification: restricted
+      - id: code-digest
+        type: string
+        minimumLength: 64
+        maximumLength: 64
+        pattern: '^[0-9a-f]{64}$'
+        required: false
+        classification: restricted
+      - id: status
+        type: vocabulary-code
+        vocabulary: invitation-status
+        required: true
+        classification: restricted
+      - id: redeemable-until
+        type: date
+        required: true
+        classification: restricted
+      - id: mandate-until
+        type: timestamp
+        required: true
+        classification: restricted
+      - id: issued-by
+        type: string
+        minimumLength: 1
+        maximumLength: 255
+        required: true
+        classification: restricted
+    constraints:
+      - type: unique
+        fields: [code-digest]
+    lookups:
+      - id: code-digest
+        fields: [code-digest]
+
+actionPlans:
+  issue-delegation-invitation:
+    runtime: rhai
+    source: plans/issue-delegation-invitation.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+    capabilities: []
+    limits:
+      maximumOperations: 10000
+      maximumOutputBytes: 8192
+
+actions:
+  issue-delegation-invitation:
+    label: Issue delegation invitation
+    execution:
+      mode: immediate
+    inputs:
+      - id: party
+        type: reference
+        target: person
+        required: true
+        classification: internal
+      - id: code-digest
+        type: string
+        minimumLength: 64
+        maximumLength: 64
+        pattern: '^[0-9a-f]{64}$'
+        required: true
+        classification: restricted
+      - id: issued-by
+        type: string
+        minimumLength: 1
+        maximumLength: 255
+        required: true
+        classification: restricted
+      - id: valid-days
+        type: int64
+        required: true
+        classification: internal
+      - id: mandate-until
+        type: timestamp
+        required: true
+        classification: internal
+    plan:
+      type: scripted
+      actionPlan: issue-delegation-invitation
+      inputs: [party, code-digest, issued-by, valid-days, mandate-until]
+      writes:
+        - id: invitation
+          target:
+            recordType: delegation-invitation
+          operation: create
+          fields: [party, code-digest, status, redeemable-until, mandate-until, issued-by]
+      refusals:
+        - code: validity-out-of-range
+          label: Choose a validity of 1 to 30 days
+
+  redeem-delegation-invitation:
+    label: Redeem delegation invitation
+    execution:
+      mode: immediate
+      concurrency: current-revision
+    inputs:
+      - id: invitation
+        type: reference
+        target: delegation-invitation
+        required: true
+        classification: internal
+      - id: code-digest
+        type: string
+        minimumLength: 64
+        maximumLength: 64
+        pattern: '^[0-9a-f]{64}$'
+        required: true
+        classification: restricted
+      - id: party
+        type: reference
+        target: person
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        minimumLength: 1
+        maximumLength: 255
+        required: true
+        classification: restricted
+      - id: mandate-until
+        type: timestamp
+        required: true
+        classification: internal
+    commitGuards:
+      targets:
+        - input: invitation
+          field: status
+          equals: open
+        - input: invitation
+          field: code-digest
+          equalsFromInput: code-digest
+        - input: invitation
+          field: party
+          equalsFromInput: party
+        - input: invitation
+          field: mandate-until
+          equalsFromInput: mandate-until
+        - input: invitation
+          field: redeemable-until
+          currentDate: on-or-after
+    plan:
+      type: fixed
+      effects:
+        - id: invitation
+          target:
+            fromInput: invitation
+          operation: patch
+          set:
+            status:
+              value: redeemed
+          clear: [code-digest]
+        - id: delegation
+          target:
+            recordType: delegation
+          operation: create
+          set:
+            party:
+              fromInput: party
+            principal:
+              fromInput: principal
+            active:
+              value: true
+            valid-until:
+              fromInput: mandate-until
+
+  withdraw-delegation-invitation:
+    label: Withdraw delegation invitation
+    execution:
+      mode: immediate
+      concurrency: current-revision
+    inputs:
+      - id: invitation
+        type: reference
+        target: delegation-invitation
+        required: true
+        classification: internal
+    commitGuards:
+      targets:
+        - input: invitation
+          field: status
+          equals: open
+    plan:
+      type: fixed
+      effects:
+        - id: invitation
+          target:
+            fromInput: invitation
+          operation: patch
+          set:
+            status:
+              value: withdrawn
+          clear: [code-digest]
+
+  end-delegation:
+    label: End delegation
+    execution:
+      mode: immediate
+      concurrency: current-revision
+    inputs:
+      - id: delegation
+        type: reference
+        target: delegation
+        required: true
+        classification: internal
+    commitGuards:
+      targets:
+        - input: delegation
+          field: active
+          equals: true
+    plan:
+      type: fixed
+      effects:
+        - id: delegation
+          target:
+            fromInput: delegation
+          operation: patch
+          set:
+            active:
+              value: false
+
+accessProfiles:
+  resident:
+    actorKind: human
+    requesterClients: [delegate-invitation-exchange]
+    principalClaim: sub
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - recordType: person
+          operations: [get]
+          readableFields: [name]
+          rowBoundaries:
+            - field: id
+              membership: person-account
+        - recordType: delegation-invitation
+          operations: [get, list]
+          readableFields: [party, status, redeemable-until, mandate-until, issued-by]
+          rowBoundaries:
+            - field: party
+              membership: person-account
+        - recordType: delegation
+          operations: [get, list]
+          readableFields: [party, principal, active, valid-until]
+          rowBoundaries:
+            - field: party
+              membership: person-account
+      actions:
+        - action: issue-delegation-invitation
+          operations: [invoke]
+          targets:
+            - recordType: person
+              rowBoundaries:
+                - field: id
+                  membership: person-account
+            - recordType: delegation-invitation
+              rowBoundaries:
+                - field: party
+                  membership: person-account
+                - field: issued-by
+                  claim: sub
+                  operator: equals
+        - action: withdraw-delegation-invitation
+          operations: [invoke]
+          targets:
+            - recordType: delegation-invitation
+              rowBoundaries:
+                - field: party
+                  membership: person-account
+        - action: end-delegation
+          operations: [invoke]
+          targets:
+            - recordType: delegation
+              rowBoundaries:
+                - field: party
+                  membership: person-account
+
+  delegate:
+    actorKind: human
+    requesterClients: [delegate-invitation-exchange]
+    principalClaim: sub
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - recordType: person
+          operations: [get]
+          readableFields: [name]
+          rowBoundaries:
+            - field: id
+              membership: delegation
+        - recordType: delegation
+          operations: [get, list]
+          readableFields: [party, principal, active, valid-until]
+          rowBoundaries:
+            - field: principal
+              claim: sub
+              operator: equals
+      actions:
+        - action: end-delegation
+          operations: [invoke]
+          targets:
+            - recordType: delegation
+              rowBoundaries:
+                - field: principal
+                  claim: sub
+                  operator: equals
+
+  registrar:
+    actorKind: human
+    requesterClients: [registrar]
+    principalClaim: sub
+    requiredScopes: [registry:delegation:register]
+    permissions:
+      records:
+        - recordType: person
+          operations: [create, get, list]
+          readableFields: [name]
+          writableFields: [name]
+          rowBoundaries: unrestricted
+        - recordType: person-account
+          operations: [create, get, list, patch]
+          readableFields: [person, principal, active]
+          writableFields: [person, principal, active]
+          rowBoundaries: unrestricted
+        - recordType: delegation-invitation
+          operations: [get, list]
+          readableFields: [party, status, redeemable-until, mandate-until, issued-by]
+          rowBoundaries: unrestricted
+        - recordType: delegation
+          operations: [get, list]
+          readableFields: [party, principal, active, valid-until]
+          rowBoundaries: unrestricted
+      actions:
+        - action: issue-delegation-invitation
+          operations: [invoke]
+          targets:
+            - recordType: person
+              rowBoundaries: unrestricted
+            - recordType: delegation-invitation
+              rowBoundaries:
+                - field: issued-by
+                  claim: sub
+                  operator: equals
+          results: [invitation]
+        - action: withdraw-delegation-invitation
+          operations: [invoke]
+          targets:
+            - recordType: delegation-invitation
+              rowBoundaries: unrestricted
+        - action: end-delegation
+          operations: [invoke]
+          targets:
+            - recordType: delegation
+              rowBoundaries: unrestricted
+
+  delegation-redeemer:
+    actorKind: service
+    requesterClients: [delegate-invitation-functions-redeem-service]
+    principalClaim: sub
+    requiredScopes: [registry:delegation:redeem]
+    permissions:
+      records:
+        - recordType: delegation-invitation
+          operations: [lookup]
+          rowBoundaries: unrestricted
+          readableFields: [party, issued-by, mandate-until]
+          lookups:
+            - selector: code-digest
+              valueOrigin: request
+        - recordType: person-account
+          operations: [lookup]
+          rowBoundaries: unrestricted
+          readableFields: []
+          lookups:
+            - selector: by-person-and-principal
+              valueOrigin: request
+      actions:
+        - action: redeem-delegation-invitation
+          operations: [invoke]
+          targets:
+            - recordType: person
+              rowBoundaries: unrestricted
+            - recordType: delegation-invitation
+              rowBoundaries: unrestricted
+            - recordType: delegation
+              rowBoundaries: unrestricted
+          results: [delegation]
+
+vocabularies:
+  invitation-status:
+    values: [open, redeemed, withdrawn]

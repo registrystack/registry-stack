@@ -129,22 +129,42 @@ If profiles reach the same Record, the same subject string can match its owner u
 
 #### Scoped product token grants
 
-Under `rstack identity generate`, a scoped product token grant for an external sign-in kind is emitted only from a `sessionExchangeClients` grant in `identity-deployment.yaml`, and no claim from the external provider selects or widens that grant. Session itself relies on the generated runtime configuration and refuses any returned scope outside what it requested.
-The grant applies to every person the external provider authenticates through that sign-in kind. Grant only access profiles whose row boundaries bind records to the person's own `sub`.
-Session refuses the whole sign-in if any exchange fails or returns a response `scope` parameter or JWT `scope` or `scp` claim carrying a scope Session did not request for that audience.
-On ThunderID 1.0.3, the identity generator refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`), and the sign-in kind stays scope-free.
-While that 1.0.3 hold is active, generated receipts keep `roles: []` for external sign-in kinds, and scoped page roles take effect once the issuer enforces exchange grants.
+Under `rstack identity generate`, a scoped product token grant for an external sign-in kind comes only from a `sessionExchangeClients` grant approved by the registry owner in `identity-deployment.yaml`.
+No claim from the external provider selects or widens that grant.
+Session relies on the generated runtime configuration and refuses the whole sign-in if any exchange fails or returns a response `scope` parameter or JWT `scope` or `scp` claim carrying a scope Session did not request for that audience.
+The grant applies to every person the external provider authenticates through that sign-in kind.
+Grant only access profiles whose row boundaries bind records to the person's own `sub`.
+
+On ThunderID 1.0.3, the identity generator emits no role permissions and no provider-client binding on the exchange connection, and refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`).
+External sign-in kinds stay scope-free (`roles: []` and empty `productTokens.scopes`), so generated receipts keep `roles: []` until a proven issuer enforces exchange grants.
+See [Scope hold and product paths](../../configure/session/#scope-hold-and-product-paths) for remediation steps and per-product paths under the hold.
+
+Caller identity and service identity remain separate under that hold.
+A function's `asService` role (or a shared service actor for `evidence-oid4vp`) is never equivalent to a personal scope.
+When a function uses an `asService` role to reach Registry Casework or the Registry Document Store, or a caller uses a shared service actor for `evidence-oid4vp`, those products authorise only the service identity and do not enforce per-person ownership for the caller.
+For an audited function call with a verified person context, the Document Store journal also records [the person's keyed pseudonym](../documents/#scope-and-trust-boundaries).
+If the function's or caller's own ownership check is wrong, no product stops cross-person access within what that service profile permits, and the registry owner cannot read that rule in a signed configuration file.
+That ownership gap is a stated limit under the hold.
+Document Store party (acting-for) support is unavailable under external scope-free sign-in kinds.
+
 The existing delegation residual still holds: a registry-side client with the exchange grant and a live person token can obtain another token in its own client name.
 With a scoped grant, a stolen exchange signing key plus a live provider ID token yields the granted scopes. Keep the exchange signing key in Session custody.
 
 {/* Evidence: crates/registry-session/src/config.rs SignInConfig;
+    crates/registry-documents/src/auth.rs, call_context_naming_a_person_keeps_the_service_bearers_identity;
+    crates/registry-documents/src/audit.rs, upload_reservation_records_verified_context_only_on_the_request;
     crates/registry-session/src/issuer.rs redeem, access_token_accepted, exchange_identity, exchange_token_accepted;
     crates/registry-session/tests/external_identity.rs widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in, invalid_scope_from_one_audience_exchange_refuses_the_whole_sign_in, empty_exchange_scope_request_refuses_any_returned_response_or_claim_scope;
     crates/registry-session/src/store.rs Session;
+    crates/registry-session/src/check/pass_door.rs swap_service;
+    crates/registry-platform-config/src/service_compiler.rs ProductKind;
     crates/registry-thunderid-tooling/src/identity_deployment.rs SessionExchangeClient;
     crates/registry-thunderid-tooling/src/identity_generate.rs;
-    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS, format_exchange_report_line;
     crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
+    crates/registry-casework-core/src/config.rs required_scopes;
+    crates/registry-documents-core/src/project.rs AccessProfile;
+    crates/registry-evidence-oid4vp/src/config.rs TokenIssuerConfig;
     products/platform/conformance/tokens/expected.yaml. */}
 
 ### Casework source reads
@@ -207,7 +227,7 @@ Session records the admission before returning a call pass, and the gateway remo
   A call the journal cannot record gets no pass, and a swap gets no token.
   A call refused for a signed-in caller, and a swap refused on a live pass, are recorded before the answer too, and one the journal cannot record is `session.unavailable`.
   Each pass's end is recorded once, without holding up the request that ended it.
-  While the journal cannot write, function calls and swaps are refused with `session.unavailable` and browser calls to products keep working.
+  While the journal cannot write, function calls, swaps, and new party choices (`PUT /session/acting-for`) are refused with `session.unavailable`, while browser calls to products, no-op choice requests, party clears (`DELETE /session/acting-for`), and sign-outs keep working.
   The fault shows as `"journal": "unavailable"` in the body of `/readyz`, which stays 200, and as one error log line per failed recovery attempt.
   When the destination takes entries again, the service resumes without a restart, and its first entry, `journal-resumed`, records when the fault began.
   The records name pseudonyms, the function, the call id, the module and the route value with every segment that could name a record replaced, never a raw path, query, record id, pass or token.
@@ -226,6 +246,79 @@ Session records the admission before returning a call pass, and the gateway remo
     crates/registry-session/src/check/pass_door.rs a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token, readiness_names_the_journal_and_health_is_unaffected, each_refused_swap_on_a_live_pass_is_journaled_once, a_released_pass_ends_once_with_its_swaps_and_status;
     crates/registry-session/src/journal.rs the_first_entry_after_a_recovery_records_when_the_fault_began;
     crates/registry-session/tests/functions.rs. */}
+
+### Acting for a party and the choice journal
+
+No call leaves Session carrying a party unless Session's audit journal already holds an entry naming that person and that party.
+See [Act for a party](../../configure/session/#act-for-a-party) for the HTTP choice procedure and destination rules.
+
+- Rule of direction and journal failure: a new choice (`PUT /session/acting-for` setting or switching the pair) writes both halves of `acting-for-set` before storing the choice.
+  If the journal cannot take either half, Session answers `503 session.unavailable`, stores nothing, and leaves any earlier choice unchanged.
+  If the session ends between the journal write and storing the choice, Session answers `401 session.expired` and writes a best-effort compensating `acting-for-set` entry (`outcome: refused`, `reason: expired`).
+  No-op requests (`PUT` of the already-stored pair and `DELETE` with no stored choice) write nothing and succeed (`204`) even during a journal outage.
+  `DELETE /session/acting-for` removes the stored choice first, then writes `acting-for-cleared`.
+  A clear and a sign-out are never refused for the journal (while still requiring the same-origin entry rule for both and a live session for `DELETE`): a failed clear write is logged in fixed text and the later `journal-resumed` entry marks the window in which a clear can be missing.
+- Per-session choice lock: an async lock per session, separate from token renewal, serialises `PUT` and `DELETE` within one session so entries match the order changes took effect.
+  Once acquired, the handler finishes in a detached task so a caller that disconnects cannot leave a journal entry without its store step.
+  A caller that disconnects while waiting for the lock never queues a delayed change.
+  `GET /session/me` and sign-out never take this lock.
+- Register constraint and no mandate decision: Session performs no mandate lookup and makes no mandate decision.
+  It accepts `register` only when it equals the exact resolved audience of a configured `product: breg` module (including one with `signIns: []`).
+  That check keeps `actingForRegister` a configured audience name rather than caller-supplied free text in Session's journal and downstream audit logs.
+- Keyed members and replacement: party records carry `actingForRegister` in clear and `actingForReference` as a keyed reference over `[register, party]` under the journal's audit key and class label `session-acting-for-v1`, never the raw party UUID.
+  Like `principalPseudonym`, keyed party references are scoped to one log's own audit key and do not compare across logs.
+  When `acting-for-set` replaces a different stored pair on the same session, it adds `previousActingForRegister` and `previousActingForReference`.
+  First choices, choices after a clear, and a separate session's first choice omit those `previous*` members.
+  The journal names no session identifier, so entries from two concurrent sessions of one person interleave under one `principalPseudonym` and `previous*` distinguishes a replacement from another session's first choice.
+- Choice lifetime versus pass and direct lifetimes: a session's choice stays active until replaced, cleared, or the session ends.
+  A direct-call `Txn-Token` lives for 60 s (`iat + 60`), while a function pass snapshots the chosen party at admission and keeps it until the pass ends (released, reaches `timeoutSeconds` up to 60 s, or its session ends), with each swap's `Txn-Token` capped at `min(iat + 60, ceil(wall_now + remaining))`.
+  For auditors, after an `acting-for-cleared` entry, a pass admitted earlier still carries its snapshotted party until it ends, so a `function-swap` with party members can follow `acting-for-cleared`.
+- Journal omissions: no-ops (`DELETE` with no choice, `PUT` of the already-stored pair, including while the journal is failing), pre-journal refused `PUT` requests, and direct page calls (including direct calls refused with `403 acting-for.unsupported`) write nothing.
+  Ending a session while a party is chosen (by sign-out, expiry, eviction, or refused renewal) writes no `acting-for-cleared` entry because the choice ends with the session.
+  On `function-swap`, party members appear only when Session signed that party into the swap's call context (`asCaller` to `breg` or `documents`, `asService` to `coordinator`, on both `ok` and any linked `credentialWithheldFor` refusal).
+  Swaps refused with `acting-for.unsupported`, signing refusals, and non-Coordinator `asService` swaps carry no party members on `function-swap` (the `function-admit` with the same `callId` names the party).
+  `source-swap` (including a review-door refusal with `acting-for.unsupported`), `function-end`, `sign-in`, `sign-out`, `session-ended`, and `service-token` carry no party members.
+- Session refuses caller-supplied `Registry-Acting-For`, `Registry-Acting-For-Actor`, or `Txn-Token` before forwarding, even when the value is empty.
+  Pages, function hosts, and Casework review requests receive `403 session.refused`.
+  Machine and Coordinator callers receive `401 session.refused` with `WWW-Authenticate: Bearer`.
+  Every allow answer either overwrites a header with Session's own value or removes it, never both, and Session never sets `Registry-Acting-For-Actor`.
+  Assembled gateway verification protects those three header names from operator filters and access logs.
+
+{/* Evidence: crates/registry-session/src/journal.rs record_acting_for_set,
+    record_acting_for_set_refused, record_acting_for_cleared, acting_for_reference,
+    insert_acting_for, ACTING_FOR_CLASS;
+    crates/registry-session/src/public.rs apply_acting_for_set, apply_acting_for_clear,
+    reaches_breg_register, run_under_choice_lock, acting_for_set_survives_a_caller_that_gives_up;
+    crates/registry-session/src/store.rs set_acting_for, clear_acting_for;
+    crates/registry-session/src/check.rs direct_module_call, sign_direct_party_allow,
+    admission_audit, function_call, has_forbidden_call_context_header, Decision::into_response,
+    page_sent_party_header_is_refused_not_forwarded,
+    every_allow_sets_or_removes_each_context_header_never_both,
+    person_pass_snapshots_acting_for_across_session_clear_and_replacement_and_redacts_debug;
+    crates/registry-session/src/check/machine_door.rs Door::decide, MachineRefused;
+    crates/registry-session/tests/machine.rs machine_door_refuses_a_caller_context_header, assert_refused;
+    crates/registry-session/src/check/pass_door.rs SwapParty, record_swap,
+    function_host_sent_party_header_or_txn_token_is_refused,
+    pass_admitted_before_a_clear_still_carries_the_party,
+    function_swap_names_the_party_only_when_signed_into_the_context,
+    chosen_party_as_caller_swap_to_unsupported_module_is_refused_before_forwarding,
+    service_swap_never_carries_party_except_to_coordinator,
+    withheld_party_swap_journals_same_keyed_pair_on_ok_and_withheld,
+    signing_failure_with_party_omits_party_and_credentials_from_refusal;
+    crates/registry-session/src/check/review_door.rs decide_review, review_session_still_allowed,
+    review_door_while_party_chosen_audits_source_swap_with_unsupported_reason_and_no_party,
+    party_chosen_during_review_audit_withholds_the_source_credential;
+    crates/registry-session/src/check/review_door_tests.rs review_door_refuses_a_caller_context_header;
+    crates/registry-session/src/gateway.rs machine_filter, gateway_checks_forward_party_and_txn_token_headers_for_refusal;
+    crates/registry-session/src/gateway/verify.rs mentioned_call_context_header;
+    crates/registry-session/tests/public.rs acting_for_switch_records_previous_pair,
+    acting_for_set_is_journaled_before_it_is_stored,
+    acting_for_clear_is_honoured_when_the_journal_fails,
+    acting_for_noops_write_nothing,
+    acting_for_set_after_session_end_is_recorded_as_refused,
+    acting_for_changes_in_one_session_are_ordered,
+    sign_out_with_a_party_writes_no_cleared_entry;
+    crates/registry-session/tests/functions.rs journal_never_holds_a_party_uuid. */}
 
 ### Public functions and pages
 

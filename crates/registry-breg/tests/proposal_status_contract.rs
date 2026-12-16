@@ -44,13 +44,25 @@ fn shipped_household_head_example_reproduces_its_openapi() {
     )
     .unwrap();
     let generated = &registry.artifacts().entries()["generated/openapi.json"].bytes;
-    let committed = include_bytes!("../../../products/breg/examples/household-head/openapi.json");
-    assert!(
-        generated.as_slice() == committed,
-        "regenerate the household-head example's OpenAPI with example-artifacts"
-    );
     let api: serde_json::Value = serde_json::from_slice(generated).unwrap();
     let paths = &api["paths"];
+    let parties = &paths["/v1/acting-for/parties"]["get"]["responses"]["200"]["content"]
+        ["application/json"]["schema"];
+    assert_eq!(
+        parties["$ref"],
+        "#/components/schemas/BRegActingForPartiesPageV1"
+    );
+    let page = &api["components"]["schemas"]["BRegActingForPartiesPageV1"];
+    assert_eq!(page["additionalProperties"], false);
+    assert_eq!(page["properties"]["register"]["type"], "string");
+    assert_eq!(
+        page["required"],
+        serde_json::json!(["register", "parties", "pageInfo"])
+    );
+    let party = &page["properties"]["parties"]["items"];
+    assert_eq!(party["additionalProperties"], false);
+    assert!(party["properties"].get("register").is_none());
+
     for (path, method, status) in [
         ("/v1/actions/propose-application/proposals", "post", "201"),
         ("/v1/proposals", "get", "200"),
@@ -92,6 +104,12 @@ fn shipped_household_head_example_reproduces_its_openapi() {
     let submitted = &paths["/v1/proposals/{proposal_id}/submit"]["post"]["responses"]["200"]
         ["content"]["application/json"]["schema"];
     assert_eq!(submitted["properties"]["actingFor"], uuid);
+
+    let committed = include_bytes!("../../../products/breg/examples/household-head/openapi.json");
+    assert!(
+        generated.as_slice() == committed,
+        "regenerate the household-head example's OpenAPI with example-artifacts"
+    );
 }
 
 #[test]

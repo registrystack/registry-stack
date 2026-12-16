@@ -1480,6 +1480,81 @@ fn anonymous_https_acknowledgement_has_strict_reader_diagnostics() {
     }
 }
 
+const CALL_CONTEXT: &str = "authentication:
+  callContext:
+    trustDomain: https://session.example.invalid
+    jwksSource:
+      type: static
+      documentRef: secret:file/context-jwks
+";
+
+fn check_runtime_with(extra: &str) -> (ExitCode, Value) {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(&runtime, runtime_with_expressions("90") + extra).unwrap();
+    let (exit, report, stderr) = run_json(&[
+        "check",
+        &minimal_project(),
+        "--runtime",
+        runtime.to_str().unwrap(),
+    ]);
+    assert!(stderr.is_empty());
+    (exit, report)
+}
+
+#[test]
+fn check_requires_the_file_provider_for_call_context() {
+    let results = ["", "secretProviders: {environment: {}}\n"]
+        .map(|providers| check_runtime_with(&format!("{providers}{CALL_CONTEXT}")));
+    assert_eq!(
+        results.each_ref().map(|(exit, _)| *exit),
+        [ExitCode::from(1); 2],
+        "omitted and environment-only providers"
+    );
+    for (exit, report) in results {
+        let code = "config.secret-provider-disabled";
+        assert_refused(exit, &report, code);
+        assert_eq!(
+            diagnostic_path(&report, code),
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+    }
+}
+
+#[test]
+fn check_validates_call_context_without_mounted_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let providers = format!(
+        "secretProviders:\n  environment: {{}}\n  file:\n    root: '{}'\n",
+        root.path().display()
+    );
+    let (exit, report) = check_runtime_with(&format!("{providers}{CALL_CONTEXT}"));
+    assert_eq!(exit, ExitCode::SUCCESS);
+    assert_eq!(report["diagnostics"], json!([]));
+
+    for (authentication, code, path) in [
+        (
+            "authentication: null\n".to_owned(),
+            "config.null-value",
+            "/authentication",
+        ),
+        (
+            "authentication: {callContext: null}\n".to_owned(),
+            "config.null-value",
+            "/authentication/callContext",
+        ),
+        (
+            CALL_CONTEXT.replace("secret:file/context-jwks", "secret:env/CONTEXT_JWKS"),
+            "config.invalid-value",
+            "/authentication/callContext/jwksSource/documentRef",
+        ),
+    ] {
+        let (exit, report) = check_runtime_with(&format!("{providers}{authentication}"));
+        assert_refused(exit, &report, code);
+        assert_eq!(diagnostic_path(&report, code), path);
+    }
+}
+
 /// Without `--environment` the runtime file is checked the way the runtime
 /// reads it before the environment exists: an expression is checked by
 /// syntax and position only, and the text member it fills accepts the

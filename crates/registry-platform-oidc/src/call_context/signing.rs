@@ -1,0 +1,682 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Shared typed ES256 signer for `Txn-Token` call contexts.
+//!
+//! [`CallContextSigner`] constructs and signs only typed [`CallContextClaims`]
+//! values for the approved call shapes, binding `aud` to the configured trust
+//! domain, `ath` to the SHA-256 hash of the accompanying bearer token, and the
+//! protected header to `alg: ES256`, `typ: txntoken+jwt`, and the validated
+//! `kid`. It never emits `iss` or `nbf`, never parses or validates bearer token
+//! authority, and leaves Session selection, pass deadlines, configuration, and
+//! key custody to callers.
+
+use std::fmt;
+use std::sync::Arc;
+
+use chrono::Utc;
+use registry_platform_crypto::jws::sign_compact_jws;
+use registry_platform_crypto::{
+    KeyReadiness, LocalJwkSigner, PrivateJwk, PublicJwk, SigningAlgorithm, SigningProvider,
+};
+use serde_json::{Map, Value};
+use thiserror::Error;
+
+use super::verification::{is_valid_kid, is_valid_trust_domain, CALL_CONTEXT_JWS_LIMITS};
+use super::{
+    access_token_hash, validate_lifetime, ActingForContext, CallContextCallerKind,
+    CallContextClaims, CallContextValidationError, CallVia, RequesterContext, RunCorrelation,
+    ScheduleContext, TransactionContext, WebhookContext, WebhookDelivery, CALL_CONTEXT_TOKEN_TYPE,
+};
+
+/// Configuration failure while constructing a [`CallContextSigner`].
+///
+/// Every variant and formatted message is value-free so operator logs never
+/// expose private key material, key coordinates, or secret references.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Error)]
+#[non_exhaustive]
+pub enum CallContextSignerConfigError {
+    /// The configured trust domain is blank, padded with whitespace, or
+    /// contains control characters.
+    #[error(
+        "call context trust domain must be a non-blank string without surrounding whitespace or control characters"
+    )]
+    InvalidTrustDomain,
+    /// The signing key or provider does not use ES256 (`EC` / `P-256`).
+    #[error("call context signer requires an ES256 (EC/P-256) signing key")]
+    UnsupportedAlgorithm,
+    /// The signing key or provider carries a missing, blank, control-character,
+    /// or oversized `kid`.
+    #[error("call context signer requires a valid kid")]
+    InvalidKeyId,
+    /// The provider's `key_id()` does not match its `public_jwk().kid`.
+    #[error("call context signer key id does not match its public JWK")]
+    KeyIdMismatch,
+    /// The provider's public JWK failed EC/P-256 public-key validation.
+    #[error("call context signer public JWK is invalid")]
+    InvalidPublicKey,
+    /// The private JWK could not be validated as an ES256 signing key.
+    #[error("call context signing key is invalid")]
+    InvalidSigningKey,
+}
+
+/// Failure while validating or signing a `Txn-Token` call context.
+///
+/// Every variant, formatted message, and [`Self::reason`] is value-free and
+/// carries no token bytes, bearer values, subjects, party identifiers, or key
+/// material.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Error)]
+#[non_exhaustive]
+pub enum CallContextSigningError {
+    /// The signing inputs failed shared structural or lifetime validation.
+    #[error(transparent)]
+    InvalidClaims(#[from] CallContextValidationError),
+    /// The accompanying bearer token value is empty or contains ASCII
+    /// whitespace or control characters.
+    #[error("call context bearer token is invalid")]
+    InvalidBearer,
+    /// The serialized claims payload exceeds the shared `Txn-Token` payload
+    /// size bound.
+    #[error("call context claims payload exceeds maximum size")]
+    PayloadTooLarge,
+    /// The encoded protected header or compact JWS exceeds the shared
+    /// `Txn-Token` size bounds.
+    #[error("call context token exceeds maximum size")]
+    TokenTooLarge,
+    /// The configured signing provider is not currently ready to sign.
+    #[error("call context signer is not ready")]
+    SignerNotReady,
+    /// The signing provider's runtime algorithm or key id drifted from its
+    /// validated ES256 configuration.
+    #[error("call context signer metadata does not match its validated key")]
+    SignerMetadataMismatch,
+    /// The underlying ES256 signing operation failed.
+    #[error("call context signing failed")]
+    SigningFailed,
+}
+
+impl CallContextSigningError {
+    /// Stable, value-free failure label for operator logs.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::InvalidClaims(error) => error.reason(),
+            Self::InvalidBearer => "invalid-bearer",
+            Self::PayloadTooLarge => "payload-too-large",
+            Self::TokenTooLarge => "token-too-large",
+            Self::SignerNotReady => "signer-not-ready",
+            Self::SignerMetadataMismatch => "signer-metadata-mismatch",
+            Self::SigningFailed => "signing-failed",
+        }
+    }
+}
+
+/// Verified person identity carried on direct-page and person-function call
+/// contexts.
+#[derive(Clone, Eq, PartialEq)]
+pub struct CallContextPerson {
+    pub sign_in_issuer: String,
+    pub subject: String,
+    pub sign_in: String,
+}
+
+impl fmt::Debug for CallContextPerson {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CallContextPerson")
+            .field("sign_in_issuer", &"<redacted>")
+            .field("subject", &"<redacted>")
+            .field("sign_in", &self.sign_in)
+            .finish()
+    }
+}
+
+/// Function metadata carried on every function call (`scope`, `req_wl`,
+/// `tctx.declarationDigest`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallContextFunction {
+    pub function: String,
+    pub service: String,
+    pub declaration_digest: String,
+}
+
+/// Non-person caller shape carried on service-function call contexts.
+#[derive(Clone, Eq, PartialEq)]
+pub enum CallContextService {
+    /// Direct machine-admitted function call (`rctx.via = machine`).
+    Machine {
+        client: String,
+        caller_role: Option<String>,
+    },
+    /// Coordinator step calling a function (`rctx.via = coordinator`).
+    Coordinator {
+        client: String,
+        caller_role: Option<String>,
+        run: RunCorrelation,
+    },
+    /// Scheduled round calling a function (`rctx.via = schedule`).
+    Schedule {
+        client: String,
+        caller_role: Option<String>,
+        run: RunCorrelation,
+        schedule: Option<ScheduleContext>,
+    },
+    /// Queued webhook calling a function through a Coordinator run
+    /// (`rctx.via = webhook`, `delivery = queued`).
+    QueuedWebhook {
+        client: String,
+        caller_role: Option<String>,
+        run: RunCorrelation,
+        event_id: String,
+    },
+    /// Inline webhook calling a function without a run
+    /// (`rctx.via = webhook`, `delivery = inline`).
+    InlineWebhook {
+        /// Derived inline-webhook source identity
+        /// (`urn:registry:service:<serviceId>:function:<functionId>`).
+        subject: String,
+        event_id: String,
+    },
+}
+
+impl fmt::Debug for CallContextService {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Machine { caller_role, .. } => formatter
+                .debug_struct("Machine")
+                .field("client", &"<redacted>")
+                .field("caller_role", caller_role)
+                .finish(),
+            Self::Coordinator {
+                caller_role, run, ..
+            } => formatter
+                .debug_struct("Coordinator")
+                .field("client", &"<redacted>")
+                .field("caller_role", caller_role)
+                .field("run", run)
+                .finish(),
+            Self::Schedule {
+                caller_role,
+                run,
+                schedule,
+                ..
+            } => formatter
+                .debug_struct("Schedule")
+                .field("client", &"<redacted>")
+                .field("caller_role", caller_role)
+                .field("run", run)
+                .field("schedule", schedule)
+                .finish(),
+            Self::QueuedWebhook {
+                caller_role,
+                run,
+                event_id,
+                ..
+            } => formatter
+                .debug_struct("QueuedWebhook")
+                .field("client", &"<redacted>")
+                .field("caller_role", caller_role)
+                .field("run", run)
+                .field("event_id", event_id)
+                .finish(),
+            Self::InlineWebhook { event_id, .. } => formatter
+                .debug_struct("InlineWebhook")
+                .field("subject", &"<redacted>")
+                .field("event_id", event_id)
+                .finish(),
+        }
+    }
+}
+
+/// Closed set of typed call shapes permitted for signed `Txn-Token` contexts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CallContextCall {
+    /// Direct page call while a party is chosen (`rctx.callerKind = person`,
+    /// `rctx.via = page`, no function claims, no `tctx.serviceRole`).
+    DirectPageParty {
+        person: CallContextPerson,
+        acting_for: ActingForContext,
+    },
+    /// Function call initiated by a signed-in person (`rctx.callerKind = person`,
+    /// `rctx.via = page`).
+    PersonFunction {
+        person: CallContextPerson,
+        function: CallContextFunction,
+        /// Present when swapping `asService`, absent when swapping `asCaller`.
+        service_role: Option<String>,
+        /// Optional chosen party (destination rules remain with Session).
+        acting_for: Option<ActingForContext>,
+    },
+    /// Function call initiated by a non-person caller (`rctx.callerKind = service`).
+    ServiceFunction {
+        service: CallContextService,
+        function: CallContextFunction,
+        /// Present when swapping `asService`, absent when swapping `asCaller`.
+        service_role: Option<String>,
+    },
+}
+
+/// Typed signing request for one `Txn-Token` call context.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallContextSigningInput {
+    /// Call identifier (`txn`, matching `Registry-Call-Id` / trace id).
+    pub call_id: String,
+    /// Product audience the accompanying bearer token targets (`tctx.audience`).
+    pub audience: String,
+    /// Typed caller and call shape.
+    pub call: CallContextCall,
+}
+
+impl CallContextSigningInput {
+    fn to_claims(
+        &self,
+        trust_domain: &str,
+        ath: String,
+        issued_at: i64,
+        expires_at: i64,
+    ) -> CallContextClaims {
+        let mut claims = CallContextClaims {
+            txn: self.call_id.clone(),
+            sub: String::new(),
+            aud: trust_domain.to_owned(),
+            iat: issued_at,
+            exp: expires_at,
+            nbf: None,
+            ath,
+            scope: None,
+            req_wl: None,
+            tctx: TransactionContext {
+                audience: self.audience.clone(),
+                declaration_digest: None,
+                service_role: None,
+                run: None,
+                schedule: None,
+                webhook: None,
+                acting_for: None,
+            },
+            rctx: RequesterContext {
+                caller_kind: CallContextCallerKind::Person,
+                via: CallVia::Page,
+                sign_in: None,
+                sign_in_issuer: None,
+                caller_role: None,
+            },
+        };
+
+        let apply_person = |claims: &mut CallContextClaims, person: &CallContextPerson| {
+            claims.sub = person.subject.clone();
+            claims.rctx.sign_in = Some(person.sign_in.clone());
+            claims.rctx.sign_in_issuer = Some(person.sign_in_issuer.clone());
+        };
+        let apply_function = |claims: &mut CallContextClaims,
+                              function: &CallContextFunction,
+                              service_role: &Option<String>| {
+            claims.scope = Some(function.function.clone());
+            claims.req_wl = Some(function.service.clone());
+            claims.tctx.declaration_digest = Some(function.declaration_digest.clone());
+            claims.tctx.service_role = service_role.clone();
+        };
+
+        match &self.call {
+            CallContextCall::DirectPageParty { person, acting_for } => {
+                apply_person(&mut claims, person);
+                claims.tctx.acting_for = Some(acting_for.clone());
+            }
+            CallContextCall::PersonFunction {
+                person,
+                function,
+                service_role,
+                acting_for,
+            } => {
+                apply_person(&mut claims, person);
+                apply_function(&mut claims, function, service_role);
+                claims.tctx.acting_for = acting_for.clone();
+            }
+            CallContextCall::ServiceFunction {
+                service,
+                function,
+                service_role,
+            } => {
+                apply_function(&mut claims, function, service_role);
+                claims.rctx.caller_kind = CallContextCallerKind::Service;
+                match service {
+                    CallContextService::Machine {
+                        client,
+                        caller_role,
+                    } => {
+                        claims.sub = client.clone();
+                        claims.rctx.via = CallVia::Machine;
+                        claims.rctx.caller_role = caller_role.clone();
+                    }
+                    CallContextService::Coordinator {
+                        client,
+                        caller_role,
+                        run,
+                    } => {
+                        claims.sub = client.clone();
+                        claims.rctx.via = CallVia::Coordinator;
+                        claims.rctx.caller_role = caller_role.clone();
+                        claims.tctx.run = Some(run.clone());
+                    }
+                    CallContextService::Schedule {
+                        client,
+                        caller_role,
+                        run,
+                        schedule,
+                    } => {
+                        claims.sub = client.clone();
+                        claims.rctx.via = CallVia::Schedule;
+                        claims.rctx.caller_role = caller_role.clone();
+                        claims.tctx.run = Some(run.clone());
+                        claims.tctx.schedule = schedule.clone();
+                    }
+                    CallContextService::QueuedWebhook {
+                        client,
+                        caller_role,
+                        run,
+                        event_id,
+                    } => {
+                        claims.sub = client.clone();
+                        claims.rctx.via = CallVia::Webhook;
+                        claims.rctx.caller_role = caller_role.clone();
+                        claims.tctx.run = Some(run.clone());
+                        claims.tctx.webhook = Some(WebhookContext {
+                            event_id: event_id.clone(),
+                            delivery: WebhookDelivery::Queued,
+                        });
+                    }
+                    CallContextService::InlineWebhook { subject, event_id } => {
+                        claims.sub = subject.clone();
+                        claims.rctx.via = CallVia::Webhook;
+                        claims.tctx.webhook = Some(WebhookContext {
+                            event_id: event_id.clone(),
+                            delivery: WebhookDelivery::Inline,
+                        });
+                    }
+                }
+            }
+        }
+
+        claims
+    }
+}
+
+/// Signed `Txn-Token` compact JWS output with redacted [`fmt::Debug`].
+#[derive(Clone)]
+pub struct SignedCallContext {
+    token: String,
+    issued_at: i64,
+    expires_at: i64,
+    key_id: String,
+}
+
+impl SignedCallContext {
+    /// The compact JWS token value for the `Txn-Token` header.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.token
+    }
+
+    /// Consume this wrapper and return the compact JWS string.
+    #[must_use]
+    pub fn into_token(self) -> String {
+        self.token
+    }
+
+    /// The `iat` timestamp signed into the token.
+    #[must_use]
+    pub const fn issued_at(&self) -> i64 {
+        self.issued_at
+    }
+
+    /// The `exp` timestamp signed into the token.
+    #[must_use]
+    pub const fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+
+    /// The `kid` written into the protected header.
+    #[must_use]
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+}
+
+impl fmt::Debug for SignedCallContext {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SignedCallContext")
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("token", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Shared ES256 signer for typed `Txn-Token` call contexts.
+#[derive(Clone)]
+pub struct CallContextSigner {
+    trust_domain: String,
+    key_id: String,
+    public_jwk: PublicJwk,
+    provider: Arc<dyn SigningProvider>,
+}
+
+impl fmt::Debug for CallContextSigner {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CallContextSigner")
+            .field("trust_domain", &self.trust_domain)
+            .field("algorithm", &SigningAlgorithm::Es256)
+            .field("readiness", &self.provider.readiness())
+            .finish_non_exhaustive()
+    }
+}
+
+fn is_valid_signing_bearer(bearer: &str) -> bool {
+    !bearer.is_empty()
+        && !bearer.bytes().any(|byte| byte.is_ascii_whitespace())
+        && !bearer.chars().any(char::is_control)
+}
+
+fn validate_signer_trust_domain(
+    trust_domain: impl Into<String>,
+) -> Result<String, CallContextSignerConfigError> {
+    let trust_domain = trust_domain.into();
+    if !is_valid_trust_domain(&trust_domain) {
+        return Err(CallContextSignerConfigError::InvalidTrustDomain);
+    }
+    Ok(trust_domain)
+}
+
+fn validate_es256_public_jwk(
+    key_id: &str,
+    public_jwk: &PublicJwk,
+) -> Result<PublicJwk, CallContextSignerConfigError> {
+    if public_jwk.kid.as_deref() != Some(key_id) {
+        return Err(CallContextSignerConfigError::KeyIdMismatch);
+    }
+    if public_jwk.kty != "EC"
+        || public_jwk.crv.as_deref() != Some("P-256")
+        || public_jwk.alg.as_deref() != Some("ES256")
+    {
+        return Err(CallContextSignerConfigError::UnsupportedAlgorithm);
+    }
+    let serialized = serde_json::to_string(public_jwk)
+        .map_err(|_| CallContextSignerConfigError::InvalidPublicKey)?;
+    let validated = PublicJwk::parse(&serialized)
+        .map_err(|_| CallContextSignerConfigError::InvalidPublicKey)?;
+    if validated.algorithm().ok() != Some(SigningAlgorithm::Es256) {
+        return Err(CallContextSignerConfigError::UnsupportedAlgorithm);
+    }
+    Ok(validated)
+}
+
+fn protected_header_within_limit(key_id: &str) -> bool {
+    let mut header = Map::new();
+    header.insert(
+        "typ".to_owned(),
+        Value::String(CALL_CONTEXT_TOKEN_TYPE.to_owned()),
+    );
+    header.insert(
+        "alg".to_owned(),
+        Value::String(SigningAlgorithm::Es256.jwa_name().to_owned()),
+    );
+    header.insert("kid".to_owned(), Value::String(key_id.to_owned()));
+    serde_json::to_vec(&Value::Object(header))
+        .is_ok_and(|bytes| bytes.len() <= CALL_CONTEXT_JWS_LIMITS.max_header_bytes)
+}
+
+impl CallContextSigner {
+    /// Construct a signer pinned to `trust_domain` and an ES256
+    /// [`SigningProvider`].
+    pub fn new(
+        trust_domain: impl Into<String>,
+        provider: Arc<dyn SigningProvider>,
+    ) -> Result<Self, CallContextSignerConfigError> {
+        let trust_domain = validate_signer_trust_domain(trust_domain)?;
+        Self::with_validated_trust_domain(trust_domain, provider)
+    }
+
+    /// Construct a signer pinned to `trust_domain` from an in-memory ES256
+    /// [`PrivateJwk`].
+    pub fn from_private_jwk(
+        trust_domain: impl Into<String>,
+        key: PrivateJwk,
+    ) -> Result<Self, CallContextSignerConfigError> {
+        let trust_domain = validate_signer_trust_domain(trust_domain)?;
+        if key.kty != "EC"
+            || key.crv.as_deref() != Some("P-256")
+            || key.algorithm().ok() != Some(SigningAlgorithm::Es256)
+        {
+            return Err(CallContextSignerConfigError::UnsupportedAlgorithm);
+        }
+        if !key.kid.as_deref().is_some_and(is_valid_kid) {
+            return Err(CallContextSignerConfigError::InvalidKeyId);
+        }
+        let local = LocalJwkSigner::new(key)
+            .map_err(|_| CallContextSignerConfigError::InvalidSigningKey)?;
+        Self::with_validated_trust_domain(trust_domain, Arc::new(local))
+    }
+
+    fn with_validated_trust_domain(
+        trust_domain: String,
+        provider: Arc<dyn SigningProvider>,
+    ) -> Result<Self, CallContextSignerConfigError> {
+        if provider.algorithm() != SigningAlgorithm::Es256 {
+            return Err(CallContextSignerConfigError::UnsupportedAlgorithm);
+        }
+        let key_id = provider.key_id();
+        if !is_valid_kid(key_id) || !protected_header_within_limit(key_id) {
+            return Err(CallContextSignerConfigError::InvalidKeyId);
+        }
+        let public_jwk = validate_es256_public_jwk(key_id, &provider.public_jwk())?;
+        Ok(Self {
+            trust_domain,
+            key_id: key_id.to_owned(),
+            public_jwk,
+            provider,
+        })
+    }
+
+    /// Configured trust domain (`aud`).
+    #[must_use]
+    pub fn trust_domain(&self) -> &str {
+        &self.trust_domain
+    }
+
+    /// Validated signing key identifier (`kid`).
+    #[must_use]
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
+    /// Validated public JWK corresponding to the active signing key.
+    #[must_use]
+    pub const fn public_jwk(&self) -> &PublicJwk {
+        &self.public_jwk
+    }
+
+    /// Current readiness reported by the underlying [`SigningProvider`].
+    #[must_use]
+    pub fn readiness(&self) -> KeyReadiness {
+        self.provider.readiness()
+    }
+
+    /// Sign a typed call context using the current wall clock and a caller-chosen
+    /// lifetime in seconds (`1..=MAX_CALL_CONTEXT_LIFETIME_SECS`).
+    pub async fn sign(
+        &self,
+        input: &CallContextSigningInput,
+        bearer: &str,
+        lifetime_secs: i64,
+    ) -> Result<SignedCallContext, CallContextSigningError> {
+        validate_lifetime(0, lifetime_secs)?;
+        let issued_at = Utc::now().timestamp();
+        let expires_at =
+            issued_at
+                .checked_add(lifetime_secs)
+                .ok_or(CallContextSigningError::InvalidClaims(
+                    CallContextValidationError::LifetimeExceedsMaximum,
+                ))?;
+        self.sign_at(input, bearer, issued_at, expires_at).await
+    }
+
+    /// Sign a typed call context for explicit `issued_at` (`iat`) and
+    /// `expires_at` (`exp`) Unix timestamps in seconds.
+    pub async fn sign_at(
+        &self,
+        input: &CallContextSigningInput,
+        bearer: &str,
+        issued_at: i64,
+        expires_at: i64,
+    ) -> Result<SignedCallContext, CallContextSigningError> {
+        if !is_valid_signing_bearer(bearer) {
+            return Err(CallContextSigningError::InvalidBearer);
+        }
+
+        let claims = input.to_claims(
+            &self.trust_domain,
+            access_token_hash(bearer),
+            issued_at,
+            expires_at,
+        );
+        claims.validate_structure()?;
+
+        let payload =
+            serde_json::to_vec(&claims).map_err(|_| CallContextSigningError::SigningFailed)?;
+        if payload.len() > CALL_CONTEXT_JWS_LIMITS.max_payload_bytes {
+            return Err(CallContextSigningError::PayloadTooLarge);
+        }
+
+        if !self.provider.readiness().is_ready() {
+            return Err(CallContextSigningError::SignerNotReady);
+        }
+        if self.provider.algorithm() != SigningAlgorithm::Es256
+            || self.provider.key_id() != self.key_id
+        {
+            return Err(CallContextSigningError::SignerMetadataMismatch);
+        }
+
+        let mut extra_header = Map::new();
+        extra_header.insert(
+            "typ".to_owned(),
+            Value::String(CALL_CONTEXT_TOKEN_TYPE.to_owned()),
+        );
+        let token = sign_compact_jws(extra_header, &payload, self.provider.as_ref())
+            .await
+            .map_err(|_| CallContextSigningError::SigningFailed)?;
+        if token.len() > CALL_CONTEXT_JWS_LIMITS.max_compact_bytes {
+            return Err(CallContextSigningError::TokenTooLarge);
+        }
+
+        Ok(SignedCallContext {
+            token,
+            issued_at,
+            expires_at,
+            key_id: self.key_id.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

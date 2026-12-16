@@ -19,7 +19,7 @@ import reference from '../../../data/generated/breg-configuration.json';
 The Base Registry Engine (BReg) client is one Rust implementation in three languages: the
 `registry-breg-client` crate (also re-exported as `registry_stack_client::breg`), the `breg`
 namespace of `@registrystack/client-node` in Node, and the `breg` module of `registry-stack-client` in
-Python. Rust does every validation and protocol check, so the three behave the same.
+Python. Rust handles validation and protocol checks for all three.
 
 Construction, the shared outcome shape, and the
 [same-key retry](../client-api/#unknown-outcomes-and-the-same-key-retry) are in the
@@ -45,9 +45,14 @@ Python spells each one in snake case. Read options are a request type in Rust, s
 `BRegListRequest`, keyword arguments in Python, and one object in Node. Mutations take positional
 arguments in all three.
 
+Only Rust offers `with_actor_statement` to derive a client that
+[states an actor for a party](../../configure/breg-access/#configure-a-service-profile-for-a-stated-actor).
+In 0.60 the Node and Python clients send neither a party nor an actor.
+
 {/* Evidence: products/breg/contracts/client-capabilities.json,
     products/breg/scripts/check_client_capabilities.py,
     crates/registry-breg-client/src/client.rs, BRegListRequest,
+    crates/registry-breg-client/README.md, with_actor_statement,
     crates/registry-breg-client-node/client.d.ts, executeRecoveredProposalStart, registryMetadata,
     crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi */}
 

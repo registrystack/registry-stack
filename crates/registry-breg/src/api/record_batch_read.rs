@@ -28,23 +28,19 @@ pub(super) async fn dispatch(
             .await;
         }
     };
-    let mut surface = match authorize_route_with_reason(&service, &route, &claims, &options) {
+    let mut surface = match admit_record_read(
+        &service,
+        &route,
+        &claims,
+        &options,
+        &headers,
+        None,
+        &correlation,
+    )
+    .await
+    {
         Ok(surface) => surface,
-        Err(RouteAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(RouteAdmissionError::Refused(refusal)) => {
-            return audited_read_concealment(
-                &service,
-                &route,
-                &options,
-                &claims,
-                None,
-                &correlation,
-                refusal,
-            )
-            .await;
-        }
+        Err(response) => return response,
     };
     if let Err(error) = super::acting_for::bind_record_acting_for(
         &service.registry,

@@ -15,7 +15,8 @@ use crate::engine::exchange::Exchange;
 /// One server-minted request identity and its effective W3C trace.
 ///
 /// The request identity remains the journal and exchange identity. A valid
-/// caller trace can influence only public correlation and trusted propagation.
+/// caller trace is used only for response and audit correlation and trusted
+/// propagation.
 #[derive(Clone, Debug)]
 pub(crate) struct RequestCorrelation {
     request_id: String,

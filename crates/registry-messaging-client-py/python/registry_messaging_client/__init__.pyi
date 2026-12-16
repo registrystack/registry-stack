@@ -134,7 +134,9 @@ MessagingErrorKind: TypeAlias = Literal[
 # The Rust client answers a code outside this catalogue as a protocol
 # failure, so the catalogue is closed.
 MessagingProblemCode: TypeAlias = Literal[
+    "acting-for.unsupported",
     "authentication.refused",
+    "call-context.invalid",
     "callback.unreadable",
     "callback.unverified",
     "content.invalid",

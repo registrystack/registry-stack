@@ -6,6 +6,8 @@
 use super::*;
 mod answers;
 pub(super) mod messages;
+use crate::audit::StatedAttribution;
+use crate::idempotency::PartyBinding;
 use crate::model::{
     CompiledAction, CompiledActionExecution, CompiledActionRoute, CompiledProposalPermission,
     CompiledRegistry, HttpMethod, ProposalOperation, ProposalParty,
@@ -297,7 +299,7 @@ pub(crate) fn authorize(
     proposal_id: Option<Uuid>,
     parties: PartySelection,
 ) -> Option<ProposalAuthority> {
-    authorize_checked(
+    let candidate = resolve_proposal_grant(
         registry,
         action,
         claims,
@@ -306,7 +308,16 @@ pub(crate) fn authorize(
         proposal_id,
         parties,
     )
-    .ok()
+    .ok()?;
+    // A document projection also checks Start for its Rebase link. Route-wide
+    // Get checks (discovery and Record links) never inherit a statement.
+    let binding = match (operation, parties) {
+        (_, PartySelection::Proposal { .. }) | (ProposalAuthorityOperation::Start, _) => {
+            acting_for::bound_statement()
+        }
+        _ => None,
+    };
+    candidate.into_authority(binding.as_ref()).ok()
 }
 
 /// Which of a profile's Proposal entries may admit the caller.
@@ -454,9 +465,78 @@ pub(crate) enum ProposalAdmissionError {
     Ambiguous(Vec<String>),
 }
 
-/// The admission of a Proposal operation. The refusal names the first check
-/// that failed, for the operator only; multiple admitting profiles without a
-/// default return [`ProposalAdmissionError::Ambiguous`].
+/// Profile resolution checks the bearer before deciding whether this request
+/// needs a statement. A statement never selects a different profile.
+struct ProposalCandidate<'a> {
+    authority: ProposalAuthority,
+    source_label: Option<&'a str>,
+}
+
+impl ProposalCandidate<'_> {
+    /// Only HTTP admission may explain a missing or unexpected statement.
+    /// Internal checks and checks after an ID lookup see a profile refusal.
+    fn into_authority(
+        mut self,
+        binding: Option<&PartyBinding>,
+    ) -> Result<ProposalAuthority, ProposalAdmissionError> {
+        self.bind(binding)
+            .map_err(|_| ProposalAdmissionError::Refused(FailedCheck::AccessProfile))?;
+        Ok(self.authority)
+    }
+
+    fn bind(&mut self, binding: Option<&PartyBinding>) -> Result<(), ProblemCode> {
+        let actor = binding.and_then(PartyBinding::stated_actor);
+        if self.source_label.is_some() != actor.is_some() {
+            return Err(if actor.is_some() {
+                ProblemCode::RequestActingForStatementNotAccepted
+            } else {
+                ProblemCode::RequestActingForStatementRequired
+            });
+        }
+        if let Some(binding) = binding {
+            let mut common = self
+                .authority
+                .common
+                .clone()
+                .with_party_binding(Some(binding.clone()));
+            // Stating grants require a verified requester client, so their
+            // audit context already identifies the service.
+            if let (Some(actor), Some(context)) = (actor, common.audit_context()) {
+                let mut context = context.clone();
+                context.stated = Some(Box::new(StatedAttribution {
+                    actor: actor.to_owned(),
+                    source_label: self.source_label.map(str::to_owned),
+                }));
+                common = common.with_audit_context(Some(context));
+            }
+            self.authority.common = common;
+        }
+        Ok(())
+    }
+}
+
+/// Registry metadata checks a specific grant without binding a party or
+/// returning authority that could be used for a Proposal operation.
+pub(super) fn check_candidate(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    claims: &VerifiedRequestClaims,
+    profile: &str,
+    operation: ProposalAuthorityOperation,
+) -> Result<(), FailedCheck> {
+    authorize_checked_profile(
+        registry,
+        action,
+        claims,
+        profile,
+        operation,
+        None,
+        PartySelection::Any,
+    )
+    .map(drop)
+}
+
+/// Ordinary admission cannot use statement grants.
 pub(crate) fn authorize_checked(
     registry: &CompiledRegistry,
     action: &CompiledAction,
@@ -466,6 +546,30 @@ pub(crate) fn authorize_checked(
     proposal_id: Option<Uuid>,
     parties: PartySelection,
 ) -> Result<ProposalAuthority, ProposalAdmissionError> {
+    resolve_proposal_grant(
+        registry,
+        action,
+        claims,
+        selected,
+        operation,
+        proposal_id,
+        parties,
+    )?
+    .into_authority(None)
+}
+
+/// The admission of a Proposal operation. The refusal names the first check
+/// that failed, for the operator only; multiple admitting profiles without a
+/// default return [`ProposalAdmissionError::Ambiguous`].
+fn resolve_proposal_grant<'a>(
+    registry: &CompiledRegistry,
+    action: &'a CompiledAction,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    operation: ProposalAuthorityOperation,
+    proposal_id: Option<Uuid>,
+    parties: PartySelection,
+) -> Result<ProposalCandidate<'a>, ProposalAdmissionError> {
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
         return Err(ProposalAdmissionError::Refused(FailedCheck::Operation));
     };
@@ -585,27 +689,27 @@ pub(crate) fn authorize_checked(
     if let Some(default_id) = default_profile_id {
         if let Some(position) = admitted
             .iter()
-            .position(|authority| authority.common.access_profile() == default_id)
+            .position(|candidate| candidate.authority.common.access_profile() == default_id)
         {
             return Ok(admitted.remove(position));
         }
     }
     let ids = admitted
         .into_iter()
-        .map(|authority| authority.common.access_profile().to_owned())
+        .map(|candidate| candidate.authority.common.access_profile().to_owned())
         .collect();
     Err(ProposalAdmissionError::Ambiguous(ids))
 }
 
-fn authorize_checked_profile(
+fn authorize_checked_profile<'a>(
     registry: &CompiledRegistry,
-    action: &CompiledAction,
+    action: &'a CompiledAction,
     claims: &VerifiedRequestClaims,
     selected: &str,
     operation: ProposalAuthorityOperation,
     proposal_id: Option<Uuid>,
     parties: PartySelection,
-) -> Result<ProposalAuthority, FailedCheck> {
+) -> Result<ProposalCandidate<'a>, FailedCheck> {
     if !claims.reaches_profile(selected) {
         return Err(FailedCheck::AccessProfile);
     }
@@ -632,7 +736,7 @@ fn authorize_checked_profile(
     {
         return Err(FailedCheck::TaskGrantMissing);
     }
-    let (profile, party, targets, task_source, profile_kind) = match operation {
+    let (profile, party, targets, task_source, profile_kind, acting_for) = match operation {
         ProposalAuthorityOperation::Start => {
             let grant = action
                 .permissions
@@ -641,6 +745,9 @@ fn authorize_checked_profile(
                     selected == grant.profile_id && grant.operations.contains(&Operation::Start)
                 })
                 .ok_or(FailedCheck::AccessProfile)?;
+            if !actions::valid_action_grant(grant) {
+                return Err(FailedCheck::AccessProfile);
+            }
             request_matches(
                 grant.principal_claim.as_deref(),
                 &grant.required_scopes,
@@ -667,11 +774,19 @@ fn authorize_checked_profile(
                 targets,
                 grant.task_grant.as_ref(),
                 grant.actor_kind,
+                grant.acting_for.as_ref(),
             )
         }
         ProposalAuthorityOperation::Lifecycle(operation) => {
             let grant = select_proposal_grant(proposal, selected, operation, parties)
                 .ok_or(FailedCheck::AccessProfile)?;
+            if grant.acting_for.is_some()
+                && (grant.actor_kind != Some(crate::contract::ActorKindSource::Service)
+                    || grant.requester_clients.is_empty()
+                    || grant.party != Some(ProposalParty::Owner))
+            {
+                return Err(FailedCheck::AccessProfile);
+            }
             if standing_agent
                 && operation == ProposalOperation::Edit
                 && grant.party != Some(crate::model::ProposalParty::Owner)
@@ -713,6 +828,7 @@ fn authorize_checked_profile(
                 targets,
                 grant.task_grant.as_ref(),
                 grant.actor_kind,
+                grant.acting_for.as_ref(),
             )
         }
     };
@@ -804,7 +920,10 @@ fn authorize_checked_profile(
         (Some(_), None) => return Err(FailedCheck::TaskGrantMissing),
         (None, Some(_)) => return Err(FailedCheck::TaskGrantScope),
     }
-    Ok(authority)
+    Ok(ProposalCandidate {
+        authority,
+        source_label: acting_for.map(|source| source.source_label.as_str()),
+    })
 }
 
 pub(super) fn selected_profile(raw: Option<&str>) -> Result<Option<String>, ()> {
@@ -1089,79 +1208,6 @@ async fn known_action_refusal(
     }
 }
 
-async fn audited_list_concealment(
-    mutations: &crate::postgres::PostgresRecordMutationService,
-    service: &HttpService,
-    claims: &VerifiedRequestClaims,
-    selected: Option<&str>,
-    correlation: &RequestCorrelation,
-    check: FailedCheck,
-) -> Response {
-    let selected_access_profile = selected.filter(|selected| {
-        service.registry.actions().actions.iter().any(|action| {
-            matches!(
-                &action.execution,
-                CompiledActionExecution::Proposal { proposal }
-                    if proposal.permissions.iter().any(|permission| {
-                        permission.profile_id == *selected
-                            && permission.operations.contains(&ProposalOperation::List)
-                    })
-            )
-        })
-    });
-    match mutations
-        .record_refusal(crate::audit::HttpRefusalAudit {
-            refusal_reason: None,
-            context: crate::audit::RequestAuditContext::from_claims(claims),
-            method: HttpMethod::Get.into(),
-            operation_id: "proposals.list",
-            target_record: None,
-            action_id: None,
-            principal: claims.principal(),
-            caller_issuer: claims.caller_issuer(),
-            selected_access_profile,
-            purpose_present: claims.purpose().is_some(),
-            acting_for: None,
-            correlation,
-        })
-        .await
-    {
-        Ok(()) => profile_not_authorized(check),
-        Err(_) => unavailable(),
-    }
-}
-
-/// The audited `400 request.acting-for-not-applicable` of a Proposal list
-/// whose admitted grants cannot be narrowed to the named party.
-async fn audited_list_acting_for_refusal(
-    mutations: &crate::postgres::PostgresRecordMutationService,
-    claims: &VerifiedRequestClaims,
-    selected: Option<&str>,
-    party: Uuid,
-    correlation: &RequestCorrelation,
-) -> Response {
-    match mutations
-        .record_refusal(crate::audit::HttpRefusalAudit {
-            refusal_reason: None,
-            context: crate::audit::RequestAuditContext::from_claims(claims),
-            method: HttpMethod::Get.into(),
-            operation_id: "proposals.list",
-            target_record: None,
-            action_id: None,
-            principal: claims.principal(),
-            caller_issuer: claims.caller_issuer(),
-            selected_access_profile: selected,
-            purpose_present: claims.purpose().is_some(),
-            acting_for: Some(party),
-            correlation,
-        })
-        .await
-    {
-        Ok(()) => super::acting_for::acting_for_not_applicable(),
-        Err(_) => unavailable(),
-    }
-}
-
 /// Collect all route-wide Proposal authorities admitted for `operation` before
 /// looking up any Proposal ID. Route-wide refusal or ambiguity does not depend
 /// on any Proposal ID.
@@ -1173,17 +1219,18 @@ async fn admitted_proposal_route_authorities(
     selected: Option<&str>,
     operation: ProposalOperation,
     method: HttpMethod,
-    acting_for: Option<Uuid>,
+    binding: Option<&PartyBinding>,
     correlation: &RequestCorrelation,
 ) -> Result<Vec<(ProposalAuthority, Option<ProposalAuthority>)>, Response> {
     let mut admitted = Vec::new();
     let mut first_refusal = None;
+    let mut statement_refusal = None;
     let mut ambiguous_profiles = BTreeSet::new();
-    for action in &service.registry.actions().actions {
+    'actions: for action in &service.registry.actions().actions {
         if !matches!(action.execution, CompiledActionExecution::Proposal { .. }) {
             continue;
         }
-        let admission = authorize_checked(
+        let admission = resolve_proposal_grant(
             &service.registry,
             action,
             claims,
@@ -1194,7 +1241,7 @@ async fn admitted_proposal_route_authorities(
         )
         .and_then(|authority| {
             if operation == ProposalOperation::Rebase {
-                authorize_checked(
+                resolve_proposal_grant(
                     &service.registry,
                     action,
                     claims,
@@ -1209,7 +1256,15 @@ async fn admitted_proposal_route_authorities(
             }
         });
         match admission {
-            Ok(pair) => admitted.push(pair),
+            Ok((mut candidate, mut start)) => {
+                for grant in std::iter::once(&mut candidate).chain(&mut start) {
+                    if let Err(code) = grant.bind(binding) {
+                        statement_refusal = Some(code);
+                        continue 'actions;
+                    }
+                }
+                admitted.push((candidate.authority, start.map(|grant| grant.authority)));
+            }
             Err(ProposalAdmissionError::Ambiguous(ids)) => {
                 ambiguous_profiles.extend(ids);
             }
@@ -1234,9 +1289,10 @@ async fn admitted_proposal_route_authorities(
         selected,
         operation,
         method,
-        acting_for,
+        binding.map(|binding| binding.party),
+        &[],
         correlation,
-        profile_not_authorized(check),
+        statement_refusal.map_or_else(|| profile_not_authorized(check), fixed_problem),
     )
     .await)
 }
@@ -1250,9 +1306,29 @@ async fn audited_proposal_route_refusal(
     operation: ProposalOperation,
     method: HttpMethod,
     acting_for: Option<Uuid>,
+    grants: &[&ProposalAuthority],
     correlation: &RequestCorrelation,
     response: Response,
 ) -> Response {
+    // With no visible target, use the first held profile and only a label
+    // shared by all held grants. If none held, all probed grants count.
+    let mut statements = grants.iter().map(|authority| {
+        authority
+            .common
+            .audit_context()
+            .and_then(|context| context.stated.as_deref())
+    });
+    let mut stated = statements.next().flatten().cloned();
+    let selected = if let Some(statement) = &mut stated {
+        if !statements
+            .all(|other| other.is_some_and(|other| other.source_label == statement.source_label))
+        {
+            statement.source_label = None;
+        }
+        Some(grants[0].common.access_profile())
+    } else {
+        selected
+    };
     let selected_access_profile = selected.filter(|selected| {
         service.registry.actions().actions.iter().any(|action| {
             matches!(
@@ -1266,10 +1342,14 @@ async fn audited_proposal_route_refusal(
         })
     });
     let operation_id = format!("proposals.{}", operation.as_str());
+    let mut context = crate::audit::RequestAuditContext::from_claims(claims);
+    if let Some(context) = &mut context {
+        context.stated = stated.map(Box::new);
+    }
     match mutations
         .record_refusal(crate::audit::HttpRefusalAudit {
             refusal_reason: None,
-            context: crate::audit::RequestAuditContext::from_claims(claims),
+            context,
             method: method.into(),
             operation_id: &operation_id,
             target_record: None,
@@ -1288,36 +1368,24 @@ async fn audited_proposal_route_refusal(
     }
 }
 
-pub(super) async fn bind_proposal_acting_for(
-    service: &HttpService,
-    mutations: &crate::postgres::PostgresRecordMutationService,
-    authority: &mut ProposalAuthority,
+fn bind_proposal_start(
+    registry: &CompiledRegistry,
+    candidate: &mut ProposalCandidate<'_>,
     claims: &VerifiedRequestClaims,
     headers: &HeaderMap,
-    method: HttpMethod,
-    correlation: &RequestCorrelation,
-) -> Result<(), Response> {
-    if let Err(error) = super::acting_for::bind_target_acting_for(headers, |party| {
+) -> Result<(), ProblemCode> {
+    acting_for::mark_acting_for_handled();
+    let binding = crate::acting_for::parse_party_binding(headers)
+        .map_err(|_| ProblemCode::RequestActingForInvalid)?;
+    candidate.bind(binding.as_ref())?;
+    if let Some(binding) = binding {
         crate::acting_for::check_acting_for_applicable(
-            &service.registry,
-            authority.acting_for_targets(),
+            registry,
+            candidate.authority.acting_for_targets(),
             claims.actor_subject().is_some(),
-        )?;
-        authority.common = authority.common.clone().with_acting_for(Some(party));
-        Ok(())
-    }) {
-        let mut refused = authority.clone();
-        refused.common = refused
-            .common
-            .with_acting_for(super::acting_for::acting_for_binding_party(&error));
-        return Err(admitted_http_refusal(
-            mutations,
-            &refused,
-            method,
-            correlation,
-            super::acting_for::acting_for_binding_problem(&error),
         )
-        .await);
+        .map_err(|_| ProblemCode::RequestActingForNotApplicable)?;
+        acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
     }
     Ok(())
 }
@@ -1339,8 +1407,8 @@ pub(super) async fn authorize_target<'a>(
     correlation: &RequestCorrelation,
 ) -> Result<(&'a CompiledAction, ProposalAuthority), Response> {
     super::acting_for::mark_acting_for_handled();
-    let acting_for = match crate::acting_for::parse_acting_for_header(headers) {
-        Ok(party) => party,
+    let binding = match crate::acting_for::parse_party_binding(headers) {
+        Ok(binding) => binding,
         Err(crate::acting_for::ActingForHeaderError::Invalid) => {
             return Err(audited_proposal_route_refusal(
                 service,
@@ -1350,12 +1418,14 @@ pub(super) async fn authorize_target<'a>(
                 operation,
                 method,
                 None,
+                &[],
                 correlation,
                 super::acting_for::acting_for_invalid(),
             )
             .await);
         }
     };
+    let acting_for = binding.as_ref().map(|binding| binding.party);
     let admitted = admitted_proposal_route_authorities(
         service,
         mutations,
@@ -1363,11 +1433,11 @@ pub(super) async fn authorize_target<'a>(
         selected,
         operation,
         method,
-        acting_for,
+        binding.as_ref(),
         correlation,
     )
     .await?;
-    if let Some(party) = acting_for {
+    let held = if let Some(party) = acting_for {
         let delegated = claims.actor_subject().is_some();
         let applicable = admitted
             .iter()
@@ -1387,7 +1457,7 @@ pub(super) async fn authorize_target<'a>(
                         .is_ok()
                     })
             })
-            .map(|(authority, _)| authority.clone())
+            .map(|(authority, _)| authority)
             .collect::<Vec<_>>();
         if applicable.is_empty() {
             return Err(audited_proposal_route_refusal(
@@ -1398,16 +1468,17 @@ pub(super) async fn authorize_target<'a>(
                 operation,
                 method,
                 Some(party),
+                &[],
                 correlation,
                 super::acting_for::acting_for_not_applicable(),
             )
             .await);
         }
         let held = mutations
-            .verify_any_proposal_acting_for_held(&applicable, party)
+            .held_proposal_grants(&applicable, party)
             .await
             .map_err(proposal_target_problem)?;
-        if !held {
+        if held.is_empty() {
             return Err(audited_proposal_route_refusal(
                 service,
                 mutations,
@@ -1416,12 +1487,40 @@ pub(super) async fn authorize_target<'a>(
                 operation,
                 method,
                 Some(party),
+                &applicable,
                 correlation,
                 super::acting_for::acting_for_not_held(),
             )
             .await);
         }
-    }
+        held
+    } else {
+        Vec::new()
+    };
+    let stated = binding
+        .as_ref()
+        .and_then(PartyBinding::stated_actor)
+        .is_some();
+    let conceal = async |authority: Option<&ProposalAuthority>| {
+        let response = concealed(FailedCheck::Visibility);
+        if let Some(authority) = authority.filter(|_| !stated) {
+            return admitted_http_refusal(mutations, authority, method, correlation, response)
+                .await;
+        }
+        audited_proposal_route_refusal(
+            service,
+            mutations,
+            claims,
+            selected,
+            operation,
+            method,
+            acting_for,
+            &held,
+            correlation,
+            response,
+        )
+        .await
+    };
     let target = mutations
         .proposal_route_target(id)
         .await
@@ -1440,22 +1539,16 @@ pub(super) async fn authorize_target<'a>(
             })
             .map(|action| (action, owner, subject))
     }) else {
-        return Err(audited_proposal_route_refusal(
-            service,
-            mutations,
-            claims,
-            selected,
-            operation,
-            method,
-            acting_for,
-            correlation,
-            concealed(FailedCheck::Visibility),
-        )
-        .await);
+        return Err(conceal(None).await);
     };
     let operation = ProposalAuthorityOperation::Lifecycle(operation);
-    let parties = mutations.party_selection(claims, &owner, subject.as_deref());
-    let mut authority = match authorize_checked(
+    // Each Action resolves its own profile, even when the caller omits one.
+    let route_authority = admitted
+        .iter()
+        .map(|(authority, _)| authority)
+        .find(|authority| authority.common.action_id() == action.id);
+    let parties = mutations.party_selection(claims, route_authority, &owner, subject.as_deref());
+    let authority = match resolve_proposal_grant(
         &service.registry,
         action,
         claims,
@@ -1463,8 +1556,11 @@ pub(super) async fn authorize_target<'a>(
         operation,
         Some(id),
         parties,
-    ) {
+    )
+    .and_then(|candidate| candidate.into_authority(binding.as_ref()))
+    {
         Ok(authority) => authority,
+        Err(_) if stated => return Err(conceal(None).await),
         Err(error) => {
             let check = match error {
                 ProposalAdmissionError::Refused(check) => check,
@@ -1485,7 +1581,7 @@ pub(super) async fn authorize_target<'a>(
             .await);
         }
     };
-    if let Some(party) = acting_for {
+    if acting_for.is_some() {
         if crate::acting_for::check_acting_for_applicable(
             &service.registry,
             authority.acting_for_targets(),
@@ -1493,30 +1589,14 @@ pub(super) async fn authorize_target<'a>(
         )
         .is_err()
         {
-            authority.common = authority.common.with_acting_for(Some(party));
-            return Err(admitted_http_refusal(
-                mutations,
-                &authority,
-                method,
-                correlation,
-                concealed(FailedCheck::Visibility),
-            )
-            .await);
+            return Err(conceal(Some(&authority)).await);
         }
-        authority.common = authority.common.with_acting_for(Some(party));
         let held = mutations
             .verify_proposal_acting_for_held(&authority)
             .await
             .map_err(proposal_target_problem)?;
         if !held {
-            return Err(admitted_http_refusal(
-                mutations,
-                &authority,
-                method,
-                correlation,
-                concealed(FailedCheck::Visibility),
-            )
-            .await);
+            return Err(conceal(Some(&authority)).await);
         }
     }
     // The task-context service is admitted by the exact accepted review
@@ -1524,17 +1604,10 @@ pub(super) async fn authorize_target<'a>(
     if operation != ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetTaskGrantContext)
         && !mutations.proposal_party_matches(&authority, &owner, subject.as_deref())
     {
-        return Err(admitted_http_refusal(
-            mutations,
-            &authority,
-            method,
-            correlation,
-            concealed(FailedCheck::Visibility),
-        )
-        .await);
+        return Err(conceal(Some(&authority)).await);
     }
-    if let Some(party) = authority.common.acting_for() {
-        super::acting_for::mark_acting_for_bound(party);
+    if let Some(binding) = authority.common.party_binding() {
+        acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
     }
     Ok((action, authority))
 }
@@ -1567,7 +1640,7 @@ pub(super) async fn start(
     if route.operation != Operation::Start || route.path != action.route {
         return concealed(FailedCheck::Visibility);
     }
-    let mut authority = match authorize_checked(
+    let mut candidate = match resolve_proposal_grant(
         &service.registry,
         action,
         &claims,
@@ -1595,19 +1668,17 @@ pub(super) async fn start(
             .await;
         }
     };
-    if let Err(response) = bind_proposal_acting_for(
-        &service,
-        mutations,
-        &mut authority,
-        &claims,
-        &headers,
-        HttpMethod::Post,
-        &correlation,
-    )
-    .await
-    {
-        return response;
+    if let Err(code) = bind_proposal_start(&service.registry, &mut candidate, &claims, &headers) {
+        return admitted_http_refusal(
+            mutations,
+            &candidate.authority,
+            HttpMethod::Post,
+            &correlation,
+            fixed_problem(code),
+        )
+        .await;
     }
+    let authority = candidate.authority;
     if !single_content_type(&headers, "application/json") {
         return admitted_http_refusal(
             mutations,
@@ -1835,7 +1906,7 @@ pub(super) async fn transition(
         Err(response) => return response,
     };
     let rebase_start_authority = if operation == ProposalOperation::Rebase {
-        match authorize_checked(
+        match resolve_proposal_grant(
             &service.registry,
             action,
             &claims,
@@ -1843,27 +1914,26 @@ pub(super) async fn transition(
             ProposalAuthorityOperation::Start,
             None,
             PartySelection::Any,
-        ) {
-            Ok(mut start_authority) => {
-                if let Some(party) = authority.common.acting_for() {
-                    if crate::acting_for::check_acting_for_applicable(
+        )
+        .and_then(|start| start.into_authority(authority.common.party_binding()))
+        {
+            Ok(start_authority) => {
+                if authority.common.party_binding().is_some()
+                    && crate::acting_for::check_acting_for_applicable(
                         &service.registry,
                         start_authority.acting_for_targets(),
                         claims.actor_subject().is_some(),
                     )
                     .is_err()
-                    {
-                        return admitted_http_refusal(
-                            mutations,
-                            &authority,
-                            HttpMethod::Post,
-                            &correlation,
-                            super::acting_for::acting_for_not_applicable(),
-                        )
-                        .await;
-                    }
-                    start_authority.common = start_authority.common.with_acting_for(Some(party));
-                    super::acting_for::mark_acting_for_bound(party);
+                {
+                    return admitted_http_refusal(
+                        mutations,
+                        &authority,
+                        HttpMethod::Post,
+                        &correlation,
+                        super::acting_for::acting_for_not_applicable(),
+                    )
+                    .await;
                 }
                 Some(start_authority)
             }
@@ -2476,9 +2546,11 @@ async fn review_read(
             Some(id),
             PartySelection::Exact(authority.party),
         )
-        .map(|mut thread| {
-            thread.common = thread.common.with_acting_for(authority.common.acting_for());
-            (Box::new(thread), text)
+        .map(|thread| {
+            (
+                Box::new(crate::mutation::for_same_request(thread, &authority)),
+                text,
+            )
         });
     }
     if answers == ReviewAnswers::Omitted || !included {
@@ -2584,9 +2656,9 @@ pub(crate) fn review_record_authorities(
             .and_then(|context| context.with_recipients(claims.recipients().clone())) else {
                 return None;
             };
-            if let Some(party) = authority.common.acting_for() {
-                context = context.with_acting_for(Some(party));
-                super::acting_for::mark_acting_for_bound(party);
+            if let Some(binding) = authority.common.party_binding() {
+                context = context.with_party_binding(Some(binding.clone()));
+                acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
             }
             if let Some(binding) = task_grant {
                 let Ok(bound) = context.with_task_grant(binding) else {
@@ -2606,6 +2678,89 @@ pub(crate) fn review_record_authorities(
     Some(records)
 }
 
+#[derive(Debug)]
+enum ProposalListRefusal {
+    Ambiguous(Vec<String>),
+    Profile(FailedCheck),
+    Statement(ProblemCode),
+}
+
+fn proposal_list_authorities(
+    registry: &CompiledRegistry,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    binding: Option<&PartyBinding>,
+) -> Result<Vec<ProposalAuthority>, ProposalListRefusal> {
+    // When no Proposal action admits the caller, the first Proposal action's
+    // refusal names the check. A registry with none refuses on the profile.
+    let mut first_refusal = None;
+    let mut statement_refusal = None;
+    let mut ambiguous_profiles = BTreeSet::new();
+    let mut authorities = Vec::new();
+    for action in &registry.actions().actions {
+        if !matches!(action.execution, CompiledActionExecution::Proposal { .. }) {
+            continue;
+        }
+        let resolve = |profile: Option<&str>, parties| {
+            resolve_proposal_grant(
+                registry,
+                action,
+                claims,
+                profile,
+                ProposalAuthorityOperation::Lifecycle(ProposalOperation::List),
+                None,
+                parties,
+            )
+        };
+        match resolve(selected, PartySelection::Any) {
+            Ok(mut candidate) => {
+                if let Err(code) = candidate.bind(binding) {
+                    statement_refusal = Some(code);
+                    continue;
+                }
+                let authority = candidate.authority;
+                // A profile's other party entry lists the Proposals it
+                // governs, under its own projection.
+                if let Some(party) = authority.party {
+                    let other = match party {
+                        ProposalParty::Owner => ProposalParty::Subject,
+                        ProposalParty::Subject => ProposalParty::Owner,
+                    };
+                    if let Ok(sibling) = resolve(
+                        Some(authority.common.access_profile()),
+                        PartySelection::Exact(Some(other)),
+                    )
+                    .and_then(|grant| grant.into_authority(binding))
+                    {
+                        authorities.push(sibling);
+                    }
+                }
+                authorities.push(authority);
+            }
+            Err(ProposalAdmissionError::Ambiguous(ids)) => {
+                ambiguous_profiles.extend(ids);
+            }
+            Err(ProposalAdmissionError::Refused(check)) => {
+                first_refusal.get_or_insert(check);
+            }
+        }
+    }
+    if !ambiguous_profiles.is_empty() {
+        return Err(ProposalListRefusal::Ambiguous(
+            ambiguous_profiles.into_iter().collect(),
+        ));
+    }
+    if authorities.is_empty() {
+        if let Some(code) = statement_refusal {
+            return Err(ProposalListRefusal::Statement(code));
+        }
+        return Err(ProposalListRefusal::Profile(
+            first_refusal.unwrap_or(FailedCheck::AccessProfile),
+        ));
+    }
+    Ok(authorities)
+}
+
 pub(super) async fn list(
     State(service): State<Arc<HttpService>>,
     Extension(correlation): Extension<RequestCorrelation>,
@@ -2616,123 +2771,70 @@ pub(super) async fn list(
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
     };
+    let refuse = async |selected: Option<&str>, party, response| {
+        audited_proposal_route_refusal(
+            &service,
+            mutations,
+            &claims,
+            selected,
+            ProposalOperation::List,
+            HttpMethod::Get,
+            party,
+            &[],
+            &correlation,
+            response,
+        )
+        .await
+    };
+    acting_for::mark_acting_for_handled();
+    let binding = match crate::acting_for::parse_party_binding(&headers) {
+        Ok(binding) => binding,
+        Err(_) => return refuse(None, None, acting_for::acting_for_invalid()).await,
+    };
+    let acting_for = binding.as_ref().map(|binding| binding.party);
     let selected = match proposal_admission_profile(raw_query.as_deref()) {
         Ok(selected) => selected,
         Err(()) => {
-            return audited_list_concealment(
-                mutations,
-                &service,
-                &claims,
+            return refuse(
                 None,
-                &correlation,
-                FailedCheck::AccessProfile,
+                None,
+                profile_not_authorized(FailedCheck::AccessProfile),
             )
             .await;
         }
     };
-    // When no Proposal action admits the caller, the first Proposal action's
-    // refusal names the check. A registry with none refuses on the profile.
-    let mut first_refusal = None;
-    let mut ambiguous_profiles = BTreeSet::new();
-    let mut authorities = Vec::new();
-    for action in &service.registry.actions().actions {
-        match authorize_checked(
-            &service.registry,
-            action,
-            &claims,
-            selected.as_deref(),
-            ProposalAuthorityOperation::Lifecycle(ProposalOperation::List),
-            None,
-            PartySelection::Any,
-        ) {
-            Ok(authority) => {
-                // A profile's other party entry lists the Proposals it
-                // governs, under its own projection.
-                if let Some(party) = authority.party {
-                    let other = match party {
-                        ProposalParty::Owner => ProposalParty::Subject,
-                        ProposalParty::Subject => ProposalParty::Owner,
-                    };
-                    if let Ok(sibling) = authorize_checked(
-                        &service.registry,
-                        action,
-                        &claims,
-                        Some(authority.common.access_profile()),
-                        ProposalAuthorityOperation::Lifecycle(ProposalOperation::List),
-                        None,
-                        PartySelection::Exact(Some(other)),
-                    ) {
-                        authorities.push(sibling);
-                    }
-                }
-                authorities.push(authority);
+    let selected = selected.as_deref();
+    let mut authorities =
+        match proposal_list_authorities(&service.registry, &claims, selected, binding.as_ref()) {
+            Ok(authorities) => authorities,
+            Err(ProposalListRefusal::Ambiguous(ids)) => {
+                return crate::correlation::ambiguous_access_profile_response(ids);
             }
-            Err(ProposalAdmissionError::Ambiguous(ids)) => {
-                ambiguous_profiles.extend(ids);
+            Err(ProposalListRefusal::Profile(check)) => {
+                return refuse(selected, None, profile_not_authorized(check)).await;
             }
-            Err(ProposalAdmissionError::Refused(check))
-                if matches!(action.execution, CompiledActionExecution::Proposal { .. }) =>
-            {
-                first_refusal.get_or_insert(check);
+            Err(ProposalListRefusal::Statement(code)) => {
+                return refuse(selected, acting_for, fixed_problem(code)).await;
             }
-            Err(ProposalAdmissionError::Refused(_)) => {}
-        }
-    }
-    if !ambiguous_profiles.is_empty() {
-        return crate::correlation::ambiguous_access_profile_response(
-            ambiguous_profiles.into_iter().collect(),
-        );
-    }
-    if authorities.is_empty() {
-        return audited_list_concealment(
-            mutations,
-            &service,
-            &claims,
-            selected.as_deref(),
-            &correlation,
-            first_refusal.unwrap_or(FailedCheck::AccessProfile),
-        )
-        .await;
-    }
-    super::acting_for::mark_acting_for_handled();
-    let acting_for = match crate::acting_for::parse_acting_for_header(&headers) {
-        Ok(party) => party,
-        Err(crate::acting_for::ActingForHeaderError::Invalid) => {
-            return admitted_http_refusal(
-                mutations,
-                &authorities[0],
-                HttpMethod::Get,
-                &correlation,
-                super::acting_for::acting_for_invalid(),
-            )
-            .await;
-        }
-    };
-    if let Some(party) = acting_for {
-        let mut applicable = Vec::new();
-        for mut authority in authorities {
-            if crate::acting_for::check_acting_for_applicable(
+        };
+    if acting_for.is_some() {
+        authorities.retain(|authority| {
+            crate::acting_for::check_acting_for_applicable(
                 &service.registry,
                 authority.acting_for_targets(),
                 claims.actor_subject().is_some(),
             )
             .is_ok()
-            {
-                authority.common = authority.common.with_acting_for(Some(party));
-                applicable.push(authority);
-            }
-        }
-        if applicable.is_empty() {
-            return audited_list_acting_for_refusal(
-                mutations,
-                &claims,
-                selected.as_deref(),
-                party,
-                &correlation,
+        });
+        // Audit a list whose admitted grants cannot be narrowed to the named party.
+        if authorities.is_empty() {
+            return refuse(
+                selected,
+                acting_for,
+                acting_for::acting_for_not_applicable(),
             )
             .await;
         }
-        authorities = applicable;
     }
     let query = match parse_proposal_list_query(raw_query.as_deref()) {
         Ok(query) => query,
@@ -2752,22 +2854,20 @@ pub(super) async fn list(
     });
     // Whether a title read can be narrowed depends on the caller's grants,
     // so this refusal is audited like the one above.
-    if let Some(party) = acting_for.filter(|_| {
-        titles
+    if acting_for.is_some()
+        && titles
             .as_ref()
             .is_some_and(|titles| titles.refuses_acting_for(&authorities))
-    }) {
-        return audited_list_acting_for_refusal(
-            mutations,
-            &claims,
-            selected.as_deref(),
-            party,
-            &correlation,
+    {
+        return refuse(
+            selected,
+            acting_for,
+            acting_for::acting_for_not_applicable(),
         )
         .await;
     }
-    if let Some(party) = acting_for {
-        super::acting_for::mark_acting_for_bound(party);
+    if let Some(binding) = binding {
+        acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
     }
     match mutations
         .list_proposals(&authorities, &query, &claims, &correlation, titles)
@@ -2904,8 +3004,227 @@ fn parse_proposal_list_query(raw: Option<&str>) -> Result<ProposalListQuery, Que
 }
 
 #[cfg(test)]
-mod party_tests {
+mod tests {
     use super::*;
+
+    fn stating_owner() -> (crate::contract::RegistryProject, VerifiedRequestClaims) {
+        use crate::contract::{ActingForSource, ActorKindSource};
+        use registry_platform_oidc::ActorKind;
+
+        let mut project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../../products/breg/examples/household-head/registry.yaml"
+        ))
+        .unwrap();
+        let profile = project
+            .access_profiles
+            .iter_mut()
+            .find(|p| p.id == "household-head")
+            .unwrap();
+        profile.actor_kind = Some(ActorKindSource::Service);
+        profile.requester_clients = ["client".to_owned()].into();
+        let marker = Some(ActingForSource {
+            source_label: "applications".into(),
+        });
+        for grant in &mut profile.permissions.entities {
+            grant.acting_for = marker.clone();
+        }
+        profile.permissions.actions[0].acting_for = Some(ActingForSource {
+            source_label: "filing".into(),
+        });
+        profile.permissions.proposals[0].acting_for = marker;
+        let claims = VerifiedRequestClaims::authenticated(
+            "sub",
+            "service",
+            ["registry:households:act".to_owned()].into(),
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap()
+        .with_contextual_authority(
+            Some(ActorKind::Service),
+            Some("client".into()),
+            None,
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        (project, claims)
+    }
+
+    fn assert_stated_audit(authority: &ProposalAuthority, label: &str) {
+        let stated = authority
+            .common
+            .audit_context()
+            .and_then(|context| context.stated.as_deref())
+            .expect("admitted statement");
+        assert!(stated.actor == "actor");
+        assert!(stated.source_label.as_deref() == Some(label));
+    }
+
+    #[test]
+    fn proposal_list_preserves_the_stated_owner_on_explicit_and_implicit_profiles() {
+        let (project, claims) = stating_owner();
+        let registry =
+            crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap();
+        let binding = PartyBinding::stated(Uuid::from_u128(42), "actor");
+        for selected in [Some("household-head"), None] {
+            for missing in [None, Some(&PartyBinding::direct(binding.party))] {
+                assert!(matches!(
+                    proposal_list_authorities(&registry, &claims, selected, missing),
+                    Err(ProposalListRefusal::Statement(
+                        ProblemCode::RequestActingForStatementRequired
+                    ))
+                ));
+            }
+            let authorities =
+                proposal_list_authorities(&registry, &claims, selected, Some(&binding))
+                    .expect("eligible owner can list");
+            assert_eq!(authorities.len(), 1);
+            let owner = &authorities[0];
+            assert_eq!(owner.party, Some(ProposalParty::Owner));
+            assert!(owner.common.party_binding() == Some(&binding));
+            assert!(owner.common.principal() == claims.principal().unwrap());
+            assert_stated_audit(owner, "applications");
+            assert!(!owner.person);
+        }
+    }
+
+    #[test]
+    fn proposal_list_never_uses_a_statement_to_choose_a_profile() {
+        use crate::contract::{ActionExecutionSource, ProposalSubjectSource};
+
+        let (mut project, claims) = stating_owner();
+        let ActionExecutionSource::Proposal { proposal } = &mut project.actions[0].execution else {
+            panic!("expected Proposal action");
+        };
+        proposal.subject = Some(ProposalSubjectSource {
+            input: "programme".into(),
+            field: None,
+        });
+        let mut ordinary = project
+            .access_profiles
+            .iter()
+            .find(|p| p.id == "household-head")
+            .unwrap()
+            .clone();
+        ordinary.id = "ordinary".into();
+        ordinary.actor_kind = None;
+        ordinary.permissions.entities.clear();
+        ordinary.permissions.actions.clear();
+        ordinary.permissions.proposals[0].acting_for = None;
+        let mut subject = ordinary.permissions.proposals[0].clone();
+        subject.party = Some(ProposalParty::Subject);
+        subject.operations = [ProposalOperation::Get, ProposalOperation::List].into();
+        ordinary.permissions.proposals.push(subject);
+        project
+            .entities
+            .iter_mut()
+            .find_map(|entity| entity.membership.as_mut())
+            .unwrap()
+            .profiles
+            .insert(ordinary.id.clone());
+        project.access_profiles.push(ordinary);
+        let registry =
+            crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap();
+        let binding = PartyBinding::stated(Uuid::from_u128(42), "actor");
+        for request in [None, Some(&binding)] {
+            assert!(matches!(
+                proposal_list_authorities(&registry, &claims, None, request),
+                Err(ProposalListRefusal::Ambiguous(ids)) if ids.len() == 2
+            ));
+            assert!(matches!(
+                proposal_list_authorities(&registry, &person(), Some("household-head"), request),
+                Err(ProposalListRefusal::Profile(_))
+            ));
+        }
+        assert!(matches!(
+            proposal_list_authorities(&registry, &claims, Some("ordinary"), Some(&binding)),
+            Err(ProposalListRefusal::Statement(
+                ProblemCode::RequestActingForStatementNotAccepted
+            ))
+        ));
+        let direct = PartyBinding::direct(binding.party);
+        let ordinary =
+            proposal_list_authorities(&registry, &claims, Some("ordinary"), Some(&direct)).unwrap();
+        assert_eq!(ordinary.len(), 2);
+        for party in [ProposalParty::Owner, ProposalParty::Subject] {
+            assert!(ordinary.iter().any(|grant| grant.party == Some(party)
+                && grant.common.party_binding() == Some(&direct)
+                && !grant.person));
+        }
+    }
+
+    #[tokio::test]
+    async fn derived_owner_get_requires_the_bound_statement_and_keeps_the_service_principal() {
+        use tower::ServiceExt;
+
+        let (project, claims) = stating_owner();
+        let registry =
+            crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap();
+        let party = Uuid::from_u128(42);
+        let app = Router::new()
+            .route(
+                "/",
+                axum::routing::get(move |headers: HeaderMap| async move {
+                    let get = |id, parties| {
+                        authorize(
+                            &registry,
+                            &registry.actions().actions[0],
+                            &claims,
+                            Some("household-head"),
+                            ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
+                            id,
+                            parties,
+                        )
+                    };
+                    let owner = PartySelection::Proposal {
+                        owner: true,
+                        subject: false,
+                    };
+                    let id = Some(Uuid::from_u128(1));
+                    assert!(get(id, owner).is_none());
+                    let mut start = resolve_proposal_grant(
+                        &registry,
+                        &registry.actions().actions[0],
+                        &claims,
+                        None,
+                        ProposalAuthorityOperation::Start,
+                        None,
+                        PartySelection::Any,
+                    )
+                    .unwrap();
+                    bind_proposal_start(&registry, &mut start, &claims, &headers).unwrap();
+                    assert_stated_audit(&start.authority, "filing");
+                    // Discovery and Record links perform a route-wide Get check.
+                    assert!(get(None, PartySelection::Any).is_none());
+                    let authority = get(id, owner).expect("bound owner Get");
+                    assert_stated_audit(&authority, "applications");
+                    assert!(authority.common.principal() == claims.principal().unwrap());
+                    assert!(
+                        authority.common.party_binding() == start.authority.common.party_binding()
+                    );
+                    assert!(authority
+                        .common
+                        .party_binding()
+                        .is_some_and(|binding| binding.party == party
+                            && binding.stated_actor() == Some("actor")));
+                    assert!(!authority.person && !authority.receives_review_answers);
+                    StatusCode::OK
+                }),
+            )
+            .layer(middleware::from_fn(acting_for::enforce_acting_for_header));
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/")
+                    .header(crate::acting_for::ACTING_FOR_HEADER, party.to_string())
+                    .header(ACTING_FOR_ACTOR_HEADER, "actor")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 
     fn person() -> VerifiedRequestClaims {
         VerifiedRequestClaims::authenticated_with_actor_kind(

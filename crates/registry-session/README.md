@@ -25,7 +25,8 @@ from v0.52.0. Use the digest from the verified release manifest.
 `registry-session --runtime-config /absolute/path/session-runtime.yaml`
 starts two listeners. `listener.bind` serves the browser-facing
 `/session/sign-in`, `/session/callback`, `/session/sign-out`,
-`/session/signed-out` and `/session/me` routes behind the gateway.
+`/session/signed-out`, `/session/me` and `/session/acting-for` routes behind
+the gateway.
 `checkListener` serves the gateway's per-call check under `/check/`, plus
 `/healthz` and `/readyz`. Keep that second listener private to the gateway.
 A Casework module with `sourceReads` requires the loopback
@@ -91,6 +92,29 @@ URL in Chrome with `listener.tlsTermination` set to `development-loopback`
 and a process that declares development. A production process refuses ID and
 access tokens marked `registry_posture: development` on sign-in and renewal.
 
+## Call context signing
+
+Every `functions` block needs `serviceId`. If any function admits a `page`,
+`machine` or `coordinator` caller, Session also requires the top-level
+`callContext.signingKeyRef`. With public callers only or no functions, you
+can omit the key unless you need [acting for a party](#acting-for-a-party).
+
+Use a dedicated `secret:file/` reference to an owner-only private EC P-256
+JWK with explicit `alg: ES256` and a nonblank `kid` (at most 1024 bytes,
+no control characters). Keep it separate from sign-in, product token
+exchange, service identity and development product signing keys. The runtime
+check rejects shared references. Startup also compares public key thumbprints
+and refuses the same key under different references.
+
+`registry-session --runtime-config /absolute/path/session-runtime.yaml call-context public-jwks`
+validates the runtime file under the declared posture and resolves only the
+context key. It opens no listener or audit journal and makes no network call.
+Standard output contains one JSON Web Key Set with only the public key.
+Share only that output after exit 0. Posture warnings go to standard error.
+An invalid runtime file, absent reference or unusable key leaves standard
+output empty and exits 1. Missing `--runtime-config` or conflicting posture
+declarations exit 2. Export cannot detect key reuse across different files.
+
 ## External identity provider
 
 For a kind that signs in at an external provider, configure
@@ -129,16 +153,18 @@ client registration preserves subjects before switching to it.
 ## Answers a page can recognise
 
 A page request without the required kind of session redirects to sign-in.
-Every other answer of the service's own is a problem. Problem `type` URIs
-start with `https://id.registrystack.org/problems/registry-platform/session/`
-and end with the suffix below. Each problem carries the matching `session.*`
-code.
+Every other answer of the service's own is a problem carrying
+`registry-session-answer: 1`. Problem `type` URIs start with
+`https://id.registrystack.org/problems/registry-platform/session/` and end
+with the `session.*` suffix below, except `acting-for.unsupported`, the sole
+Session problem outside the `session.` prefix, whose `type` URI is
+`https://id.registrystack.org/problems/registry-platform/acting-for/unsupported`.
 
 | Code | Status | When |
 | --- | --- | --- |
-| `session.expired` | 401 | A module or function call without a live session, or a pass-door call with a pass whose session ended. |
-| `session.refused` | 403 | A refused route, origin, kind or browser header. |
-| `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, a signed function call or pass swap cannot be audited, the audit journal is unavailable for a public function admission or swap, or the gateway cannot reach the service on a `/session/` route. |
+| `session.expired` | 401 | A module, function or `/session/acting-for` call without a live session, or a pass-door call with a pass whose session ended. |
+| `session.refused` | 403 | A refused route, origin, kind or browser header (including caller-sent `Registry-Acting-For`, `Registry-Acting-For-Actor` or `Txn-Token`). |
+| `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, a signed function call, pass swap or `PUT /session/acting-for` choice cannot be audited, the audit journal is unavailable for a public function admission or swap, call-context signing is unavailable, or the gateway cannot reach the service on a `/session/` route. |
 | `session.busy` | 503 | The store is full at sign-in or a function call finds its session, its function or the pass table at the `functions.passes` bounds. Carries `Retry-After: 1`. |
 | `session.call-ended` | 403 | A pass-door call with a pass of this start that is unknown, given back or past its deadline. |
 | `session.declaration-mismatch` | 409 | A swap on a live pass whose `registry-declaration-digest` is not the hex of `functions.declarationDigest`, or is missing or repeated: the function's bundle was built from another declaration of the service. |
@@ -146,6 +172,8 @@ code.
 | `session.coordinator-timeout` | 504 | A verified Coordinator caller had no time left to start. |
 | `session.restarted` | 503 | A pass-door call with a pass from before the service restarted. Carries `Retry-After: 1`. |
 | `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
+| `session.acting-for-invalid` | 400 | `PUT /session/acting-for` did not supply a valid JSON object (at most 4 KiB, exact `register` and `party` keys, no unknown or duplicate keys) naming a configured `breg` module's resolved audience and a canonical lowercase party UUID. |
+| `acting-for.unsupported` | 403 | `PUT /session/acting-for` on a Session without `callContext.signingKeyRef`, a direct page call or `asCaller` pass swap with a chosen party to a module whose declared `product` is neither `breg` nor `documents`, or a Casework review read while a party is chosen. |
 | `session.rate-limited` | 429 | A sign-in, `/session/me`, unsigned public page or public function, machine capacity, or `functions.serviceCallsPerPerson` rate limit. |
 | `session.not-found` | 404 | No such public session route, or, with a function declared, a path under `/api/functions/` that no function holds. That answer is no function call: it carries no `Registry-Call-Id` and writes no audit record. |
 | `session.method-not-allowed` | 405 | The public session route does not take that method. |
@@ -203,6 +231,102 @@ refuses prefixes such as `/a/b/` and `/a-b/`, which both become `page-a-b`.
 | Finding | Meaning and recovery |
 | --- | --- |
 | `platform.session-runtime.route-name-collision` | Two prefixes derive the same gateway route name. The finding points at the second prefix and names both. Change one prefix so the names differ. |
+
+## Acting for a party
+
+A signed-in person can select a party on their live session when the runtime
+declares `callContext.signingKeyRef` (a dedicated `secret:file/` private ES256
+P-256 JWK with a non-empty `kid`). Send `Registry-Client: page` on every
+request from the signed-in page, including `GET` and `DELETE`.
+
+1. Before choosing a party, use `GET <breg-module-prefix>v1/acting-for/parties`
+   through the configured BReg module (for example
+   `GET /api/registry/v1/acting-for/parties`). On `200`, read the JSON
+   response as `list`. Stop if the list is empty or its top-level `register`
+   is missing or empty. Let the person pick an item (`selected`) from
+   `list.parties`.
+2. Send `PUT /session/acting-for` with `Content-Type: application/json` and a
+   JSON object setting `register` to `list.register` and `party` to
+   `selected.party`. Stop unless the response is `204`. A refusal can leave
+   an earlier choice in place.
+3. Immediately read `GET /session/me`. Proceed only on `200` with
+   `actingFor.register` and `actingFor.party` matching the submitted pair
+   exactly.
+
+To switch, repeat steps 2 and 3 with another item from the original list.
+BReg refuses the list request while a party is chosen. To act in the
+person's own name again, send `DELETE /session/acting-for` and wait for
+`204`. Then `GET /session/me` reports `actingFor: null` and the page can
+read the list again.
+
+`PUT /session/acting-for` evaluates these checks in order and stops at the first
+failure:
+
+1. If the same-origin entry rule fails (neither `Origin` equal to `publicOrigin`
+   nor `Registry-Client: page` when `Origin` is absent, or `Sec-Fetch-Site` is
+   present and not `same-origin`): `403 session.refused`.
+2. If no live session cookie is present: `401 session.expired`.
+3. If no `callContext.signingKeyRef` is configured: `403 acting-for.unsupported`.
+4. If the body is not a JSON object of at most 4 KiB with exact `register` and
+   `party` string members (no unknown or duplicate keys, not an array), or
+   `party` is not a canonical lowercase hyphenated UUID:
+   `400 session.acting-for-invalid`.
+5. If `register` does not equal the exact resolved token audience
+   (`RuntimeConfig::module_audience`, where `audience: person` resolves to
+   `personAudience`) of a configured module with `product: breg` (a BReg module
+   with `signIns: []` still counts, and a Session with no `breg` module refuses
+   every `PUT`): `400 session.acting-for-invalid`.
+6. Acquire the per-session choice lock (separate from renewal). If the session
+   ended while waiting, answer `401 session.expired`. If the stored pair already
+   matches, answer `204` without writing to the journal.
+7. For a new choice, write both halves of `acting-for-set` before storing it.
+   If either half fails, answer `503 session.unavailable`, store nothing, and
+   keep any earlier choice unchanged.
+8. Store the choice and answer `204`. If the session ended between writing the
+   entry and storing the choice, write a best-effort compensating
+   `acting-for-set` (`outcome: refused`, `reason: expired`, logged on failure)
+   and answer `401 session.expired`.
+
+`DELETE /session/acting-for` still enforces the same-origin entry rule
+(`403 session.refused`) and live session (`401 session.expired`), takes the
+choice lock, removes any stored pair, writes `acting-for-cleared` if one was
+removed, and answers `204`. A clear is never refused for the audit journal: a
+write failure is logged in fixed text and the `204` proceeds. No-ops (`PUT` of
+the already-stored pair, and `DELETE` with no stored choice including on a
+keyless Session) write nothing and answer `204` even during a journal outage.
+Other methods on `/session/acting-for` answer `405 session.method-not-allowed`.
+Any failed `PUT` leaves the earlier choice unchanged. Once acquired, the choice
+lock completes inside a detached task so a disconnecting caller cannot leave a
+journal entry without its store step, while a caller that disconnects before
+acquiring the lock never queues a delayed change. `GET /session/me` and
+sign-out never take the choice lock.
+
+Session makes no mandate decision and looks nothing up at the register. Each
+product decides mandate validity on every call. A session's chosen party lives
+until replaced, cleared, or the session ends. A function pass snapshots the
+choice at admission and keeps it until the pass ends (at most `timeoutSeconds`,
+up to 60 s, or immediately if the session ends), independent of any later `PUT`
+or `DELETE`. While a party is chosen, Session decides by the destination
+module's declared `product` alone:
+
+- Direct page calls and `asCaller` pass swaps to `breg` or `documents` sign
+  `tctx.actingFor` into a per-request `Txn-Token` (60 s lifetime on direct
+  calls, capped at `min(iat + 60, ceil(wall_now + remaining))` on pass swaps)
+  and attach `Registry-Acting-For`.
+- `asService` pass swaps carry `tctx.actingFor` only to `coordinator`, with no
+  `Registry-Acting-For` header. `asService` swaps to other products omit the
+  party and proceed.
+- Direct page calls or `asCaller` swaps to any other module (including
+  `coordinator` or a module with no declared `product`) and Casework
+  review-door reads refuse with `403 acting-for.unsupported` before forwarding.
+
+Session refuses caller-supplied `Registry-Acting-For`,
+`Registry-Acting-For-Actor`, or `Txn-Token` even when the value is empty.
+Pages, function hosts, and Casework review requests receive
+`403 session.refused`. Machine and Coordinator callers receive
+`401 session.refused` with `WWW-Authenticate: Bearer`. Every allow answer
+either sets Session's own value or removes each of the three headers
+(never both, and Session never sets `Registry-Acting-For-Actor`).
 
 ## Casework source reads
 
@@ -487,6 +611,8 @@ counts under `registry-session-public-audit/v1` instead, described below):
 | `sign-in` | For each sign-in the service completes (`ok`) or refuses after a valid pending sign-in (`refused`). |
 | `sign-out` | For each sign-out, `ok` or `revocation-failed`. |
 | `session-ended` | For some ends of a session without a sign-out, such as a renewal the issuer refused. |
+| `acting-for-set` | For each choice of a party, `ok`, written before the choice takes effect. `refused` if the session ended first. |
+| `acting-for-cleared` | For each clear, `ok`, written after it takes effect. Never refused for the journal: one the journal refuses is logged. |
 | `function-admit` | For a signed function call (page, machine or Coordinator), admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
 | `function-swap` | For each swap presented with a live signed pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
 | `function-end` | Once per signed pass, when the service lets the pass go: at its deadline, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
@@ -496,7 +622,12 @@ counts under `registry-session-public-audit/v1` instead, described below):
 A refusal that needs no signed-in caller writes nothing: an entry-rule
 failure, a missing session, a path no function holds, or a swap presented
 with an unknown, given-back or expired pass, or none. So an anonymous flood
-cannot fill the audit disk. Records for a signed-in person name the
+cannot fill the audit disk. A refused change of the chosen party writes nothing
+either: Session decides nothing about the party. A no-op (`DELETE` with no
+choice, or `PUT` of the stored pair) and direct page calls (including a direct
+call refused with `acting-for.unsupported`) also write nothing. Ending a
+session while a party is chosen writes no `acting-for-cleared` entry: the
+choice ends with the session. Records for a signed-in person name the
 `signIn`, `clientPseudonym` and `principalPseudonym` alongside
 `event`, `action` and `outcome`. A function call record adds:
 
@@ -520,6 +651,29 @@ cannot fill the audit disk. Records for a signed-in person name the
 | `ended` | end | Why the pass stopped working, the first of: `released` (the host gave it back), `deadline`, `session-ended` (its session ended while it was live), `stopped` (the service stopped while it was live). |
 | `swaps` | end | Each module the pass reaches, with `ok` and `refused` counts of the swaps presented to it. Swaps presented after the pass stopped working, until its deadline, count as refused. |
 | `status` | end | The `registry-function-status` the release sent, when it is a three-digit HTTP status. |
+
+Party members appear on choice records and on party-bound function records:
+
+| Member | In | Value |
+| --- | --- | --- |
+| `actingForRegister` | `acting-for-set`, `acting-for-cleared`, `function-admit`, `function-swap` | The configured BReg module's resolved audience, in clear. |
+| `actingForReference` | `acting-for-set`, `acting-for-cleared`, `function-admit`, `function-swap` | Keyed reference over `[register, party]` under the journal's audit key and class label `session-acting-for-v1`. Never the raw party UUID. |
+| `previousActingForRegister`, `previousActingForReference` | `acting-for-set` | The replaced pair (same clear register and keyed reference), present only when replacing a different stored pair on the same session. |
+
+On `function-admit`, the party members appear whenever the session held a
+choice, including on journaled admission refusals. On `function-swap`, the
+party members appear only when Session signed that party into the swap's call
+context (`asCaller` to `breg` or `documents`, or `asService` to `coordinator`),
+on both the `ok` record and any linked `credentialWithheldFor` refusal, and are
+absent on every other swap record (including `asService` swaps to other
+products, swaps refused with `acting-for.unsupported`, and signing refusals).
+Like `principalPseudonym`, keyed party references use this journal's own audit
+key and do not compare across logs. `source-swap` (including review-door
+refusals with `acting-for.unsupported`), `function-end`, `sign-in`, `sign-out`,
+`session-ended`, and `service-token` carry no party members, and no raw party
+UUID, mandate, role, or register answer appears in the journal. For auditors:
+after a clear, a pass admitted earlier still carries the party until it ends,
+so a `function-swap` with party members can follow an `acting-for-cleared`.
 
 If an admitted call times out before reaching the function, Session omits `function-swap` and writes `function-end` with `ended: deadline` and no `status`.
 A pass that stopped working stays known until its deadline, so the door can
@@ -642,23 +796,27 @@ generated Lua head filter computes the same value, and tests hold the two
 equal.
 
 When the audit destination fails, the journal's writer stops, and every
-signed admission and swap (and every journaled refusal of either) and every
-public function admission and pass swap is answered with `session.unavailable`.
+signed admission and swap (and every journaled refusal of either), every
+public function admission and pass swap, and every new choice of a party
+(`PUT /session/acting-for`) is answered with `session.unavailable`.
 Public function admissions refused for an unavailable journal increment the
 in-memory `failed` count, subject to the two-minute memory cap and flush
 behaviour above. Module calls and public pages do not
-use the journal and keep working. The next call that needs the journal opens
-the configured destination again, at most once a second. For a file, the
-stopped writer is dropped first, so its single-writer lock is free once the
-entries begun on it settle. Once the destination takes entries again,
-admissions and swaps go ahead without a restart. Each failed attempt logs one
-error and each reopen one warning, and neither names the path.
+use the journal and keep working, and a clear (`DELETE /session/acting-for`)
+and a sign-out go ahead without it (still enforcing their normal entry rule
+and, for a clear, a live session). No-op `PUT` of the already-stored pair and
+`DELETE` with no choice also succeed without writing. The next call that needs
+the journal opens the configured destination again, at most once a second. For
+a file, the stopped writer is dropped first, so its single-writer lock is free
+once the entries begun on it settle. Once the destination takes entries again,
+admissions, swaps and party choices go ahead without a restart. Each failed
+attempt logs one error and each reopen one warning, and neither names the path.
 
 The first entry a reopened journal writes, before any call's entry, records
 the gap: action `journal-resumed` with `faultBegan`, the time of the first
-failed write in RFC 3339 UTC. The entry's own `time` closes the gap. A
-reopened writer that cannot take that entry is dropped, and calls stay
-refused.
+failed write in RFC 3339 UTC. The entry's own `time` closes the gap and marks
+the window in which a clear or sign-out entry can be missing. A reopened writer
+that cannot take that entry is dropped, and calls stay refused.
 
 `/readyz` on the check and pass listeners stays 200 through a fault, so a
 probe never takes the gateway out with the service. Its body names the
@@ -674,6 +832,7 @@ unaffected.
 | `platform.session-runtime.prefix-holds-release-path` | A module or page prefix holds `/registry-call-pass`. Choose another prefix. |
 | `platform.session-runtime.function-module-unknown` | An `asCaller` entry names a module that `modules` does not declare. |
 | `platform.session-runtime.function-module-without-product` | An `asCaller` entry names a module without a `product`. |
+| `platform.session-runtime.function-product-not-callable` | A non-public function's `asCaller` or `asService.products` names a module whose `product` is not callable from a service function (such as `evidence-oid4vp`). Remove it from the function, or reach that module from a page instead. |
 | `platform.session-runtime.function-module-not-admitted` | An `asCaller` entry names a module that admits none of the function's `callers.page.signIns` kinds, so the function could never reach the product. Name another module, or add a caller kind to the module's `signIns`. |
 | `platform.session-runtime.function-product-repeated` | A function names the same `product` twice in `asCaller`. Name it once. |
 | `platform.session-runtime.function-product-two-modules` | Two functions reach one `product` through different modules, but the internal door has one route per product. Use the same module in both. |

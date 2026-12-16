@@ -1376,15 +1376,16 @@ pub(crate) fn openapi_action_operation(
     entities: &BTreeMap<String, CompiledEntity>,
     access_profiles: OpenApiAccessProfiles<'_>,
 ) -> Value {
+    let action_profiles = access_profiles.route_profiles(&route.access_profiles);
+    let summary = action_acting_for_summary(route, action, entities, action_profiles);
+    let acting_for_mode = summary.header_mode(route.kind != ActionRouteKind::Availability, true);
+    let mut action_metadata = action_metadata_entry(action, access_profiles);
+    if !matches!(access_profiles, OpenApiAccessProfiles::All) && !summary.has_ordinary {
+        action_metadata["routes"]["availability"] = Value::Null;
+    }
     let mut operation = Map::from_iter([
         ("operationId".to_owned(), json!(route.id)),
-        (
-            "x-registry-action".to_owned(),
-            public_action_metadata_entry(
-                action,
-                selected_profile_from_access_profiles(access_profiles),
-            ),
-        ),
+        ("x-registry-action".to_owned(), action_metadata),
         (
             "x-registry-operation".to_owned(),
             json!(operation_name(route.operation)),
@@ -1409,6 +1410,17 @@ pub(crate) fn openapi_action_operation(
         OpenApiAccessProfiles::Selected(profile) => {
             operation.insert("x-registry-accessProfile".to_owned(), json!(profile));
         }
+        OpenApiAccessProfiles::Admitted(profiles) => {
+            operation.insert("x-registry-accessProfiles".to_owned(), json!(profiles));
+            let default_profile = route
+                .default_access_profile
+                .as_deref()
+                .filter(|id| profiles.iter().any(|profile| profile == id));
+            operation.insert(
+                "x-registry-defaultAccessProfile".to_owned(),
+                json!(default_profile),
+            );
+        }
     }
     let mut parameters = vec![
         header_parameter(
@@ -1429,30 +1441,8 @@ pub(crate) fn openapi_action_operation(
     }
     let capabilities =
         immediate_action_problem_capabilities(route, action, entities, access_profiles);
-    let append_acting_for = if action.execution.is_proposal() {
-        match access_profiles {
-            OpenApiAccessProfiles::All => action.permissions.iter().any(|permission| {
-                permission
-                    .entity_target_locks()
-                    .any(|target| !target.membership_boundaries.is_empty())
-            }),
-            OpenApiAccessProfiles::Selected(profile) => action
-                .permissions
-                .iter()
-                .filter(|permission| permission.profile_id == profile)
-                .any(|permission| {
-                    permission
-                        .entity_target_locks()
-                        .any(|target| !target.membership_boundaries.is_empty())
-                }),
-        }
-    } else {
-        capabilities.may_use_acting_for
-    };
     let mut responses = action_operation_responses(route, action, capabilities);
-    if append_acting_for {
-        append_acting_for_headers(&mut parameters, &mut responses);
-    }
+    append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
     operation.insert("parameters".to_owned(), Value::Array(parameters));
     operation.insert(
         "requestBody".to_owned(),
@@ -1632,11 +1622,29 @@ pub(crate) fn public_action_metadata_entry(
     action: &CompiledAction,
     selected_profile: Option<&str>,
 ) -> Value {
+    action_metadata_entry(
+        action,
+        match selected_profile {
+            Some(profile) => OpenApiAccessProfiles::Selected(profile),
+            None => OpenApiAccessProfiles::All,
+        },
+    )
+}
+
+fn action_metadata_entry(
+    action: &CompiledAction,
+    access_profiles: OpenApiAccessProfiles<'_>,
+) -> Value {
     let condition_inputs = action_condition_inputs(action);
-    let selected_result_effects = action_selected_result_effects(action, selected_profile);
-    let access = match selected_profile {
-        Some(profile) => json!({"selectedProfile": profile}),
-        None => json!({"accessProfiles": action_profile_ids(action)}),
+    let selected_result_effects = action_selected_result_effects(action, access_profiles);
+    let selected_profile = match access_profiles {
+        OpenApiAccessProfiles::Selected(profile) => Some(profile),
+        OpenApiAccessProfiles::All | OpenApiAccessProfiles::Admitted(_) => None,
+    };
+    let access = match access_profiles {
+        OpenApiAccessProfiles::Selected(profile) => json!({"selectedProfile": profile}),
+        OpenApiAccessProfiles::All => json!({"accessProfiles": action_profile_ids(action)}),
+        OpenApiAccessProfiles::Admitted(profiles) => json!({"accessProfiles": profiles}),
     };
     let mut metadata = json!({
         "id": action.id,
@@ -2056,15 +2064,6 @@ fn action_input_metadata(input: &CompiledActionInput, handler: bool) -> Value {
     metadata
 }
 
-fn selected_profile_from_access_profiles(
-    access_profiles: OpenApiAccessProfiles<'_>,
-) -> Option<&str> {
-    match access_profiles {
-        OpenApiAccessProfiles::All => None,
-        OpenApiAccessProfiles::Selected(profile) => Some(profile),
-    }
-}
-
 fn action_profile_ids(action: &CompiledAction) -> Vec<String> {
     action
         .permissions
@@ -2077,16 +2076,22 @@ fn action_profile_ids(action: &CompiledAction) -> Vec<String> {
 
 fn action_selected_result_effects(
     action: &CompiledAction,
-    selected_profile: Option<&str>,
+    access_profiles: OpenApiAccessProfiles<'_>,
 ) -> BTreeSet<String> {
-    match selected_profile {
-        Some(profile) => action
+    match access_profiles {
+        OpenApiAccessProfiles::All => action.result_effects.clone(),
+        OpenApiAccessProfiles::Selected(profile) => action
             .permissions
             .iter()
             .filter(|grant| grant.profile_id == profile)
             .flat_map(|grant| grant.results.iter().cloned())
             .collect(),
-        None => action.result_effects.clone(),
+        OpenApiAccessProfiles::Admitted(profiles) => action
+            .permissions
+            .iter()
+            .filter(|grant| profiles.iter().any(|profile| profile == &grant.profile_id))
+            .flat_map(|grant| grant.results.iter().cloned())
+            .collect(),
     }
 }
 
@@ -2236,6 +2241,13 @@ fn route_admits_any_profile(
                 .any(|profile| profile == profile_id)
                 && predicate(profile_id)
         }
+        OpenApiAccessProfiles::Admitted(profiles) => profiles.iter().any(|profile_id| {
+            route
+                .access_profiles
+                .iter()
+                .any(|profile| profile == profile_id)
+                && predicate(profile_id)
+        }),
     }
 }
 
@@ -3164,6 +3176,7 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
             registry_identifier: registry_id,
             route,
             entity,
+            entities,
             response_entity,
             query,
             schema_ref: &response_entity.id,
@@ -3188,7 +3201,12 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
                 .expect("OpenAPI path entries are objects")
                 .insert(
                     "get".to_owned(),
-                    openapi_access_log_operation(route, entity, OpenApiAccessProfiles::All),
+                    openapi_access_log_operation(
+                        route,
+                        entity,
+                        entities,
+                        OpenApiAccessProfiles::All,
+                    ),
                 );
             has_access_log = true;
         }
@@ -3207,6 +3225,7 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
                         openapi_record_attachment_operation(
                             route,
                             entity,
+                            entities,
                             slot,
                             OpenApiAccessProfiles::All,
                         ),
@@ -3324,6 +3343,7 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
     let gis_collections = compiled_gis_collection_targets(entities, routes, query);
     append_gis_collection_openapi(&mut paths, &mut component_schemas, &gis_collections);
     append_review_completion_openapi(&mut paths, &mut component_schemas);
+    append_mandate_check_openapi(&mut paths);
     append_acting_for_parties_openapi(&mut paths, &mut component_schemas);
     crate::statistical_artifacts::append_statistics_openapi(
         &mut paths,
@@ -3377,7 +3397,7 @@ pub(crate) fn append_batch_get_openapi(
             detail: "The request media type is not supported.",
         },
     );
-    let parameters = [
+    let mut parameters = vec![
         header_parameter("traceparent", false, traceparent_schema(),
             "Optional W3C trace context. Responses carry Registry trace context for the request."),
         access_profile_parameter(),
@@ -3385,6 +3405,14 @@ pub(crate) fn append_batch_get_openapi(
             json!({"type":"string","minLength":1,"maxLength":684,"pattern":"^[A-Za-z0-9_-]+$"}),
             "Access reason as unpadded base64url UTF-8. Supply it when the selected profile requires a reason."),
     ];
+    let acting_for_mode = record_route_acting_for_summary(
+        spec.route,
+        spec.entity,
+        spec.entities,
+        spec.access_profiles,
+    )
+    .header_mode(record_accepts_statements(spec.route, spec.entity), false);
+    append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
     let mut operation = json!({
         "operationId": format!("{}.many", spec.route.id),
         "description":"Read up to 100 distinct Records under the selected Get grant. Missing and concealed Records share one per-item problem code.",
@@ -3405,6 +3433,9 @@ pub(crate) fn append_batch_get_openapi(
         OpenApiAccessProfiles::Selected(profile) => {
             operation["x-registry-accessProfile"] = json!(profile)
         }
+        OpenApiAccessProfiles::Admitted(profiles) => {
+            operation["x-registry-accessProfiles"] = json!(profiles)
+        }
     }
     paths.entry(path).or_insert_with(|| json!({}))["post"] = operation;
 }
@@ -3418,6 +3449,7 @@ pub(crate) fn access_log_path(route: &CompiledRoute) -> String {
 pub(crate) fn openapi_access_log_operation(
     route: &CompiledRoute,
     entity: &CompiledEntity,
+    entities: &BTreeMap<String, CompiledEntity>,
     access_profiles: OpenApiAccessProfiles<'_>,
 ) -> Value {
     debug_assert_eq!(route.operation, Operation::Get);
@@ -3451,59 +3483,61 @@ pub(crate) fn openapi_access_log_operation(
         OpenApiAccessProfiles::Selected(profile) => {
             operation.insert("x-registry-accessProfile".to_owned(), json!(profile));
         }
+        OpenApiAccessProfiles::Admitted(profiles) => {
+            operation.insert("x-registry-accessProfiles".to_owned(), json!(profiles));
+        }
     }
-    operation.insert(
-        "parameters".to_owned(),
-        json!([
-            path_parameter(
-                "record_id",
-                json!({"type": "string", "format": "uuid"}),
-                "Canonical record UUID owned by the verified subject."
-            ),
-            header_parameter(
-                "traceparent",
-                false,
-                traceparent_schema(),
-                "Optional W3C trace context. Responses carry Registry trace context for the request."
-            ),
-            access_profile_parameter(),
-            query_parameter(
-                "limit",
-                false,
-                false,
-                json!({"type": "integer", "minimum": 1, "maximum": 100, "default": 50}),
-                "Maximum visible access events returned in this page."
-            ),
-            query_parameter(
-                "cursor",
-                false,
-                false,
-                json!({"type": "string", "format": "uuid"}),
-                "Opaque event cursor from the preceding page, scoped to this record and verified subject."
-            )
-        ]),
-    );
-    operation.insert(
-        "responses".to_owned(),
-        json!({
-            "200": {
-                "description": "Subject-facing access events returned",
-                "headers": {
-                    "traceparent": traceparent_header("Trace context for this response."),
-                    "Cache-Control": no_store_header()
-                },
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": format!("#/components/schemas/{ACCESS_LOG_RESPONSE_SCHEMA_ID}")}
-                    }
-                }
+    let mut parameters = vec![
+        path_parameter(
+            "record_id",
+            json!({"type": "string", "format": "uuid"}),
+            "Canonical record UUID owned by the verified subject.",
+        ),
+        header_parameter(
+            "traceparent",
+            false,
+            traceparent_schema(),
+            "Optional W3C trace context. Responses carry Registry trace context for the request.",
+        ),
+        access_profile_parameter(),
+        query_parameter(
+            "limit",
+            false,
+            false,
+            json!({"type": "integer", "minimum": 1, "maximum": 100, "default": 50}),
+            "Maximum visible access events returned in this page.",
+        ),
+        query_parameter(
+            "cursor",
+            false,
+            false,
+            json!({"type": "string", "format": "uuid"}),
+            "Opaque event cursor from the preceding page, scoped to this record and verified subject.",
+        ),
+    ];
+    let mut responses = json!({
+        "200": {
+            "description": "Subject-facing access events returned",
+            "headers": {
+                "traceparent": traceparent_header("Trace context for this response."),
+                "Cache-Control": no_store_header()
             },
-            "400": record_profile_problem_response("The query or cursor is invalid, or profile selection is ambiguous.", "400", ACCESS_PROFILE_AMBIGUOUS),
-            "403": record_profile_problem_response(PROFILE_NOT_AUTHORIZED.detail, "403", PROFILE_NOT_AUTHORIZED),
-            "404": record_detail_problem_response("The record or subject-owned access log was not found."),
-            "503": record_detail_problem_response("The subject access-log service is unavailable.")
-        }),
-    );
+            "content": {
+                "application/json": {
+                    "schema": {"$ref": format!("#/components/schemas/{ACCESS_LOG_RESPONSE_SCHEMA_ID}")}
+                }
+            }
+        },
+        "400": record_profile_problem_response("The query or cursor is invalid, or profile selection is ambiguous.", "400", ACCESS_PROFILE_AMBIGUOUS),
+        "403": record_profile_problem_response(PROFILE_NOT_AUTHORIZED.detail, "403", PROFILE_NOT_AUTHORIZED),
+        "404": record_detail_problem_response("The record or subject-owned access log was not found."),
+        "503": record_detail_problem_response("The subject access-log service is unavailable.")
+    });
+    let acting_for_mode = record_route_acting_for_summary(route, entity, entities, access_profiles)
+        .header_mode(record_accepts_statements(route, entity), false);
+    append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
+    operation.insert("parameters".to_owned(), Value::Array(parameters));
+    operation.insert("responses".to_owned(), responses);
     Value::Object(operation)
 }
 
@@ -3534,6 +3568,7 @@ pub(crate) fn record_attachment_profiles<'a>(
 pub(crate) fn openapi_record_attachment_operation(
     route: &CompiledRoute,
     entity: &CompiledEntity,
+    entities: &BTreeMap<String, CompiledEntity>,
     slot: &crate::model::CompiledRecordAttachmentSlot,
     access_profiles: OpenApiAccessProfiles<'_>,
 ) -> Value {
@@ -3554,34 +3589,45 @@ pub(crate) fn openapi_record_attachment_operation(
         ),
         ("security".to_owned(), json!([{"bearerAuth": []}])),
     ]);
-    match access_profiles {
+    let reaching_profiles = match access_profiles {
         OpenApiAccessProfiles::All => {
-            operation.insert(
-                "x-registry-accessProfiles".to_owned(),
-                json!(record_attachment_profiles(route, entity, &slot.id)),
-            );
+            let profiles = record_attachment_profiles(route, entity, &slot.id);
+            operation.insert("x-registry-accessProfiles".to_owned(), json!(profiles));
+            profiles.into_iter().map(String::as_str).collect::<Vec<_>>()
         }
         OpenApiAccessProfiles::Selected(profile) => {
             operation.insert("x-registry-accessProfile".to_owned(), json!(profile));
+            vec![profile]
         }
-    }
-    operation.insert(
-        "parameters".to_owned(),
-        json!([
-            path_parameter(
-                "record_id",
-                json!({"type": "string", "format": "uuid"}),
-                "Canonical record UUID."
-            ),
-            header_parameter(
-                "traceparent",
-                false,
-                traceparent_schema(),
-                "Optional W3C trace context. Responses carry Registry trace context for the request."
-            ),
-            access_profile_parameter()
-        ]),
-    );
+        OpenApiAccessProfiles::Admitted(profiles) => {
+            let profiles = profiles
+                .iter()
+                .filter(|profile| {
+                    entity
+                        .access_profiles
+                        .get(profile.as_str())
+                        .is_some_and(|grant| grant.readable_attachments.contains(&slot.id))
+                })
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            operation.insert("x-registry-accessProfiles".to_owned(), json!(profiles));
+            profiles
+        }
+    };
+    let mut parameters = vec![
+        path_parameter(
+            "record_id",
+            json!({"type": "string", "format": "uuid"}),
+            "Canonical record UUID.",
+        ),
+        header_parameter(
+            "traceparent",
+            false,
+            traceparent_schema(),
+            "Optional W3C trace context. Responses carry Registry trace context for the request.",
+        ),
+        access_profile_parameter(),
+    ];
     let content = slot
         .content_types
         .iter()
@@ -3592,29 +3638,31 @@ pub(crate) fn openapi_record_attachment_operation(
             )
         })
         .collect::<Map<_, _>>();
-    operation.insert(
-        "responses".to_owned(),
-        json!({
-            "200": {
-                "description": "The stored file, with the media type and SHA-256 digest recorded when it was attached",
-                "headers": {
-                    "traceparent": traceparent_header("Trace context for this response."),
-                    "Cache-Control": no_store_header(),
-                    "Content-Disposition": {"schema": {"const": crate::attachment::DOWNLOAD_CONTENT_DISPOSITION}},
-                    "X-Content-Type-Options": {"schema": {"const": "nosniff"}},
-                    "Repr-Digest": {
-                        "description": "RFC 9530 SHA-256 digest of the stored bytes.",
-                        "schema": {"type": "string", "pattern": "^sha-256=:[A-Za-z0-9+/]{43}=:$"}
-                    }
-                },
-                "content": content
+    let mut responses = json!({
+        "200": {
+            "description": "The stored file, with the media type and SHA-256 digest recorded when it was attached",
+            "headers": {
+                "traceparent": traceparent_header("Trace context for this response."),
+                "Cache-Control": no_store_header(),
+                "Content-Disposition": {"schema": {"const": crate::attachment::DOWNLOAD_CONTENT_DISPOSITION}},
+                "X-Content-Type-Options": {"schema": {"const": "nosniff"}},
+                "Repr-Digest": {
+                    "description": "RFC 9530 SHA-256 digest of the stored bytes.",
+                    "schema": {"type": "string", "pattern": "^sha-256=:[A-Za-z0-9+/]{43}=:$"}
+                }
             },
-            "400": record_profile_problem_response("The query is invalid or profile selection is ambiguous.", "400", ACCESS_PROFILE_AMBIGUOUS),
-            "403": record_profile_problem_response(PROFILE_NOT_AUTHORIZED.detail, "403", PROFILE_NOT_AUTHORIZED),
-            "404": record_detail_problem_response("The record or its file was not found."),
-            "503": record_detail_problem_response("The record attachment service is unavailable.")
-        }),
-    );
+            "content": content
+        },
+        "400": record_profile_problem_response("The query is invalid or profile selection is ambiguous.", "400", ACCESS_PROFILE_AMBIGUOUS),
+        "403": record_profile_problem_response(PROFILE_NOT_AUTHORIZED.detail, "403", PROFILE_NOT_AUTHORIZED),
+        "404": record_detail_problem_response("The record or its file was not found."),
+        "503": record_detail_problem_response("The record attachment service is unavailable.")
+    });
+    let acting_for_mode = record_acting_for_summary(entity, entities, reaching_profiles)
+        .header_mode(record_accepts_statements(route, entity), false);
+    append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
+    operation.insert("parameters".to_owned(), Value::Array(parameters));
+    operation.insert("responses".to_owned(), responses);
     Value::Object(operation)
 }
 
@@ -5783,6 +5831,37 @@ pub(crate) fn append_review_completion_openapi(
 pub(crate) enum OpenApiAccessProfiles<'a> {
     All,
     Selected(&'a str),
+    Admitted(&'a [String]),
+}
+
+impl<'a> OpenApiAccessProfiles<'a> {
+    #[cfg_attr(not(feature = "runtime"), allow(dead_code))]
+    pub(crate) fn for_caller(selected: &'a str, admitted: &'a [String]) -> Self {
+        match admitted {
+            [] => Self::Selected(selected),
+            [single] => Self::Selected(single.as_str()),
+            many => Self::Admitted(many),
+        }
+    }
+
+    fn route_profiles<'b>(&self, route_profiles: &'b [String]) -> Vec<&'b str>
+    where
+        'a: 'b,
+    {
+        match *self {
+            Self::All => route_profiles.iter().map(String::as_str).collect(),
+            Self::Selected(profile) => vec![profile],
+            Self::Admitted(profiles) => profiles.iter().map(String::as_str).collect(),
+        }
+    }
+
+    fn includes(&self, profile_id: &str) -> bool {
+        match *self {
+            Self::All => true,
+            Self::Selected(selected) => profile_id == selected,
+            Self::Admitted(profiles) => profiles.iter().any(|profile| profile == profile_id),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -5790,6 +5869,7 @@ pub(crate) struct OpenApiOperationSpec<'a> {
     pub registry_identifier: &'a str,
     pub route: &'a CompiledRoute,
     pub entity: &'a CompiledEntity,
+    pub entities: &'a BTreeMap<String, CompiledEntity>,
     pub response_entity: &'a CompiledEntity,
     pub query: &'a CompiledQueryInventory,
     pub schema_ref: &'a str,
@@ -5888,6 +5968,9 @@ pub(crate) fn openapi_operation(spec: OpenApiOperationSpec<'_>) -> Value {
         OpenApiAccessProfiles::Selected(profile) => {
             operation.insert("x-registry-accessProfile".to_owned(), json!(profile));
         }
+        OpenApiAccessProfiles::Admitted(profiles) => {
+            operation.insert("x-registry-accessProfiles".to_owned(), json!(profiles));
+        }
     }
     if let Some(kind) = spec.route.query_kind {
         operation.insert(
@@ -5924,20 +6007,15 @@ pub(crate) fn openapi_operation(spec: OpenApiOperationSpec<'_>) -> Value {
         operation.insert(query_profile.0, query_profile.1);
     }
     let mut parameters = operation_parameters(spec.route, spec.query, spec.access_profiles);
-    let record_uses_membership = match spec.access_profiles {
-        OpenApiAccessProfiles::All => spec
-            .route
-            .access_profiles
-            .iter()
-            .any(|profile| !crate::membership::boundaries(spec.entity, profile).is_empty()),
-        OpenApiAccessProfiles::Selected(profile) => {
-            !crate::membership::boundaries(spec.entity, profile).is_empty()
-        }
-    };
+    let acting_for_mode = record_route_acting_for_summary(
+        spec.route,
+        spec.entity,
+        spec.entities,
+        spec.access_profiles,
+    )
+    .header_mode(record_accepts_statements(spec.route, spec.entity), true);
     let mut responses = operation_responses(spec);
-    if record_uses_membership {
-        append_acting_for_headers(&mut parameters, &mut responses);
-    }
+    append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
     if !geojson_profiles.is_empty() {
         if let Some(select) = parameters
             .iter_mut()
@@ -6021,14 +6099,185 @@ fn geojson_operation_response_shape(spec: OpenApiOperationSpec<'_>) -> &'static 
     }
 }
 
-fn append_acting_for_headers(parameters: &mut Vec<Value>, responses: &mut Value) {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ActingForGrantSummary {
+    has_statement: bool,
+    has_ordinary: bool,
+    has_ordinary_party: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ActingForHeaderMode {
+    None,
+    OrdinaryParty,
+    Mixed,
+    StatementOnly,
+}
+
+impl ActingForGrantSummary {
+    pub(crate) fn record(&mut self, is_statement: bool, usable_party: bool) {
+        if is_statement {
+            self.has_statement = true;
+        } else {
+            self.has_ordinary = true;
+            if usable_party {
+                self.has_ordinary_party = true;
+            }
+        }
+    }
+
+    pub(crate) fn header_mode(
+        self,
+        accepts_statements: bool,
+        ordinary_party_as_today: bool,
+    ) -> ActingForHeaderMode {
+        if accepts_statements && self.has_statement {
+            if self.has_ordinary {
+                ActingForHeaderMode::Mixed
+            } else {
+                ActingForHeaderMode::StatementOnly
+            }
+        } else if ordinary_party_as_today && self.has_ordinary_party {
+            ActingForHeaderMode::OrdinaryParty
+        } else {
+            ActingForHeaderMode::None
+        }
+    }
+}
+
+pub(crate) fn record_accepts_statements(route: &CompiledRoute, entity: &CompiledEntity) -> bool {
+    entity.membership.is_none()
+        || matches!(
+            route.operation,
+            Operation::Get | Operation::Lookup | Operation::Revisions
+        )
+}
+
+fn record_acting_for_summary<'a>(
+    entity: &CompiledEntity,
+    entities: &BTreeMap<String, CompiledEntity>,
+    profiles: impl IntoIterator<Item = &'a str>,
+) -> ActingForGrantSummary {
+    let mut summary = ActingForGrantSummary::default();
+    for profile_id in profiles {
+        let Some(grant) = entity.access_profiles.get(profile_id) else {
+            continue;
+        };
+        let usable_party = crate::acting_for::explain_grant(
+            entities,
+            crate::acting_for::record_target(entity, profile_id),
+        )
+        .is_some_and(|explanation| explanation.usable);
+        summary.record(grant.acting_for.is_some(), usable_party);
+    }
+    summary
+}
+
+fn record_route_acting_for_summary(
+    route: &CompiledRoute,
+    entity: &CompiledEntity,
+    entities: &BTreeMap<String, CompiledEntity>,
+    access_profiles: OpenApiAccessProfiles<'_>,
+) -> ActingForGrantSummary {
+    record_acting_for_summary(
+        entity,
+        entities,
+        access_profiles.route_profiles(&route.access_profiles),
+    )
+}
+
+fn action_acting_for_summary<'a>(
+    route: &CompiledActionRoute,
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    profiles: impl IntoIterator<Item = &'a str>,
+) -> ActingForGrantSummary {
+    let mut summary = ActingForGrantSummary::default();
+    for profile_id in profiles {
+        for permission in action.permissions.iter().filter(|permission| {
+            permission.profile_id == profile_id && permission.operations.contains(&route.operation)
+        }) {
+            let usable_party =
+                crate::acting_for::explain_grant(entities, permission.acting_for_targets())
+                    .is_some_and(|explanation| explanation.usable);
+            summary.record(permission.acting_for.is_some(), usable_party);
+        }
+    }
+    summary
+}
+
+fn append_acting_for_headers(
+    parameters: &mut Vec<Value>,
+    responses: &mut Value,
+    mode: ActingForHeaderMode,
+) {
     const HEADER: &str = "Registry-Acting-For";
+    const ACTOR_HEADER: &str = "Registry-Acting-For-Actor";
+    if mode == ActingForHeaderMode::None {
+        return;
+    }
+    let (party_required, party_description) = match mode {
+        ActingForHeaderMode::None => unreachable!(),
+        ActingForHeaderMode::OrdinaryParty => (
+            false,
+            "Optional recordId UUID of the party the caller acts for on this request. Valid only on grants narrowed by a single party Record type through membership sources.",
+        ),
+        ActingForHeaderMode::Mixed => (
+            false,
+            "Canonical UUID of the party acted for, optional for ordinary membership-bounded grants and required with Registry-Acting-For-Actor for stating grants or refused with request.acting-for-statement-required.",
+        ),
+        ActingForHeaderMode::StatementOnly => (
+            true,
+            "Required canonical UUID of the party the stated actor acts for, sent with Registry-Acting-For-Actor or refused with request.acting-for-statement-required.",
+        ),
+    };
     parameters.push(header_parameter(
         HEADER,
-        false,
+        party_required,
         json!({"type": "string", "format": "uuid"}),
-        "Optional recordId UUID of the party the caller acts for on this request. Valid only on grants narrowed by a single party Record type through membership sources.",
+        party_description,
     ));
+    if matches!(
+        mode,
+        ActingForHeaderMode::Mixed | ActingForHeaderMode::StatementOnly
+    ) {
+        let (actor_required, actor_description) = match mode {
+            ActingForHeaderMode::StatementOnly => (
+                true,
+                "Required stated actor subject sent with Registry-Acting-For for stating grants, refused with request.acting-for-statement-required when omitted or request.acting-for-invalid when malformed.",
+            ),
+            ActingForHeaderMode::Mixed => (
+                false,
+                "Stated actor subject required with Registry-Acting-For for stating grants (refused with request.acting-for-statement-required when omitted) and rejected on ordinary grants with request.acting-for-statement-not-accepted.",
+            ),
+            _ => unreachable!(),
+        };
+        parameters.push(header_parameter(
+            ACTOR_HEADER,
+            actor_required,
+            json!({"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[\\x21-\\x7E]+$"}),
+            actor_description,
+        ));
+        let run_identifier_schema = json!({"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$"});
+        parameters.push(header_parameter(
+            "Registry-Run-Id",
+            false,
+            run_identifier_schema.clone(),
+            "Optional workflow run identifier recorded with a stated actor, sent with all three Registry-Run-* headers together or none, or refused with request.acting-for-invalid.",
+        ));
+        parameters.push(header_parameter(
+            "Registry-Run-Step",
+            false,
+            run_identifier_schema,
+            "Optional workflow step identifier recorded with a stated actor, sent with all three Registry-Run-* headers together or none, or refused with request.acting-for-invalid.",
+        ));
+        parameters.push(header_parameter(
+            "Registry-Run-Attempt",
+            false,
+            json!({"type": "integer", "minimum": 1, "maximum": u32::MAX}),
+            "Optional workflow attempt number recorded with a stated actor, sent with all three Registry-Run-* headers together or none, or refused with request.acting-for-invalid.",
+        ));
+    }
     for (status, response) in responses.as_object_mut().expect("operation responses") {
         if status.starts_with('2') {
             response["headers"][HEADER] = json!({
@@ -6038,6 +6287,128 @@ fn append_acting_for_headers(parameters: &mut Vec<Value>, responses: &mut Value)
             });
         }
     }
+}
+
+pub(crate) fn append_mandate_check_openapi(paths: &mut Map<String, Value>) {
+    use crate::problem::ProblemCode;
+
+    let uuid = json!({
+        "type": "string", "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    });
+    let source = json!({"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"});
+    let actor_value = json!({
+        "type": "string", "pattern": r"\S",
+        "not": {"pattern": r"[\u0000-\u001f\u007f-\u009f]"}
+    });
+    let request = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["basis", "actor", "party", "mandateSource", "operation"],
+        "properties": {
+            "basis": {"enum": ["person-context", "service-stated"]},
+            "actor": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["issuer", "subject"],
+                "properties": {"issuer": actor_value, "subject": actor_value}
+            },
+            "party": uuid,
+            "mandateSource": source,
+            "operation": {"enum": ["list", "read", "download"]},
+            "context": {
+                "type": "string",
+                "description": "Compact signed Txn-Token naming this actor, party and register.",
+                "pattern": r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$"
+            }
+        },
+        "if": {"properties": {"basis": {"const": "person-context"}}},
+        "then": {"required": ["context"]},
+        "else": {"not": {"required": ["context"]}}
+    });
+    let answer = json!({
+        "oneOf": [
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["outcome", "mandate"],
+                "properties": {
+                    "outcome": {"const": "allowed"},
+                    "mandate": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["recordId", "revision", "source"],
+                        "properties": {
+                            "recordId": uuid,
+                            "revision": {"type": "integer", "format": "int64", "minimum": 1},
+                            "source": source,
+                            "validUntil": {
+                                "type": "string", "format": "date-time",
+                                "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|\+00:00)$"
+                            },
+                            "copyAgeSeconds": {"type": "integer", "minimum": 0}
+                        }
+                    }
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["outcome"],
+                "properties": {"outcome": {"const": "refused"}}
+            }
+        ]
+    });
+    let mut responses = json!({
+        "200": success_response(
+            "An allowed mandate for the requested source or a uniform refusal.",
+            StatusResponseHeaders::NoStore,
+            answer,
+        ),
+        "400": record_detail_problem_response("The request is invalid or lacks a valid call context."),
+        "401": record_detail_problem_response("A service bearer token is required."),
+        "403": record_detail_problem_response(ProblemCode::ProfileNotAuthorized.description()),
+        "503": record_detail_problem_response("The register could not complete the mandate check.")
+    });
+    responses["401"]["headers"]["WWW-Authenticate"] = bearer_challenge_header();
+    for code in [
+        ProblemCode::RequestInvalid,
+        ProblemCode::RequestActingForInvalid,
+        ProblemCode::RequestActingForNotApplicable,
+        ProblemCode::RequestActingForStatementNotAccepted,
+        ProblemCode::CallContextRequired,
+        ProblemCode::CallContextInvalid,
+        AUTHENTICATION_REFUSAL_PROBLEM_CODE,
+        ProblemCode::ProfileNotAuthorized,
+        ProblemCode::ServiceUnavailable,
+    ] {
+        let status = code.status().to_string();
+        let media = &mut responses[&status]["content"]["application/problem+json"];
+        media["examples"][code.code()]["value"] =
+            problem_example(&status, code.code(), code.description());
+    }
+    // The compiler runs without the OIDC runtime. The HTTP contract test
+    // checks the path, byte limit and schemas against the shared wire types.
+    paths.insert(
+        "/v1/mandate-checks".to_owned(),
+        json!({
+            "post": {
+                "operationId": "mandate-checks.check",
+                "description": "A service with mandateChecks permission for the source checks one actor and party. Send the person context in the body. A service-stated check always returns refused.",
+                "security": bearer_security(),
+                "parameters": [header_parameter(
+                    "traceparent", false, traceparent_schema(),
+                    "Optional W3C trace context. Responses carry Registry trace context for the request.",
+                )],
+                "x-registry-maximumBytes": 16 * 1024,
+                "requestBody": {
+                    "required": true,
+                    "content": {"application/json": {"schema": request}}
+                },
+                "responses": responses
+            }
+        }),
+    );
 }
 
 pub(crate) fn append_acting_for_parties_openapi(
@@ -6051,7 +6422,10 @@ pub(crate) fn append_acting_for_parties_openapi(
             "additionalProperties": false,
             "required": ["register", "parties", "pageInfo"],
             "properties": {
-                "register": {"type": "string"},
+                "register": {
+                    "type": "string",
+                    "description": "Audience of the issuer rule that accepted the bearer token."
+                },
                 "parties": {
                     "type": "array",
                     "items": {
@@ -6614,15 +6988,11 @@ fn bounded_text_schema(max_bytes: usize) -> Value {
 }
 
 fn route_patch_schema(spec: OpenApiOperationSpec<'_>) -> Value {
-    match spec.access_profiles {
-        OpenApiAccessProfiles::All => json_patch_array_schema(
-            spec.entity,
-            spec.route.access_profiles.iter().map(String::as_str),
-        ),
-        OpenApiAccessProfiles::Selected(profile_id) => {
-            json_patch_array_schema(spec.entity, [profile_id])
-        }
-    }
+    json_patch_array_schema(
+        spec.entity,
+        spec.access_profiles
+            .route_profiles(&spec.route.access_profiles),
+    )
     .0
 }
 
@@ -6984,15 +7354,9 @@ fn traceparent_schema() -> Value {
 }
 
 fn record_member_schema(spec: OpenApiOperationSpec<'_>) -> Value {
-    let profiles = match spec.access_profiles {
-        OpenApiAccessProfiles::All => spec
-            .route
-            .access_profiles
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        OpenApiAccessProfiles::Selected(profile) => vec![profile],
-    };
+    let profiles = spec
+        .access_profiles
+        .route_profiles(&spec.route.access_profiles);
     let readable = profiles
         .into_iter()
         .flat_map(|profile| selectable_fields_for_profile(spec, profile))
@@ -7192,10 +7556,7 @@ fn geojson_profiles<'a>(spec: OpenApiOperationSpec<'a>) -> Vec<&'a str> {
     spec.route
         .access_profiles
         .iter()
-        .filter(|profile_id| match spec.access_profiles {
-            OpenApiAccessProfiles::All => true,
-            OpenApiAccessProfiles::Selected(selected) => profile_id.as_str() == selected,
-        })
+        .filter(|profile_id| spec.access_profiles.includes(profile_id))
         .filter(|profile_id| {
             spec.entity
                 .access_profiles
@@ -7471,22 +7832,17 @@ fn revision_proposal_schema() -> Value {
 
 fn revision_change_context_schema(spec: OpenApiOperationSpec<'_>) -> Option<Value> {
     let mut fields = Vec::new();
-    match spec.access_profiles {
-        OpenApiAccessProfiles::All => {
-            for profile_id in &spec.route.access_profiles {
-                let Some(profile) = spec.entity.access_profiles.get(profile_id) else {
-                    continue;
-                };
-                for field in &profile.provenance_fields {
-                    if !fields.contains(field) {
-                        fields.push(*field);
-                    }
-                }
+    for profile_id in spec
+        .access_profiles
+        .route_profiles(&spec.route.access_profiles)
+    {
+        let Some(profile) = spec.entity.access_profiles.get(profile_id) else {
+            continue;
+        };
+        for field in &profile.provenance_fields {
+            if !fields.contains(field) {
+                fields.push(*field);
             }
-        }
-        OpenApiAccessProfiles::Selected(profile_id) => {
-            let profile = spec.entity.access_profiles.get(profile_id)?;
-            fields.extend(profile.provenance_fields.iter().copied());
         }
     }
     change_context_response_schema(&fields)
@@ -7608,14 +7964,10 @@ fn operation_may_refuse_write(spec: OpenApiOperationSpec<'_>) -> bool {
         };
         has_boundaries || disclosure_refuses
     };
-    match spec.access_profiles {
-        OpenApiAccessProfiles::All => spec
-            .route
-            .access_profiles
-            .iter()
-            .any(|profile_id| profile_may_be_refused(profile_id)),
-        OpenApiAccessProfiles::Selected(profile_id) => profile_may_be_refused(profile_id),
-    }
+    spec.access_profiles
+        .route_profiles(&spec.route.access_profiles)
+        .into_iter()
+        .any(profile_may_be_refused)
 }
 
 /// The search criteria a list by a profile the document describes must carry,
@@ -8057,27 +8409,21 @@ fn problem_example(status: &str, code: &str, detail: &str) -> Value {
 }
 
 fn batch_permissions(spec: OpenApiOperationSpec<'_>) -> (bool, bool) {
-    match spec.access_profiles {
-        OpenApiAccessProfiles::All => (
-            spec.route.access_profiles.iter().any(|profile_id| {
-                spec.entity.access_profiles[profile_id]
-                    .operations
-                    .contains(&Operation::Create)
-            }),
-            spec.route.access_profiles.iter().any(|profile_id| {
-                spec.entity.access_profiles[profile_id]
-                    .operations
-                    .contains(&Operation::Patch)
-            }),
-        ),
-        OpenApiAccessProfiles::Selected(profile_id) => {
-            let profile = &spec.entity.access_profiles[profile_id];
-            (
-                profile.operations.contains(&Operation::Create),
-                profile.operations.contains(&Operation::Patch),
-            )
-        }
-    }
+    let profiles = spec
+        .access_profiles
+        .route_profiles(&spec.route.access_profiles);
+    (
+        profiles.iter().any(|profile_id| {
+            spec.entity.access_profiles[*profile_id]
+                .operations
+                .contains(&Operation::Create)
+        }),
+        profiles.iter().any(|profile_id| {
+            spec.entity.access_profiles[*profile_id]
+                .operations
+                .contains(&Operation::Patch)
+        }),
+    )
 }
 
 fn create_writable_fields_for_route(
@@ -8110,7 +8456,7 @@ fn query_profile_extension(spec: OpenApiOperationSpec<'_>) -> Option<(String, Va
                 selectable_fields_for_profile(spec, &profiles[0].profile_id),
             ),
         )),
-        OpenApiAccessProfiles::All => Some((
+        OpenApiAccessProfiles::All | OpenApiAccessProfiles::Admitted(_) => Some((
             "x-registry-queryProfiles".to_owned(),
             Value::Object(
                 profiles
@@ -8146,6 +8492,9 @@ fn query_profiles_for_route<'a>(
                 .iter()
                 .any(|profile| profile == &operation.profile_id),
             OpenApiAccessProfiles::Selected(profile) => operation.profile_id == profile,
+            OpenApiAccessProfiles::Admitted(profiles) => profiles
+                .iter()
+                .any(|profile| profile == &operation.profile_id),
         })
         .collect::<Vec<_>>();
     profiles.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
@@ -8230,11 +8579,26 @@ fn selectable_fields_for_profile(
             .map(|grant| grant.readable_fields.as_set().clone())
             .unwrap_or_default();
     }
-    spec.entity
+    let fields = spec
+        .entity
         .access_profiles
         .get(profile_id)
         .map(|profile| profile.readable_fields.as_set().clone())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if spec.route.operation == Operation::Snapshot
+        && matches!(spec.access_profiles, OpenApiAccessProfiles::Admitted(_))
+    {
+        return fields
+            .into_iter()
+            .filter(|field| {
+                spec.entity
+                    .stored_fields
+                    .iter()
+                    .any(|stored| stored.logical.id == *field)
+            })
+            .collect();
+    }
+    fields
 }
 
 fn api_field_names<'a>(
@@ -8808,6 +9172,7 @@ mod spatial_tests {
             registry_identifier: registry.registry_id(),
             route,
             entity,
+            entities: registry.entities(),
             response_entity: entity,
             query: registry.queries(),
             schema_ref: "site",

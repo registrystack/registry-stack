@@ -2117,23 +2117,18 @@ fn reserve_project_issuer(
     state: Option<&Path>,
     clean: bool,
 ) -> Result<Option<TcpListener>> {
+    let has_mandate_checks = plan.people.values().any(plan::TestPerson::checks_mandates);
     if plan.issuer != "run" {
         ensure!(
             plan.application.is_none()
                 && plan.preview.is_none()
-                && !plan.bindings.binds_run_issuer(),
+                && !plan.bindings.binds_run_issuer()
+                && !has_mandate_checks,
             "captured run issuer was already resolved"
         );
         return Ok(None);
     }
-    ensure!(
-        plan.application.is_some()
-            || plan.preview.is_some()
-            || plan.paired_run_binding()
-            || plan.runs_evidence()
-            || plan.has_marked_clients(),
-        "run issuer requires an application, an exact paired binding, Evidence, or an opted-in service identity"
-    );
+    plan.validate_run_issuer(plan.has_marked_clients(), has_mandate_checks)?;
     let port = match state.filter(|_| !clean) {
         Some(state) if state.try_exists()? => {
             ensure_private(state, false)?;
@@ -4022,12 +4017,12 @@ fn remove_run_dir(root: &Path) -> Result<()> {
         if entry.file_name().to_str().is_some_and(|name| {
             name.starts_with(preview::AUTHORIZATION_FILE)
                 || name.starts_with(preview::SECRET_FILE_PREFIX)
+                || name == session_run::CALL_CONTEXT_KEY
                 || (name.starts_with("project-") && name.ends_with("-field-key"))
         }) {
             match fs::remove_file(entry.path()) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error)
-                        .context("cannot remove the run's preview authorization or secret");
+                    return Err(error).context("cannot remove the run's authorization or secret");
                 }
                 _ => {}
             }
@@ -6222,6 +6217,7 @@ exit {exit}
         private_directory(&root).unwrap();
         fs::write(root.join(products::FIELD_KEY), "key").unwrap();
         fs::write(root.join(products::FUNCTION_HOST_KEY), "host-key").unwrap();
+        fs::write(root.join(session_run::CALL_CONTEXT_KEY), "context-key").unwrap();
         fs::write(
             root.join(bindings::COORDINATOR_COMPLETION_KEY),
             "completion-key",
@@ -6245,6 +6241,7 @@ exit {exit}
         assert!(remove_run_dir(&root).is_err());
         assert!(!root.join(products::FIELD_KEY).exists());
         assert!(!root.join(products::FUNCTION_HOST_KEY).exists());
+        assert!(!root.join(session_run::CALL_CONTEXT_KEY).exists());
         assert!(!root.join(bindings::COORDINATOR_COMPLETION_KEY).exists());
         for file in &actor_files {
             assert!(!root.join(file).exists(), "{file}");

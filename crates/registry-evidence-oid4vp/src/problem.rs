@@ -8,6 +8,8 @@
 //! type is spelled anywhere else. A title and a description name the problem
 //! and never a value.
 
+use registry_platform_oidc::call_context::ACTING_FOR_UNSUPPORTED_CODE;
+
 /// The prefix of every problem type URI this service answers with.
 pub const PROBLEM_TYPE_BASE: &str =
     "https://id.registrystack.org/problems/registry-evidence-oid4vp/";
@@ -15,6 +17,7 @@ pub const PROBLEM_TYPE_BASE: &str =
 /// Every problem the verifier service can answer.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProblemCode {
+    ActingForUnsupported,
     AuditUnavailable,
     BodyTooLarge,
     Capacity,
@@ -38,6 +41,7 @@ pub enum ProblemCode {
 impl ProblemCode {
     /// The complete closed vocabulary, in code-string order.
     pub const ALL: &'static [Self] = &[
+        Self::ActingForUnsupported,
         Self::AuditUnavailable,
         Self::BodyTooLarge,
         Self::Capacity,
@@ -62,6 +66,7 @@ impl ProblemCode {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_CODE,
             Self::AuditUnavailable => "audit-unavailable",
             Self::BodyTooLarge => "body-too-large",
             Self::Capacity => "capacity",
@@ -95,7 +100,7 @@ impl ProblemCode {
     /// The full problem type URI.
     #[must_use]
     pub fn type_uri(self) -> String {
-        format!("{PROBLEM_TYPE_BASE}{}", self.code())
+        format!("{PROBLEM_TYPE_BASE}{}", self.code().replace('.', "/"))
     }
 
     #[must_use]
@@ -103,7 +108,7 @@ impl ProblemCode {
         match self {
             Self::AuditUnavailable | Self::Capacity | Self::IssuerUnavailable => 503,
             Self::BodyTooLarge => 413,
-            Self::Forbidden => 403,
+            Self::ActingForUnsupported | Self::Forbidden => 403,
             Self::InternalError => 500,
             Self::InvalidRequest => 400,
             Self::MethodNotAllowed => 405,
@@ -125,7 +130,7 @@ impl ProblemCode {
                 "Service Unavailable"
             }
             Self::BodyTooLarge => "Payload Too Large",
-            Self::Forbidden => "Forbidden",
+            Self::ActingForUnsupported | Self::Forbidden => "Forbidden",
             Self::InternalError => "Internal Server Error",
             Self::InvalidRequest => "Invalid Request",
             Self::MethodNotAllowed => "Method Not Allowed",
@@ -144,6 +149,9 @@ impl ProblemCode {
     #[must_use]
     pub const fn detail(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => {
+                "This service does not support acting-for headers."
+            }
             Self::AuditUnavailable => {
                 "The audit destination did not accept the operation. Try again after the service recovers."
             }
@@ -186,7 +194,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_closed_sorted_and_unique() {
-        assert_eq!(ProblemCode::ALL.len(), 18);
+        assert_eq!(ProblemCode::ALL.len(), 19);
         let codes: Vec<&str> = ProblemCode::ALL.iter().map(|p| p.code()).collect();
         let mut sorted = codes.clone();
         sorted.sort_unstable();
@@ -198,7 +206,10 @@ mod tests {
         for problem in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(problem.code()), Some(*problem));
             assert!(problem.type_uri().starts_with(PROBLEM_TYPE_BASE));
-            assert!(problem.type_uri().ends_with(problem.code()));
+            assert_eq!(
+                problem.type_uri(),
+                format!("{PROBLEM_TYPE_BASE}{}", problem.code().replace('.', "/"))
+            );
             assert!(StatusCode::from_u16(problem.http_status()).is_ok());
             assert!(!problem.title().is_empty());
             assert!(!problem.detail().is_empty());

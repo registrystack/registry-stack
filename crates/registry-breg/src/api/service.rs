@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use registry_platform_oidc::mandate::MandateCheckAnswer;
 use serde_json::{json, Map, Value};
 
 use super::context::{AuthorizedActionContext, AuthorizedRequestContext};
@@ -628,6 +629,7 @@ pub struct RecordReadRefusal {
     pub selected_access_profile: Option<String>,
     pub purpose_present: bool,
     pub acting_for: Option<uuid::Uuid>,
+    pub(crate) party_basis: Option<crate::audit::ReadPartyBasis>,
     pub correlation: RequestCorrelation,
 }
 
@@ -701,39 +703,8 @@ impl fmt::Debug for RevisionReadRequest {
     }
 }
 
-#[derive(Clone)]
-pub struct RevisionReadRefusal {
-    pub refusal_reason: Option<crate::audit::ReadRefusalReason>,
-    pub method: HttpMethod,
-    pub operation_id: String,
-    pub target_record: Option<String>,
-    pub principal: Option<String>,
-    /// The issuer `principal` is recorded under, absent where the registry
-    /// has one issuer entry.
-    pub caller_issuer: Option<String>,
-    pub requester_client: Option<String>,
-    pub selected_access_profile: Option<String>,
-    pub purpose_present: bool,
-    pub acting_for: Option<uuid::Uuid>,
-    pub correlation: RequestCorrelation,
-}
-
-impl fmt::Debug for RevisionReadRefusal {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RevisionReadRefusal")
-            .field("method", &self.method)
-            .field("operation_id", &self.operation_id)
-            .field(
-                "target_record",
-                &self.target_record.as_ref().map(|_| "<redacted>"),
-            )
-            .field("principal", &self.principal.as_ref().map(|_| "<redacted>"))
-            .field("selected_access_profile", &self.selected_access_profile)
-            .field("purpose_present", &self.purpose_present)
-            .finish()
-    }
-}
+/// Revision and record refusals carry the same minimized audit fields.
+pub type RevisionReadRefusal = RecordReadRefusal;
 
 impl fmt::Debug for RecordReadRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -919,6 +890,14 @@ pub trait RecordReadService: Send + Sync {
         &self,
         _request: ActingForPartiesRequest,
     ) -> ServiceFuture<'_, Result<ActingForPartiesPage, ReadServiceError>> {
+        Box::pin(async { Err(ReadServiceError::Unavailable) })
+    }
+
+    /// Check a single source under the calling service's admitted profile.
+    fn check_mandate(
+        &self,
+        _check: super::AdmittedMandateCheck,
+    ) -> ServiceFuture<'_, Result<MandateCheckAnswer, ReadServiceError>> {
         Box::pin(async { Err(ReadServiceError::Unavailable) })
     }
 

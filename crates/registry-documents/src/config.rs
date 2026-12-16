@@ -19,13 +19,12 @@ use registry_platform_audit::{
     AuditDestination, AuditDestinationError, AuditDestinationKind, MAX_AUDIT_RETAIN_DAYS,
     MIN_AUDIT_ROTATE_BYTES,
 };
-use registry_platform_config::JwksSource;
 use registry_platform_config::{
-    AccessTokenType, CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ConfigBlockError,
-    DeclaredPosture, DevelopmentClass, DevelopmentSetting, DevelopmentWitness,
-    FoundExplicitSetting, Gated, OidcClientsConfig, Posture, PostureReport, PostureSource,
-    RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretResolver,
-    DEFAULT_STAND_IN,
+    AccessTokenType, CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
+    ConfigBlockError, DeclaredPosture, DevelopmentClass, DevelopmentSetting, DevelopmentWitness,
+    FoundExplicitSetting, Gated, JwksSource, MandateCheckConfig, OidcClientsConfig, Posture,
+    PostureReport, PostureSource, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
+    RuntimeFileCheck, SecretResolver, DEFAULT_STAND_IN,
 };
 pub use registry_platform_config::{
     AdmittedClients, AttachmentVerifierConfig, AuditKeyConfig, DatabaseConfig,
@@ -38,6 +37,8 @@ use registry_platform_hooks::delivery::{
 };
 use registry_platform_httputil::{client::transport_protects_the_credential, PeerPolicy};
 use registry_platform_objectstore::{s3::S3Settings, verifier::HttpVerifierSettings};
+use registry_platform_oidc::call_context::{CallContextVerifier, CallContextVerifierConfigError};
+use registry_platform_oidc::mandate::MandateCheckRegistry;
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, DeclaredKinds,
     IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError,
@@ -105,6 +106,7 @@ const DOCUMENTS_REMOVED_KEYS: &[RemovedKey] = &[
 
 /// The JSON Pointer of the `issuers` member.
 const ISSUERS_POINTER: &str = "/authentication/oidc/issuers";
+const CALL_CONTEXT_DOCUMENT_FIELD: &str = "authentication.callContext.jwksSource.documentRef";
 
 const METRICS_LISTENER_CODE: &str = "documents.runtime.invalid-metrics-listener";
 /// The config path of the exposure key a wildcard metrics refusal names.
@@ -134,6 +136,7 @@ const CLIENT_IN_TWO_ISSUERS_CODE: &str = "platform.oidc.client-in-two-issuers";
 const AUDIENCE_IS_A_CLIENT_CODE: &str = "platform.oidc.audience-is-a-client";
 const ACTOR_KIND_FOR_UNADMITTED_CLIENT_CODE: &str =
     "platform.oidc.actor-kind-for-unadmitted-client";
+const UNBOUND_MANDATE_REGISTER_CODE: &str = "documents.runtime.unbound-mandate-register";
 
 /// The code of the refusal a runtime document earns when `destinations.hooks`
 /// leaves unbound a destination the project's hooks name. `documentsctl
@@ -170,6 +173,16 @@ pub struct RuntimeConfig {
     pub secret_providers: SecretProvidersConfig,
     pub database: DatabaseConfig,
     pub authentication: AuthenticationConfig,
+    /// Register bindings for the policies that declare representation.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "registry_documents_core::local_id_map_schema::<MandateCheckConfig>",
+            extend("maxProperties" = 32)
+        )
+    )]
+    pub mandate_checks: BTreeMap<LocalId, MandateCheckConfig>,
     pub audit: AuditConfig,
     pub storage: StorageConfig,
     #[serde(default)]
@@ -205,6 +218,10 @@ pub struct IdentityConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthenticationConfig {
     pub oidc: OidcConfig,
+    /// Settings for verifying Session's signed call context. If omitted,
+    /// no context is trusted. Every protected route still requires an access token.
+    #[serde(default)]
+    pub call_context: Option<CallContextVerifierConfig>,
 }
 
 /// The OIDC issuers whose access tokens this runtime accepts, each with the
@@ -630,6 +647,9 @@ pub enum RuntimeConfigError {
     /// could not be resolved.
     #[error("{0}")]
     OidcJwksSecret(String),
+    /// The configured Session call context verifier could not be built.
+    #[error("{CALL_CONTEXT_DOCUMENT_FIELD} must name Session's public ES256 key set: {0}")]
+    CallContext(#[from] CallContextVerifierConfigError),
 }
 
 /// The static key set the operator pinned at `field`. A document that breaks
@@ -716,6 +736,20 @@ impl RuntimeConfig {
         self.secret_providers
             .resolver(self.development.as_ref())
             .map_err(|error| RuntimeConfigError::SecretProviders(error.to_string()))
+    }
+
+    /// Load Session's public keys separately from the access token issuers.
+    /// Only an omitted block leaves the verifier unconfigured.
+    pub fn call_context_verifier(
+        &self,
+        secrets: &SecretResolver,
+    ) -> Result<Option<CallContextVerifier>, RuntimeConfigError> {
+        self.authentication
+            .call_context
+            .as_ref()
+            .map(|config| CallContextVerifier::from_config(config, secrets))
+            .transpose()
+            .map_err(RuntimeConfigError::from)
     }
 
     /// The entry `id` names.
@@ -889,6 +923,14 @@ impl RuntimeConfig {
         self.check_metrics_listener(&mut findings);
         self.check_secret_providers(&mut findings);
         self.check_oidc(&mut findings);
+        if MandateCheckRegistry::validate_configuration(&self.mandate_checks).is_err() {
+            findings.push(Finding::new(
+                "documents.runtime.invalid-mandate-checks",
+                "/mandateChecks",
+                "mandateChecks must contain at most 32 entries with distinct audiences, safe register and token URLs, a non-empty client and assertion audience, and one scope token",
+                "Correct the mandateChecks entry.",
+            ));
+        }
         self.check_audit(&mut findings);
         self.check_storage(&mut findings);
         self.check_content_verification(&mut findings);
@@ -951,6 +993,24 @@ impl RuntimeConfig {
             .into_iter()
             .map(|(field, reference)| (field.to_owned(), reference))
             .collect();
+        if let Some(context) = &self.authentication.call_context {
+            references.push((
+                CALL_CONTEXT_DOCUMENT_FIELD.to_owned(),
+                context.document_ref().as_str(),
+            ));
+        }
+        for (id, binding) in &self.mandate_checks {
+            references.push((
+                format!("mandateChecks.{id}.privateKeyRef"),
+                binding.private_key_ref.as_str(),
+            ));
+            if let Some(reference) = &binding.ca_bundle_ref {
+                references.push((
+                    format!("mandateChecks.{id}.caBundleRef"),
+                    reference.as_str(),
+                ));
+            }
+        }
         if let StorageConfig::S3 { settings, .. } = &self.storage {
             references.push((
                 "storage.accessKeyIdRef".to_owned(),
@@ -1121,11 +1181,33 @@ impl RuntimeConfig {
 impl RuntimeConfig {
     /// Every rule this runtime document breaks against the project it serves:
     /// each destination the project's hooks name must be bound under
-    /// `destinations.hooks`.
+    /// `destinations.hooks`. Representation needs a bound register and
+    /// Session's call context verifier.
     #[must_use]
     pub fn project_findings(&self, project: &DocumentsProject) -> Vec<Finding> {
         let mut findings = self.client_findings(project);
         findings.extend(self.hook_findings(project));
+        let mut representations = project
+            .document_policies
+            .values()
+            .filter_map(|policy| policy.representation.as_ref())
+            .peekable();
+        if self.authentication.call_context.is_none() && representations.peek().is_some() {
+            findings.push(Finding::new(
+                "documents.runtime.representation-without-call-context",
+                "/authentication/callContext",
+                "authentication.callContext is required when a document policy declares representation",
+                "Add authentication.callContext with Session's trust domain and public key set.",
+            ));
+        }
+        if representations.any(|rule| !self.mandate_checks.contains_key(&rule.register)) {
+            findings.push(Finding::new(
+                UNBOUND_MANDATE_REGISTER_CODE,
+                "/mandateChecks",
+                "mandateChecks must bind every register documents.yaml documentPolicies[].representation.register names",
+                "Add a mandateChecks entry for each register documents.yaml documentPolicies[].representation.register names.",
+            ));
+        }
         findings
     }
 
@@ -1533,6 +1615,8 @@ fn is_deferred(
     let entry_list_deferred =
         || entry_of(&finding.pointer).is_some_and(|id| check.defers_within(&clients_pointer(id)));
     match finding.code.as_str() {
+        // The register ids are known even when a binding's values are deferred.
+        UNBOUND_MANDATE_REGISTER_CODE => false,
         PROFILE_CLIENT_NOT_ALLOWED_CODE | CLIENT_IN_TWO_ISSUERS_CODE => issuer_ids
             .iter()
             .any(|id| check.defers_within(&clients_pointer(id))),
@@ -1609,7 +1693,8 @@ pub fn startup_report_with_posture(
         RuntimeConfigError::SecretProviders(_)
         | RuntimeConfigError::Oidc
         | RuntimeConfigError::Inconsistent(_)
-        | RuntimeConfigError::OidcJwksSecret(_) => None,
+        | RuntimeConfigError::OidcJwksSecret(_)
+        | RuntimeConfigError::CallContext(_) => None,
     }
 }
 
@@ -1658,8 +1743,11 @@ fn stand_in_for(pointer: &str) -> &'static str {
         ["package", "expectedDigest"] => {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         }
-        ["authentication", "oidc", "issuers", _, "issuer"]
+        ["authentication", "callContext", "jwksSource", "type"] => "static",
+        ["authentication", "callContext", "trustDomain"]
+        | ["authentication", "oidc", "issuers", _, "issuer"]
         | ["authentication", "oidc", "issuers", _, "jwksSource", "uri"]
+        | ["mandateChecks", _, "baseUrl" | "tokenEndpoint"]
         | ["contentVerification", "url"]
         | ["storage", "url"]
         | ["destinations", "hooks", _, "url"] => "https://deferred.invalid",
@@ -1713,6 +1801,7 @@ pub(crate) mod tests {
             RuntimeConfigError::Oidc => vec!["oidc".to_owned()],
             RuntimeConfigError::Inconsistent(message) => vec![message],
             RuntimeConfigError::OidcJwksSecret(message) => vec![message],
+            RuntimeConfigError::CallContext(error) => vec![error.to_string()],
         }
     }
 
@@ -1790,6 +1879,146 @@ pub(crate) mod tests {
             PUBLIC_KEY.replacen('}', &format!(",{extra}}}"), 1)
         };
         format!(r#"{{"keys":[{key}]}}"#)
+    }
+
+    fn call_context_runtime() -> String {
+        STARTER_RUNTIME.replace(
+            "authentication:\n",
+            "authentication:
+  callContext:
+    trustDomain: https://canary.example.test
+    jwksSource:
+      type: static
+      documentRef: secret:file/canary-context-jwks
+",
+        )
+    }
+
+    #[test]
+    fn call_context_checks_the_source_offline_without_reading_the_key_set() {
+        let text = call_context_runtime();
+        assert!(offline_findings(&text).is_empty());
+        let deferred = text
+            .replace("https://canary.example.test", "${SESSION_ORIGIN}")
+            .replace("type: static", "type: ${CONTEXT_SOURCE}");
+        assert!(offline_findings(&deferred).is_empty());
+
+        let disabled = text.replace(
+            "  file:\n    root: /run/secrets/registry-documents",
+            "  environment: {}",
+        );
+        let pointer = "/authentication/callContext/jwksSource/documentRef";
+        assert!(offline_findings(&disabled).contains(&(
+            "documents.runtime.invalid-block".to_owned(),
+            pointer.to_owned()
+        )));
+        let RuntimeConfigError::Refused(findings) = parse(&disabled).unwrap_err() else {
+            panic!("a disabled file provider must be refused");
+        };
+        let finding = findings.iter().find(|f| f.pointer == pointer).unwrap();
+        assert!(finding.message.contains("secretProviders.file"));
+        assert!(!finding.message.contains("canary"));
+    }
+
+    #[test]
+    fn call_context_refuses_invalid_or_extra_members_without_echoing_values() {
+        let text = call_context_runtime();
+        for (written, replacement, code, member) in [
+            (
+                "      documentRef: secret:file/canary-context-jwks\n",
+                "",
+                "config.missing-key",
+                "/jwksSource",
+            ),
+            (
+                "https://canary.example.test",
+                "https://canary.example.test/path",
+                "config.invalid-value",
+                "/trustDomain",
+            ),
+            (
+                "type: static",
+                "type: discovery",
+                "config.unknown-variant",
+                "/jwksSource/type",
+            ),
+            (
+                "secret:file/canary-context-jwks",
+                "secret:env/CANARY",
+                "config.invalid-value",
+                "/jwksSource/documentRef",
+            ),
+            (
+                "type: static",
+                "type: static\n      uri: canary",
+                "config.unknown-key",
+                "/jwksSource/uri",
+            ),
+            (
+                "callContext:",
+                "callContext:\n    fallback: canary",
+                "config.unknown-key",
+                "/fallback",
+            ),
+        ] {
+            let RuntimeConfigError::Load(error) =
+                parse(&text.replacen(written, replacement, 1)).unwrap_err()
+            else {
+                panic!("the shared reader must refuse {member}");
+            };
+            let diagnostic = &error.diagnostics()[0];
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(
+                diagnostic.path,
+                format!("/authentication/callContext{member}")
+            );
+            assert!(!error.to_string().to_lowercase().contains("canary"));
+        }
+        let null = STARTER_RUNTIME.replace(
+            "authentication:\n",
+            "authentication:\n  callContext: null\n",
+        );
+        assert_eq!(codes(parse(&null).unwrap_err()), ["config.null-value"]);
+    }
+
+    #[test]
+    fn call_context_loads_only_the_configured_public_key_set() {
+        let directory = tempfile::tempdir().unwrap();
+        let text = call_context_runtime().replace(
+            "/run/secrets/registry-documents",
+            directory.path().to_str().unwrap(),
+        );
+        let config = parse(&text).unwrap();
+        let secrets = config.secret_resolver().unwrap();
+        assert!(parse(STARTER_RUNTIME)
+            .unwrap()
+            .call_context_verifier(&secrets)
+            .unwrap()
+            .is_none());
+
+        let path = directory.path().join("canary-context-jwks");
+        let refusal = |reason: &str| {
+            let error = config.call_context_verifier(&secrets).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("authentication.callContext.jwksSource.documentRef"));
+            assert!(message.contains(reason));
+            let diagnostic = format!("{error} {error:?}");
+            assert!(!diagnostic.contains("canary"));
+            assert!(!diagnostic.contains(directory.path().to_str().unwrap()));
+        };
+        refusal("permissions");
+        std::fs::write(&path, key_set(r#""d":"private-canary""#)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        refusal("private-key member");
+
+        std::fs::write(path, key_set("")).unwrap();
+        let verifier = config.call_context_verifier(&secrets).unwrap().unwrap();
+        assert_eq!(verifier.trust_domain(), "https://canary.example.test");
+        assert_eq!(verifier.key_set().key_ids().collect::<Vec<_>>(), ["k1"]);
     }
 
     #[test]

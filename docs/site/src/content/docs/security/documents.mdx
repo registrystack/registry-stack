@@ -55,16 +55,39 @@ and the restore drill is in
   `qi`, `oth` or `k`), a symmetric key, a repeated member name, or a key without a unique `kid`.
   The startup error names the rule it broke, and the key's position for a rule about one key, never a key value.
   Members it does not know, such as `x5c` or `ext`, are ignored.
-  In this release, the Document Store accepts access tokens signed by an issuer listed under
-  `authentication.oidc.issuers`, for clients and subjects at that issuer.
-  The Document Store does not yet support a person who signs in to an application through
-  another identity provider that the issuer brokers.
+  For an exchanged token, the issuer entry must also admit the client's assertion authority
+  under `assertionIssuers`.
   The [access token rules](../../operate/documents/#access-tokens) describe each issuer entry.
+  {/* Evidence: crates/registry-documents/src/auth.rs, an_exchanged_token_is_judged_by_its_own_entrys_assertion_authority,
+      an_exchanged_token_is_refused_where_no_assertion_authority_is_declared. */}
+- When you [configure call context verification](../../operate/documents/#verify-session-call-contexts), you trust Session as a separate signer.
+  Protect the mounted public key set against replacement and keep the signing key with Session.
+  After resolving the bearer's profile and scopes, the Document Store verifies any `Txn-Token` against those keys and the configured Session origin.
+  It checks that the context binds to the exact bearer and the audience accepted for that issuer.
+  A person named in the context cannot replace a service caller or supply missing permissions.
+  Without `authentication.callContext`, the Document Store ignores `Txn-Token`.
+  On audited calls, only the request entry carries a verified `callContext`.
+  Responses and unfinished entries omit it, as do requests without a verified context.
+  The Document Store uses its existing audit key to derive `callContext.principalPseudonym` from a person's sign-in issuer and subject, or `callContext.clientPseudonym` from a service subject.
+  The journal omits the raw identity values and tokens.
+  A journal reader can link calls from the same person under the same key, even when a function uses `asService` and the Document Store authorises the service.
+  The journal records `callerKind`, `via`, and `callId` in clear.
+  Function calls also record `function` and `declarationDigest`.
+  Where present, `signIn`, `serviceRole`, `callerRole`, `runId`, `runStep`, `runAttempt`, and `webhookEventId` are also in clear.
+  {/* Evidence: crates/registry-documents/src/auth.rs, authenticate_with_context,
+      call_context_binds_the_original_bearer_and_the_audience_its_issuer_accepted,
+      call_context_naming_a_person_keeps_the_service_bearers_identity, call_context_cannot_supply_a_missing_scope;
+      crates/registry-documents/src/runtime.rs, open_audit;
+      crates/registry-documents/src/audit.rs, call_context, upload_reservation_records_verified_context_only_on_the_request, service_context_records_the_trigger_and_only_a_keyed_client_reference;
+      crates/registry-platform-audit/src/call_context.rs, CallContextAudit, derive_principal_pseudonym, derive_client_pseudonym;
+      crates/registry-platform-oidc/src/call_context/verification.rs, verify_token_at. */}
 - The Document Store counts every refused request by the check that refused it, in
   `documents_request_refusals_total{check}` on the private metrics listener.
-  The `check` label is a closed set of 45 names such as `credential-missing`, `token-signature`,
-  `scope`, `actor-kind`, `access-profile`, `operation`, `ownership` and `visibility`, every one
-  published at zero, and no caller value becomes a label.
+  The `check` label takes only fixed names, each published at zero.
+  Examples include `credential-missing`, `token-signature`, `scope`, `actor-kind`, `access-profile`,
+  `operation`, `ownership`, and `visibility`.
+  A refused mandate on a list counts under `membership` and an unavailable check under `mandate-check`.
+  No caller value becomes a label.
   The counter covers a missing or refused credential, a token that resolves to no access profile, a
   refused custody placement, a caller that sees a document but may not act on it, a document or
   upload the caller may not see, and a verifier that cannot reach or use its key source
@@ -87,11 +110,12 @@ and the restore drill is in
 - The custodian alone removes a document and issues, lists and revokes its grants.
   Under citizen delivery the citizen is the custodian and the reserving system keeps metadata and
   status only.
-  Under institutional custody the institution stays custodian and a named person is only the
-  represented principal, with no standing until granted.
+  Under institutional custody the institution stays custodian.
+  Naming a person on the document grants no access by itself.
 - A grant holder: a grant names one exact version and one recipient by issuer, subject and actor
   kind.
-  Release reads the stored grant row only.
+  For access through a grant, the Document Store checks the stored grant and the policy's
+  recipient profiles.
   A caller with no standing gets the same 404 as for an unknown identifier.
 - The content verifier: a version is released only after a verifier approved those exact bytes
   under the binding currently recorded for it.
@@ -128,7 +152,8 @@ Findings name the member and rule.
     DOCUMENTS-SEC-32, DOCUMENTS-SEC-34, DOCUMENTS-SEC-48, DOCUMENTS-SEC-56;
     crates/registry-documents/src/http.rs ready, readiness_router, refusal_response;
     crates/registry-documents/src/metrics.rs, Metrics, count_requests,
-    the_refusal_counter_lists_every_check_from_zero_and_counts_by_check;
+    the_refusal_counter_lists_every_check_from_zero_and_counts_by_check,
+    document_refusals_count_membership_and_mandate_outages_separately;
     crates/registry-documents/tests/refusal_golden.rs,
     every_refusal_is_counted_and_logged_under_the_check_it_failed,
     every_refusal_answers_the_bytes_the_golden_file_holds;
@@ -190,6 +215,118 @@ The worker checks the stored envelope before signing or sending those same bytes
     crates/registry-documents/tests/postgres_startup.rs
     a_prepared_runtime_serves_documents_only_to_a_verified_caller. */}
 
+## Who can read a party's documents
+
+Only a service reserving a document under a policy with `representation` can set `party`.
+The party ID and the register's audience are fixed at reservation.
+Changing the register audience later leaves earlier reservations out of reach under the new audience.
+Documents reserved without a party stay unassigned.
+Only the reserving service and an admitted representative see `party` in the document view.
+Custodians and grant recipients keep their ordinary access when acting in their own right.
+
+{/* Evidence: crates/registry-documents/src/service.rs, reserve_inner, DocumentView, Representative,
+    a_representative_sees_only_the_bound_party_under_an_allowed_policy;
+    crates/registry-documents/tests/postgres_documents.rs,
+    only_a_service_sets_a_party_at_reservation_and_only_under_a_policy_with_representation,
+    a_party_stays_bound_to_its_register_and_private_to_the_reserving_service,
+    document_reserved_under_another_register_stays_concealed,
+    the_party_migration_leaves_existing_custody_unassigned. */}
+
+To represent a party, a signed-in person needs an `actsAs: person` profile listed in
+the policy's `representativeProfiles`.
+The sign-in method must issue a Document Store token with all the scopes that profile requires.
+This excludes [scope-free external sign-ins](../../configure/session/#scope-hold-and-product-paths).
+A function calling as a service cannot carry the person's party selection to the Document Store.
+
+The policy's `representation.register` names a runtime `mandateChecks` entry.
+The Document Store requires that binding and `authentication.callContext` at startup.
+On a representative list, read, or download, `Registry-Acting-For` must match the party in
+Session's signed `Txn-Token`.
+The signed register must match the bound audience.
+A party header without a context on these routes returns `400 call-context.required`.
+An invalid context or conflicting selection returns `400 call-context.invalid`.
+If no policy for that register admits the profile, the request returns `403 acting-for.unsupported`.
+Other document routes refuse party headers with `403 acting-for.unsupported`.
+
+{/* Evidence: crates/registry-documents-core/src/project.rs, project_refuses_representation_with_an_unknown_or_non_person_profile_or_nine_sources;
+    crates/registry-documents/src/auth.rs, call_context_cannot_supply_a_missing_scope;
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs, external_session_exchange_grants_enforce_all_seven_agreement_checks_g1_through_g12;
+    crates/registry-session/src/check/pass_door.rs, service_swap_never_carries_party_except_to_coordinator;
+    crates/registry-documents/src/config.rs, project_findings;
+    crates/registry-documents/src/http.rs, representative_register, authenticate_request,
+    unsupported_product_refuses_party_header_with_and_without_context_key;
+    crates/registry-documents/tests/postgres_documents.rs, party_request_with_no_policy_for_the_caller_is_acting_for_unsupported,
+    documents_party_header_alone_requires_context_with_a_bound_register,
+    documents_context_without_party_but_header_present_is_invalid, signed_register_the_store_does_not_bind_is_call_context_invalid. */}
+
+### What a mandate allows
+
+Before looking up any document, the Document Store checks every distinct source in
+`mandateSources` across policies for this register and profile.
+It uses its own service credential and forwards the signed selection under the
+[mandate check contract](../../reference/mandate-checks/).
+The register checks whether the person Session identified holds a mandate for that party.
+The person's bearer stays with the Document Store.
+Both the Document Store and the register must trust the next public key before Session switches signers.
+For mandate checks, Base Registry Engine supports only sources whose membership profiles use
+[`principalClaim: sub`](../breg/#who-can-check-a-mandate).
+
+A representative can list documents, read metadata, and download verified content.
+Only documents bound to the selected register and party under policies with an allowed source qualify.
+A party request never falls back to the person's own documents or grants.
+The mandate gives no right to reserve, upload, issue or revoke grants, or remove documents.
+
+{/* Evidence: crates/registry-documents/src/http.rs, mandate_sources, check_mandates, scoped_read;
+    crates/registry-breg/src/access.rs, validate_mandate_access;
+    crates/registry-breg/src/api/mandate_checks.rs, verify_forwarded_token_at;
+    crates/registry-documents/src/auth.rs, authenticate_with_context;
+    crates/registry-documents/src/service.rs, Representative, list_documents, download();
+    crates/registry-documents/tests/postgres_documents.rs, representative_lists_reads_and_downloads_a_partys_documents,
+    representative_cannot_reserve_upload_grant_revoke_or_erase, party_request_never_serves_the_persons_own_documents,
+    policy_without_representation_hides_its_documents_from_a_representative. */}
+
+If every source refuses, a list returns `403 mandate.refused`.
+Reads and downloads then return the same `404 resource.not-found` as for a missing document.
+If any check is unavailable, even when another allows access, all three routes return
+`503 mandate.unavailable` with `Retry-After: 5`.
+
+Each process caches only allowed answers in memory.
+At 4,096 entries, the next entry displaces the oldest.
+Reuse requires the same register, sign-in issuer, subject, party, source, operation, and basis.
+It ends at `validUntil` or 60 seconds after checks began, whichever comes first.
+A revoked mandate can therefore still permit reads for up to 60 seconds.
+
+{/* Evidence: crates/registry-documents/src/http.rs, check_mandates;
+    crates/registry-documents/tests/postgres_documents.rs, refused_mandate_is_403_on_list_and_concealed_404_on_read_and_download,
+    unavailable_register_answers_503_for_an_existing_and_a_missing_document_alike, access_stops_within_60_seconds_of_a_revocation;
+    crates/registry-platform-oidc/src/mandate.rs, MandateCache, CacheKey;
+    crates/registry-platform-oidc/src/mandate/tests.rs, mandate_cache_evicts_the_oldest_of_4096_entries_even_after_a_hit,
+    mandate_cache_never_outlives_valid_until, mandate_cache_never_stores_refused_or_unavailable. */}
+
+### What the journal records
+
+Only representative requests produce `documents.document-list` and `documents.document-read`.
+Listing or reading your own metadata writes no audit entry.
+Both personal and representative downloads use `documents.content-download`.
+
+For representatives, the request entry records the bearer's keyed `actor` separately from
+the pseudonym of the person Session identified.
+The `callContext` shows `callId` and `actingForRegister` in clear.
+The Document Store derives `actingForReference` from the register and party using its audit key.
+Only an allowed decision includes `memberships`, with the source, revision, and a reference keyed
+over the register and membership Record ID.
+Each membership also includes `copyAgeSeconds` if the register supplied it.
+The response entry records `allowed`, `refused`, or `unavailable`, plus `itemCount` for a list.
+If either audit write fails, the Document Store withholds the answer.
+
+{/* Evidence: crates/registry-documents/src/audit.rs, begin_with_context, call_context, membership();
+    crates/registry-documents/src/service.rs, audit_representative_read;
+    crates/registry-documents/tests/postgres_documents.rs, call_context_on_request_phase_only,
+    document_writes_record_call_context_on_request_phase_only, assert_party_audit,
+    representative_list_read_and_download_audit_the_mandate_and_the_outcome,
+    refused_and_unavailable_requests_audit_no_membership,
+    representative_reads_withhold_the_answer_when_either_audit_write_fails. */}
+
 ## Operator routes
 
 The `/v1/operator` routes let an operator token list, read, replay, and discard dead-lettered
@@ -211,7 +348,7 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-71` hold the enforcement points and te
   times.
   It never holds content, a label, a custodian, a grant recipient, a digest, an event payload, or
   a URL.
-  Reads change nothing and are not audited, like every other metadata read.
+  Operator reads change nothing and write no audit entry.
 
 **Actions** (`POST` to `/replay` or `/discard` on an item's path).
 
@@ -394,13 +531,17 @@ Related rows are the neighbouring enforced behaviour, not the residual itself.
 
 - Condition: a download is admitted, then its grant is revoked or removal is requested.
 - Consequence: the download is not interrupted; it finishes within its transfer deadline.
-  No release that starts after the commit serves the version.
+  After the commit, the revoked grant cannot authorise another download.
+  Requests made after removal commits cannot download the version.
 - Mitigation: size `transfers.minimumDeadlineSeconds` and `transfers.mebibyteAllowanceSeconds` to
   bound the window.
 - Related: DOCUMENTS-SEC-28, DOCUMENTS-SEC-37 to DOCUMENTS-SEC-46.
 
 {/* Evidence: crates/registry-documents/src/config.rs minimum_deadline_seconds,
     mebibyte_allowance_seconds;
+    crates/registry-documents/src/service.rs, releasable_digest, holds_grant;
+    crates/registry-documents/tests/postgres_documents.rs, a_transfer_admitted_before_a_revocation_completes,
+    a_custodian_erasure_request_stops_release_and_the_sweep_erases_the_bytes;
     crates/registry-documents/tests/postgres_operator.rs
     successor_activation_fences_every_old_route_and_preserves_an_admitted_download;
     products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-28. */}

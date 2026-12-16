@@ -215,6 +215,10 @@
       },
       "Problem": {
         "properties": {
+          "code": {
+            "description": "Stable problem code when published on the response body (for example, acting-for.unsupported).",
+            "type": "string"
+          },
           "detail": {
             "type": "string"
           },
@@ -854,7 +858,7 @@
                 }
               }
             },
-            "description": "The caller is not authorized for this operation",
+            "description": "The caller is not authorized for this operation, or the request carries Registry-Acting-For or Registry-Acting-For-Actor (acting-for.unsupported)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -1589,7 +1593,7 @@
                 }
               }
             },
-            "description": "The caller is not authorized for this operation, or the applicant token carries no non-empty sub claim",
+            "description": "The caller is not authorized for this operation, the applicant token carries no non-empty sub claim, or the request carries Registry-Acting-For or Registry-Acting-For-Actor (acting-for.unsupported)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -1880,7 +1884,7 @@
                 }
               }
             },
-            "description": "The caller is not authorized for this operation",
+            "description": "The caller is not authorized for this operation, or the request carries Registry-Acting-For or Registry-Acting-For-Actor (acting-for.unsupported)",
             "headers": {
               "Cache-Control": {
                 "schema": {

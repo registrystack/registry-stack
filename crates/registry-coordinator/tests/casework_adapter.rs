@@ -109,6 +109,7 @@ fn describe(outcome: &CallOutcome) -> String {
         CallOutcome::DeclaredRefusal(_) => "declared-refusal".into(),
         CallOutcome::Uncertain { code } => format!("uncertain {code}"),
         CallOutcome::ReceiptExpired => "receipt-expired".into(),
+        CallOutcome::SubmitFailed(_) => "submit-failed".into(),
         CallOutcome::InForceAmbiguous(_) => "in-force-ambiguous".into(),
     }
 }

@@ -1056,6 +1056,121 @@ fn captured_handler_logs() -> &'static CapturedHandlerLogs {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn scripted_create_requires_issued_by_to_match_verified_sub() {
+    let _guard = HANDLER_TEST_LOCK.lock().await;
+    let project = parse_project_yaml(
+        br#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: invitation-registry
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://invitations.example.test
+datasets:
+  invitations: {}
+recordTypes:
+  invitation:
+    primaryDataset: invitations
+    route: invitations
+    mutationMode: create-only
+    fields:
+      - {id: issued-by, type: string, required: true, minimumLength: 1, maximumLength: 255, classification: restricted}
+actionPlans:
+  issue-plan:
+    runtime: rhai
+    source: plans/issue.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+actions:
+  issue-invitation:
+    execution: {mode: immediate}
+    inputs:
+      - {id: issued-by, type: string, required: true, minimumLength: 1, maximumLength: 255, classification: restricted}
+    plan:
+      type: scripted
+      actionPlan: issue-plan
+      inputs: [issued-by]
+      writes:
+        - id: invitation
+          target: {recordType: invitation}
+          operation: create
+          fields: [issued-by]
+accessProfiles:
+  registrar:
+    default: true
+    principalClaim: sub
+    actorKind: human
+    requiredScopes: [invitations:issue]
+    permissions:
+      actions:
+        - action: issue-invitation
+          operations: [invoke]
+          targets:
+            - recordType: invitation
+              rowBoundaries:
+                - {field: issued-by, claim: sub, operator: equals}
+          results: [invitation]
+"#,
+    )
+    .unwrap();
+    let plan = ModuleAssetSource {
+        module: None,
+        path: "plans/issue.rhai".into(),
+        bytes: br#"fn plan(ctx) {
+            #{effects: [#{id: "invitation", set: #{"issued-by": ctx.inputs["issued-by"]}}]}
+        }"#
+        .to_vec(),
+    };
+    let registry =
+        compile_project_with_assets(&project, &[], &[plan], CompileProfile::Authoring).unwrap();
+    let subject = "registrar-one";
+    let claims = VerifiedRequestClaims::authenticated_with_actor_kind(
+        "sub",
+        subject,
+        BTreeSet::from(["invitations:issue".to_owned()]),
+        None,
+        BTreeMap::from([(
+            "sub".to_owned(),
+            VerifiedClaimValue::direct_string(subject).unwrap(),
+        )]),
+        registry_platform_oidc::ActorKind::Human,
+    )
+    .unwrap();
+    let fixture = client_http::ClientFixture::start(registry, claims).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/v1/actions/issue-invitation", fixture.http.base_url);
+    let issue = |key: &str, issued_by: &str| {
+        client
+            .post(&url)
+            .header("idempotency-key", key)
+            .json(&json!({"input": {"issuedBy": issued_by}}))
+            .send()
+    };
+    let invitation = &fixture.registry.entities()["invitation"];
+    let issuers = format!(
+        "SELECT {} FROM registry_data.{}",
+        q(&invitation.fields["issued-by"].physical_name),
+        q(&invitation.physical_table),
+    );
+    let db = &fixture.database.admin;
+
+    let refused = issue("forged-issuer", "registrar-two").await.unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["code"],
+        "write.outside-boundary"
+    );
+    assert!(db.query(&issuers, &[]).await.unwrap().is_empty());
+
+    let accepted = issue("matching-issuer", subject).await.unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let row = db.query_one(&issuers, &[]).await.unwrap();
+    assert_eq!(row.get::<_, String>(0), subject);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn absent_optional_copy_has_the_same_safe_failure_at_invoke_and_submit() {
     use registry_breg_client::{BRegActionInvocationRequest, BRegIdempotencyKey, BRegProblemCode};
     let _guard = HANDLER_TEST_LOCK.lock().await;

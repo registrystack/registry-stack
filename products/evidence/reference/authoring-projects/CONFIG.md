@@ -579,6 +579,12 @@ and response bounds. Every Source resolves its named connection; a local-only or
 no-send route uses a connection with an empty `endpoints` map, granting no network
 endpoint authority.
 
+Optional `authentication.callContext` configures verification of Session's
+signed call context. Set `trustDomain` to Session's canonical public origin
+without a default port or trailing slash. Under `jwksSource`, set `type` to
+`static` and `documentRef` to a `secret:file/` reference to Session's public
+key set under `secretProviders.file.root`.
+
 `service.issuer` is an absolute Evidence issuer identifier, including a URN,
 within 512 Unicode characters and without whitespace or control characters. It
 names the signer and is never fetched. The OIDC issuer and connection origins
@@ -978,6 +984,11 @@ audit.path
 audit.retentionDays
 audit.rotateBytes
 authentication
+authentication.callContext
+authentication.callContext.jwksSource
+authentication.callContext.jwksSource.documentRef
+authentication.callContext.jwksSource.type
+authentication.callContext.trustDomain
 authentication.oidc
 authentication.oidc.actorClaim
 authentication.oidc.claims

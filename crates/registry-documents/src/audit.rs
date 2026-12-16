@@ -2,15 +2,20 @@
 
 //! The Document Store audit journal: one request entry before an audited
 //! operation acts and one response entry with its outcome after, through
-//! `registry-platform-audit`. Callers are recorded only as keyed references
-//! bound to their actor kind, never by their identifiers.
+//! `registry-platform-audit`. The bearer actor's keyed reference binds the
+//! issuer, subject, and actor kind. Only the request entry can also carry a
+//! verified page or function call's `callContext`. Its person and client pseudonyms
+//! use the shared call-context classes under the journal's audit key.
+//! Neither reference scheme records raw caller identifiers.
 
 use registry_documents_core::ActorKind;
 use registry_platform_audit::{
     AuditEntry, AuditKeyHasher, AuditReferenceHashError, AuditRequest, AuditUnavailable,
-    AuditWriter,
+    AuditWriter, CallContextAudit, CallContextAuditError,
 };
 use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_oidc::call_context::VerifiedCallContext;
+use registry_platform_oidc::mandate::Mandate;
 use serde_json::{json, Value};
 use thiserror::Error;
 use uuid::Uuid;
@@ -22,6 +27,8 @@ pub const DOCUMENTS_AUDIT_SCHEMA: &str = "registry-documents-audit/v1";
 pub const UPLOAD_RESERVATION_EVENT: &str = "documents.upload-reservation";
 pub const UPLOAD_CONTENT_EVENT: &str = "documents.upload-content";
 pub const CONTENT_DOWNLOAD_EVENT: &str = "documents.content-download";
+pub const DOCUMENT_LIST_EVENT: &str = "documents.document-list";
+pub const DOCUMENT_READ_EVENT: &str = "documents.document-read";
 pub const CONTENT_VERIFICATION_EVENT: &str = "documents.content-verification";
 pub const GRANT_ISSUE_EVENT: &str = "documents.grant-issue";
 pub const GRANT_REVOKE_EVENT: &str = "documents.grant-revoke";
@@ -34,6 +41,7 @@ pub const HOOK_DELIVERY_EVENT: &str = "documents.hook-delivery";
 pub const OPERATOR_ACTION_EVENT: &str = "documents.operator-action";
 
 const ACTOR_REFERENCE_CLASS: &str = "documents-actor-v1";
+const MEMBERSHIP_REFERENCE_CLASS: &str = "documents-membership-v1";
 const ACTIVATION_REFERENCE_CLASS: &str = "documents-activation-reference-v1";
 
 /// The actor reference could not be computed.
@@ -121,6 +129,18 @@ impl DocumentsAudit {
         event: &str,
         record: Value,
     ) -> Result<AuditRequest, AuditUnavailable> {
+        self.begin_with_context(event, record, None).await
+    }
+
+    pub(crate) async fn begin_with_context(
+        &self,
+        event: &str,
+        mut record: Value,
+        context: Option<&CallContextAudit>,
+    ) -> Result<AuditRequest, AuditUnavailable> {
+        if let Some(context) = context {
+            record["callContext"] = json!(context);
+        }
         self.writer
             .begin(
                 DOCUMENTS_AUDIT_SCHEMA,
@@ -129,6 +149,40 @@ impl DocumentsAudit {
                 json!({"event": event, "outcome": "unfinished"}),
             )
             .await
+    }
+
+    /// A page choosing a party has no function declaration. A function
+    /// acting for a person can carry the same verified selection.
+    pub(crate) fn call_context(
+        &self,
+        context: &VerifiedCallContext,
+    ) -> Result<CallContextAudit, CallContextAuditError> {
+        if context.acting_for.is_some() && matches!(self.keys, AuditKeyHasher::UnkeyedDevOnly) {
+            return Err(CallContextAuditError::UnkeyedHasher);
+        }
+        context.to_audit(Some(&self.keys))
+    }
+
+    /// A mandate record id is meaningful only in the register that issued it.
+    pub(crate) fn membership(
+        &self,
+        register: &str,
+        mandate: &Mandate,
+    ) -> Result<Value, AuditReferenceHashError> {
+        let reference = self.keys.audit_reference_hash(
+            MEMBERSHIP_REFERENCE_CLASS,
+            register,
+            &mandate.record_id.to_string(),
+        )?;
+        let mut membership = json!({
+            "recordType": mandate.source.as_str(),
+            "recordReference": reference,
+            "recordRevision": mandate.revision,
+        });
+        if let Some(age) = mandate.copy_age_seconds {
+            membership["copyAgeSeconds"] = json!(age);
+        }
+        Ok(membership)
     }
 
     /// Write one request entry under `correlation`.
@@ -203,7 +257,12 @@ impl DocumentsAudit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::tests::{context_headers, context_keys, AUDIENCE, PARTNER_ISSUER};
     use registry_platform_audit::AuditProfile;
+    use registry_platform_oidc::call_context::{
+        ActingForContext, CallContextCall, CallContextFunction, CallContextService,
+        CallContextSigningInput, RunCorrelation, TXN_TOKEN_HEADER,
+    };
 
     fn audit() -> DocumentsAudit {
         let profile =
@@ -216,6 +275,200 @@ mod tests {
             ),
             profile.key_hasher(),
         )
+    }
+
+    #[tokio::test]
+    async fn upload_reservation_records_verified_context_only_on_the_request() {
+        let (signer, verifier) = context_keys();
+        let bearer = "bearer-canary";
+        let headers = context_headers(&signer, AUDIENCE, bearer, Some("issuer"), None).await;
+        let verified = verifier
+            .verify_optional_header(&headers, AUDIENCE, bearer)
+            .unwrap()
+            .unwrap();
+        let journal = tempfile::NamedTempFile::new().unwrap();
+        let mut audit = audit();
+        audit.writer =
+            AuditWriter::from_line_sink_without_posture(Box::new(journal.reopen().unwrap()));
+        let event = UPLOAD_RESERVATION_EVENT;
+        let record = json!({"event": event, "length": 123});
+        let response = json!({"event": event, "outcome": "reserved"});
+        let context = audit.call_context(&verified).unwrap();
+        let begin = |context| audit.begin_with_context(event, record.clone(), context);
+        let request = begin(Some(&context)).await.unwrap();
+        request.finish(response.clone()).await.unwrap();
+        drop(begin(Some(&context)).await.unwrap());
+        audit.writer.wait_for_detached_entries();
+        // A later operation on the same journal has no call context.
+        let request = begin(None).await.unwrap();
+        request.finish(response.clone()).await.unwrap();
+
+        let lines = std::fs::read_to_string(journal.path()).unwrap();
+        for raw in [
+            bearer,
+            PARTNER_ISSUER,
+            "partner-reader",
+            headers[TXN_TOKEN_HEADER].to_str().unwrap(),
+        ] {
+            assert!(
+                !lines.contains(raw),
+                "raw credentials or identity in the journal"
+            );
+        }
+        let entries = lines
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 6);
+        assert_eq!(entries[1]["record"], response);
+        assert_eq!(
+            entries[3]["record"],
+            json!({"event": event, "outcome": "unfinished"})
+        );
+        assert_eq!(entries[4]["record"], record);
+        assert_eq!(entries[5]["record"], response);
+        assert!(lines
+            .lines()
+            .nth(4)
+            .unwrap()
+            .contains(&format!(r#""record":{record}"#)));
+        let mut expected = record;
+        expected["callContext"] = json!({
+            "callerKind": "person",
+            "via": "page",
+            "callId": verified.call_id,
+            "function": "read-letter",
+            "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+            "signIn": "partner",
+            "serviceRole": "issuer",
+            "principalPseudonym": registry_platform_audit::derive_principal_pseudonym(
+                &audit.keys, PARTNER_ISSUER, "partner-reader"
+            ).unwrap(),
+        });
+        for index in [0, 2] {
+            assert_eq!(entries[index]["phase"], "request");
+            assert_eq!(entries[index]["record"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_represented_call_requires_a_keyed_party_reference() {
+        let (signer, verifier) = context_keys();
+        let selection = ActingForContext {
+            register: "urn:people".into(),
+            party: Uuid::new_v4().to_string(),
+        };
+        let headers =
+            context_headers(&signer, AUDIENCE, "bearer", None, Some(selection.clone())).await;
+        let verified = verifier
+            .verify_optional_header(&headers, AUDIENCE, "bearer")
+            .unwrap()
+            .unwrap();
+        let audit = audit();
+        let record = json!(audit.call_context(&verified).unwrap());
+        assert_eq!(record["actingForRegister"], selection.register);
+        assert_eq!(
+            record["actingForReference"],
+            registry_platform_audit::derive_acting_for_reference(
+                &audit.keys,
+                &selection.register,
+                &selection.party,
+            )
+            .unwrap()
+        );
+        let unkeyed = DocumentsAudit::new(audit.writer, AuditKeyHasher::unkeyed_dev_only());
+        assert_eq!(
+            unkeyed.call_context(&verified),
+            Err(CallContextAuditError::UnkeyedHasher)
+        );
+    }
+
+    #[tokio::test]
+    async fn service_context_records_the_trigger_and_only_a_keyed_client_reference() {
+        let audit = audit();
+        let unkeyed = DocumentsAudit::new(audit.writer.clone(), AuditKeyHasher::unkeyed_dev_only());
+        let (signer, verifier) = context_keys();
+        let client = "client-canary";
+        let run = RunCorrelation {
+            id: "run-1".into(),
+            step: "reserve".into(),
+            attempt: 2,
+        };
+        let role = Some("runner".to_owned());
+        let calls = [
+            CallContextService::Machine {
+                client: client.into(),
+                caller_role: role.clone(),
+            },
+            CallContextService::Coordinator {
+                client: client.into(),
+                caller_role: role.clone(),
+                run: run.clone(),
+            },
+            CallContextService::Schedule {
+                client: client.into(),
+                caller_role: role.clone(),
+                run: run.clone(),
+                schedule: None,
+            },
+            CallContextService::QueuedWebhook {
+                client: client.into(),
+                caller_role: role,
+                run,
+                event_id: "queued".into(),
+            },
+            CallContextService::InlineWebhook {
+                subject: client.into(),
+                event_id: "inline".into(),
+            },
+        ];
+        for service in calls {
+            let input = CallContextSigningInput {
+                call_id: "0123456789abcdef0123456789abcdef".into(),
+                audience: AUDIENCE.into(),
+                call: CallContextCall::ServiceFunction {
+                    service,
+                    function: CallContextFunction {
+                        function: "reserve".into(),
+                        service: "portal".into(),
+                        declaration_digest: format!("sha256:{}", "a".repeat(64)),
+                    },
+                    service_role: Some("issuer".into()),
+                },
+            };
+            let signed = signer.sign(&input, "bearer", 60).await.unwrap();
+            let verified = verifier
+                .verify_token(signed.as_str(), AUDIENCE, "bearer")
+                .unwrap();
+            let service = verified.service().unwrap();
+            let mut record = json!(audit.call_context(&verified).unwrap());
+            assert!(!record.to_string().contains(client));
+            assert_eq!(record["callerKind"], "service");
+            assert_eq!(record["via"], service.via.as_str());
+            assert_eq!(record["serviceRole"], "issuer");
+            assert_eq!(
+                record["callerRole"].as_str(),
+                service.caller_role.as_deref()
+            );
+            assert_eq!(
+                record["webhookEventId"].as_str(),
+                service.webhook.as_ref().map(|hook| hook.event_id.as_str())
+            );
+            if let Some(run) = &service.run {
+                assert_eq!(record["runId"], run.id);
+                assert_eq!(record["runStep"], run.step);
+                assert_eq!(record["runAttempt"], run.attempt);
+            } else {
+                assert!(record.get("runId").is_none());
+            }
+            let pseudonym =
+                registry_platform_audit::derive_client_pseudonym(&audit.keys, client).unwrap();
+            assert_eq!(
+                record.as_object_mut().unwrap().remove("clientPseudonym"),
+                Some(Value::String(pseudonym))
+            );
+            assert_eq!(json!(unkeyed.call_context(&verified).unwrap()), record);
+        }
     }
 
     #[test]

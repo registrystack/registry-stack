@@ -251,8 +251,8 @@ class GeneratedOpenApiTests(unittest.TestCase):
             self.assertEqual(entry["title"], properties["title"]["const"])
             self.assertEqual(entry["description"], properties["detail"]["const"])
             self.assertEqual(entry["httpStatuses"][0], properties["status"]["const"])
-        self.assertEqual(36, len(self.contract["entries"]))
-        self.assertEqual(87, len(self.openapi["components"]["schemas"]))
+        self.assertEqual(37, len(self.contract["entries"]))
+        self.assertEqual(88, len(self.openapi["components"]["schemas"]))
 
     def test_every_operation_answers_exactly_the_problems_it_was_mapped(self) -> None:
         for key, expected in GENERATOR.OPERATION_PROBLEMS.items():
@@ -640,6 +640,18 @@ class GeneratedOpenApiTests(unittest.TestCase):
         self.assertNotIn("401", ready["responses"])
         self.assertIn("No authentication", health["description"])
         self.assertIn("service.unavailable", ready["description"])
+
+    def test_only_authenticated_operations_refuse_acting_for_with_403(self) -> None:
+        authenticated = {
+            key for key in GENERATOR.ROUTE_HANDLERS if operation(self.openapi, key)["security"]
+        }
+        self.assertEqual(21, len(authenticated))
+        for key in GENERATOR.ROUTE_HANDLERS:
+            statuses = {
+                status for status, codes in codes_of(self.openapi, key).items()
+                if "acting-for.unsupported" in codes
+            }
+            self.assertEqual({403} if key in authenticated else set(), statuses, key)
 
     def test_only_an_authenticated_operation_answers_a_bearer_challenge(self) -> None:
         for key in GENERATOR.ROUTE_HANDLERS:
@@ -1039,7 +1051,7 @@ class GeneratedOpenApiTests(unittest.TestCase):
         self.assertNotIn("failedCheck", ambiguous["properties"])
         self.assertEqual(["code", "detail", "status", "title", "traceId", "type"],
                          sorted(problem["required"]))
-        self.assertEqual(36, len(problem["properties"]["code"]["enum"]))
+        self.assertEqual(37, len(problem["properties"]["code"]["enum"]))
         httpsec = GENERATOR.production_source(ROOT, GENERATOR.HTTPSEC_SOURCE)
         http = GENERATOR.production_source(ROOT, GENERATOR.HTTP_SOURCE)
         body = GENERATOR.rust_struct_fields(httpsec, "ProblemBody")

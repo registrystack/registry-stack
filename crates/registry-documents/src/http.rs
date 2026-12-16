@@ -9,6 +9,7 @@
 //! trace and `Cache-Control: no-store`; a credential refusal carries
 //! `WWW-Authenticate: Bearer`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -23,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use registry_documents_core::{
-    type_uri, Caller, IssueGrantRequest, OperatorActionRequest, ProblemCode,
+    type_uri, Caller, DocumentPolicy, IssueGrantRequest, OperatorActionRequest, ProblemCode,
     ReserveDocumentRequest, WorkState, HEALTH_PATH, READY_PATH,
 };
 use registry_platform_authcommon::{
@@ -34,15 +35,25 @@ use registry_platform_httpsec::{
     FrameworkRejection, ProblemBody, TraceContext,
 };
 
-use registry_platform_yaml::LocalId;
+use registry_platform_oidc::call_context::{
+    refuse_unsupported_acting_for, ActingForUnsupported, CallContextVerificationError,
+    VerifiedCallContext, ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
+use registry_platform_oidc::mandate::{
+    Mandate, MandateActor, MandateBasis, MandateCheckRequest, MandateCheckResult, MandateOperation,
+};
+use registry_platform_yaml::{ExternalId, LocalId};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::audit::DocumentsAudit;
-use crate::auth::{AuthenticationError, DocumentsAuthenticator};
+use crate::auth::{AuthenticationError, DocumentsAuthenticator, RequestRefusal};
 use crate::metrics::{serve_metrics, MetricsState, METRICS_PATH};
-use crate::service::{DocumentService, OperatorAction, PageRequest, ServiceError, WorkItem};
+use crate::service::{
+    DocumentService, OperatorAction, PageRequest, ReadTarget, RefusalCode, Representative,
+    ServiceError, WorkItem,
+};
 use crate::store::PostgresStore;
 use registry_platform_config::{Posture, PostureReport};
 use registry_platform_httpsec::refusal_detail::name_failed_check;
@@ -284,23 +295,300 @@ pub struct DocumentRoutes {
     pub posture: PostureReport,
 }
 
+/// Only list, read and download can require a representative's context.
+#[derive(Clone, Copy)]
+enum DocumentRoute {
+    Read,
+    Other,
+}
+
 impl DocumentRoutes {
     /// The verified caller, before anything else of the request is read.
     /// A missing or refused credential is `authentication.refused`; a token
     /// that resolves to no access profile is `profile.not-authorized`.
-    async fn caller(&self, headers: &HeaderMap) -> Result<Caller, Refusal> {
-        let token = bearer_token(headers)?;
-        let caller = self
+    async fn caller(
+        &self,
+        headers: &HeaderMap,
+        route: DocumentRoute,
+    ) -> Result<(Caller, Option<VerifiedCallContext>), Refusal> {
+        let (caller, context) = authenticate_request(
+            &self.authenticator,
+            headers,
+            route,
+            self.service.register_audiences(),
+            self.service.document_policies(),
+        )
+        .await?;
+        self.service.admit().await?;
+        Ok((caller, context))
+    }
+
+    /// Ask about every applicable source before looking up a document. The
+    /// active package must admit the request before the context leaves the store.
+    async fn check_mandates(
+        &self,
+        headers: &HeaderMap,
+        operation: MandateOperation,
+        caller: &Caller,
+        verified: &VerifiedCallContext,
+    ) -> Result<(Representative, Vec<Mandate>), Refusal> {
+        let (Some(person), Some(acting_for)) = (verified.person(), &verified.acting_for) else {
+            return Err(ActingForUnsupported.into());
+        };
+        let Some(client) = self
             .authenticator
-            .authenticate_declaring(token)
+            .mandate_checks
+            .as_ref()
+            .and_then(|checks| checks.by_audience(&acting_for.register))
+        else {
+            return Err(ActingForUnsupported.into());
+        };
+        // The verifier accepted exactly one compact token from these headers.
+        let Some(token) = headers
+            .get(TXN_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return Err(invalid_context(
+                CallContextVerificationError::MalformedToken,
+            ));
+        };
+        let Ok(party) = Uuid::parse_str(&acting_for.party) else {
+            return Err(invalid_context(
+                CallContextVerificationError::MalformedActingForHeader,
+            ));
+        };
+        let sources = mandate_sources(
+            self.service.document_policies(),
+            client.register_id(),
+            &caller.profile_id,
+        );
+        let started = tokio::time::Instant::now();
+        let mut allowed: BTreeSet<&LocalId> = BTreeSet::new();
+        let mut mandates = Vec::new();
+        let mut unavailable = None;
+        for (source, policies) in sources {
+            let request = MandateCheckRequest {
+                basis: MandateBasis::PersonContext,
+                actor: MandateActor {
+                    issuer: person.sign_in_issuer.clone(),
+                    subject: person.subject.clone(),
+                },
+                party,
+                mandate_source: source.clone(),
+                operation,
+                context: Some(token.to_owned()),
+            };
+            match client.check(&request, started).await {
+                MandateCheckResult::Allowed(mandate) => {
+                    allowed.extend(policies);
+                    mandates.push(mandate);
+                }
+                MandateCheckResult::Refused => continue,
+                MandateCheckResult::Unavailable(reason) => {
+                    unavailable.get_or_insert(reason);
+                }
+            }
+        }
+        if let Some(reason) = unavailable {
+            return Err(Refusal {
+                error: ServiceError::Refused {
+                    code: RefusalCode::MandateUnavailable,
+                    check: FailedCheck::MandateCheck,
+                },
+                declared: None,
+                remedy: Some(reason.as_str()),
+            });
+        }
+        if !allowed.is_empty() {
+            // A mandate must never release the caller's personal documents.
+            return Ok((
+                Representative {
+                    register: acting_for.register.clone(),
+                    party,
+                    policies: allowed
+                        .into_iter()
+                        .map(|id| id.as_str().to_owned())
+                        .collect(),
+                },
+                mandates,
+            ));
+        }
+        Err(match operation {
+            MandateOperation::List => ServiceError::Refused {
+                code: RefusalCode::MandateRefused,
+                check: FailedCheck::Membership,
+            },
+            MandateOperation::Read | MandateOperation::Download => {
+                ServiceError::concealed(FailedCheck::Visibility)
+            }
+        }
+        .into())
+    }
+
+    async fn scoped(self, headers: &HeaderMap) -> Result<(Caller, Arc<DocumentService>), Refusal> {
+        let (caller, context) = self.caller(headers, DocumentRoute::Other).await?;
+        Ok((caller, self.service.for_request(context, None)?))
+    }
+
+    async fn scoped_read(
+        self,
+        headers: &HeaderMap,
+        target: ReadTarget,
+    ) -> Result<(Caller, Arc<DocumentService>), Refusal> {
+        let (caller, context) = self.caller(headers, DocumentRoute::Read).await?;
+        if !headers.contains_key(ACTING_FOR_HEADER) {
+            let service = match target {
+                ReadTarget::Download(..) => self.service.for_request(context, None)?,
+                _ => self.service,
+            };
+            return Ok((caller, service));
+        }
+        let verified = context.as_ref().ok_or(ActingForUnsupported)?;
+        let refusal = match self
+            .check_mandates(headers, target.operation(), &caller, verified)
             .await
-            .map_err(|refusal| Refusal {
+        {
+            Ok(scope) => match target {
+                ReadTarget::Read(None)
+                | ReadTarget::Download(None, _)
+                | ReadTarget::Download(_, None) => {
+                    ServiceError::concealed(FailedCheck::Visibility).into()
+                }
+                _ => return Ok((caller, self.service.for_request(context, Some(scope))?)),
+            },
+            Err(refusal) => refusal,
+        };
+        // A context that failed validation never supplies audit facts.
+        if matches!(
+            refusal.error.problem(),
+            ProblemCode::MandateUnavailable
+                | ProblemCode::MandateRefused
+                | ProblemCode::ResourceNotFound
+        ) {
+            self.service
+                .for_request(context, None)?
+                .audit_representative_read(&caller, target, Err(refusal.error.problem()))
+                .await?;
+        }
+        Err(refusal)
+    }
+}
+
+async fn authenticate_request(
+    authenticator: &DocumentsAuthenticator,
+    headers: &HeaderMap,
+    route: DocumentRoute,
+    registers: &BTreeMap<LocalId, ExternalId>,
+    policies: &BTreeMap<LocalId, DocumentPolicy>,
+) -> Result<(Caller, Option<VerifiedCallContext>), Refusal> {
+    let token = bearer_token(headers)?;
+    let (caller, context) = authenticator
+        .authenticate_with_context(token, headers)
+        .await
+        .map_err(|refusal| match refusal {
+            RequestRefusal::Authentication(refusal) => Refusal {
                 error: authentication_refusal(refusal.error),
                 declared: refusal.declared,
                 remedy: refusal.remedy,
-            })?;
-        self.service.admit().await?;
-        Ok(caller)
+            },
+            RequestRefusal::CallContext(error) => invalid_context(error),
+        })?;
+
+    if !matches!(route, DocumentRoute::Other) && headers.contains_key(ACTING_FOR_HEADER) {
+        let verified = context.as_ref().ok_or_else(|| Refusal {
+            error: ServiceError::Refused {
+                code: RefusalCode::CallContextRequired,
+                check: FailedCheck::CredentialMissing,
+            },
+            declared: None,
+            // A configured verifier either verifies a present token or refuses it.
+            remedy: headers
+                .contains_key(TXN_TOKEN_HEADER)
+                .then_some("call-context-key-not-configured"),
+        })?;
+        representative_register(headers, verified, &caller, registers, policies)?;
+        if authenticator.mandate_checks.is_some() && !headers.contains_key(ACTING_FOR_ACTOR_HEADER)
+        {
+            return Ok((caller, context));
+        }
+    }
+
+    // A matching policy alone grants no mandate.
+    // Neither a stated actor nor a signed party may fall back to personal access.
+    refuse_unsupported_acting_for(headers)?;
+    if context
+        .as_ref()
+        .is_some_and(|verified| verified.acting_for.is_some())
+    {
+        return Err(invalid_context(
+            CallContextVerificationError::MissingActingForHeader,
+        ));
+    }
+    Ok((caller, context))
+}
+
+/// Select the register before any document lookup. Only an operator binding
+/// can supply its local id, and only a policy for that id can name the caller.
+fn representative_register<'a>(
+    headers: &HeaderMap,
+    verified: &VerifiedCallContext,
+    caller: &Caller,
+    registers: &'a BTreeMap<LocalId, ExternalId>,
+    policies: &BTreeMap<LocalId, DocumentPolicy>,
+) -> Result<&'a LocalId, Refusal> {
+    let signed = verified
+        .acting_for
+        .as_ref()
+        .map_or("", |party| party.register.as_str());
+    let binding = registers
+        .iter()
+        .find(|(_, audience)| audience.as_str() == signed);
+    // With no matching binding, check header parity only, before refusing.
+    // The signed register cannot establish trust in a mandate source.
+    let expected = binding.map_or(signed, |(_, audience)| audience.as_str());
+    verified
+        .match_acting_for_header(headers, expected)
+        .map_err(invalid_context)?;
+    if registers.is_empty() || verified.person().is_none() {
+        return Err(ActingForUnsupported.into());
+    }
+    let (register, _) = binding
+        .ok_or_else(|| invalid_context(CallContextVerificationError::ActingForRegisterMismatch))?;
+    if mandate_sources(policies, register, &caller.profile_id).is_empty() {
+        return Err(ActingForUnsupported.into());
+    }
+    Ok(register)
+}
+
+/// Ask once per source. Its answer covers only the policies that nominated
+/// that source for this register and the caller's profile.
+fn mandate_sources<'a>(
+    policies: &'a BTreeMap<LocalId, DocumentPolicy>,
+    register: &LocalId,
+    profile: &LocalId,
+) -> BTreeMap<&'a LocalId, Vec<&'a LocalId>> {
+    let mut sources: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (id, policy) in policies {
+        let Some(rule) = &policy.representation else {
+            continue;
+        };
+        if &rule.register == register && rule.representative_profiles.contains(profile) {
+            for source in &rule.mandate_sources {
+                sources.entry(source).or_default().push(id);
+            }
+        }
+    }
+    sources
+}
+
+fn invalid_context(error: CallContextVerificationError) -> Refusal {
+    Refusal {
+        error: ServiceError::Refused {
+            code: RefusalCode::CallContextInvalid,
+            check: error.failed_check(),
+        },
+        declared: None,
+        remedy: Some(error.reason()),
     }
 }
 
@@ -438,6 +726,16 @@ impl From<ServiceError> for Refusal {
     }
 }
 
+impl From<ActingForUnsupported> for Refusal {
+    fn from(error: ActingForUnsupported) -> Self {
+        ServiceError::Refused {
+            code: RefusalCode::ActingForUnsupported,
+            check: error.failed_check(),
+        }
+        .into()
+    }
+}
+
 impl From<ProblemCode> for Refusal {
     fn from(problem: ProblemCode) -> Self {
         ServiceError::from(problem).into()
@@ -445,18 +743,19 @@ impl From<ProblemCode> for Refusal {
 }
 
 fn answer(result: Result<Response, Refusal>) -> Response {
-    result.unwrap_or_else(|refusal| {
-        let mut response = refusal_response(refusal.error);
-        if let Some(declared) = refusal.declared {
-            response.extensions_mut().insert(declared);
-        }
-        if let Some(remedy) = refusal.remedy {
-            let note = response.extensions().get::<RefusalNote>().copied();
-            if let Some(note) = note {
-                response.extensions_mut().insert(note.with_remedy(remedy));
-            }
-        }
-        response
+    result.unwrap_or_else(refusal_response)
+}
+
+/// Record the check without exposing it through the development renderer.
+#[derive(Clone)]
+struct OperatorOnlyRefusal(RefusalNote);
+
+pub(crate) fn refusal_note(response: &Response) -> Option<RefusalNote> {
+    let extensions = response.extensions();
+    extensions.get::<RefusalNote>().copied().or_else(|| {
+        extensions
+            .get::<OperatorOnlyRefusal>()
+            .map(|private| private.0)
     })
 }
 
@@ -466,20 +765,30 @@ const SCOPE_REMEDY: &str = "issue the access profile's required scope to the cli
 /// Render the answer to a failed operation. A refusal of authority puts its
 /// check in the response's extensions, which are never serialized, for the
 /// layer that records it; the bytes of the answer are those of its problem.
-pub(crate) fn refusal_response(error: ServiceError) -> Response {
+fn refusal_response(refusal: Refusal) -> Response {
+    let error = refusal.error;
     let current_generation = if let ServiceError::GenerationMismatch { current } = error {
         Some(current)
     } else {
         None
     };
-    let mut response = problem_response_naming(error.problem(), current_generation);
+    let problem = error.problem();
+    let mut response = problem_response_naming(problem, current_generation);
+    if let Some(declared) = refusal.declared {
+        response.extensions_mut().insert(declared);
+    }
     if let Some(check) = error.failed_check() {
         let note = RefusalNote::new(check);
-        let note = match check {
-            FailedCheck::Scope => note.with_remedy(SCOPE_REMEDY),
+        let note = match refusal.remedy {
+            Some(remedy) => note.with_remedy(remedy),
+            None if check == FailedCheck::Scope => note.with_remedy(SCOPE_REMEDY),
             _ => note,
         };
-        response.extensions_mut().insert(note);
+        if problem == ProblemCode::CallContextInvalid {
+            response.extensions_mut().insert(OperatorOnlyRefusal(note));
+        } else {
+            response.extensions_mut().insert(note);
+        }
     }
     response
 }
@@ -569,10 +878,10 @@ async fn reserve(State(routes): State<DocumentRoutes>, request: Request) -> Resp
     answer(
         async {
             let headers = request.headers().clone();
-            let caller = routes.caller(&headers).await?;
+            let (caller, service) = routes.scoped(&headers).await?;
             let key = idempotency_key(&headers)?;
             let request: ReserveDocumentRequest = json_body(&headers, &buffered(request).await?)?;
-            let view = routes.service.reserve(&caller, key, &request).await?;
+            let view = service.reserve(&caller, key, &request).await?;
             let location = format!("{DOCUMENTS_PATH}/{}", view.document.id);
             Ok((StatusCode::CREATED, [(LOCATION, location)], Json(view)).into_response())
         }
@@ -587,9 +896,19 @@ async fn list_documents(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
-            let page = page(&uri)?;
-            Ok(Json(routes.service.list(&caller, &page).await?).into_response())
+            let (caller, service) = routes.scoped_read(&headers, ReadTarget::List).await?;
+            let page = match page(&uri) {
+                Ok(page) => page,
+                Err(problem) => {
+                    if headers.contains_key(ACTING_FOR_HEADER) {
+                        service
+                            .audit_representative_read(&caller, ReadTarget::List, Err(problem))
+                            .await?;
+                    }
+                    return Err(problem.into());
+                }
+            };
+            Ok(Json(service.list(&caller, &page).await?).into_response())
         }
         .await,
     )
@@ -602,11 +921,11 @@ async fn read(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
-            let view = routes
-                .service
-                .read(&caller, identifier(&document_id)?)
+            let id = identifier(&document_id);
+            let (caller, service) = routes
+                .scoped_read(&headers, ReadTarget::Read(id.ok()))
                 .await?;
+            let view = service.read(&caller, id?).await?;
             Ok(Json(view).into_response())
         }
         .await,
@@ -621,7 +940,7 @@ async fn upload(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, service) = routes.scoped(&headers).await?;
             let upload_id = identifier(&upload_id)?;
             let content_type = headers
                 .get(CONTENT_TYPE)
@@ -636,8 +955,7 @@ async fn upload(
                         .ok_or(ProblemCode::RequestInvalid)
                 })
                 .transpose()?;
-            let outcome = routes
-                .service
+            let outcome = service
                 .put_content(
                     &caller,
                     upload_id,
@@ -659,11 +977,11 @@ async fn download(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
-            let content = routes
-                .service
-                .download(&caller, identifier(&document_id)?, identifier(&version_id)?)
-                .await?;
+            let document = identifier(&document_id);
+            let version = identifier(&version_id);
+            let target = ReadTarget::Download(document.ok(), version.ok());
+            let (caller, service) = routes.scoped_read(&headers, target).await?;
+            let content = service.download(&caller, document?, version?).await?;
             Ok((
                 StatusCode::OK,
                 [
@@ -687,12 +1005,11 @@ async fn issue_grant(
     answer(
         async {
             let headers = request.headers().clone();
-            let caller = routes.caller(&headers).await?;
+            let (caller, service) = routes.scoped(&headers).await?;
             let document_id = identifier(&document_id)?;
             let key = idempotency_key(&headers)?;
             let request: IssueGrantRequest = json_body(&headers, &buffered(request).await?)?;
-            let view = routes
-                .service
+            let view = service
                 .issue_grant(&caller, key, document_id, &request)
                 .await?;
             let location = format!("{GRANTS_PATH}/{}", view.id);
@@ -710,7 +1027,7 @@ async fn document_grants(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             let document_id = identifier(&document_id)?;
             let page = page(&uri)?;
             Ok(Json(
@@ -732,7 +1049,7 @@ async fn received_grants(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             let page = page(&uri)?;
             Ok(Json(routes.service.received_grants(&caller, &page).await?).into_response())
         }
@@ -747,9 +1064,8 @@ async fn revoke_grant(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
-            let view = routes
-                .service
+            let (caller, service) = routes.scoped(&headers).await?;
+            let view = service
                 .revoke_grant(&caller, identifier(&grant_id)?)
                 .await?;
             Ok(Json(view).into_response())
@@ -765,9 +1081,8 @@ async fn request_erasure(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
-            let view = routes
-                .service
+            let (caller, service) = routes.scoped(&headers).await?;
+            let view = service
                 .request_erasure(&caller, identifier(&document_id)?)
                 .await?;
             Ok(Json(view).into_response())
@@ -783,7 +1098,7 @@ async fn verification_jobs(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             let scope = routes.service.operator_scope(&caller)?;
             let (page, state) = work_page(&uri)?;
             let listed = routes
@@ -803,7 +1118,7 @@ async fn verification_job(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             let scope = routes.service.operator_scope(&caller)?;
             let view = routes
                 .service
@@ -822,7 +1137,7 @@ async fn erasure_jobs(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             let scope = routes.service.operator_scope(&caller)?;
             let (page, state) = work_page(&uri)?;
             let listed = routes.service.erasure_jobs(&scope, state, &page).await?;
@@ -839,7 +1154,7 @@ async fn erasure_job(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             let scope = routes.service.operator_scope(&caller)?;
             let view = routes
                 .service
@@ -858,7 +1173,7 @@ async fn hook_deliveries(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             let scope = routes.service.operator_scope(&caller)?;
             let (page, state) = work_page(&uri)?;
             let listed = routes.service.hook_deliveries(&scope, state, &page).await?;
@@ -875,7 +1190,7 @@ async fn hook_delivery(
 ) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             let scope = routes.service.operator_scope(&caller)?;
             let (event_id, delivery_id) = delivery_key(&event_id, delivery_id)?;
             let view = routes
@@ -901,8 +1216,8 @@ async fn operator_action(
     answer(
         async {
             let headers = request.headers().clone();
-            let caller = routes.caller(&headers).await?;
-            let scope = routes.service.operator_scope(&caller)?;
+            let (caller, service) = routes.scoped(&headers).await?;
+            let scope = service.operator_scope(&caller)?;
             let item = item()?;
             let key = idempotency_key(&headers)?.to_owned();
             let body: OperatorActionRequest = json_body(&headers, &buffered(request).await?)?;
@@ -910,7 +1225,6 @@ async fn operator_action(
             // The action runs as its own task, so a caller that goes away
             // cannot stop it between a committed change and its journal
             // response and key.
-            let service = Arc::clone(&routes.service);
             let view = tokio::spawn(async move {
                 service
                     .act(&caller, &scope, &key, &item, action, &body)
@@ -1001,7 +1315,7 @@ async fn discard_hook_delivery(
 async fn policies(State(routes): State<DocumentRoutes>, headers: HeaderMap) -> Response {
     answer(
         async {
-            let caller = routes.caller(&headers).await?;
+            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
             Ok(Json(routes.service.placeable_policies(&caller)).into_response())
         }
         .await,
@@ -1011,9 +1325,15 @@ async fn policies(State(routes): State<DocumentRoutes>, headers: HeaderMap) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::tests::{
+        authenticator, citizen_claims, context_headers, context_keys, token, AUDIENCE,
+    };
     use axum::body::{to_bytes, Body};
     use axum::http::{HeaderMap, Request};
     use registry_documents_core::ProblemDocument;
+    use registry_platform_oidc::call_context::{
+        ActingForContext, ACTING_FOR_ACTOR_HEADER, TXN_TOKEN_HEADER,
+    };
     use tower::ServiceExt as _;
 
     /// The boundary layers over the probes alone: what every route shares,
@@ -1236,7 +1556,7 @@ mod tests {
                 ProblemCode::ServiceUnavailable,
             ),
         ] {
-            let response = refusal_response(error);
+            let response = refusal_response(error.into());
             let plain = problem_response(problem);
             assert_eq!(response.status(), plain.status());
             // Each answer is under its own server-created trace.
@@ -1253,7 +1573,7 @@ mod tests {
                 "only a scope refusal carries a remedy"
             );
         }
-        let plain = refusal_response(ServiceError::from(ProblemCode::RequestInvalid));
+        let plain = refusal_response(ProblemCode::RequestInvalid.into());
         assert!(plain.extensions().get::<RefusalNote>().is_none());
     }
 
@@ -1354,48 +1674,7 @@ mod tests {
             Posture::Production => registry_platform_oidc::PeerPolicy::RefuseDevelopmentPeer,
             Posture::Development => registry_platform_oidc::PeerPolicy::AcceptDevelopmentPeer,
         };
-        async fn who(
-            axum::extract::State(peer_policy): axum::extract::State<
-                registry_platform_oidc::PeerPolicy,
-            >,
-            headers: HeaderMap,
-        ) -> Response {
-            answer(
-                async {
-                    let header = headers
-                        .get(axum::http::header::AUTHORIZATION)
-                        .and_then(|value| value.to_str().ok())
-                        .ok_or_else(|| {
-                            ServiceError::unauthenticated(FailedCheck::CredentialMissing)
-                        })?;
-                    let token = parse_bearer_token(header).map_err(|_| {
-                        ServiceError::unauthenticated(FailedCheck::CredentialMalformed)
-                    })?;
-                    let caller = crate::auth::tests::authenticator()
-                        .with_peer_policy(peer_policy)
-                        .authenticate_declaring(token)
-                        .await
-                        .map_err(|refusal| Refusal {
-                            error: authentication_refusal(refusal.error),
-                            declared: refusal.declared,
-                            remedy: refusal.remedy,
-                        })?;
-                    Ok(
-                        Json(serde_json::json!({"profile": caller.profile_id.as_str()}))
-                            .into_response(),
-                    )
-                }
-                .await,
-            )
-        }
-        finish(
-            Router::new()
-                .route("/who", get(who))
-                .with_state(peer_policy),
-            Router::new(),
-            posture,
-        )
-        .layer(name_failed_check(posture))
+        authenticating_shell_with(authenticator().with_peer_policy(peer_policy), posture)
     }
 
     async fn who(posture: Posture, claims: serde_json::Value) -> (StatusCode, serde_json::Value) {
@@ -1565,22 +1844,38 @@ mod tests {
         authenticator: DocumentsAuthenticator,
         posture: Posture,
     ) -> Router {
+        authenticating_routes(authenticator, posture).layer(name_failed_check(posture))
+    }
+
+    fn authenticating_routes(authenticator: DocumentsAuthenticator, posture: Posture) -> Router {
         async fn who(
-            axum::extract::State(authenticator): axum::extract::State<Arc<DocumentsAuthenticator>>,
+            State(authenticator): State<Arc<DocumentsAuthenticator>>,
+            method: axum::http::Method,
+            path: axum::extract::MatchedPath,
             headers: HeaderMap,
         ) -> Response {
             answer(
                 async {
-                    let token = bearer_token(&headers)?;
-                    let caller =
-                        authenticator
-                            .authenticate_declaring(token)
-                            .await
-                            .map_err(|refusal| Refusal {
-                                error: authentication_refusal(refusal.error),
-                                declared: refusal.declared,
-                                remedy: refusal.remedy,
-                            })?;
+                    let route = if method == axum::http::Method::GET
+                        && matches!(
+                            path.as_str(),
+                            DOCUMENTS_PATH | DOCUMENT_PATH | DOCUMENT_CONTENT_PATH
+                        ) {
+                        DocumentRoute::Read
+                    } else {
+                        DocumentRoute::Other
+                    };
+                    let (caller, _context) = authenticate_request(
+                        &authenticator,
+                        &headers,
+                        route,
+                        &BTreeMap::new(),
+                        &BTreeMap::new(),
+                    )
+                    .await?;
+                    if path.as_str() == DOCUMENT_PATH {
+                        return Err(ServiceError::concealed(FailedCheck::Visibility).into());
+                    }
                     Ok(
                         Json(serde_json::json!({"profile": caller.profile_id.as_str()}))
                             .into_response(),
@@ -1591,17 +1886,334 @@ mod tests {
         }
         finish(
             Router::new()
-                .route(DOCUMENTS_PATH, get(who))
-                .route(DOCUMENT_PATH, get(concealed_route))
+                .route("/who", get(who))
+                .route(DOCUMENTS_PATH, get(who).post(who))
+                .route(DOCUMENT_PATH, get(who))
+                .route(DOCUMENT_CONTENT_PATH, get(who))
                 .with_state(Arc::new(authenticator)),
             Router::new(),
             posture,
         )
-        .layer(name_failed_check(posture))
     }
 
-    async fn concealed_route() -> Response {
-        refusal_response(ServiceError::concealed(FailedCheck::Visibility))
+    async fn context_request(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        bearer: &str,
+        headers: HeaderMap,
+    ) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap();
+        request.headers_mut().extend(headers);
+        app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn expect_refusal(response: Response, code: ProblemCode, check: FailedCheck) {
+        assert_eq!(refusal_note(&response).map(|note| note.check), Some(check));
+        assert_eq!(
+            response.extensions().get::<RefusalNote>().is_none(),
+            code == ProblemCode::CallContextInvalid
+        );
+        let headers = expect_problem(response, code).await;
+        assert_eq!(
+            headers.contains_key(WWW_AUTHENTICATE),
+            code == ProblemCode::AuthenticationRefused
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_product_refuses_party_header_with_and_without_context_key() {
+        let bearer = token(citizen_claims());
+        for key in [None, Some(context_keys().1)] {
+            let app = authenticating_shell_with(
+                authenticator().with_call_context_verifier(key),
+                Posture::Production,
+            );
+            for name in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+                let mut headers = HeaderMap::new();
+                headers.insert(name, "party-canary".parse().unwrap());
+                let response =
+                    context_request(&app, "POST", DOCUMENTS_PATH, &bearer, headers).await;
+                expect_refusal(
+                    response,
+                    ProblemCode::ActingForUnsupported,
+                    FailedCheck::Operation,
+                )
+                .await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn documents_bare_party_header_on_representative_route_is_call_context_required() {
+        let bearer = token(citizen_claims());
+        for key in [None, Some(context_keys().1)] {
+            let app = authenticating_shell_with(
+                authenticator().with_call_context_verifier(key),
+                Posture::Production,
+            );
+            for uri in [
+                DOCUMENTS_PATH,
+                "/v1/documents/id",
+                "/v1/documents/id/versions/version/content",
+            ] {
+                let mut headers = HeaderMap::new();
+                headers.insert(ACTING_FOR_HEADER, Uuid::nil().to_string().parse().unwrap());
+                let response = context_request(&app, "GET", uri, &bearer, headers).await;
+                expect_refusal(
+                    response,
+                    ProblemCode::CallContextRequired,
+                    FailedCheck::CredentialMissing,
+                )
+                .await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_call_context_follows_bearer_checks_and_requires_a_key() {
+        let bearer = token(citizen_claims());
+        let mut headers = HeaderMap::new();
+        headers.insert(TXN_TOKEN_HEADER, "malformed-canary".parse().unwrap());
+        let unkeyed = authenticating_shell_with(authenticator(), Posture::Production);
+        let response =
+            context_request(&unkeyed, "GET", DOCUMENTS_PATH, &bearer, headers.clone()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let app = authenticating_shell_with(
+            authenticator().with_call_context_verifier(Some(context_keys().1)),
+            Posture::Production,
+        );
+        let bad = context_request(&app, "GET", DOCUMENTS_PATH, "bad-bearer", headers.clone()).await;
+        expect_refusal(
+            bad,
+            ProblemCode::AuthenticationRefused,
+            FailedCheck::CredentialMalformed,
+        )
+        .await;
+        let mut claims = citizen_claims();
+        claims["scope"] = serde_json::json!("documents:other");
+        let unscoped =
+            context_request(&app, "GET", DOCUMENTS_PATH, &token(claims), headers.clone()).await;
+        expect_refusal(
+            unscoped,
+            ProblemCode::ProfileNotAuthorized,
+            FailedCheck::Scope,
+        )
+        .await;
+
+        let response = context_request(&app, "GET", DOCUMENTS_PATH, &bearer, headers).await;
+        assert_eq!(
+            refusal_note(&response).and_then(|note| note.remedy),
+            Some("malformed-token")
+        );
+        expect_refusal(
+            response,
+            ProblemCode::CallContextInvalid,
+            FailedCheck::CredentialMalformed,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn invalid_call_context_is_operator_only_even_in_development() {
+        use crate::metrics::{count_requests, Metrics, Sampled};
+        use tracing::instrument::WithSubscriber as _;
+
+        let bearer = token(citizen_claims());
+        let mut headers = HeaderMap::new();
+        headers.insert(TXN_TOKEN_HEADER, "malformed-canary".parse().unwrap());
+        headers.insert(
+            "traceparent",
+            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+                .parse()
+                .unwrap(),
+        );
+        let mut bodies = Vec::new();
+        for posture in [Posture::Production, Posture::Development] {
+            let metrics = Arc::new(Metrics::default());
+            let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+            let app = authenticating_routes(
+                authenticator().with_call_context_verifier(Some(context_keys().1)),
+                posture,
+            )
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&metrics),
+                count_requests,
+            ))
+            .layer(name_failed_check(posture));
+            let response = context_request(&app, "GET", DOCUMENTS_PATH, &bearer, headers.clone())
+                .with_subscriber(logs.subscriber())
+                .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert!(!response.headers().contains_key(WWW_AUTHENTICATE));
+            let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            let problem: ProblemDocument = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem.problem(), Some(ProblemCode::CallContextInvalid));
+            assert_eq!(problem.trace_id, "0af7651916cd43dd8448eb211c80319c");
+            assert!(problem.current_generation.is_none());
+            bodies.push(bytes);
+
+            let text = logs.text();
+            let mut lines = text.lines().filter(|line| line.contains("request refused"));
+            let line: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+            assert!(lines.next().is_none());
+            assert_eq!(line["fields"]["failed_check"], "credential-malformed");
+            assert_eq!(line["fields"]["remedy"], "malformed-token");
+            let counts = metrics.render(&Sampled::default());
+            assert!(counts.lines().any(|line| {
+                line == r#"documents_request_refusals_total{check="credential-malformed"} 1"#
+            }));
+            assert!(!counts.contains("malformed-token"));
+            for private in ["malformed-canary", "citizen-1", "citizen-portal", &bearer] {
+                assert!(!text.contains(private));
+                assert!(!counts.contains(private));
+            }
+        }
+        assert_eq!(bodies[0], bodies[1]);
+    }
+
+    #[tokio::test]
+    async fn a_verified_context_stays_with_the_bearers_own_profile() {
+        let bearer = token(citizen_claims());
+        let (signer, verifier) = context_keys();
+        let auth = authenticator().with_call_context_verifier(Some(verifier));
+        let mut headers = context_headers(&signer, AUDIENCE, &bearer, None, None).await;
+        headers.extend(authorization(&format!("Bearer {bearer}")));
+        let Ok((caller, Some(context))) = authenticate_request(
+            &auth,
+            &headers,
+            DocumentRoute::Read,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .await
+        else {
+            panic!("expected the verified caller and context");
+        };
+        assert_eq!(caller.profile_id.as_str(), "citizen");
+        assert_eq!(caller.subject, "citizen-1");
+        assert_eq!(context.person().unwrap().subject, "partner-reader");
+    }
+
+    #[test]
+    fn a_shared_mandate_source_only_covers_policies_for_this_register_and_profile() {
+        use registry_platform_yaml::UniqueList;
+
+        let id = |name: &str| LocalId::new(name).unwrap();
+        let mut policies = crate::auth::tests::project().document_policies;
+        for (policy, register, profile) in [
+            ("named-share", "civil", "citizen"),
+            ("citizen-delivery", "other", "citizen"),
+            ("institutional-custody", "civil", "reader"),
+        ] {
+            policies.get_mut(&id(policy)).unwrap().representation =
+                Some(registry_documents_core::Representation {
+                    register: id(register),
+                    mandate_sources: UniqueList::new(vec![id("guardianship")]).unwrap(),
+                    representative_profiles: UniqueList::new(vec![id(profile)]).unwrap(),
+                });
+        }
+        assert_eq!(
+            mandate_sources(&policies, &id("civil"), &id("citizen")),
+            BTreeMap::from([(&id("guardianship"), vec![&id("named-share")])])
+        );
+    }
+
+    #[tokio::test]
+    async fn representative_profile_must_be_listed_for_the_selected_register() {
+        use registry_platform_yaml::UniqueList;
+
+        let bearer = token(citizen_claims());
+        let (signer, verifier) = context_keys();
+        let auth = authenticator().with_call_context_verifier(Some(verifier));
+        let party = ActingForContext {
+            register: "urn:example:register".to_owned(),
+            party: Uuid::new_v4().to_string(),
+        };
+        let mut headers =
+            context_headers(&signer, AUDIENCE, &bearer, None, Some(party.clone())).await;
+        headers.insert(ACTING_FOR_HEADER, party.party.parse().unwrap());
+        let (caller, context) = auth
+            .authenticate_with_context(&bearer, &headers)
+            .await
+            .unwrap();
+        let context = context.unwrap();
+        let selected = LocalId::new("selected").unwrap();
+        let other = LocalId::new("other").unwrap();
+        let registers = BTreeMap::from([
+            (other.clone(), ExternalId::new("urn:example:other").unwrap()),
+            (selected.clone(), ExternalId::new(party.register).unwrap()),
+        ]);
+        let mut policies = crate::auth::tests::project().document_policies;
+        let rule = |register: &LocalId| registry_documents_core::Representation {
+            register: register.clone(),
+            mandate_sources: UniqueList::new(vec![LocalId::new("source").unwrap()]).unwrap(),
+            representative_profiles: UniqueList::new(vec![caller.profile_id.clone()]).unwrap(),
+        };
+        let policy = LocalId::new("named-share").unwrap();
+        policies.get_mut(&policy).unwrap().representation = Some(rule(&other));
+        let refusal = representative_register(&headers, &context, &caller, &registers, &policies)
+            .unwrap_err();
+        assert_eq!(refusal.error.problem(), ProblemCode::ActingForUnsupported);
+
+        policies.get_mut(&policy).unwrap().representation = Some(rule(&selected));
+        assert!(matches!(
+            representative_register(&headers, &context, &caller, &registers, &policies),
+            Ok(id) if id == &selected
+        ));
+
+        // Selecting a register must never release the caller's personal documents.
+        headers.extend(authorization(&format!("Bearer {bearer}")));
+        let refusal =
+            authenticate_request(&auth, &headers, DocumentRoute::Read, &registers, &policies)
+                .await
+                .unwrap_err();
+        assert_eq!(refusal.error.problem(), ProblemCode::ActingForUnsupported);
+    }
+
+    #[tokio::test]
+    async fn a_verified_party_never_falls_back_to_personal_access() {
+        let bearer = token(citizen_claims());
+        let (signer, verifier) = context_keys();
+        let app = authenticating_shell_with(
+            authenticator().with_call_context_verifier(Some(verifier)),
+            Posture::Production,
+        );
+        let party = ActingForContext {
+            register: "urn:example:register".to_owned(),
+            party: Uuid::new_v4().to_string(),
+        };
+        let mut headers =
+            context_headers(&signer, AUDIENCE, &bearer, None, Some(party.clone())).await;
+        let missing = context_request(&app, "GET", DOCUMENTS_PATH, &bearer, headers.clone()).await;
+        expect_refusal(
+            missing,
+            ProblemCode::CallContextInvalid,
+            FailedCheck::TokenClaims,
+        )
+        .await;
+        headers.insert(ACTING_FOR_HEADER, Uuid::nil().to_string().parse().unwrap());
+        let mismatch = context_request(&app, "GET", DOCUMENTS_PATH, &bearer, headers.clone()).await;
+        expect_refusal(
+            mismatch,
+            ProblemCode::CallContextInvalid,
+            FailedCheck::TokenClaims,
+        )
+        .await;
+        headers.insert(ACTING_FOR_HEADER, party.party.parse().unwrap());
+        let matched = context_request(&app, "GET", DOCUMENTS_PATH, &bearer, headers).await;
+        expect_refusal(
+            matched,
+            ProblemCode::ActingForUnsupported,
+            FailedCheck::Operation,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1697,6 +2309,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/v1/documents/00000000-0000-0000-0000-000000000000")
+                    .header(AUTHORIZATION, format!("Bearer {}", token(citizen_claims())))
                     .body(Body::empty())
                     .unwrap(),
             )

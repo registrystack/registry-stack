@@ -18,8 +18,9 @@
 //!
 //! `authorization.refused` is deliberately absent: it is an audit reason
 //! family used by other Registry Stack products, and audit reasons and problem
-//! codes must not be conflated. The authorization refusals callers see here
-//! are `authentication.refused` and `operation.not-authorized`.
+//! codes must not be conflated. Bearer refusals use `authentication.refused`
+//! and `operation.not-authorized`. An unsupported party on an admitted
+//! request answers `acting-for.unsupported`.
 //!
 //! `run.not-visible` answers every run the caller may not see, whether or not
 //! the run exists, and whether its workflow lies outside the caller's policy or it
@@ -40,12 +41,17 @@
 /// The problem type namespace of Registry Coordinator.
 pub const PROBLEM_TYPE_BASE: &str = "https://id.registrystack.org/problems/registry-coordinator/";
 
+pub const ACTING_FOR_UNSUPPORTED_PROBLEM: &str =
+    registry_platform_oidc::call_context::ACTING_FOR_UNSUPPORTED_CODE;
 pub const ADMISSION_HELD_PROBLEM: &str = "admission.held";
 pub const ADMISSION_RECOVERY_ONLY_PROBLEM: &str = "admission.recovery-only";
 pub const AUDIT_RESPONSE_UNAVAILABLE_PROBLEM: &str = "audit.response-unavailable";
 pub const AUTHENTICATION_REFUSED_PROBLEM: &str = "authentication.refused";
 pub const BINDING_CONFLICT_PROBLEM: &str = "binding.conflict";
 pub const BINDING_LIVE_CONFLICT_PROBLEM: &str = "binding.live-conflict";
+pub const CALL_CONTEXT_INVALID_PROBLEM: &str =
+    registry_platform_oidc::call_context::CALL_CONTEXT_INVALID_CODE;
+pub(crate) const CALL_CONTEXT_REQUIRED_PROBLEM: &str = "call-context.required";
 pub const CHECK_NOT_WAITING_PROBLEM: &str = "check.not-waiting";
 pub const DEFINITION_REFUSED_PROBLEM: &str = "definition.refused";
 pub const DEPLOYMENT_ACTIVATION_CHANGED_PROBLEM: &str = "deployment.activation-changed";
@@ -66,6 +72,7 @@ pub const RECEIPT_EXPIRED_PROBLEM: &str = "receipt.expired";
 pub const RECONCILE_RACED_PROBLEM: &str = "reconcile.raced";
 pub const RECONCILE_REFUSED_PROBLEM: &str = "reconcile.refused";
 pub const RECONCILE_UNSUPPORTED_PROBLEM: &str = "reconcile.unsupported";
+pub const REQUEST_ACTING_FOR_INVALID_PROBLEM: &str = "request.acting-for-invalid";
 pub const REQUEST_BODY_TOO_LARGE_PROBLEM: &str = "request.body-too-large";
 pub const REQUEST_INVALID_PROBLEM: &str = "request.invalid";
 pub const REQUEST_LIMIT_OUT_OF_RANGE_PROBLEM: &str = "request.limit-out-of-range";
@@ -89,12 +96,15 @@ pub const SERVICE_UNAVAILABLE_PROBLEM: &str = "service.unavailable";
 /// Every problem code Registry Coordinator can return, in code-string order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProblemCode {
+    ActingForUnsupported,
     AdmissionHeld,
     AdmissionRecoveryOnly,
     AuditResponseUnavailable,
     AuthenticationRefused,
     BindingConflict,
     BindingLiveConflict,
+    CallContextInvalid,
+    CallContextRequired,
     CheckNotWaiting,
     DefinitionRefused,
     DeploymentActivationChanged,
@@ -113,6 +123,7 @@ pub enum ProblemCode {
     ReconcileRaced,
     ReconcileRefused,
     ReconcileUnsupported,
+    RequestActingForInvalid,
     RequestBodyTooLarge,
     RequestInvalid,
     RequestLimitOutOfRange,
@@ -139,12 +150,15 @@ pub enum ProblemCode {
 impl ProblemCode {
     /// The complete closed vocabulary, in code-string order.
     pub const ALL: &'static [Self] = &[
+        Self::ActingForUnsupported,
         Self::AdmissionHeld,
         Self::AdmissionRecoveryOnly,
         Self::AuditResponseUnavailable,
         Self::AuthenticationRefused,
         Self::BindingConflict,
         Self::BindingLiveConflict,
+        Self::CallContextInvalid,
+        Self::CallContextRequired,
         Self::CheckNotWaiting,
         Self::DefinitionRefused,
         Self::DeploymentActivationChanged,
@@ -163,6 +177,7 @@ impl ProblemCode {
         Self::ReconcileRaced,
         Self::ReconcileRefused,
         Self::ReconcileUnsupported,
+        Self::RequestActingForInvalid,
         Self::RequestBodyTooLarge,
         Self::RequestInvalid,
         Self::RequestLimitOutOfRange,
@@ -189,12 +204,15 @@ impl ProblemCode {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_PROBLEM,
             Self::AdmissionHeld => ADMISSION_HELD_PROBLEM,
             Self::AdmissionRecoveryOnly => ADMISSION_RECOVERY_ONLY_PROBLEM,
             Self::AuditResponseUnavailable => AUDIT_RESPONSE_UNAVAILABLE_PROBLEM,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
             Self::BindingConflict => BINDING_CONFLICT_PROBLEM,
             Self::BindingLiveConflict => BINDING_LIVE_CONFLICT_PROBLEM,
+            Self::CallContextInvalid => CALL_CONTEXT_INVALID_PROBLEM,
+            Self::CallContextRequired => CALL_CONTEXT_REQUIRED_PROBLEM,
             Self::CheckNotWaiting => CHECK_NOT_WAITING_PROBLEM,
             Self::DefinitionRefused => DEFINITION_REFUSED_PROBLEM,
             Self::DeploymentActivationChanged => DEPLOYMENT_ACTIVATION_CHANGED_PROBLEM,
@@ -215,6 +233,7 @@ impl ProblemCode {
             Self::ReconcileRaced => RECONCILE_RACED_PROBLEM,
             Self::ReconcileRefused => RECONCILE_REFUSED_PROBLEM,
             Self::ReconcileUnsupported => RECONCILE_UNSUPPORTED_PROBLEM,
+            Self::RequestActingForInvalid => REQUEST_ACTING_FOR_INVALID_PROBLEM,
             Self::RequestBodyTooLarge => REQUEST_BODY_TOO_LARGE_PROBLEM,
             Self::RequestInvalid => REQUEST_INVALID_PROBLEM,
             Self::RequestLimitOutOfRange => REQUEST_LIMIT_OUT_OF_RANGE_PROBLEM,
@@ -252,15 +271,18 @@ impl ProblemCode {
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::EventInvalid
+            Self::CallContextInvalid
+            | Self::CallContextRequired
+            | Self::EventInvalid
             | Self::IdempotencyKeyInvalid
             | Self::InputInvalid
+            | Self::RequestActingForInvalid
             | Self::RequestInvalid
             | Self::RequestLimitOutOfRange
             | Self::RequestReasonInvalid
             | Self::RequestRetentionInvalid => 400,
             Self::AuthenticationRefused | Self::EventUnauthenticated => 401,
-            Self::OperationNotAuthorized => 403,
+            Self::ActingForUnsupported | Self::OperationNotAuthorized => 403,
             Self::WorkflowNotServed | Self::RequestNotFound | Self::RunNotVisible => 404,
             Self::RequestMethodNotAllowed => 405,
             Self::AdmissionHeld
@@ -300,12 +322,15 @@ impl ProblemCode {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => "Acting for a party is unsupported",
             Self::AdmissionHeld => "Admissions held",
             Self::AdmissionRecoveryOnly => "Service admits no runs",
             Self::AuditResponseUnavailable => "Audited result unavailable",
             Self::AuthenticationRefused => "Authentication refused",
             Self::BindingConflict => "Connection settings changed",
             Self::BindingLiveConflict => "Live connection settings changed",
+            Self::CallContextInvalid => "Invalid call context",
+            Self::CallContextRequired => "Call context required",
             Self::CheckNotWaiting => "Step is not waiting",
             Self::DefinitionRefused => "Workflow definition refused",
             Self::DeploymentActivationChanged => "Active packages changed",
@@ -326,6 +351,7 @@ impl ProblemCode {
             Self::ReconcileRaced => "Run changed during reconciliation",
             Self::ReconcileRefused => "Reconciliation refused",
             Self::ReconcileUnsupported => "Reconciliation unsupported",
+            Self::RequestActingForInvalid => "Invalid actor subject or party",
             Self::RequestBodyTooLarge => "Payload too large",
             Self::RequestInvalid => "Request invalid",
             Self::RequestLimitOutOfRange => "List limit out of range",
@@ -352,6 +378,9 @@ impl ProblemCode {
     #[must_use]
     pub const fn detail(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => {
+                "This operation does not accept Registry-Acting-For or Registry-Acting-For-Actor headers."
+            }
             Self::AdmissionHeld => {
                 "Starts stay held after a restore until an operator releases the admission hold."
             }
@@ -369,6 +398,10 @@ impl ProblemCode {
             }
             Self::BindingLiveConflict => {
                 "Connection settings that runs in progress use differ from this service's runtime configuration."
+            }
+            Self::CallContextInvalid => "The call context could not be verified for this request.",
+            Self::CallContextRequired => {
+                "Starting this workflow requires a verified call context naming the party."
             }
             Self::CheckNotWaiting => "That step is not waiting.",
             Self::DefinitionRefused => {
@@ -397,7 +430,7 @@ impl ProblemCode {
                 "Supply an Idempotency-Key header of 1 to 256 bytes."
             }
             Self::IdempotencyKeyReused => {
-                "This idempotency key already started a run with different input."
+                "This request does not match the start recorded for this key. To recover the run, use the original caller, workflow, revision, input and idempotency key. If acting for a party, use the same actor and party. A new key can start a second run."
             }
             Self::InputInvalid => {
                 "The start input does not satisfy the workflow's declared input schema and value bounds."
@@ -419,6 +452,9 @@ impl ProblemCode {
             }
             Self::ReconcileUnsupported => {
                 "The held operation has no original-result lookup."
+            }
+            Self::RequestActingForInvalid => {
+                "For starter workflows, use a lowercase, hyphenated party UUID in the input and check the starter's token subject. For signed page context, check the person's subject. In either case, the subject must contain 1 to 512 visible ASCII characters."
             }
             Self::RequestBodyTooLarge => {
                 "The request body exceeds the accepted size: 65536 bytes for a JSON request, or 1048576 bytes for a signed event delivery."
@@ -485,7 +521,11 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         | "protected-state-unavailable"
         | "audit-unavailable" => ProblemCode::ServiceUnavailable,
         "audit-response-unavailable" => ProblemCode::AuditResponseUnavailable,
+        ACTING_FOR_UNSUPPORTED_PROBLEM => ProblemCode::ActingForUnsupported,
+        CALL_CONTEXT_INVALID_PROBLEM => ProblemCode::CallContextInvalid,
+        CALL_CONTEXT_REQUIRED_PROBLEM => ProblemCode::CallContextRequired,
         "request.invalid" | "admission-invalid" => ProblemCode::RequestInvalid,
+        "request.acting-for-invalid" => ProblemCode::RequestActingForInvalid,
         "request.body-too-large" => ProblemCode::RequestBodyTooLarge,
         "request.content-type-invalid" => ProblemCode::RequestUnsupportedMediaType,
         "list-limit-invalid" => ProblemCode::RequestLimitOutOfRange,
@@ -532,6 +572,10 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         "status-unavailable" | "run-state-invalid" | "list-workflow-invalid" => {
             ProblemCode::RuntimeFailure
         }
+        "acting-for.unverified-source"
+        | "coordinator.acting-for.unverified-source"
+        | "acting-for.unsupported-operation"
+        | "coordinator.acting-for.unsupported-operation" => ProblemCode::DefinitionRefused,
         code if code.starts_with("definition.")
             || code.starts_with("mapping.")
             || code.starts_with("transform.") =>
@@ -583,8 +627,23 @@ mod tests {
         "project.init",
         "runtime-config-required",
         "runtime-config-unresolved",
+        "scenario.bound",
+        "scenario.branch",
+        "scenario.call-input",
+        "scenario.command",
+        "scenario.expectation",
         "scenario.missing",
+        "scenario.read",
+        "scenario.receipt-expired",
+        "scenario.recovery",
         "scenario.reply",
+        "scenario.reply-output",
+        "scenario.reply-step",
+        "scenario.step",
+        "scenario.wait",
+        "scenario.wait-event",
+        "scenario.wait-observation",
+        "scenario.wait-step",
         "schema-version",
         "service-invalid",
         "service-refused",
@@ -601,7 +660,7 @@ mod tests {
     /// Every literal error code this crate's source raises, with the files
     /// that raise it: the first argument of `CoordinatorError::new` anywhere,
     /// and of the code-taking helpers that build a `CoordinatorError` in the
-    /// store, definition, mapping and function modules.
+    /// store, definition, mapping, function and scenario modules.
     fn raised_codes() -> BTreeMap<String, Vec<String>> {
         fn visit(root: &Path, dir: &Path, found: &mut BTreeMap<String, Vec<String>>) {
             let mut entries: Vec<_> = fs::read_dir(dir)
@@ -639,15 +698,22 @@ mod tests {
                 if file == "functions.rs" {
                     needles.push("failure(");
                 }
+                if file == "scenarios.rs" {
+                    needles.extend(["error(", "contract_error("]);
+                }
                 let text = fs::read_to_string(&path).unwrap();
                 for needle in needles {
                     for (at, _) in text.match_indices(needle) {
                         let helper = needle != "CoordinatorError::new(";
-                        let preceded_by_identifier = text[..at]
+                        let before = &text[..at];
+                        let preceded_by_identifier = before
                             .chars()
                             .next_back()
                             .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-                        if helper && preceded_by_identifier {
+                        let trimmed_before = before.trim_end();
+                        let preceded_by_path_or_method =
+                            trimmed_before.ends_with("::") || trimmed_before.ends_with('.');
+                        if helper && (preceded_by_identifier || preceded_by_path_or_method) {
                             continue;
                         }
                         let rest = text[at + needle.len()..].trim_start();
@@ -672,7 +738,12 @@ mod tests {
     #[test]
     fn every_raised_error_code_answers_a_problem_or_is_never_served() {
         let raised = raised_codes();
-        for code in ["access.unauthenticated", "run-absent", "definition.cycle"] {
+        for code in [
+            "access.unauthenticated",
+            "run-absent",
+            "definition.cycle",
+            "scenario.reply",
+        ] {
             assert!(raised.contains_key(code), "the scan missed {code}");
         }
         for (code, files) in &raised {
@@ -706,6 +777,13 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_admission_errors_remain_request_invalid() {
+        let problem = for_error("admission-invalid").unwrap();
+        assert_eq!(problem.http_status(), 400);
+        assert_eq!(problem.code(), "request.invalid");
+    }
+
+    #[test]
     fn duplicate_internal_spellings_collapse_into_one_public_code() {
         for (internal, public) in [
             ("access.unavailable", ProblemCode::ServiceUnavailable),
@@ -726,6 +804,22 @@ mod tests {
                 "coordinator.runtime.insecure-url",
                 ProblemCode::DeploymentRefused,
             ),
+            (
+                "acting-for.unverified-source",
+                ProblemCode::DefinitionRefused,
+            ),
+            (
+                "coordinator.acting-for.unverified-source",
+                ProblemCode::DefinitionRefused,
+            ),
+            (
+                "acting-for.unsupported-operation",
+                ProblemCode::DefinitionRefused,
+            ),
+            (
+                "coordinator.acting-for.unsupported-operation",
+                ProblemCode::DefinitionRefused,
+            ),
             ("mapping.branch", ProblemCode::DefinitionRefused),
             ("transform.arity", ProblemCode::DefinitionRefused),
             ("mutation-uncertain", ProblemCode::MutationUncertain),
@@ -737,7 +831,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 45);
+        assert_eq!(ProblemCode::ALL.len(), 49);
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }
@@ -807,6 +901,48 @@ mod tests {
             assert!(!code.title().is_empty(), "{}", code.code());
             assert!(!code.detail().is_empty(), "{}", code.code());
         }
+    }
+
+    async fn start_refusal(internal: &'static str, status: u16, code: &str) -> serde_json::Value {
+        let error = crate::CoordinatorError::new(internal, "private-subject private-party");
+        let response = crate::http::problem(error);
+        assert_eq!(response.status().as_u16(), status);
+        let bytes = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["status"], status);
+        assert_eq!(body["code"], code);
+        assert!(!body.to_string().contains("private-"));
+        body
+    }
+
+    #[tokio::test]
+    async fn acting_for_invalid_distinguishes_starter_and_signed_page_subjects() {
+        let code = "request.acting-for-invalid";
+        let body = start_refusal(code, 400, code).await;
+        assert_ne!(body["title"], "Invalid starter subject or party");
+        let detail = body["detail"].as_str().unwrap().to_ascii_lowercase();
+        assert!(detail.contains("starter") && detail.contains("token"));
+        assert!(detail.contains("party") && detail.contains("uuid"));
+        assert!(detail.contains("lowercase") && detail.contains("hyphenated"));
+        assert!(detail.contains("signed") && detail.contains("page") && detail.contains("context"));
+        assert!(detail.contains("person") && detail.contains("subject"));
+        assert!(detail.contains("1 to 512") && detail.contains("visible ascii"));
+    }
+
+    #[tokio::test]
+    async fn key_reuse_can_conflict_on_revision_or_represented_pair_with_identical_input() {
+        let body = start_refusal("start-conflict", 409, "idempotency.key-reused").await;
+        let detail = body["detail"].as_str().unwrap().to_ascii_lowercase();
+        assert!(!detail.contains("with different input"), "{detail}");
+        for term in ["original", "workflow", "revision", "key", "input", "party"] {
+            assert!(detail.contains(term), "missing {term}: {detail}");
+        }
+        assert!(
+            detail.contains("caller") || detail.contains("owner") || detail.contains("identity")
+        );
+        assert!(detail.contains("actor") || detail.contains("person"));
     }
 
     /// The request-edge family pins the sibling products' statuses, so the

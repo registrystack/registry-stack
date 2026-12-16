@@ -257,7 +257,8 @@ them against current data.
 
 <ApiReferenceTable id="read-refusals" />
 
-{/* Evidence: crates/registry-breg/src/api/mod.rs, authorize_read_path_route_mode() and concealed();
+{/* Evidence: crates/registry-breg/src/api/mod.rs, fit_route(), read_path_for_route(),
+    admit_record_read(), audited_read_concealment() and concealed();
     crates/registry-breg/tests/http_read_only.rs, relationship_route_uses_path_grant_not_direct_target_rights();
     crates/registry-breg/tests/postgres_membership_access.rs, real_postgres_membership_reads_recheck_live_membership_and_hide_processing_inputs();
     crates/registry-breg/tests/postgres_consent_access.rs, hidden_or_empty() and real_postgres_consent_gates_every_read_operation_on_id_and_on_reference(). */}
@@ -274,16 +275,18 @@ type with `accessLog`, a direct Create, Patch, Batch item or Tombstone stores on
 
 ### Acting for another party
 
-Send `Registry-Acting-For: <uuid>` when a signed-in person acts for one specific party.
+On a signed-in page, [choose a party through Session](../../configure/breg-access/#choose-a-party-through-session).
+When calling BReg directly, send `Registry-Acting-For: <uuid>` to act for one specific party.
 The value is the canonical lowercase UUID of the party Record that the membership source keys on.
-BReg checks the caller's active, in-window membership for that party in the same PostgreSQL transaction as the request.
+BReg checks the active, in-window membership of the caller or [stated actor](../../configure/breg-access/#configure-a-service-profile-for-a-stated-actor) for that party in the same PostgreSQL transaction as the request.
 When the header is present, every read, write, snapshot, revision query, Action, Proposal, cursor, idempotency key, and Proposal ETag is bound to that one party.
+Check the generated OpenAPI document or your caller-filtered `/openapi.json` for the party, actor and run headers each operation accepts or requires.
 
 A malformed or repeated header returns `400 request.acting-for-invalid`.
 The header requires a membership boundary on every target of the grant and a single Record type for all membership keys.
 If none of your grants for the route meet both conditions, BReg returns `400 request.acting-for-not-applicable` before lookup.
 The same code applies to delegated tokens and `GET /v1/acting-for/parties`.
-A party for which the caller holds no active, in-window membership under the selected profile returns `403 acting-for.not-held`.
+If the caller or stated actor lacks an active, in-window membership under the selected profile, BReg returns `403 acting-for.not-held`.
 
 On a Proposal Get, BReg returns `404 resource.not-found` if the grant selected after lookup cannot accept the header.
 The same response covers a different recorded party and any Proposal or target hidden from you under the named party.
@@ -297,7 +300,7 @@ Start, Edit, Revise and Rebase check the Records as they are now. Submit and App
 The same checks apply to an immediate Action sent with the header.
 Make a move between parties as its own Proposal or Action, acting for neither party.
 
-Call `GET /v1/acting-for/parties` with a verified non-delegated token to list the parties the caller may act for now.
+Call `GET /v1/acting-for/parties` with a verified non-delegated token before choosing a party to list the parties the caller may act for now.
 Every `200` response (`BRegActingForPartiesPageV1`) carries required top-level `register`, `parties`, and `pageInfo`, including empty pages (`parties: []`) and paginated continuation pages:
 
 ```json
@@ -314,10 +317,16 @@ To select a party from a page behind Registry Session:
 
 1. Read `GET /v1/acting-for/parties` through the Session module.
 2. Let the signed-in person choose a party from `parties`.
-3. Send `PUT /session/acting-for` with the returned `register` and the chosen item's `party`, with no manual audience string in page code.
+3. Send `PUT /session/acting-for` with the returned `register` and the chosen item's `party`, with no manual audience string in page code (see [Choose a party through Session](../../configure/breg-access/#choose-a-party-through-session)).
 
-`register` is not an access decision, and the list stays display-only with no display label.
+`register` is not an access decision, and the list is for display only, grants no access, and returns no display label.
 To display a party's name, read that party Record through the normal read route under the caller's own grants, so field disclosure stays in one place.
+
+An authorised service can check one person's mandate for one party with `POST /v1/mandate-checks`.
+The [mandate check contract](../mandate-checks/) specifies how to send the signed selection and interpret the answer.
+
+{/* Evidence: crates/registry-breg/src/api/mod.rs, route_set();
+    crates/registry-breg/src/api/mandate_checks.rs, check() and admit_profile(). */}
 
 Immediate Action receipts and Proposal documents carry `actingFor` when created under `Registry-Acting-For`.
 Every `2xx` response to a request that carried a valid header also carries the response header `Registry-Acting-For`, equal to the value you sent, as confirmation that BReg bound that party.
@@ -326,17 +335,21 @@ The echo confirms that the route bound the party, not that every sub-read was na
 The generated TypeScript clients for `minimal` and `facility` expose `GET /v1/acting-for/parties` as `acting-for.parties.list`.
 Both require `register` on every response page, including empty pages.
 Registry Stack clients do not send `Registry-Acting-For` automatically.
+The Rust client sends the party and actor together through `BaseRegistryClient::with_actor_statement`.
 {/* Evidence: clients/typescript/generated/breg-minimal.ts and clients/typescript/generated/breg-facility.ts, Schema_BRegActingForPartiesPageV1;
     clients/typescript/core.ts, Transport;
-    crates/registry-breg-client/src/client.rs. */}
-Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals, and committed membership writes record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`).
+    crates/registry-breg-client/src/client.rs, with_actor_statement. */}
+[Party audit entries](../../operate/breg-monitor/#party-and-stated-actor-entries) carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals, and committed membership writes record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`).
 Refusals never record `memberships`.
 
 {/* Evidence: crates/registry-breg/src/acting_for.rs;
     crates/registry-breg/src/auth.rs, VerifiedBearer and authenticate_checked;
     crates/registry-breg/src/api/context.rs, AuthenticatedBearer;
     crates/registry-breg/src/api/acting_for.rs, ActingForPartiesResponse and list_parties;
-    crates/registry-breg/src/artifacts.rs, BRegActingForPartiesPageV1;
+    crates/registry-breg/src/artifacts.rs, BRegActingForPartiesPageV1, append_acting_for_parties_openapi and append_acting_for_headers;
+    crates/registry-breg/src/proposal_artifacts.rs;
+    crates/registry-breg-client/src/client.rs, with_actor_statement;
+    crates/registry-session/src/public.rs, set_acting_for and reaches_breg_register;
     crates/registry-breg/src/api/proposals.rs, authorize_target;
     crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch;
     crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
@@ -445,7 +458,7 @@ immediate Actions, and statistics publications require it.
 
 - Keys are scoped to the verified issuer and principal; two callers never share one.
 - A spent key answers `409 idempotency.key-reused` on any different request: the binding names the
-  route, method, target, body, package activation, profile, and verified claims.
+  route, method, target, body, package activation, profile, verified claims and, when acting for a party, the party, basis and any stated actor.
 - Only successes spend a key. Correct a refused request and retry with the same key.
 - An exact repeat returns the held response without writing, for
   `retention.receiptRetentionDays` after the commit (7 days by default), then answers
@@ -454,7 +467,7 @@ immediate Actions, and statistics publications require it.
 {/* Evidence: crates/registry-breg/src/api/mod.rs, create_dispatch(), batch_dispatch(), patch_dispatch(), tombstone_dispatch(), precondition_required(), valid_idempotency_key(), and MAX_IDEMPOTENCY_KEY_BYTES;
     crates/registry-breg/src/problem_location.rs, batch item members operation, recordId, ifMatch, patch;
     crates/registry-breg/src/artifacts.rs, batch_response_schema;
-    crates/registry-breg/src/idempotency.rs, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, and SpentKeyCaller;
+    crates/registry-breg/src/idempotency.rs, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, SpentKeyCaller and PartyBinding;
     crates/registry-breg/src/api/proposals.rs, missing_idempotency_key();
     crates/registry-breg/src/api/attachments.rs, mutate();
     crates/registry-breg/tests/postgres_temporal_corrections.rs;

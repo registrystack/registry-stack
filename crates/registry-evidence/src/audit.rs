@@ -12,10 +12,11 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_audit::{
     AuditDestination, AuditEntry, AuditError, AuditKeyHasher, AuditPhase as EntryPhase,
     AuditProfile, AuditSegments, AuditUnavailable, AuditWriter, AuthorizationAuditEvent,
-    AuthorizationOutcome, StoredAuditEntry,
+    AuthorizationOutcome, CallContextAudit, StoredAuditEntry,
 };
 use registry_platform_crypto::canonicalize_json;
-use registry_platform_oidc::ActorKind;
+use registry_platform_httpsec::TraceId;
+use registry_platform_oidc::{call_context::VerifiedCallContext, ActorKind};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -328,6 +329,50 @@ where
     EvidenceExecutionBounds::deserialize(deserializer).map(Some)
 }
 
+fn deserialize_trace_id<'de, D>(deserializer: D) -> Result<Option<TraceId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    TraceId::deserialize(deserializer).map(Some)
+}
+
+// The shared projection treats null optional members as absent. Evidence
+// requires omission, both for the context and for its optional members.
+fn deserialize_call_context<'de, D>(deserializer: D) -> Result<Option<CallContextAudit>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let fields = serde_json::Map::deserialize(deserializer)?;
+    if fields.values().any(serde_json::Value::is_null) {
+        return Err(serde::de::Error::custom("null call context member"));
+    }
+    if fields.get("runAttempt").is_some_and(|attempt| attempt == 0) {
+        return Err(serde::de::Error::custom("invalid call context run attempt"));
+    }
+    CallContextAudit::deserialize(serde_json::Value::Object(fields))
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+fn valid_access_fields(
+    current_access: bool,
+    bounds: Option<EvidenceExecutionBounds>,
+    context: Option<&CallContextAudit>,
+) -> bool {
+    if !current_access {
+        return bounds.is_none() && context.is_none();
+    }
+    bounds.is_some_and(EvidenceExecutionBounds::is_valid)
+        && context.is_none_or(|context| {
+            context
+                .clone()
+                .try_map_pseudonyms(|value| {
+                    valid_pseudonym(value).then(|| value.to_owned()).ok_or(())
+                })
+                .is_ok()
+        })
+}
+
 /// The closed phase vocabulary of one multi-subject request-batch operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -415,6 +460,12 @@ pub struct EvidenceRequestBatchAuditEvent {
         deserialize_with = "deserialize_execution_bounds"
     )]
     pub execution_bounds: Option<EvidenceExecutionBounds>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_call_context"
+    )]
+    pub call_context: Option<CallContextAudit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_indices: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -475,6 +526,7 @@ impl EvidenceRequestBatchAuditEvent {
             source_id: None,
             adapter_id: None,
             execution_bounds: None,
+            call_context: None,
             item_indices: None,
             item_groups: None,
             disclosed_concepts: None,
@@ -523,6 +575,11 @@ impl EvidenceRequestBatchAuditEvent {
                 .as_ref()
                 .is_none_or(|value| valid_pseudonym(value))
             && self.response_protection == ResponseProtection::Signed
+            && valid_access_fields(
+                !legacy && self.phase == EvidenceRequestBatchAuditPhase::AccessAttempt,
+                self.execution_bounds,
+                self.call_context.as_ref(),
+            )
             && valid_purpose(&self.reason, 128)
             && self.duration_milliseconds <= 86_400_000;
         if !common_valid {
@@ -546,12 +603,6 @@ impl EvidenceRequestBatchAuditEvent {
                     .adapter_id
                     .as_ref()
                     .is_some_and(|value| valid_local_name(value, 128))
-                && if legacy {
-                    self.execution_bounds.is_none()
-                } else {
-                    self.execution_bounds
-                        .is_some_and(EvidenceExecutionBounds::is_valid)
-                }
                 && self.disclosed_concepts.is_none()
                 && self.signing_key_id.is_none()
                 && self.outcomes.is_none()
@@ -560,7 +611,6 @@ impl EvidenceRequestBatchAuditEvent {
         let valid_release = || {
             self.source_id.is_none()
                 && self.adapter_id.is_none()
-                && self.execution_bounds.is_none()
                 && self.item_indices.is_none()
                 && self.item_groups.as_ref().is_some_and(|groups| {
                     self.outcomes.as_ref().is_some_and(|outcomes| {
@@ -592,7 +642,6 @@ impl EvidenceRequestBatchAuditEvent {
         let valid_abort = || {
             self.source_id.is_none()
                 && self.adapter_id.is_none()
-                && self.execution_bounds.is_none()
                 && self.item_indices.is_none()
                 && self.item_groups.is_none()
                 && self.disclosed_concepts.is_none()
@@ -738,6 +787,19 @@ pub struct EvidenceAuditEvent {
         deserialize_with = "deserialize_execution_bounds"
     )]
     pub execution_bounds: Option<EvidenceExecutionBounds>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_call_context"
+    )]
+    pub call_context: Option<CallContextAudit>,
+    /// Effective HTTP response trace for a singular access attempt, when served.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_trace_id"
+    )]
+    pub trace_id: Option<TraceId>,
     /// Every source executed by a multi-stage acquisition, in execution order,
     /// recorded only on the disclosure release that closed it. Absent for the
     /// frozen one and two stage kinds, whose release shape stays byte-identical:
@@ -823,6 +885,8 @@ impl EvidenceAuditEvent {
             source_id: None,
             adapter_id: None,
             execution_bounds: None,
+            call_context: None,
+            trace_id: None,
             source_ids: None,
             adapter_ids: None,
             decision,
@@ -930,16 +994,7 @@ impl EvidenceAuditEvent {
                 && concepts.iter().all(|concept| valid_uri(concept))
                 && concepts.iter().collect::<BTreeSet<_>>().len() == concepts.len()
         });
-        let execution_bounds_are_valid = if self.phase == AuditPhase::AccessAttempt {
-            if legacy {
-                self.execution_bounds.is_none()
-            } else {
-                self.execution_bounds
-                    .is_some_and(EvidenceExecutionBounds::is_valid)
-            }
-        } else {
-            self.execution_bounds.is_none()
-        };
+        let current_access = !legacy && self.phase == AuditPhase::AccessAttempt;
         if !phase_decision_is_native
             || !valid_uri(&self.event_id)
             || chrono::DateTime::parse_from_rfc3339(&self.occurred_at).is_err()
@@ -984,7 +1039,12 @@ impl EvidenceAuditEvent {
                 .adapter_id
                 .as_ref()
                 .is_some_and(|value| !valid_local_name(value, 128))
-            || !execution_bounds_are_valid
+            || !valid_access_fields(
+                current_access,
+                self.execution_bounds,
+                self.call_context.as_ref(),
+            )
+            || (!current_access && self.trace_id.is_some())
             || !stage_arrays_are_valid
             || !concepts_are_valid
             || !evidence_ids_are_valid
@@ -1353,10 +1413,29 @@ impl EvidenceAuditLog {
             .key_hasher
             .audit_reference_hash(class, scope, &transient)
             .map_err(|_| EvidenceAuditError::InvalidEvent)?;
+        self.versioned_pseudonym(&digest)
+    }
+
+    fn versioned_pseudonym(&self, digest: &str) -> Result<String, EvidenceAuditError> {
         let digest = digest
             .strip_prefix("hmac-sha256:")
             .ok_or(EvidenceAuditError::InvalidEvent)?;
         Ok(format!("hmac-sha256:v{}:{digest}", self.key_version))
+    }
+
+    pub(crate) fn call_context(
+        &self,
+        context: &VerifiedCallContext,
+    ) -> Result<CallContextAudit, EvidenceAuditError> {
+        // A direct page requires a represented party, which Evidence refuses.
+        if context.function.is_none() {
+            return Err(EvidenceAuditError::InvalidEvent);
+        }
+        let audit = context
+            .to_audit(Some(&self.key_hasher))
+            .map_err(|_| EvidenceAuditError::InvalidEvent)?;
+        // The shared constructors already keyed the identities in their own domains.
+        audit.try_map_pseudonyms(|digest| self.versioned_pseudonym(digest))
     }
 
     /// Key the reference to one activation, using the shared operator contract.
@@ -1479,6 +1558,24 @@ impl EvidenceAuditLog {
             .await
     }
 
+    pub(crate) async fn append_request_batch_access(
+        &self,
+        event: EvidenceRequestBatchAuditEvent,
+        trace_id: Option<TraceId>,
+    ) -> Result<(), EvidenceAuditError> {
+        if event.phase != EvidenceRequestBatchAuditPhase::AccessAttempt {
+            return Err(EvidenceAuditError::InvalidEvent);
+        }
+        event.validate_phase_fields()?;
+        self.write_access(
+            REQUEST_BATCH_AUDIT_SCHEMA,
+            &event.operation,
+            &event,
+            trace_id,
+        )
+        .await
+    }
+
     /// Append a public certificate check event. The access attempt before the
     /// Source read is a `request` entry; every terminal phase is a `response`
     /// entry.
@@ -1494,6 +1591,55 @@ impl EvidenceAuditLog {
         };
         self.write(PUBLIC_CHECK_AUDIT_SCHEMA, phase, &event.operation, &event)
             .await
+    }
+
+    pub(crate) async fn append_public_check_access(
+        &self,
+        event: EvidencePublicCheckAuditEvent,
+        trace_id: Option<TraceId>,
+    ) -> Result<(), EvidenceAuditError> {
+        if event.phase != AuditPhase::AccessAttempt {
+            return Err(EvidenceAuditError::InvalidEvent);
+        }
+        event.validate_phase_fields()?;
+        self.write_access(
+            PUBLIC_CHECK_AUDIT_SCHEMA,
+            &event.operation,
+            &event,
+            trace_id,
+        )
+        .await
+    }
+
+    async fn write_access<T: Serialize>(
+        &self,
+        schema: &str,
+        operation: &str,
+        event: &T,
+        trace_id: Option<TraceId>,
+    ) -> Result<(), EvidenceAuditError> {
+        // HTTP correlation belongs only to access records. Keep the public
+        // batch and public-check event types unchanged for offline callers.
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct TracedAccess<'a, T> {
+            #[serde(flatten)]
+            event: &'a T,
+            trace_id: TraceId,
+        }
+
+        let Some(trace_id) = trace_id else {
+            return self
+                .write(schema, EntryPhase::Request, operation, event)
+                .await;
+        };
+        self.write(
+            schema,
+            EntryPhase::Request,
+            operation,
+            &TracedAccess { event, trace_id },
+        )
+        .await
     }
 
     async fn write<T: Serialize>(
@@ -1733,6 +1879,21 @@ impl LocalAuditCollector {
         }
     }
 
+    // Only an access attempt can carry the HTTP trace. Validate it
+    // before decoding the closed event and omit it from the local view.
+    fn record_without_access_trace(
+        mut record: serde_json::Value,
+        phase: EntryPhase,
+    ) -> Result<serde_json::Value, AuditError> {
+        if let Some(trace) = record.as_object_mut().and_then(|r| r.remove("traceId")) {
+            if phase != EntryPhase::Request {
+                return Err(invalid_audit_data());
+            }
+            TraceId::deserialize(trace).map_err(|_| invalid_audit_data())?;
+        }
+        Ok(record)
+    }
+
     fn collect(&mut self, entry: StoredAuditEntry) -> Result<(), AuditError> {
         let bounds = self.bounds.ok_or_else(invalid_audit_data)?;
         self.records = self.records.checked_add(1).ok_or_else(file_size_error)?;
@@ -1778,8 +1939,9 @@ impl LocalAuditCollector {
                 self.collect_authorization_refusal(event)
             }
             REQUEST_BATCH_AUDIT_SCHEMA => {
+                let record = Self::record_without_access_trace(entry.record, entry.phase)?;
                 let event: EvidenceRequestBatchAuditEvent =
-                    serde_json::from_value(entry.record).map_err(|_| invalid_audit_data())?;
+                    serde_json::from_value(record).map_err(|_| invalid_audit_data())?;
                 let expected_phase = if event.phase == EvidenceRequestBatchAuditPhase::AccessAttempt
                 {
                     EntryPhase::Request
@@ -1806,8 +1968,9 @@ impl LocalAuditCollector {
                 self.collect_request_batch(event, true)
             }
             PUBLIC_CHECK_AUDIT_SCHEMA => {
+                let record = Self::record_without_access_trace(entry.record, entry.phase)?;
                 let event: EvidencePublicCheckAuditEvent =
-                    serde_json::from_value(entry.record).map_err(|_| invalid_audit_data())?;
+                    serde_json::from_value(record).map_err(|_| invalid_audit_data())?;
                 let expected_phase = if event.phase == AuditPhase::AccessAttempt {
                     EntryPhase::Request
                 } else {
@@ -2659,14 +2822,7 @@ mod tests {
 
     #[test]
     fn request_batch_audit_contract_schema_accepts_every_phase_and_rejects_mixed_shapes() {
-        let schema: serde_json::Value = serde_norway::from_slice(include_bytes!(
-            "../../../products/evidence/contracts/request-batch-audit-event.schema.yaml"
-        ))
-        .expect("request-batch audit event schema parses");
-        let validator = jsonschema::JSONSchema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .compile(&schema)
-            .expect("request-batch audit event schema compiles as Draft 2020-12");
+        let validator = audit_validator(REQUEST_BATCH_AUDIT_SCHEMA);
 
         let mut access = request_batch_event(
             EvidenceRequestBatchAuditPhase::AccessAttempt,
@@ -2956,6 +3112,8 @@ mod tests {
             source_id: Some("source-a".to_owned()),
             adapter_id: Some("adapter-a".to_owned()),
             execution_bounds: Some(test_execution_bounds()),
+            call_context: None,
+            trace_id: None,
             source_ids: None,
             adapter_ids: None,
             decision: AuditDecision::Authorized,
@@ -3125,14 +3283,7 @@ mod tests {
 
     #[test]
     fn audit_contract_schema_accepts_each_native_shape_and_rejects_mixed_shapes() {
-        let schema: serde_json::Value = serde_norway::from_slice(include_bytes!(
-            "../../../products/evidence/contracts/audit-event.schema.yaml"
-        ))
-        .expect("audit event schema parses");
-        let validator = jsonschema::JSONSchema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .compile(&schema)
-            .expect("audit event schema compiles as Draft 2020-12");
+        let validator = audit_validator(AUDIT_SCHEMA);
         let fixture: serde_json::Value = serde_norway::from_slice(include_bytes!(
             "../../../products/evidence/fixtures/conformance/audit-events.yaml"
         ))
@@ -3503,14 +3654,7 @@ mod tests {
 
     #[test]
     fn audit_contract_schema_agrees_on_the_released_set() {
-        let schema: serde_json::Value = serde_norway::from_slice(include_bytes!(
-            "../../../products/evidence/contracts/audit-event.schema.yaml"
-        ))
-        .expect("audit event schema parses");
-        let validator = jsonschema::JSONSchema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .compile(&schema)
-            .expect("audit event schema compiles as Draft 2020-12");
+        let validator = audit_validator(AUDIT_SCHEMA);
 
         let batch =
             serde_json::to_value(fixture_batch_release()).expect("batch release serializes");
@@ -4197,6 +4341,305 @@ mod tests {
             evidence_id: None,
         }]);
         (access, release)
+    }
+
+    fn stored(entry: AuditEntry) -> StoredAuditEntry {
+        StoredAuditEntry {
+            schema: entry.schema().to_owned(),
+            event_id: entry.record()["eventId"].as_str().unwrap().to_owned(),
+            time: entry.record()["occurredAt"].as_str().unwrap().to_owned(),
+            phase: entry.phase(),
+            posture: Some(registry_platform_config::Posture::Production),
+            correlation: entry.correlation().to_owned(),
+            record: entry.record().clone(),
+        }
+    }
+
+    fn audit_pairs(legacy: bool) -> [(StoredAuditEntry, StoredAuditEntry); 2] {
+        let mut access = local_access(&captured_log().0, "context-operation-00001");
+        let (mut batch, release) = local_request_batch("context-batch-operation-00001");
+        let (single_schema, batch_schema) = if legacy {
+            access.execution_bounds = None;
+            batch.execution_bounds = None;
+            (LEGACY_AUDIT_SCHEMA, LEGACY_REQUEST_BATCH_AUDIT_SCHEMA)
+        } else {
+            (AUDIT_SCHEMA, REQUEST_BATCH_AUDIT_SCHEMA)
+        };
+        [
+            (
+                stored(raw_request_batch_entry(batch_schema, &batch)),
+                stored(raw_request_batch_entry(batch_schema, &release)),
+            ),
+            (
+                stored(raw_authorized_entry(single_schema, &access)),
+                stored(raw_authorized_entry(single_schema, &local_release(&access))),
+            ),
+        ]
+    }
+
+    fn service_call_context() -> serde_json::Value {
+        serde_json::json!({
+            "callerKind": "service",
+            "via": "machine",
+            "callId": "call-context-canary",
+            "function": "lookup",
+            "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+            "clientPseudonym": format!("hmac-sha256:v17:{}", "b".repeat(64)),
+            "callerRole": "caller",
+            "serviceRole": "reader"
+        })
+    }
+
+    fn audit_validator(schema: &str) -> jsonschema::JSONSchema {
+        let yaml = match schema {
+            AUDIT_SCHEMA => {
+                include_str!("../../../products/evidence/contracts/audit-event.schema.yaml")
+            }
+            REQUEST_BATCH_AUDIT_SCHEMA => include_str!(
+                "../../../products/evidence/contracts/request-batch-audit-event.schema.yaml"
+            ),
+            PUBLIC_CHECK_AUDIT_SCHEMA => include_str!(
+                "../../../products/evidence/contracts/public-check-audit-event.schema.yaml"
+            ),
+            _ => panic!("unexpected schema"),
+        };
+        jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&serde_norway::from_str(yaml).expect("audit schema parses"))
+            .expect("audit schema compiles")
+    }
+
+    #[test]
+    fn evidence_access_attempt_with_call_context_validates_against_v3_schema() {
+        for (mut access, _) in audit_pairs(false) {
+            let validator = audit_validator(&access.schema);
+            assert!(validator.is_valid(&access.record));
+            access.record["callContext"] = service_call_context();
+            assert!(validator.is_valid(&access.record), "{}", access.schema);
+        }
+    }
+
+    #[tokio::test]
+    async fn call_context_on_request_phase_only() {
+        for (mut access, release) in audit_pairs(false) {
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let path = directory.path().join("audit.jsonl");
+            access.record["callContext"] = service_call_context();
+            let request = AuditEntry::request(&access.schema, access.correlation, access.record);
+            let response =
+                AuditEntry::response(release.schema, release.correlation, release.record);
+            append_raw_entries(&path, vec![request, response]).await;
+            let result = last_local_audit_operation(&path);
+            if access.schema == REQUEST_BATCH_AUDIT_SCHEMA {
+                assert!(matches!(
+                    result,
+                    Err(EvidenceAuditError::RequestBatchOperation)
+                ));
+            } else {
+                let view = result.expect("contextual access pairs with a context-free release");
+                assert_eq!(view.events.len(), 2);
+                let json = serde_json::to_string(&view).expect("local view serializes");
+                assert!(!json.contains("callContext"));
+                assert!(!json.contains("call-context-canary"));
+            }
+        }
+    }
+
+    fn assert_invalid_entry(collector: &mut LocalAuditCollector, entry: StoredAuditEntry) {
+        assert!(matches!(
+            collector.collect(entry),
+            Err(AuditError::Io(error)) if error.kind() == ErrorKind::InvalidData
+        ));
+    }
+
+    #[test]
+    fn v2_and_v3_entries_without_call_context_still_collect() {
+        for legacy in [false, true] {
+            for (access, release) in audit_pairs(legacy) {
+                assert!(access.record.get("callContext").is_none());
+                assert!(release.record.get("callContext").is_none());
+                assert!(access.record.get("traceId").is_none());
+                assert!(release.record.get("traceId").is_none());
+                let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+                collector.collect(access).expect("access collects");
+                collector.collect(release).expect("release collects");
+            }
+        }
+    }
+
+    #[test]
+    fn trace_id_is_optional_and_canonical_only_on_singular_v3_access() {
+        let validator = audit_validator(AUDIT_SCHEMA);
+        let trace = serde_json::json!("0123456789abcdef0123456789abcdef");
+        let [_, (mut access, release)] = audit_pairs(false);
+        assert!(validator.is_valid(&access.record));
+        access.record["traceId"] = trace.clone();
+        assert!(validator.is_valid(&access.record));
+        let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+        collector.collect(access).expect("traced access collects");
+        collector.collect(release).expect("untraced release pairs");
+
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!("00000000000000000000000000000000"),
+            serde_json::json!("0123456789ABCDEF0123456789ABCDEF"),
+            serde_json::json!("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"),
+        ] {
+            let [_, (mut access, _)] = audit_pairs(false);
+            access.record["traceId"] = invalid;
+            assert!(!validator.is_valid(&access.record));
+            let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+            assert_invalid_entry(&mut collector, access);
+        }
+
+        let [_, (mut legacy, _)] = audit_pairs(true);
+        legacy.record["traceId"] = trace.clone();
+        let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+        assert_invalid_entry(&mut collector, legacy);
+
+        let [_, (access, mut release)] = audit_pairs(false);
+        let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+        collector.collect(access).expect("access collects");
+        release.record["traceId"] = trace;
+        assert!(!validator.is_valid(&release.record));
+        assert_invalid_entry(&mut collector, release);
+    }
+
+    #[test]
+    fn request_batch_trace_id_is_optional_and_canonical_only_on_v3_access() {
+        use serde_json::json;
+        let validator = audit_validator(REQUEST_BATCH_AUDIT_SCHEMA);
+        let trace = json!("0123456789abcdef0123456789abcdef");
+        let [(mut access, release), _] = audit_pairs(false);
+        access.record["traceId"] = trace.clone();
+        assert!(validator.is_valid(&access.record));
+        let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+        collector
+            .collect(access)
+            .expect("traced batch access collects");
+        collector.collect(release).expect("untraced release pairs");
+
+        for invalid in [
+            json!(null),
+            json!("00000000000000000000000000000000"),
+            json!("0123456789ABCDEF0123456789ABCDEF"),
+            json!("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"),
+        ] {
+            let [(mut access, _), _] = audit_pairs(false);
+            access.record["traceId"] = invalid;
+            assert!(!validator.is_valid(&access.record));
+            let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+            assert_invalid_entry(&mut collector, access);
+        }
+
+        let [(mut legacy, _), _] = audit_pairs(true);
+        legacy.record["traceId"] = trace.clone();
+        let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+        assert_invalid_entry(&mut collector, legacy);
+
+        let [(_, release), _] = audit_pairs(false);
+        let mut abort = request_batch_event(
+            EvidenceRequestBatchAuditPhase::TerminalFailure,
+            EvidenceRequestBatchAuditDecision::Aborted,
+        );
+        abort.safe_error_category = Some("source-status".to_owned());
+        for mut terminal in [
+            release,
+            stored(raw_request_batch_entry(REQUEST_BATCH_AUDIT_SCHEMA, &abort)),
+        ] {
+            assert!(validator.is_valid(&terminal.record));
+            terminal.record["traceId"] = trace.clone();
+            assert!(!validator.is_valid(&terminal.record));
+            let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+            assert_invalid_entry(&mut collector, terminal);
+        }
+    }
+
+    #[test]
+    fn call_context_is_refused_on_v2_and_terminal_records() {
+        for (mut access, _) in audit_pairs(true) {
+            access.record["callContext"] = service_call_context();
+            let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+            assert_invalid_entry(&mut collector, access);
+        }
+        for (access, mut release) in audit_pairs(false) {
+            let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+            collector.collect(access).expect("access collects");
+            let validator = audit_validator(&release.schema);
+            assert!(validator.is_valid(&release.record));
+            release.record["callContext"] = service_call_context();
+            assert!(!validator.is_valid(&release.record));
+            assert_invalid_entry(&mut collector, release);
+        }
+    }
+
+    fn assert_context_refused(context: &serde_json::Value) {
+        for (mut access, _) in audit_pairs(false) {
+            access.record["callContext"] = context.clone();
+            assert!(!audit_validator(&access.schema).is_valid(&access.record));
+            let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+            assert_invalid_entry(&mut collector, access);
+        }
+    }
+
+    #[test]
+    fn call_context_with_unknown_member_is_refused_by_collector() {
+        let mut context = service_call_context();
+        context["subject"] = serde_json::json!("unrecognized");
+        assert_context_refused(&context);
+    }
+
+    #[test]
+    fn call_context_refuses_null_and_zero_run_attempts() {
+        assert_context_refused(&serde_json::Value::Null);
+        let mut context = service_call_context();
+        context["via"] = serde_json::json!("coordinator");
+        context["runId"] = serde_json::json!("run-1");
+        context["runStep"] = serde_json::json!("lookup");
+        context["runAttempt"] = serde_json::json!(0);
+        assert_context_refused(&context);
+    }
+
+    #[test]
+    fn call_context_pseudonyms_carry_key_version() {
+        let person = serde_json::json!({
+            "callerKind": "person",
+            "via": "page",
+            "callId": "call-context-canary",
+            "signIn": "resident",
+            "principalPseudonym": format!("hmac-sha256:v17:{}", "a".repeat(64)),
+            "actingForRegister": "register",
+            "actingForReference": format!("hmac-sha256:v17:{}", "b".repeat(64))
+        });
+        for (mut access, _) in audit_pairs(false) {
+            access.record["callContext"] = person.clone();
+            assert!(audit_validator(&access.schema).is_valid(&access.record));
+            LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT)
+                .collect(access)
+                .expect("versioned references collect without the current key");
+        }
+        for field in [
+            "principalPseudonym",
+            "clientPseudonym",
+            "actingForReference",
+        ] {
+            let mut context = if field == "clientPseudonym" {
+                service_call_context()
+            } else {
+                person.clone()
+            };
+            for invalid in [
+                format!("hmac-sha256:{}", "a".repeat(64)),
+                format!("hmac-sha256:v0:{}", "a".repeat(64)),
+                format!("hmac-sha256:v17:{}", "A".repeat(64)),
+                "hmac-sha256:v17:abcd".to_owned(),
+            ] {
+                context[field] = invalid.into();
+                assert_context_refused(&context);
+            }
+            context[field] = serde_json::Value::Null;
+            assert_context_refused(&context);
+        }
     }
 
     #[tokio::test]
@@ -5746,14 +6189,7 @@ mod tests {
     #[test]
     fn public_check_audit_contract_schema_accepts_each_shape_and_rejects_mixed_ones() {
         use PublicCheckAuditDecision as Decision;
-        let schema: serde_json::Value = serde_norway::from_slice(include_bytes!(
-            "../../../products/evidence/contracts/public-check-audit-event.schema.yaml"
-        ))
-        .expect("public-check audit event schema parses");
-        let validator = jsonschema::JSONSchema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .compile(&schema)
-            .expect("public-check audit event schema compiles as Draft 2020-12");
+        let validator = audit_validator(PUBLIC_CHECK_AUDIT_SCHEMA);
 
         for event in public_check_events() {
             let record = serde_json::to_value(&event).expect("public-check event serializes");
@@ -5848,6 +6284,57 @@ mod tests {
             AuditEntry::request(PUBLIC_CHECK_AUDIT_SCHEMA, &event.operation, record)
         } else {
             AuditEntry::response(PUBLIC_CHECK_AUDIT_SCHEMA, &event.operation, record)
+        }
+    }
+
+    #[test]
+    fn public_check_trace_id_is_optional_and_canonical_only_on_access() {
+        use serde_json::json;
+        use PublicCheckAuditDecision as Decision;
+        let validator = audit_validator(PUBLIC_CHECK_AUDIT_SCHEMA);
+        let entry =
+            |phase, decision| stored(raw_public_check_entry(&public_check_event(phase, decision)));
+        let access = || entry(AuditPhase::AccessAttempt, Decision::Authorized);
+        let trace = json!("0123456789abcdef0123456789abcdef");
+        let mut traced = access();
+        assert!(traced.record.get("traceId").is_none());
+        traced.record["traceId"] = trace.clone();
+        assert!(validator.is_valid(&traced.record));
+        let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+        collector
+            .collect(traced)
+            .expect("traced public check collects");
+        collector
+            .collect(entry(AuditPhase::DisclosureRelease, Decision::Released))
+            .expect("untraced release pairs");
+
+        for (field, invalid) in [
+            ("traceId", json!(null)),
+            ("traceId", json!("00000000000000000000000000000000")),
+            ("traceId", json!("0123456789ABCDEF0123456789ABCDEF")),
+            (
+                "traceId",
+                json!("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"),
+            ),
+            ("callContext", service_call_context()),
+        ] {
+            let mut entry = access();
+            entry.record[field] = invalid;
+            assert!(!validator.is_valid(&entry.record));
+            let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+            assert_invalid_entry(&mut collector, entry);
+        }
+        for event in public_check_events() {
+            if event.phase != AuditPhase::AccessAttempt {
+                let mut terminal = stored(raw_public_check_entry(&event));
+                terminal.record["traceId"] = trace.clone();
+                assert!(!validator.is_valid(&terminal.record));
+                let mut collector = LocalAuditCollector::new(LocalAuditInspectionBounds::DEFAULT);
+                collector
+                    .collect(access())
+                    .expect("historical access collects");
+                assert_invalid_entry(&mut collector, terminal);
+            }
         }
     }
 

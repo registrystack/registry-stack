@@ -15,8 +15,9 @@ use registry_adapter::engine::effective_contract::{
 };
 use registry_adapter_core::{
     derive_binding_accepted_schema, derive_binding_result_schema, derive_operation_request_schema,
-    derive_problem_envelope_schema, facade_path_shape, AdapterProfile, AdapterProject, Binding,
-    HttpMethod, ParameterizedPart, Problem, ProfileOperation, RecordField,
+    derive_problem_envelope_schema, facade_path_shape, resolve_problem, AdapterProfile,
+    AdapterProject, Binding, ErrorClass, HttpMethod, ParameterizedPart, ProfileOperation,
+    RecordField, FIXED_FACADE_PROBLEM_RESPONSES,
 };
 use registry_platform_yaml::Diagnostic;
 use serde_json::{json, Map, Value};
@@ -161,7 +162,7 @@ pub(crate) fn assemble(
                 "content": {"application/json": {"schema": response}},
             }),
         );
-        for (status, error) in problem_responses(&profile.problems) {
+        for (status, error) in problem_responses(profile) {
             responses.entry(status).or_insert(error);
         }
         insert_protocol_response(
@@ -299,22 +300,9 @@ pub(crate) fn assemble(
                             }
                         }
                     },
-                    "401": {
-                        "description": "The machine caller was not authenticated.",
-                        "content": {
-                            "application/problem+json": {
-                                "schema": {"$ref": "#/components/schemas/Problem"}
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "The authenticated caller is not admitted.",
-                        "content": {
-                            "application/problem+json": {
-                                "schema": {"$ref": "#/components/schemas/Problem"}
-                            }
-                        }
-                    },
+                    "400": profile_problem_response("The call context is invalid."),
+                    "401": profile_problem_response("The machine caller was not authenticated."),
+                    "403": profile_problem_response("The authenticated caller is not admitted."),
                     "503": {
                         "description": "The Adapter could not verify protocol readiness.",
                         "content": {
@@ -654,23 +642,37 @@ fn field_schema(field_type: registry_adapter_core::RecordFieldType) -> Value {
     }
 }
 
-/// The error responses of a profile's problems list: one response per
-/// distinct status, each answering the shared problem schema and described
-/// by the first problem carrying that status. The statuses, not the codes, key the responses: two
-/// problems answering with the same status share one response.
-fn problem_responses(problems: &[Problem]) -> Map<String, Value> {
+fn profile_problem_response(description: &str) -> Value {
+    json!({
+        "description": description,
+        "content": {
+            "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}
+        },
+    })
+}
+
+/// Problems sharing a status share one response. The first problem at
+/// each authored status supplies its description.
+fn problem_responses(profile: &AdapterProfile) -> Map<String, Value> {
     let mut responses = Map::new();
-    for problem in problems {
+    for problem in profile.problems.iter() {
         responses
             .entry(problem.status.get().to_string())
-            .or_insert_with(|| {
-                json!({
-                    "description": problem.title,
-                    "content": {
-                        "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}
-                    },
-                })
-            });
+            .or_insert_with(|| profile_problem_response(&problem.title));
+    }
+    // Call context refusals keep the profile's problem but override its
+    // default status on both bound operations and their status GETs.
+    for fixed in FIXED_FACADE_PROBLEM_RESPONSES {
+        if matches!(
+            fixed.class,
+            ErrorClass::FacadeInvalidRequest | ErrorClass::FacadeForbidden
+        ) {
+            if let Some(problem) = resolve_problem(profile, fixed.class) {
+                responses
+                    .entry(fixed.status.to_string())
+                    .or_insert_with(|| profile_problem_response(&problem.title));
+            }
+        }
     }
     responses
 }
@@ -1072,6 +1074,92 @@ mod tests {
             "acceptedEnvelope": r#"{"state":"accepted","link":"{{statusLink}}","expiresAt":"{{statusExpiresAt}}","requestId":"{{requestId}}"}"#,
         });
         serde_json::from_value(value).expect("the async profile decodes")
+    }
+
+    /// Exercise the same read, write and status GET with each profile's
+    /// actual error classes, default statuses and problem envelope.
+    fn async_document_with_problems_from(bytes: &[u8]) -> Value {
+        use registry_platform_yaml::{Expect, Reader};
+
+        let declared = Reader::new("profile.yaml")
+            .decode::<AdapterProfile>(bytes, &Expect::one(&crate::check::PROFILE_FORMAT))
+            .expect("the profile decodes")
+            .value;
+        let mut profile = async_profile();
+        profile.problems = declared.problems;
+        profile.problem_envelope = declared.problem_envelope;
+        assemble(&profile, &project(both_bindings())).expect("the contract assembles")
+    }
+
+    fn assert_call_context_responses(operation: &Value) {
+        for status in ["400", "403"] {
+            assert_eq!(
+                operation["responses"][status]["content"]["application/problem+json"]["schema"],
+                json!({"$ref": "#/components/schemas/Problem"}),
+                "{} must declare the profile problem at {status}",
+                operation["operationId"]
+            );
+        }
+    }
+
+    const RECORDS_PROFILE: &[u8] =
+        include_bytes!("../../../../products/adapter/profiles/breg-records/profile.yaml");
+    const MINIMAL_PROFILE: &[u8] = include_bytes!("../../tests/fixtures/minimal/profile.yaml");
+
+    #[test]
+    fn call_context_refusals_on_effective_contract_get_use_the_profile_problem() {
+        let document = async_document_with_problems_from(RECORDS_PROFILE);
+        let path = registry_adapter::engine::effective_contract::WELL_KNOWN_PATH;
+        assert_call_context_responses(&document["paths"][path]["get"]);
+    }
+
+    #[test]
+    fn call_context_refusals_on_bound_operations_override_the_facade_default_status() {
+        // The records profile maps both to source.facade (400).
+        // The minimal profile maps both to cases.boundary (500).
+        for bytes in [RECORDS_PROFILE, MINIMAL_PROFILE] {
+            let document = async_document_with_problems_from(bytes);
+            assert_call_context_responses(&document["paths"]["/v2/cases/case/{case_id}"]["get"]);
+            assert_call_context_responses(&document["paths"]["/v2/cases/case"]["post"]);
+        }
+    }
+
+    #[test]
+    fn call_context_refusals_on_async_status_get_override_the_facade_default_status() {
+        let document = async_document_with_problems_from(MINIMAL_PROFILE);
+        assert_call_context_responses(&document["paths"]["/v2/write-status/{statusId}"]["get"]);
+    }
+
+    #[test]
+    fn call_context_refusals_share_an_existing_status_without_replacing_its_description() {
+        let document = async_document_with_problems_from(include_bytes!(
+            "../../../../products/adapter/profiles/case-api/profile.yaml"
+        ));
+        let read = &document["paths"]["/v2/cases/case/{case_id}"]["get"];
+        assert_call_context_responses(read);
+        assert_eq!(
+            read["responses"]["403"]["description"],
+            "the case service refused the request"
+        );
+    }
+
+    #[test]
+    fn call_context_refusals_keep_the_records_problem_closed_in_production() {
+        let document = async_document_with_problems_from(RECORDS_PROFILE);
+        let schema = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&document["components"]["schemas"]["Problem"])
+            .expect("the problem schema compiles");
+        for status in [400, 403] {
+            let mut problem = json!({
+                "code": "source.facade",
+                "title": "the facade request was not valid",
+                "status": status,
+            });
+            assert!(schema.is_valid(&problem));
+            problem["failedCheck"] = json!("operation");
+            assert!(!schema.is_valid(&problem));
+        }
     }
 
     #[test]
@@ -1526,7 +1614,7 @@ mod tests {
     /// status describes its response.
     #[test]
     fn problem_responses_are_keyed_by_status() {
-        let responses = problem_responses(&profile().problems);
+        let responses = problem_responses(&profile());
         assert_eq!(responses.len(), 2);
         assert_eq!(
             responses["404"]["description"],

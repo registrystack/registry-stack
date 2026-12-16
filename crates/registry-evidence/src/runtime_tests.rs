@@ -30,6 +30,10 @@ use registry_platform_crypto::{
     SigningProvider,
 };
 use registry_platform_httputil::FetchUrlPolicy;
+use registry_platform_oidc::call_context::{
+    access_token_hash, CallContextVerifier, ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER,
+    CALL_CONTEXT_TOKEN_TYPE, TXN_TOKEN_HEADER,
+};
 use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig, TokenVerifier, TokenVerifierConfig};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -2761,11 +2765,13 @@ fn local_procedure_policy(
 
 #[tokio::test]
 async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_usable() {
-    let fixture = acceptance_runtime().await;
+    let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+    let fixture = acceptance_with_call_context(prepared).await;
     mount_adult_source(&fixture.server, Some(Duration::from_millis(750))).await;
 
     let request = adult_request();
     let client_token = access_token(None);
+    let context = signed_call_context(&client_token, TOKEN_AUDIENCE, false);
     let body = serde_json::to_vec(&request).expect("request serializes");
     let app = build_app(Arc::clone(&fixture.runtime));
     let client_bound = tokio::spawn(async move {
@@ -2774,6 +2780,7 @@ async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_u
                 .method("POST")
                 .uri("/v1/evidence")
                 .header("authorization", format!("Bearer {client_token}"))
+                .header(TXN_TOKEN_HEADER, context)
                 .header("content-type", "application/json")
                 .body(Body::from(body))
                 .expect("HTTP request builds"),
@@ -2782,6 +2789,9 @@ async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_u
     });
 
     wait_for_source_request_count(&fixture.server, 1).await;
+    let access = fs::read_to_string(&fixture.audit_path).unwrap();
+    assert_eq!(access.lines().count(), 1);
+    assert!(access.contains("\"callContext\""));
     client_bound.abort();
     assert!(
         client_bound
@@ -2792,6 +2802,7 @@ async fn admitted_evaluation_survives_client_disconnect_and_keeps_audit_writer_u
     );
 
     let audit = wait_for_audit_counts(&fixture.audit_path, 1, 1).await;
+    assert_eq!(audit.matches("\"callContext\"").count(), 1);
     assert_eq!(audit.matches("\"phase\":\"access-attempt\"").count(), 1);
     assert_eq!(audit.matches("\"phase\":\"disclosure-release\"").count(), 1);
     wait_for_runtime_ready(&fixture.runtime).await;
@@ -2923,6 +2934,798 @@ async fn graceful_shutdown_waits_for_admitted_request_batch_and_terminal_audit()
     let audit = wait_for_audit_counts(&fixture.audit_path, 2, 1).await;
     assert_eq!(audit.matches("\"phase\":\"access-attempt\"").count(), 2);
     assert_eq!(audit.matches("\"phase\":\"disclosure-release\"").count(), 1);
+}
+
+const SESSION_TRUST_DOMAIN: &str = "https://session.example";
+
+fn call_context_fixture(configured: bool) -> PreparedFixture {
+    let prepared = prepare_fixture(
+        "subject-binding-secret-canary-32-bytes-minimum",
+        "https://source.invalid",
+        &FixtureCeilings::deployment_defaults(),
+    );
+    if configured {
+        configure_call_context(&prepared.runtime_path);
+    }
+    prepared
+}
+
+fn configure_call_context(runtime_path: &Path) {
+    make_file_writable(runtime_path);
+    mutate_acceptance_configuration(runtime_path, |runtime| {
+        runtime["authentication"] = json!({"callContext": {
+            "trustDomain": SESSION_TRUST_DOMAIN,
+            "jwksSource": {"type": "static", "documentRef": "secret:file/session-jwks"}
+        }});
+    });
+    make_file_read_only(runtime_path);
+}
+
+fn call_context_deployment(prepared: &PreparedFixture) -> DeploymentInputs {
+    DeploymentInputs::load(
+        &prepared.runtime_path,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .expect("capture does not require the call context document")
+}
+
+async fn initialize_call_context_fixture(
+    prepared: &PreparedFixture,
+    override_authenticator: bool,
+) -> Result<EvidenceRuntime, RuntimeInitializationError> {
+    let deployment = call_context_deployment(prepared);
+    if override_authenticator {
+        EvidenceRuntime::initialize_from_with_authenticator(deployment, authenticator()).await
+    } else {
+        EvidenceRuntime::initialize_from(deployment).await
+    }
+}
+
+fn session_jwks() -> Vec<u8> {
+    let key = PrivateJwk::parse(AUTH_PRIVATE_JWK).unwrap();
+    serde_json::to_vec(&json!({"keys": [key.public()]})).unwrap()
+}
+
+fn mount_session_jwks(temporary: &TempDir) {
+    let path = temporary.path().join("secrets/session-jwks");
+    fs::write(&path, session_jwks()).unwrap();
+    make_file_read_only(&path);
+}
+
+#[tokio::test]
+async fn serving_accepts_a_read_only_call_context_key_set_or_no_binding() {
+    for override_authenticator in [false, true] {
+        for configured in [false, true] {
+            let prepared = call_context_fixture(configured);
+            if configured {
+                mount_session_jwks(&prepared.temporary);
+            }
+            let runtime = initialize_call_context_fixture(&prepared, override_authenticator)
+                .await
+                .expect("serving initializes");
+            assert_eq!(
+                runtime.runtime_config().authentication.is_some(),
+                configured
+            );
+            assert!(prepared.audit_path.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn serving_refuses_an_unusable_call_context_document_before_opening_audit() {
+    let mut accepted = Vec::new();
+    for document in ["missing", "unreadable", "malformed", "unsupported-key"] {
+        for override_authenticator in [false, true] {
+            let prepared = call_context_fixture(true);
+            let path = prepared.temporary.path().join("secrets/session-jwks");
+            if document == "unreadable" {
+                fs::create_dir(&path).unwrap();
+            } else if document == "malformed" {
+                fs::write(&path, "document-canary").unwrap();
+                make_file_read_only(&path);
+            } else if document == "unsupported-key" {
+                fs::write(
+                    &path,
+                    r#"{"keys":[{"kty":"OKP","kid":"document-canary","crv":"Ed25519"}]}"#,
+                )
+                .unwrap();
+                make_file_read_only(&path);
+            }
+            let result = initialize_call_context_fixture(&prepared, override_authenticator).await;
+            let Err(error) = result else {
+                accepted.push((document, override_authenticator));
+                continue;
+            };
+            assert!(!prepared.audit_path.exists());
+            let message = error.to_string();
+            assert!(message.contains("authentication.callContext.jwksSource.documentRef"));
+            assert!(message.contains("public key"));
+            for value in [
+                "session-jwks",
+                "session.example",
+                "document-canary",
+                "bundle",
+            ] {
+                assert!(!message.contains(value));
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "serving accepted (document, override): {accepted:?}"
+    );
+}
+
+async fn call_context_runtime(configured: bool) -> (PreparedFixture, Arc<EvidenceRuntime>) {
+    let prepared = call_context_fixture(configured);
+    if configured {
+        mount_session_jwks(&prepared.temporary);
+    }
+    let runtime = initialize_call_context_fixture(&prepared, true)
+        .await
+        .expect("static bearer verifier initializes");
+    (prepared, Arc::new(runtime))
+}
+
+fn signed_call_context(bearer: &str, audience: &str, party: bool) -> String {
+    let mut claims = call_context_claims(bearer, audience);
+    if party {
+        claims["tctx"]["actingFor"] = json!({
+            "register": audience, "party": "00000000-0000-4000-8000-000000000001"
+        });
+    }
+    let token = signed_access_token_with_type(claims, CALL_CONTEXT_TOKEN_TYPE);
+    // A malformed fixture would also give 400 on the binding and party cases.
+    CallContextVerifier::from_jwks_bytes(SESSION_TRUST_DOMAIN, &session_jwks())
+        .unwrap()
+        .verify_token(&token, audience, bearer)
+        .expect("context verifies for its original audience and bearer");
+    token
+}
+
+fn call_context_claims(bearer: &str, audience: &str) -> Value {
+    let now = Utc::now().timestamp();
+    json!({
+        "txn": "call-evidence-fixture",
+        "sub": "synthetic-person",
+        "aud": SESSION_TRUST_DOMAIN,
+        "iat": now,
+        "exp": now + 60,
+        "ath": access_token_hash(bearer),
+        "scope": "check-evidence",
+        "req_wl": "fixture-portal",
+        "tctx": {
+            "audience": audience,
+            "serviceRole": "fixture-reader",
+            "declarationDigest": format!("sha256:{}", "a".repeat(64))
+        },
+        "rctx": {
+            "callerKind": "person", "via": "page",
+            "signIn": "citizen", "signInIssuer": TOKEN_ISSUER
+        }
+    })
+}
+
+fn service_call_context_claims(bearer: &str, via: &str) -> Value {
+    let mut claims = call_context_claims(bearer, TOKEN_AUDIENCE);
+    claims["sub"] = json!("synthetic-client");
+    claims["rctx"] = json!({"callerKind": "service", "via": via});
+    claims
+}
+
+fn call_context_requests(bearer: &str, headers: &[(&str, &str)]) -> [HttpRequest<Body>; 4] {
+    // The purpose has no grant. A missing guard reaches a local denial without source I/O.
+    let mut single = adult_request();
+    single.purpose = "fixture-routing".to_owned();
+    let batch = request_batch_from_request(&single, 2);
+    let request = |mut builder: axum::http::request::Builder, body| {
+        builder = builder.header("authorization", format!("Bearer {bearer}"));
+        for &(name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        builder.body(body).unwrap()
+    };
+    [
+        request(
+            HttpRequest::post("/v1/evidence").header("content-type", "application/json"),
+            Body::from(serde_json::to_vec(&single).unwrap()),
+        ),
+        request(
+            HttpRequest::post("/v1/evidence/batch")
+                .header("content-type", "application/json")
+                .header("accept", EVIDENCE_REQUEST_BATCH_MEDIA_TYPE),
+            Body::from(serde_json::to_vec(&batch).unwrap()),
+        ),
+        request(HttpRequest::get("/v1/evidence-definitions"), Body::empty()),
+        request(HttpRequest::head("/v1/evidence-definitions"), Body::empty()),
+    ]
+}
+
+fn assert_call_context_refusals(
+    bearer: &str,
+    cases: &[(bool, &[(&str, &str)])],
+    status: StatusCode,
+    code: &str,
+) {
+    let mut unexpected = Vec::new();
+    for &(configured, headers) in cases {
+        let logs = capture_evidence_logs(|| async {
+            let (prepared, runtime) = call_context_runtime(configured).await;
+            let (app, metrics) = build_app_with_metrics(Arc::clone(&runtime));
+            for request in call_context_requests(bearer, headers) {
+                let route = format!("{} {}", request.method(), request.uri());
+                let head = request.method() == "HEAD";
+                let response = app.clone().oneshot(request).await.unwrap();
+                let actual = response.status();
+                let problem = response
+                    .extensions()
+                    .get::<ProblemCode>()
+                    .copied()
+                    .map(ProblemCode::code);
+                let bytes = axum::body::to_bytes(response.into_body(), 1_048_576)
+                    .await
+                    .unwrap();
+                let matches_body = if head {
+                    bytes.is_empty()
+                } else {
+                    serde_json::from_slice::<Value>(&bytes).unwrap()["code"] == code
+                };
+                if actual != status || problem != Some(code) || !matches_body {
+                    let names: Vec<_> = headers.iter().map(|(name, _)| *name).collect();
+                    unexpected.push(format!(
+                        "key={configured} {names:?} {route} {actual} {problem:?}"
+                    ));
+                }
+            }
+            let rate_keys = runtime.rate_limiter().tracked_key_count().await;
+            let audit_bytes = fs::metadata(&prepared.audit_path).unwrap().len();
+            let source_work = metrics.render().contains("evidence_source_requests_total{");
+            if rate_keys != 0 || audit_bytes != 0 || source_work {
+                unexpected.push(format!(
+                    "key={configured} rate keys={rate_keys} audit bytes={audit_bytes} source work={source_work}"
+                ));
+            }
+        });
+        let text = serde_json::to_string(&logs).unwrap();
+        assert!(!text.contains(bearer));
+        for &(_, value) in headers {
+            assert!(!text.contains(value));
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "expected {status} {code}\n{}",
+        unexpected.join("\n")
+    );
+}
+
+#[test]
+fn unsupported_product_refuses_party_header_with_and_without_context_key() {
+    let bearer = access_token(None);
+    let token = signed_call_context(&bearer, TOKEN_AUDIENCE, false);
+    let represented = signed_call_context(&bearer, TOKEN_AUDIENCE, true);
+    let party = (ACTING_FOR_HEADER, "party-canary");
+    let actor = (ACTING_FOR_ACTOR_HEADER, "actor-canary");
+    let invalid = (TXN_TOKEN_HEADER, "invalid-context-canary");
+    assert_call_context_refusals(
+        &bearer,
+        &[
+            (false, &[party]),
+            (true, &[party]),
+            (false, &[actor]),
+            (true, &[actor]),
+            (false, &[invalid, party]),
+            (true, &[(TXN_TOKEN_HEADER, &token), party]),
+            (true, &[(TXN_TOKEN_HEADER, &represented), party]),
+        ],
+        StatusCode::FORBIDDEN,
+        "acting-for.unsupported",
+    );
+}
+
+#[test]
+fn call_context_bearer_refusal_precedes_context_and_party_checks() {
+    let headers = [
+        (TXN_TOKEN_HEADER, "invalid-context-canary"),
+        (ACTING_FOR_HEADER, "party-canary"),
+    ];
+    assert_call_context_refusals(
+        &access_token(Some(json!({"aud": "other-resource"}))),
+        &[(false, &headers), (true, &headers)],
+        StatusCode::UNAUTHORIZED,
+        "auth.invalid-credential",
+    );
+}
+
+fn assert_invalid_call_context(bearer: &str, headers: &[(&str, &str)]) {
+    assert_call_context_refusals(
+        bearer,
+        &[(true, headers)],
+        StatusCode::BAD_REQUEST,
+        "call-context.invalid",
+    );
+}
+
+#[test]
+fn call_context_invalid_token_precedes_party_refusal() {
+    assert_invalid_call_context(
+        &access_token(None),
+        &[
+            (TXN_TOKEN_HEADER, "invalid-context-canary"),
+            (ACTING_FOR_HEADER, "party-canary"),
+        ],
+    );
+}
+
+#[test]
+fn call_context_duplicate_token_precedes_party_refusal() {
+    let bearer = access_token(None);
+    let token = signed_call_context(&bearer, TOKEN_AUDIENCE, false);
+    let txn = (TXN_TOKEN_HEADER, token.as_str());
+    assert_invalid_call_context(&bearer, &[txn, txn, (ACTING_FOR_HEADER, "party-canary")]);
+}
+
+#[test]
+fn call_context_signed_party_without_header_is_invalid() {
+    let bearer = access_token(None);
+    let token = signed_call_context(&bearer, TOKEN_AUDIENCE, true);
+    assert_invalid_call_context(&bearer, &[(TXN_TOKEN_HEADER, &token)]);
+}
+
+#[test]
+fn context_binds_to_the_exact_primary_bearer_even_for_the_same_producer() {
+    let original = access_token(Some(json!({"jti": "original"})));
+    let other = access_token(Some(json!({"jti": "other"})));
+    let token = signed_call_context(&original, TOKEN_AUDIENCE, false);
+    assert_invalid_call_context(&other, &[(TXN_TOKEN_HEADER, &token)]);
+}
+
+#[test]
+fn context_binds_to_the_accepted_audience_of_a_multi_audience_bearer() {
+    let bearer = access_token(Some(json!({"aud": [EVIDENCE_AUDIENCE, TOKEN_AUDIENCE]})));
+    let token = signed_call_context(&bearer, EVIDENCE_AUDIENCE, false);
+    assert_invalid_call_context(&bearer, &[(TXN_TOKEN_HEADER, &token)]);
+}
+
+#[tokio::test]
+async fn context_binds_to_the_audience_of_the_verifying_issuer_entry() {
+    let issuer = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/jwks"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(session_jwks()))
+        .mount(&issuer)
+        .await;
+    let prepared = call_context_fixture(true);
+    mount_session_jwks(&prepared.temporary);
+    let other_issuer = "https://other.example";
+    let other_audience = "other-evidence";
+    make_writable(&prepared.bundle_root);
+    mutate_acceptance_configuration(&prepared.bundle_root.join("evidence.yaml"), |config| {
+        let entries = &mut config["authentication"]["oidc"]["issuers"];
+        entries["primary"]["jwksSource"]["uri"] = json!(format!("{}/jwks", issuer.uri()));
+        entries["secondary"] = entries["primary"].clone();
+        entries["secondary"]["issuer"] = json!(other_issuer);
+        entries["secondary"]["audience"] = json!(other_audience);
+        entries["secondary"]["allowedClients"] = json!(["other-agent"]);
+    });
+    regenerate_discovery_description(&prepared.bundle_root);
+    refresh_package_envelope(&prepared.bundle_root);
+    make_read_only(&prepared.bundle_root);
+    let runtime = initialize_call_context_fixture(&prepared, false)
+        .await
+        .unwrap();
+    // Rotation takes effect on restart. The detached requests must verify
+    // against the keys captured by this runtime even if the mount changes.
+    let document = prepared.temporary.path().join("secrets/session-jwks");
+    make_file_writable(&document);
+    fs::write(&document, "invalid-after-startup").unwrap();
+    let app = build_app_at_for_test(Arc::new(runtime), Utc::now());
+    for (issuer, client, accepted, other) in [
+        (
+            TOKEN_ISSUER,
+            "evidence-task-agent",
+            TOKEN_AUDIENCE,
+            other_audience,
+        ),
+        (other_issuer, "other-agent", other_audience, TOKEN_AUDIENCE),
+    ] {
+        let bearer = access_token(Some(json!({
+            "iss": issuer, "client_id": client, "aud": [other, accepted]
+        })));
+        for audience in [accepted, other] {
+            let token = signed_call_context(&bearer, audience, false);
+            for request in call_context_requests(&bearer, &[(TXN_TOKEN_HEADER, &token)]) {
+                let expected = if audience != accepted {
+                    StatusCode::BAD_REQUEST
+                } else if request.method() == "POST" {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::OK
+                };
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), expected);
+                if audience != accepted {
+                    assert_eq!(
+                        response.extensions().get::<ProblemCode>(),
+                        Some(&ProblemCode::CallContextInvalid)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn call_context_failure_is_counted_once_and_its_reason_stays_private() {
+    use registry_platform_config::Posture;
+
+    for posture in [Posture::Development, Posture::Production] {
+        let logs = capture_evidence_logs(|| async {
+            let prepared = call_context_fixture(true);
+            mount_session_jwks(&prepared.temporary);
+            let deployment = call_context_deployment(&prepared).with_test_posture(posture);
+            let runtime =
+                EvidenceRuntime::initialize_from_with_authenticator(deployment, authenticator())
+                    .await
+                    .unwrap();
+            let (app, metrics) = build_app_with_metrics(Arc::new(runtime));
+            let txn = (TXN_TOKEN_HEADER, "invalid-context-canary");
+            let [single, ..] = call_context_requests(&access_token(None), &[txn, txn]);
+            let response = app.oneshot(single).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert!(!response.headers().contains_key("www-authenticate"));
+            assert!(!response.headers().contains_key("retry-after"));
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let bytes = axum::body::to_bytes(response.into_body(), 16_384)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "call-context.invalid");
+            assert!(body.get("failedCheck").is_none());
+            assert!(!body.to_string().contains("duplicate-header"));
+            assert!(metrics.render().lines().any(|line| {
+                line == "evidence_request_refusals_total{check=\"credential-malformed\"} 1"
+            }));
+        });
+        let mut refusals = logs
+            .iter()
+            .filter(|log| log["fields"]["decision"] == "refused");
+        assert_eq!(
+            refusals.next().unwrap()["fields"]["failed_check"],
+            "credential-malformed"
+        );
+        assert!(refusals.next().is_none());
+        assert!(logs
+            .iter()
+            .any(|log| log["fields"]["category"] == "duplicate-header"));
+    }
+}
+
+#[tokio::test]
+async fn call_context_accepts_the_bound_token_and_ignores_it_without_a_key() {
+    let bearer = access_token(Some(json!({"aud": [EVIDENCE_AUDIENCE, TOKEN_AUDIENCE]})));
+    let token = signed_call_context(&bearer, TOKEN_AUDIENCE, false);
+    for (configured, value) in [(true, token.as_str()), (false, "invalid-context-canary")] {
+        let (prepared, runtime) = call_context_runtime(configured).await;
+        let app = build_app(runtime);
+        for headers in [&[(TXN_TOKEN_HEADER, value)][..], &[]] {
+            for request in call_context_requests(&bearer, headers) {
+                let method = request.method().clone();
+                let response = app.clone().oneshot(request).await.unwrap();
+                if method == "POST" {
+                    // Context cannot widen the caller's grant.
+                    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                    assert_eq!(
+                        response.extensions().get::<ProblemCode>(),
+                        Some(&ProblemCode::NotAuthorized)
+                    );
+                } else {
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let body = axum::body::to_bytes(response.into_body(), 1_048_576)
+                        .await
+                        .unwrap();
+                    if method == "GET" {
+                        assert_eq!(
+                            serde_json::from_slice::<EvidenceDefinitions>(&body)
+                                .unwrap()
+                                .definitions
+                                .len(),
+                            3
+                        );
+                    } else {
+                        assert!(body.is_empty());
+                    }
+                }
+            }
+        }
+        let audit = fs::read_to_string(&prepared.audit_path).unwrap();
+        assert_eq!(audit.lines().count(), 4);
+        for entry in audit_entries(&audit) {
+            assert_eq!(
+                entry["schema"],
+                crate::audit::AUTHORIZATION_REFUSAL_AUDIT_SCHEMA
+            );
+            assert!(entry["record"].get("callContext").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn call_context_headers_do_not_protect_public_routes() {
+    let (_prepared, runtime) = call_context_runtime(true).await;
+    let http = TestServer::new(build_app(runtime));
+    for path in ["/health", "/openapi.json"] {
+        let response = http
+            .get(path)
+            .add_header(TXN_TOKEN_HEADER, "invalid-context-canary")
+            .add_header(ACTING_FOR_HEADER, "party-canary")
+            .await;
+        assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+    }
+}
+
+async fn acceptance_with_call_context(prepared: PreparedAcceptance) -> AcceptanceRuntime {
+    configure_call_context(&prepared.runtime_path);
+    mount_session_jwks(&prepared.temporary);
+    initialize_acceptance(prepared, authenticator()).await
+}
+
+fn audit_entries(audit: &str) -> impl Iterator<Item = Value> + '_ {
+    audit
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("audit entry is JSON"))
+}
+
+// Shared derive_principal_pseudonym and derive_client_pseudonym vectors under
+// the acceptance audit key. Only the version prefix differs in Evidence.
+const PERSON_PSEUDONYM: &str =
+    "hmac-sha256:v1:c2f5d2cd993514c1cce5339edd1931c9226cce8d725df153e7748bb3c659e9b4";
+const CLIENT_PSEUDONYM: &str =
+    "hmac-sha256:v1:0c4396aec98f04d59ccae9af640c734ed7c9f3bf2cb8bdb0c736cc538a62dbc8";
+
+fn expected_person_call_context() -> Value {
+    json!({
+        "callerKind": "person", "via": "page", "callId": "call-evidence-fixture",
+        "function": "check-evidence", "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+        "signIn": "citizen", "serviceRole": "fixture-reader",
+        "principalPseudonym": PERSON_PSEUDONYM
+    })
+}
+
+#[tokio::test]
+async fn call_context_on_request_phase_only() {
+    let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+    let fixture = acceptance_with_call_context(prepared).await;
+    mount_adult_source_expecting(&fixture.server, None, 2).await;
+    let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
+    let bearer = access_token(None);
+    let token = signed_call_context(&bearer, TOKEN_AUDIENCE, false);
+    for with_context in [true, false] {
+        let request = adult_request();
+        let mut post = http
+            .post("/v1/evidence")
+            .add_header("authorization", format!("Bearer {bearer}"));
+        if with_context {
+            post = post.add_header(TXN_TOKEN_HEADER, token.as_str());
+        }
+        let response = post.json(&request).await;
+        response.assert_status_ok();
+        let bytes = response.as_bytes();
+        let policy = verification_policy(&fixture.runtime, &request, bytes);
+        verify_flattened_jws(bytes, fixture.runtime.jwks(), &policy).unwrap();
+        assert_minimized_payload(bytes);
+        assert!(response.maybe_header(TXN_TOKEN_HEADER).is_none());
+    }
+    let sources = fixture.server.received_requests().await.unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(sources
+        .iter()
+        .all(|request| !request.headers.contains_key(TXN_TOKEN_HEADER)));
+    let audit = fs::read_to_string(&fixture.audit_path).unwrap();
+    assert_eq!(assert_paired_audit_entries(&audit), 4);
+    for raw in [
+        bearer.as_str(),
+        token.as_str(),
+        "synthetic-person",
+        TOKEN_ISSUER,
+        "fixture-portal",
+    ] {
+        assert!(!audit.contains(raw));
+    }
+    let mut entries = audit_entries(&audit);
+    let access = entries.next().unwrap();
+    assert_eq!(access["phase"], "request");
+    assert_eq!(
+        access["record"]["callContext"],
+        expected_person_call_context()
+    );
+    assert!(entries.all(|entry| entry["record"].get("callContext").is_none()));
+}
+
+#[tokio::test]
+async fn access_trace_matches_response_and_keeps_operation_distinct() {
+    let prepared = prepare_sqlite_publication("https://source.invalid", Utc::now());
+    configure_call_context(&prepared.runtime_path);
+    mount_session_jwks(&prepared.temporary);
+    let runtime = initialize_call_context_fixture(&prepared, true)
+        .await
+        .unwrap();
+    let http = TestServer::new(build_app(Arc::new(runtime)));
+    let bearer = access_token(None);
+    let inbound = "0123456789abcdef0123456789abcdef";
+    let valid = format!("00-{inbound}-0123456789abcdef-01");
+    let invalid = format!("00-{inbound}-0000000000000000-01");
+    let cases = [
+        (Some(&valid), Some("call-evidence-fixture-1")),
+        (Some(&valid), Some("call-evidence-fixture-2")),
+        (Some(&valid), None),
+        (None, Some("call-evidence-fixture-3")),
+        (None, None),
+        (Some(&invalid), Some("call-evidence-fixture-4")),
+        (Some(&invalid), None),
+    ];
+    let mut generated = BTreeSet::new();
+    let mut response_traces = Vec::new();
+    for (parent, call_id) in cases {
+        let mut post = http
+            .post("/v1/evidence")
+            .add_header("authorization", format!("Bearer {bearer}"));
+        if let Some(parent) = parent {
+            post = post.add_header("traceparent", parent.as_str());
+        }
+        if let Some(id) = call_id {
+            let mut claims = call_context_claims(&bearer, TOKEN_AUDIENCE);
+            claims["txn"] = json!(id);
+            let token = signed_access_token_with_type(claims, CALL_CONTEXT_TOKEN_TYPE);
+            post = post.add_header(TXN_TOKEN_HEADER, token);
+        }
+        let response = post.json(&adult_request()).await;
+        response.assert_status_ok();
+        assert!(response.maybe_header(TXN_TOKEN_HEADER).is_none());
+        assert!(response.maybe_header("x-request-id").is_none());
+        assert_minimized_payload(response.as_bytes());
+        let trace = registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
+        if parent == Some(&valid) {
+            assert_eq!(trace.as_str(), inbound);
+        } else {
+            assert_ne!(trace.as_str(), inbound);
+            assert!(generated.insert(trace.to_string()));
+        }
+        response_traces.push(trace.to_string());
+    }
+
+    let audit = fs::read_to_string(&prepared.audit_path).unwrap();
+    assert!(!audit.contains(&bearer));
+    assert!(!audit.contains("synthetic-person"));
+    let mut accesses =
+        audit_entries(&audit).filter(|entry| entry["record"]["phase"] == "access-attempt");
+    let mut operations = BTreeSet::new();
+    let mut access_traces = Vec::new();
+    for ((_, call_id), trace) in cases.into_iter().zip(&response_traces) {
+        let access = accesses.next().expect("one access per request");
+        let record = &access["record"];
+        let operation = record["operation"].as_str().unwrap();
+        assert_eq!(access["correlation"], operation);
+        assert!(operations.insert(operation.to_owned()));
+        assert_ne!(operation, trace.as_str());
+        assert_ne!(Some(operation), call_id);
+        assert_eq!(record["callContext"]["callId"].as_str(), call_id);
+        access_traces.push(record["traceId"].clone());
+    }
+    assert!(accesses.next().is_none());
+    assert_eq!(access_traces, response_traces);
+}
+
+#[tokio::test]
+async fn holder_batch_records_call_context_only_on_the_shared_access() {
+    let fixture = acceptance_with_call_context(holder_bound_batch_acceptance(4).await).await;
+    let http = TestServer::new(build_app(fixture.runtime));
+    mount_adult_source_expecting(&fixture.server, None, 1).await;
+    let bearer = access_token(None);
+    let mut claims = service_call_context_claims(&bearer, "webhook");
+    claims["rctx"]["callerRole"] = json!("submitter");
+    claims["tctx"]["run"] = json!({"id": "run-1", "step": "issue", "attempt": 2});
+    claims["tctx"]["webhook"] = json!({"eventId": "event-1", "delivery": "queued"});
+    let token = signed_access_token_with_type(claims, CALL_CONTEXT_TOKEN_TYPE);
+    let mut body = serde_json::to_value(adult_request()).unwrap();
+    body["holderKeys"] = batch_holder_keys(3);
+    let response = http
+        .post("/v1/evidence")
+        .add_header("authorization", format!("Bearer {bearer}"))
+        .add_header(TXN_TOKEN_HEADER, token.as_str())
+        .add_header("accept", EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE)
+        .json(&body)
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.json::<SdJwtVcBatchEnvelope>().credentials.len(), 3);
+    let trace = registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
+    let audit = fs::read_to_string(&fixture.audit_path).unwrap();
+    assert_eq!(assert_paired_audit_entries(&audit), 2);
+    assert!(!audit.contains("synthetic-client"));
+    assert!(!audit.contains(&token));
+    let mut entries = audit_entries(&audit);
+    let access = entries.next().unwrap();
+    let release = entries.next().unwrap();
+    assert_eq!(access["record"]["traceId"], trace.as_str());
+    assert!(release["record"].get("traceId").is_none());
+    assert_eq!(
+        access["record"]["callContext"],
+        json!({
+            "callerKind": "service", "via": "webhook", "callId": "call-evidence-fixture",
+            "function": "check-evidence", "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+            "clientPseudonym": CLIENT_PSEUDONYM,
+            "callerRole": "submitter", "serviceRole": "fixture-reader",
+            "runId": "run-1", "runStep": "issue", "runAttempt": 2, "webhookEventId": "event-1"
+        })
+    );
+    assert_eq!(
+        release["record"]["evidenceIds"].as_array().unwrap().len(),
+        3
+    );
+    assert!(release["record"].get("callContext").is_none());
+}
+
+#[tokio::test]
+async fn response_and_unfinished_omit_call_context() {
+    let routes = ["machine", "coordinator", "schedule", "webhook"];
+    let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+    let fixture = acceptance_with_call_context(prepared).await;
+    let http = TestServer::new(build_app(fixture.runtime));
+    Mock::given(method("POST"))
+        .and(path("/v1/facts"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(routes.len() as u64)
+        .mount(&fixture.server)
+        .await;
+    let bearer = access_token(None);
+    let run = json!({"id": "run-1", "step": "issue", "attempt": 2});
+    for via in routes {
+        let mut claims = service_call_context_claims(&bearer, via);
+        if matches!(via, "coordinator" | "schedule") {
+            claims["tctx"]["run"] = run.clone();
+        }
+        if via == "schedule" {
+            claims["tctx"]["schedule"] = json!({"occurrence": "2026-01-01T12:00:00Z"});
+        }
+        if via == "webhook" {
+            claims["tctx"]["webhook"] = json!({"eventId": "event-2", "delivery": "inline"});
+        }
+        let token = signed_access_token_with_type(claims, CALL_CONTEXT_TOKEN_TYPE);
+        let response = http
+            .post("/v1/evidence")
+            .add_header("authorization", format!("Bearer {bearer}"))
+            .add_header(TXN_TOKEN_HEADER, token)
+            .json(&adult_request())
+            .await;
+        assert_eq!(response.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.json::<Value>()["code"], "source.unavailable");
+    }
+    let audit = fs::read_to_string(&fixture.audit_path).unwrap();
+    assert!(!audit.contains("2026-01-01T12:00:00Z"));
+    assert!(!audit.contains("synthetic-client"));
+    // Evidence completes admitted requests, with no separate unfinished entry.
+    let mut entries = audit_entries(&audit);
+    for via in routes {
+        let access = entries.next().unwrap();
+        assert_eq!(access["phase"], "request");
+        let context = &access["record"]["callContext"];
+        assert_eq!(context["via"], via);
+        assert_eq!(context["clientPseudonym"], CLIENT_PSEUDONYM);
+        assert_eq!(
+            context.get("runId").is_some(),
+            matches!(via, "coordinator" | "schedule")
+        );
+        assert_eq!(context.get("webhookEventId").is_some(), via == "webhook");
+        let failure = entries.next().unwrap();
+        assert_eq!(failure["phase"], "response");
+        assert_eq!(failure["record"]["phase"], "transient-failure");
+        assert!(failure["record"].get("callContext").is_none());
+    }
+    assert!(entries.next().is_none());
 }
 
 #[tokio::test]
@@ -5546,6 +6349,105 @@ async fn request_batch_later_signing_failure_releases_no_partial_envelope() {
 }
 
 #[tokio::test]
+async fn request_batch_records_the_same_call_context_on_every_access_attempt() {
+    assert_request_batch_call_context(Some(expected_person_call_context())).await;
+}
+
+#[tokio::test]
+async fn request_batch_without_context_writes_no_call_context() {
+    assert_request_batch_call_context(None).await;
+}
+
+async fn assert_request_batch_call_context(expected: Option<Value>) {
+    let prepared = prepare_sqlite_publication("https://source.invalid", Utc::now());
+    configure_call_context(&prepared.runtime_path);
+    mount_session_jwks(&prepared.temporary);
+    let runtime = initialize_call_context_fixture(&prepared, true)
+        .await
+        .unwrap();
+    let http = TestServer::new(build_app(Arc::new(runtime)));
+    let bearer = access_token(None);
+    let mut post = http
+        .post("/v1/evidence/batch")
+        .add_header("authorization", format!("Bearer {bearer}"))
+        .add_header("accept", EVIDENCE_REQUEST_BATCH_MEDIA_TYPE);
+    if expected.is_some() {
+        let token = signed_call_context(&bearer, TOKEN_AUDIENCE, false);
+        post = post.add_header(TXN_TOKEN_HEADER, token);
+    }
+    let response = post.json(&adult_request_batch(2)).await;
+    response.assert_status_ok();
+    let trace = registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
+
+    let audit = fs::read_to_string(&prepared.audit_path).unwrap();
+    let mut entries = audit_entries(&audit);
+    for index in 0..2 {
+        let access = entries.next().expect("one access per item");
+        let record = &access["record"];
+        assert_eq!(record["phase"], "access-attempt");
+        assert_eq!(record["itemIndices"], json!([index]));
+        assert_eq!(record["traceId"], trace.as_str());
+        assert_eq!(record.get("callContext"), expected.as_ref());
+    }
+    let release = entries.next().expect("one terminal release");
+    assert_eq!(release["record"]["phase"], "disclosure-release");
+    assert!(release["record"].get("callContext").is_none());
+    assert!(release["record"].get("traceId").is_none());
+    assert!(entries.next().is_none());
+}
+
+#[tokio::test]
+async fn request_batch_access_traces_match_response_and_keep_operation_distinct() {
+    let prepared = prepare_sqlite_publication("https://source.invalid", Utc::now());
+    let runtime = initialize_call_context_fixture(&prepared, true)
+        .await
+        .unwrap();
+    let http = TestServer::new(build_app(Arc::new(runtime)));
+    let bearer = access_token(None);
+    let inbound = "0123456789abcdef0123456789abcdef";
+    let mut response_traces = Vec::new();
+    for with_parent in [true, true, false] {
+        let mut post = http
+            .post("/v1/evidence/batch")
+            .add_header("authorization", format!("Bearer {bearer}"))
+            .add_header("accept", EVIDENCE_REQUEST_BATCH_MEDIA_TYPE);
+        if with_parent {
+            post = post.add_header("traceparent", format!("00-{inbound}-0123456789abcdef-01"));
+        }
+        let response = post.json(&adult_request_batch(2)).await;
+        response.assert_status_ok();
+        let trace = registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
+        assert_eq!(trace.as_str() == inbound, with_parent);
+        response_traces.push(trace.to_string());
+    }
+
+    let audit = fs::read_to_string(&prepared.audit_path).unwrap();
+    let mut entries = audit_entries(&audit);
+    let mut operations = BTreeSet::new();
+    for trace in response_traces {
+        let first = entries.next().expect("first access");
+        let operation = first["record"]["operation"].as_str().unwrap().to_owned();
+        assert!(operations.insert(operation.clone()));
+        assert_ne!(operation, trace);
+        let second = entries.next().expect("second access");
+        for (index, access) in [first, second].iter().enumerate() {
+            assert_eq!(access["correlation"], operation);
+            let record = &access["record"];
+            assert_eq!(record["operation"], operation);
+            assert_eq!(record["phase"], "access-attempt");
+            assert_eq!(record["itemIndices"], json!([index]));
+            assert_eq!(record["traceId"], trace);
+        }
+        let release = entries.next().expect("one terminal release");
+        assert_eq!(release["correlation"], operation);
+        assert_eq!(release["record"]["operation"], operation);
+        assert_eq!(release["record"]["phase"], "disclosure-release");
+        assert!(release["record"].get("traceId").is_none());
+    }
+    assert!(entries.next().is_none());
+}
+
+#[tokio::test]
 async fn request_batch_preserves_order_and_independent_ids_nonces_with_mixed_outcomes() {
     let fixture = acceptance_runtime().await;
     let mut batch = adult_request_batch(3);
@@ -5697,6 +6599,16 @@ async fn request_batch_later_dependency_failure_has_one_value_free_abort_and_no_
     assert_eq!(audit.matches("\"phase\":\"disclosure-release\"").count(), 0);
     assert_eq!(audit.matches("\"phase\":\"terminal-failure\"").count(), 1);
     assert_eq!(audit.matches("\"decision\":\"aborted\"").count(), 1);
+    let trace = registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
+    assert_eq!(response.json::<Value>()["traceId"], trace.as_str());
+    for entry in audit_entries(&audit) {
+        let record = &entry["record"];
+        if record["phase"] == "access-attempt" {
+            assert_eq!(record["traceId"], trace.as_str());
+        } else {
+            assert!(record.get("traceId").is_none());
+        }
+    }
     assert!(!audit.contains("Binta") && !audit.contains("Cara"));
 }
 
@@ -10460,6 +11372,8 @@ async fn request_batch_sequential_fallback_executes_sqlite_items_in_request_orde
         [vec![0], vec![1]],
         "the local statement source still records physical calls in input order"
     );
+    let audit = fs::read_to_string(&prepared.audit_path).expect("audit is readable");
+    assert!(audit_entries(&audit).all(|entry| entry["record"].get("traceId").is_none()));
     assert!(server
         .received_requests()
         .await
@@ -10640,6 +11554,9 @@ async fn search_then_fetch_is_two_fixed_audited_calls_with_validated_fact_handof
         .collect::<Vec<_>>();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["record"]["phase"], "access-attempt");
+    assert!(events
+        .iter()
+        .all(|entry| entry["record"].get("traceId").is_none()));
     assert_eq!(events[0]["record"]["sourceId"], "source-a");
     assert_eq!(events[0]["record"]["adapterId"], "evidence-acceptance");
     assert_eq!(events[1]["record"]["phase"], "disclosure-release");
@@ -13648,6 +14565,9 @@ fn assert_minimized_payload(serialized_jws: &[u8]) {
         );
     }
     for forbidden_field in [
+        "callContext",
+        "call-evidence-fixture",
+        "synthetic-person",
         "record_reference",
         "given_name",
         "family_name",

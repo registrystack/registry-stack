@@ -819,6 +819,55 @@ mod tests {
     }
 
     #[test]
+    fn runtime_schema_matches_the_reader_on_the_call_context_file_provider() {
+        use crate::config::{tests::runtime_value, DEFAULT_POSTURE};
+
+        let documents = runtime_documents().unwrap();
+        let schema: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        let findings = |runtime: &Value| {
+            RuntimeConfig::loader(DEFAULT_POSTURE)
+                .parse_str::<RuntimeConfig>(&serde_norway::to_string(runtime).unwrap(), |_| None)
+                .unwrap()
+                .config
+                .findings(None)
+        };
+
+        // The issuer uses discovery, so only the call context needs a file.
+        let mut runtime = runtime_value(std::path::Path::new("/placeholder"));
+        runtime["audit"]["hashKeyRef"] = json!("secret:env/AUDIT_KEY");
+        runtime["secretProviders"] = json!({"environment": {}});
+        assert!(findings(&runtime).is_empty());
+        assert!(validator.is_valid(&runtime));
+
+        runtime["authentication"]["callContext"] = json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/context-jwks"}
+        });
+        let errors = findings(&runtime);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].code(),
+            "messaging.runtime.secret-provider-disabled"
+        );
+        assert_eq!(
+            errors[0].pointer(),
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+        assert!(
+            !validator.is_valid(&runtime),
+            "callContext requires secretProviders.file"
+        );
+
+        runtime["secretProviders"]["file"] = json!({"root": "/placeholder/secrets"});
+        assert!(findings(&runtime).is_empty());
+        assert!(validator.is_valid(&runtime));
+    }
+
+    #[test]
     fn the_schema_states_the_bounds_the_runtime_enforces() {
         let documents = runtime_documents().unwrap();
         let document: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
@@ -977,6 +1026,65 @@ mod tests {
         assert_eq!(message["security"], json!([{"bearer": []}]));
         assert!(message["responses"]["404"].is_object());
         assert!(message["responses"]["401"].is_object());
+    }
+
+    #[test]
+    fn openapi_limits_call_context_refusals_to_bearer_operations() {
+        let documents = openapi_documents().unwrap();
+        let document: Value = serde_json::from_str(&documents[OPENAPI_FILE]).unwrap();
+        let responses: BTreeMap<_, _> = document["paths"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|path| path.as_object().unwrap().values())
+            .map(|entry| (entry["operationId"].as_str().unwrap(), &entry["responses"]))
+            .collect();
+        let assert_codes = |id: &str, status: &str, expected: &[&str]| {
+            let mut codes: Vec<_> = responses[id][status]["content"]["application/problem+json"]
+                ["schema"]["allOf"][1]["properties"]["code"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|code| code.as_str().unwrap())
+                .collect();
+            codes.sort_unstable();
+            assert_eq!(codes, expected, "{id} {status}");
+        };
+        for id in ["submitMessage", "previewTemplate", "readMessageReceipt"] {
+            assert_codes(id, "400", &["call-context.invalid", "request.invalid"]);
+        }
+        for id in ["submitMessage", "previewTemplate"] {
+            assert_codes(
+                id,
+                "403",
+                &[
+                    "acting-for.unsupported",
+                    "operation.not-authorized",
+                    "profile.not-authorized",
+                ],
+            );
+        }
+        for id in ["getMessage", "cancelMessage"] {
+            assert_codes(id, "400", &["call-context.invalid"]);
+        }
+        for id in ["getMessage", "cancelMessage", "readMessageReceipt"] {
+            assert_codes(
+                id,
+                "403",
+                &["acting-for.unsupported", "profile.not-authorized"],
+            );
+        }
+        for id in ["getHealth", "getReady"] {
+            assert!(responses[id].get("400").is_none(), "{id}");
+            assert!(responses[id].get("403").is_none(), "{id}");
+        }
+        for id in [
+            "receiveProviderCallback",
+            "receiveProviderCallbackWithToken",
+        ] {
+            assert_codes(id, "400", &["request.invalid"]);
+            assert_codes(id, "403", &["callback.unverified"]);
+        }
     }
 
     /// Receipt observation charges no request budget, so the contract never

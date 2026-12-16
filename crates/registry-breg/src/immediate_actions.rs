@@ -2595,6 +2595,7 @@ fn compile_permissions(
                 ));
             }
             let target_locks = compile_permission_targets(
+                action,
                 entities,
                 profile,
                 grant,
@@ -2615,6 +2616,7 @@ fn compile_permissions(
             }
             grants.push(CompiledActionPermission {
                 profile_id: profile.id.clone(),
+                acting_for: grant.acting_for.clone(),
                 default: profile.default,
                 actor_kind: profile.actor_kind,
                 task_grant: profile.task_grant.clone(),
@@ -2659,6 +2661,7 @@ struct PermissionTargetLock {
 }
 
 fn compile_permission_targets(
+    action: &ActionSource,
     entities: &BTreeMap<String, CompiledEntity>,
     profile: &ProjectAccessProfileSource,
     grant: &crate::contract::ActionPermissionSource,
@@ -2701,7 +2704,7 @@ fn compile_permission_targets(
             use_.entity_id == target.entity && crate::membership::is_record_write(use_.operation)
         });
         let membership_boundaries = compile_target_memberships(
-            entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
+            action, entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
             http_reachable,
             true,
             writes,
@@ -2720,6 +2723,7 @@ fn compile_permission_targets(
 
 #[allow(clippy::too_many_arguments)]
 fn compile_target_memberships(
+    action: &ActionSource,
     entities: &BTreeMap<String, CompiledEntity>,
     profile: &ProjectAccessProfileSource,
     entity: &CompiledEntity,
@@ -2731,13 +2735,21 @@ fn compile_target_memberships(
     location: &str,
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<crate::model::CompiledMembershipBoundary> {
+    let membership_write =
+        entity
+            .membership
+            .as_ref()
+            .filter(|_| writes_record)
+            .map(|declaration| {
+                crate::membership::MembershipWrite::Plan(action, &entity.id, declaration)
+            });
     crate::membership::validate_write_admission(
         profile.required_scopes.is_empty(),
         profile.requester_clients.is_empty(),
         http_reachable,
         &profile.principal_claim,
         write_grant,
-        writes_record && entity.membership.is_some(),
+        membership_write,
         row_boundaries,
         !entries.is_empty(),
         location,
@@ -2864,6 +2876,7 @@ fn validate_permission_access_requirements(
     if let Some(requirements) = &entity.access_requirements {
         let grant_profile = AccessProfileSource {
             id: profile.id.clone(),
+            acting_for: None,
             display: profile.display(),
             default: profile.default,
             actor_kind: profile.actor_kind,
@@ -3752,9 +3765,7 @@ fn compile_execution(
                 ));
             }
             for attestation in &grant.attests {
-                if attestation.source_label.trim().is_empty()
-                    || attestation.source_label.len() > MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES
-                {
+                if !valid_source_label(&attestation.source_label) {
                     errors.push(Diagnostic::error(
                         "breg.proposal.attestation-label-invalid",
                         format!(
@@ -3877,7 +3888,7 @@ fn compile_execution(
                             && crate::membership::is_record_write(use_.operation)
                     });
                 let membership_boundaries = compile_target_memberships(
-                    entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
+                    action, entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
                     !hook_profiles.contains(profile.id.as_str()),
                     write_grant,
                     writes,
@@ -4094,6 +4105,7 @@ fn compile_execution(
             }
             permissions.push(CompiledProposalPermission {
                 profile_id: profile.id.clone(),
+                acting_for: grant.acting_for.clone(),
                 review_authority: grant.review_authority.clone(),
                 readable_review_progress: grant.readable_review_progress,
                 default: profile.default,
@@ -4662,6 +4674,7 @@ mod membership_target_tests {
         let uses = &registry.actions().actions[0].target_uses;
         let mut errors = Vec::new();
         let locks = compile_permission_targets(
+            &project.actions[0],
             registry.entities(),
             profile,
             &profile.permissions.actions[0],

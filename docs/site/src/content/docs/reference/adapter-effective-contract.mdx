@@ -182,6 +182,8 @@ x-registry-adapter-contract: sha256:<effective contract digest>
 After the Adapter authenticates the machine client, it requires an exact, single header match before
 it creates an exchange, reads a body, or calls the source.
 A mismatch or a repeated header receives `adapter.contract.precondition-failed` with HTTP 412.
+On every interface, including GovStack, the Adapter reports a pin mismatch using the effective
+contract's `protocolProblems` envelope.
 The refusal is durably audit-journaled before the response, but no body is read, no exchange is
 created, and no source I/O occurs.
 If the journal cannot record the refusal, the Adapter returns `adapter.contract.unavailable` with
@@ -190,6 +192,7 @@ Omitting the header preserves existing clients; a gateway that uses effective di
 send it.
 
 {/* Evidence: crates/registry-adapter-engine/src/effective_contract.rs PIN_HEADER;
+    crates/registry-adapter/src/facade.rs refuse_contract_pin;
     crates/registry-adapter/tests/effective_contract_live.rs
     authentication_and_admission_precede_the_pin_which_precedes_body_and_source. */}
 

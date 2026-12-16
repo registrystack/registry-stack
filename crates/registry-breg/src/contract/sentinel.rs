@@ -776,6 +776,7 @@ impl TryFrom<AuthoredModuleProfile> for AccessProfileSource {
             default: authored.default,
             actor_kind: authored.actor_kind,
             requester_clients: authored.requester_clients,
+            acting_for: None,
             task_grant: authored.task_grant,
             principal_claim: authored.principal_claim,
             required_scopes: authored.required_scopes,
@@ -929,6 +930,8 @@ pub(super) fn permissions<'de, D: Deserializer<'de>>(
 pub(super) struct AuthoredEntityPermission {
     #[serde(rename = "recordType")]
     entity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acting_for: Option<super::ActingForSource>,
     operations: UniqueSet<Operation>,
     #[serde(default)]
     readable_fields: ReadableFields,
@@ -1018,6 +1021,7 @@ impl TryFrom<AuthoredEntityPermission> for EntityPermissionSource {
         let (row_boundaries, membership_row_boundaries) = row_boundaries.into_boundaries()?;
         Ok(Self {
             entity: authored.entity,
+            acting_for: authored.acting_for,
             operations: authored.operations,
             readable_fields,
             readable_fields_ceiling,
@@ -1044,6 +1048,7 @@ impl From<EntityPermissionSource> for AuthoredEntityPermission {
     fn from(source: EntityPermissionSource) -> Self {
         Self {
             entity: source.entity,
+            acting_for: source.acting_for,
             operations: source.operations,
             readable_fields: ReadableFields::from_parts(
                 source.readable_fields,

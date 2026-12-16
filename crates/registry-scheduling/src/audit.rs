@@ -15,12 +15,19 @@
 //! `commitment.unfinished`, never as failed, because it may have taken
 //! effect. One that returns or is canceled without answering writes the
 //! `commitment.unfinished` response when its request handle is dropped.
-//! Entries carry only pseudonymized references and closed codes, never a raw
-//! principal, grant, claim identifier, or free-text reason.
+//! Request entries may carry verified call metadata. Principal and client
+//! references are pseudonymized. Entries never carry a raw principal, grant,
+//! claim identifier, or free-text reason.
 
-use registry_platform_audit::{AuditEntry, AuditRequest, AuditUnavailable, AuditWriter};
+use registry_platform_audit::{
+    AuditEntry, AuditKeyHasher, AuditRequest, AuditUnavailable, AuditWriter, CallContextAudit,
+    CallContextAuditError,
+};
+use registry_platform_oidc::call_context::VerifiedCallContext;
 use serde_json::Value;
 use uuid::Uuid;
+
+use crate::http::REQUEST_CALL_CONTEXT;
 
 /// The schema identifier every Scheduling audit entry carries.
 pub const SCHEDULING_AUDIT_SCHEMA: &str = "registry-scheduling-audit/v1";
@@ -70,9 +77,16 @@ impl SchedulingAudit {
     pub async fn begin(
         &self,
         correlation: Uuid,
-        record: Value,
+        mut record: Value,
         unfinished: Value,
     ) -> Result<AuditRequest, AuditUnavailable> {
+        // Enrich only the request copy. An unfinished response keeps its original fields.
+        if let (Some(fields), Ok(Some(context))) = (
+            record.as_object_mut(),
+            REQUEST_CALL_CONTEXT.try_with(|slot| slot.get().map(|call| serde_json::json!(call))),
+        ) {
+            fields.insert("callContext".to_owned(), context);
+        }
         self.writer
             .begin(
                 SCHEDULING_AUDIT_SCHEMA,
@@ -125,6 +139,17 @@ impl SchedulingAudit {
             ))
             .await
     }
+}
+
+/// Scheduling refuses parties, so only function calls have a verified context.
+pub(crate) fn call_context(
+    hasher: &AuditKeyHasher,
+    context: &VerifiedCallContext,
+) -> Result<CallContextAudit, CallContextAuditError> {
+    if context.function.is_none() {
+        return Err(CallContextAuditError::InvalidField("function"));
+    }
+    context.to_audit(Some(hasher))
 }
 
 /// The `request` form of an authorization record: every field the decision
@@ -265,6 +290,11 @@ mod tests {
         time::Duration,
     };
 
+    use registry_platform_oidc::call_context::{
+        ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+        CallContextService, CallContextSigner, CallContextSigningInput, CallContextVerifier,
+        RunCorrelation,
+    };
     use serde_json::json;
 
     use super::*;
@@ -291,6 +321,140 @@ mod tests {
         assert_eq!(
             record,
             json!({"actorKind": "service", "principalPseudonym": "p", "operation": "hold.create"})
+        );
+    }
+
+    async fn verified_context(input: &CallContextSigningInput) -> VerifiedCallContext {
+        let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let keys = registry_platform_testing::jwks_from_private_jwk(&key).to_string();
+        let signer =
+            CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap();
+        let verifier =
+            CallContextVerifier::from_jwks_bytes(signer.trust_domain(), keys.as_bytes()).unwrap();
+        let signed = signer.sign(input, "bearer", 60).await.unwrap();
+        verifier
+            .verify_token(signed.as_str(), &input.audience, "bearer")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_direct_page_call_cannot_be_audited_as_a_function() {
+        let input = CallContextSigningInput {
+            call_id: Uuid::new_v4().simple().to_string(),
+            audience: "scheduling".to_owned(),
+            call: CallContextCall::DirectPageParty {
+                person: CallContextPerson {
+                    sign_in_issuer: "https://issuer.example.test".to_owned(),
+                    subject: "portal-person".to_owned(),
+                    sign_in: "main".to_owned(),
+                },
+                acting_for: ActingForContext {
+                    register: "urn:people".to_owned(),
+                    party: Uuid::new_v4().to_string(),
+                },
+            },
+        };
+        let context = verified_context(&input).await;
+        assert_eq!(
+            call_context(&AuditKeyHasher::unkeyed_dev_only(), &context),
+            Err(CallContextAuditError::InvalidField("function"))
+        );
+    }
+
+    #[tokio::test]
+    async fn call_context_on_request_phase_only() {
+        use registry_platform_audit::{derive_client_pseudonym, AuditHashSecret};
+
+        let input = CallContextSigningInput {
+            call_id: Uuid::new_v4().simple().to_string(),
+            audience: "scheduling".to_owned(),
+            call: CallContextCall::ServiceFunction {
+                service: CallContextService::QueuedWebhook {
+                    client: "booking-client".to_owned(),
+                    caller_role: Some("partner".to_owned()),
+                    run: RunCorrelation {
+                        id: "run-1".to_owned(),
+                        step: "reserve".to_owned(),
+                        attempt: 2,
+                    },
+                    event_id: "event-1".to_owned(),
+                },
+                function: CallContextFunction {
+                    function: "book".to_owned(),
+                    service: "portal".to_owned(),
+                    declaration_digest: format!("sha256:{}", "a".repeat(64)),
+                },
+                service_role: Some("booker".to_owned()),
+            },
+        };
+        let context = verified_context(&input).await;
+        let hasher = AuditKeyHasher::Keyed(AuditHashSecret::new(vec![0x42; 32]).unwrap());
+        let context = call_context(&hasher, &context).unwrap();
+        let (audit, capture) = SchedulingAudit::capture();
+        let record = json!({"operation": "hold.create"});
+        let unfinished = unfinished_record(record.clone(), "commitment.unfinished");
+        let begin = audit.begin(Uuid::new_v4(), record, unfinished.clone());
+        let request = REQUEST_CALL_CONTEXT
+            .scope(context.into(), begin)
+            .await
+            .unwrap();
+        drop(request);
+
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["phase"], "request");
+        assert_eq!(
+            entries[0]["record"],
+            json!({
+                "operation": "hold.create",
+                "callContext": {
+                    "callerKind": "service",
+                    "callId": input.call_id,
+                    "function": "book",
+                    "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+                    "via": "webhook",
+                    "runId": "run-1",
+                    "runStep": "reserve",
+                    "runAttempt": 2,
+                    "webhookEventId": "event-1",
+                    "callerRole": "partner",
+                    "serviceRole": "booker",
+                    "clientPseudonym": derive_client_pseudonym(&hasher, "booking-client").unwrap(),
+                }
+            })
+        );
+        assert!(!entries[0].to_string().contains("booking-client"));
+        assert_eq!(entries[1]["phase"], "response");
+        assert_eq!(entries[1]["record"], unfinished);
+    }
+
+    #[tokio::test]
+    async fn absent_context_record_unchanged() {
+        let (audit, capture) = SchedulingAudit::capture();
+        let correlation = Uuid::new_v4();
+        let record = json!({"operation": "appointment.create"});
+        let unfinished = unfinished_record(record.clone(), "commitment.unfinished");
+        let request = audit.begin(correlation, record, unfinished).await.unwrap();
+        drop(request);
+
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 2);
+        for entry in &entries {
+            assert_eq!(entry["schema"], "registry-scheduling-audit/v1");
+        }
+        assert_eq!(entries[0]["phase"], "request");
+        assert_eq!(
+            entries[0]["record"],
+            json!({"operation": "appointment.create"})
+        );
+        assert_eq!(entries[1]["phase"], "response");
+        assert_eq!(
+            entries[1]["record"],
+            json!({
+                "operation": "appointment.create",
+                "outcome": "unfinished",
+                "reason": "commitment.unfinished",
+            })
         );
     }
 

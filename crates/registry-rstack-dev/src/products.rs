@@ -742,6 +742,7 @@ pub(super) struct ProductRunner<'a> {
     live_session_preview: Option<LiveSessionPreview>,
     function_connections: BTreeMap<LocalId, super::connections::HostInput>,
     session_service_keys: SessionServiceKeyRefs,
+    call_context: Option<session_run::PreviewCallContext>,
     review_door: Option<PreviewReviewDoor>,
     journey_session: Option<(
         String,
@@ -930,6 +931,7 @@ impl<'a> ProductRunner<'a> {
             live_session_preview: None,
             function_connections: BTreeMap::new(),
             session_service_keys: SessionServiceKeyRefs::new(),
+            call_context: None,
             review_door: None,
             journey_session: None,
             gateway: None,
@@ -1195,6 +1197,12 @@ impl<'a> ProductRunner<'a> {
         json!(self.runtime_configs)
     }
 
+    fn call_context(&self) -> Result<&session_run::PreviewCallContext> {
+        self.call_context
+            .as_ref()
+            .context("missing Session call-context keys")
+    }
+
     /// Starts every product in the plan. `docker` is the run's Docker
     /// connection when it has one, and is connected here when a sink needs it.
     pub(super) fn start(
@@ -1203,6 +1211,9 @@ impl<'a> ProductRunner<'a> {
         docker: &mut Option<Docker>,
         issuer: Arc<Issuer>,
     ) -> Result<BTreeMap<String, String>> {
+        if self.call_context.is_none() {
+            self.call_context = Some(session_run::PreviewCallContext::unserved(self.root)?);
+        }
         if let Some(preview) = &self.input.preview {
             self.function_connections = super::connections::start(
                 self.root,
@@ -1263,7 +1274,7 @@ impl<'a> ProductRunner<'a> {
             self.root,
             self.input.clone(),
             issuer.clone(),
-            &self.singleton_urls(&urls),
+            &urls,
         )?);
         let mut breg_package = None;
         let input = self.input.clone();
@@ -1473,12 +1484,7 @@ impl<'a> ProductRunner<'a> {
         self.review_door.is_some()
     }
 
-    pub(super) fn prepare_preview_browser(
-        &mut self,
-        listener: TcpListener,
-        issuer: Arc<Issuer>,
-    ) -> Result<BrowserServer> {
-        self.issuer = Some(issuer.clone());
+    fn prepare_preview_gateway(&mut self) -> Result<String> {
         self.reserve_function_host()?;
         let origin = if let Some(machine) = self
             .function_host
@@ -1492,6 +1498,20 @@ impl<'a> ProductRunner<'a> {
             *self.preview_gateway.borrow_mut() = Some(listener);
             origin
         };
+        self.call_context = Some(session_run::PreviewCallContext::prepare(
+            self.root,
+            self.input.public_origin.as_deref().unwrap_or(&origin),
+        )?);
+        Ok(origin)
+    }
+
+    pub(super) fn prepare_preview_browser(
+        &mut self,
+        listener: TcpListener,
+        issuer: Arc<Issuer>,
+    ) -> Result<BrowserServer> {
+        self.issuer = Some(issuer.clone());
+        let origin = self.prepare_preview_gateway()?;
         let build = &self
             .input
             .preview
@@ -2657,9 +2677,14 @@ impl<'a> ProductRunner<'a> {
                 host: SocketAddr::from((Ipv4Addr::LOCALHOST, host.port)),
             }
         });
+        let call_context = self.call_context()?;
+        ensure!(
+            call_context.origin == self.input.public_origin.as_deref().unwrap_or(origin),
+            "Session preview origin changed after call-context preparation"
+        );
         let settings = SessionRuntime {
             run_id: &self.input.run_id,
-            application_origin: self.input.public_origin.as_deref().unwrap_or(origin),
+            call_context,
             issuer: &self.input.plan.issuer,
             public: public.address,
             check: check.address,
@@ -3566,7 +3591,10 @@ impl<'a> ProductRunner<'a> {
                     "DocumentsRuntimeConfig"
                 });
                 config["identity"] = json!({"databaseId": identity});
-                config["authentication"] = json!({"oidc": issuer_set(oidc)});
+                config["authentication"] = json!({
+                    "oidc": issuer_set(oidc),
+                    "callContext": self.call_context()?.verifier(),
+                });
                 if product == Product::Scheduling {
                     config["authentication"]["oidc"]["availabilityScope"] =
                         json!(super::dev_facts::SCHEDULING_AVAILABILITY_SCOPE);
@@ -3584,6 +3612,9 @@ impl<'a> ProductRunner<'a> {
                     config["storage"] = json!({"type": "database"});
                     config["contentVerification"] = json!({"type": "disabled"});
                     config["cleanup"] = json!({"erasure": "active"});
+                    if let Some(bindings) = &self.bindings {
+                        bindings.configure(product, &mut config);
+                    }
                 }
             }
             Product::Coordinator => {
@@ -3673,9 +3704,6 @@ impl<'a> ProductRunner<'a> {
                             Vec::new(),
                         )
                     };
-                oidc["allowedClients"] = json!("from-access-profiles");
-                let mut authentication = issuer_set(oidc);
-                authentication["accessProfiles"] = json!(profiles);
                 let key = |file| self.retained_secret(name, file, random_key_bytes()?.as_slice());
                 let mut connections = runtime["connections"].clone();
                 self.bind_service_functions(entry, &mut connections)?;
@@ -3722,6 +3750,10 @@ impl<'a> ProductRunner<'a> {
                     checked_coordinator_review_runtime(&self.input.plan, &casework.root, &runtime)?;
                 }
                 checked_coordinator_breg_runtime(&self.input.plan, &runtime)?;
+                oidc["allowedClients"] = json!("from-access-profiles");
+                let mut authentication = issuer_set(oidc);
+                authentication["accessProfiles"] = json!(profiles);
+                authentication["callContext"] = self.call_context()?.verifier();
                 let mut coordinator = json!({
                     "apiVersion": config["apiVersion"],
                     "kind": "CoordinatorRuntimeConfig",
@@ -3798,6 +3830,7 @@ impl<'a> ProductRunner<'a> {
                     "database": config["database"],
                     "secretProviders": config["secretProviders"],
                     "oidc": issuer_set(oidc),
+                    "authentication": {"callContext": self.call_context()?.verifier()},
                     "audit": {"retentionDays": 1},
                     "idempotency": {"responseRetentionSeconds": 3600},
                     "cursorKeyRef": self.retained_secret(name, "adapter-cursor-key", random_key_bytes()?.as_slice())?,
@@ -3813,7 +3846,10 @@ impl<'a> ProductRunner<'a> {
                     "listener": {"bind": bind},
                     "package": config["package"],
                     "secretProviders": config["secretProviders"],
-                    "authentication": {"oidc": issuer_set(oidc)},
+                    "authentication": {
+                        "oidc": issuer_set(oidc),
+                        "callContext": self.call_context()?.verifier(),
+                    },
                     "audit": {"path": config["audit"]["path"]},
                 }));
             }
@@ -3989,6 +4025,7 @@ impl<'a> ProductRunner<'a> {
             }
             _ => unreachable!("additional products write their own runtime configuration"),
         };
+        config["authentication"]["callContext"] = self.call_context()?.verifier();
         config["audit"]["path"] = json!(self.audit_path(name));
         if let Some(bindings) = &self.bindings {
             bindings.configure(product, &mut config);
@@ -4919,7 +4956,7 @@ fn secret_ref(name: &str) -> String {
 
 fn product_check_arguments(product: Product, project: &Path) -> Vec<&std::ffi::OsStr> {
     match product {
-        Product::Messaging | Product::Documents | Product::Discovery => {
+        Product::Messaging | Product::Discovery => {
             vec!["--project".as_ref(), project.as_os_str()]
         }
         Product::Render => vec!["--bundle".as_ref(), project.as_os_str()],
@@ -7957,7 +7994,11 @@ mod tests {
         ];
         let mut document = SessionRuntime {
             run_id: "00000000000040008000000000000123",
-            application_origin: "http://127.0.0.1:41000",
+            call_context: &session_run::PreviewCallContext::prepare(
+                root.path(),
+                &format!("http://{}:41000", Ipv4Addr::LOCALHOST),
+            )
+            .unwrap(),
             issuer: "http://127.0.0.1:41001",
             public: "127.0.0.1:41002".parse().unwrap(),
             check: "127.0.0.1:41003".parse().unwrap(),
@@ -9662,10 +9703,10 @@ mod tests {
             let captured = Arc::new(captured);
             let issuer = Arc::new(Issuer::create(&root).unwrap());
             let origins = BTreeMap::from([
-                (Product::Breg, "http://127.0.0.1:31001".to_owned()),
-                (Product::Casework, "http://127.0.0.1:31002".to_owned()),
+                ("breg".to_owned(), "http://127.0.0.1:31001".to_owned()),
+                ("casework".to_owned(), "http://127.0.0.1:31002".to_owned()),
             ]);
-            let mut runner = ProductRunner::new(captured.clone(), &root, &terminate).unwrap();
+            let mut runner = runner_with_context(captured.clone(), &root, &terminate);
             runner.bindings =
                 Some(RuntimeBindings::prepare(&root, captured, issuer, &origins).unwrap());
             let (breg, _) = breg_config(&runner, &root, "breg");
@@ -9778,7 +9819,7 @@ mod tests {
         );
         assert_eq!(
             product_check_arguments(Product::Documents, project),
-            vec![OsStr::new("--project"), OsStr::new("coordinator-project")]
+            vec![OsStr::new("coordinator-project")]
         );
         assert_eq!(
             product_check_arguments(Product::Render, project),
@@ -9868,6 +9909,42 @@ mod tests {
     }
 
     #[test]
+    fn documents_check_passes_the_project_positionally() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = root.path().join("documentsctl");
+        crate::write_executable_fixture(
+            &tool,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > "$0.args"
+"#,
+        )
+        .unwrap();
+        let mut input = breg_input(false);
+        input.project = root.path().to_owned();
+        input.plan.products[0].product = Product::Documents;
+        input.plan.products[0].project = "documents".into();
+        input.binaries.insert(
+            Product::Documents,
+            crate::Binaries {
+                tool: tool.clone(),
+                runtime: tool,
+            },
+        );
+        let terminate = AtomicBool::new(false);
+        let runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
+        runner.check().unwrap();
+        assert!(runner.call_context.is_none());
+        assert_eq!(
+            fs::read_to_string(root.path().join("documentsctl.args")).unwrap(),
+            format!(
+                "check\n{}\n--format\njson\n",
+                root.path().join("documents").display()
+            )
+        );
+    }
+
+    #[test]
     fn check_renders_the_casework_configuration_start_writes() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().join("run");
@@ -9888,7 +9965,7 @@ mod tests {
         }))
         .unwrap();
         let identity = format!("dev-{}-casework", input.run_id);
-        let runner = ProductRunner::new(Arc::new(input), &root, &terminate).unwrap();
+        let runner = runner_with_context(Arc::new(input), &root, &terminate);
         let urls = DatabaseUrls {
             runtime: "postgresql://runtime:password@127.0.0.1:5432/run".to_owned(),
             migration: "postgresql://migration:password@127.0.0.1:5432/run".to_owned(),
@@ -9900,7 +9977,7 @@ mod tests {
             .unwrap();
         let written = crate::read_generated_yaml(&path, crate::MAXIMUM_RUN_REPORT_BYTES).unwrap();
 
-        let rendered = casework_config(
+        let mut rendered = casework_config(
             &runner.input.plan,
             "casework",
             &root,
@@ -9913,6 +9990,8 @@ mod tests {
             rendered["authentication"]["oidc"]["issuers"]["main"]["maximumTokenLifetimeSeconds"],
             3600
         );
+        // Only start has a run verifier. The offline binding check needs no keys.
+        rendered["authentication"]["callContext"] = runner.call_context().unwrap().verifier();
         assert_eq!(written, rendered);
         assert_eq!(
             written["authentication"]["oidc"]["issuers"]["main"]["allowedClients"],
@@ -10992,15 +11071,14 @@ exit 1
         let root = tempfile::tempdir().unwrap();
         let package = function_project(root.path());
         let terminate = AtomicBool::new(false);
-        let mut runner = ProductRunner::new(
+        let mut runner = runner_with_context(
             Arc::new(function_runner_input(Some(&[
                 "draft-notice",
                 "publish-notice",
             ]))),
             root.path(),
             &terminate,
-        )
-        .unwrap();
+        );
         runner.reserve_function_host().unwrap();
         let host = runner.function_host.as_ref().unwrap();
         let port = host.port;
@@ -11038,7 +11116,7 @@ exit 1
         let package = function_project(root.path());
         let terminate = AtomicBool::new(false);
         let input = function_runner_input(Some(&["draft-notice"]));
-        let mut runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
+        let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
         runner.reserve_function_host().unwrap();
         let host = runner.function_host.as_ref().unwrap();
         let mut run_preview = json!({});
@@ -11245,20 +11323,14 @@ exit 1
         );
     }
 
-    #[test]
-    fn additional_runtime_configuration_uses_run_authority_and_loopback() {
-        let root = tempfile::tempdir().unwrap();
-        let package = root.path().join("package");
+    fn additional_runtime_fixture(root: &Path) -> (PathBuf, DatabaseUrls) {
+        let package = root.join("package");
         fs::create_dir(&package).unwrap();
         fs::write(package.join("SHA256SUMS"), b"test checksum file").unwrap();
+        fs::write(root.join("workflow.yaml"), "project: {id: standalone}").unwrap();
+        fs::write(root.join("runtime.yaml"), "connections: {}").unwrap();
         fs::write(
-            root.path().join("workflow.yaml"),
-            "project: {id: standalone}",
-        )
-        .unwrap();
-        fs::write(root.path().join("runtime.yaml"), "connections: {}").unwrap();
-        fs::write(
-            root.path().join("runtime.example.yaml"),
+            root.join("runtime.example.yaml"),
             "endpoints: [{endpoint: example, baseUrl: 'http://127.0.0.1:1'}]",
         )
         .unwrap();
@@ -11267,6 +11339,13 @@ exit 1
             migration: "postgresql://migration@localhost/database".to_owned(),
             transport: DatabaseTransport::VerifiedTls,
         };
+        (package, database)
+    }
+
+    #[test]
+    fn additional_runtime_configuration_uses_run_authority_and_loopback() {
+        let root = tempfile::tempdir().unwrap();
+        let (package, database) = additional_runtime_fixture(root.path());
         for product in [
             Product::Scheduling,
             Product::Documents,
@@ -11297,7 +11376,7 @@ exit 1
                 );
             }
             let terminate = AtomicBool::new(false);
-            let runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
+            let runner = runner_with_context(Arc::new(input), root.path(), &terminate);
             let config = runner
                 .additional_config(
                     product,
@@ -11342,7 +11421,10 @@ exit 1
             };
             match product {
                 Product::Scheduling => assert_eq!(config["retention"], json!({})),
-                Product::Documents => assert_eq!(config["cleanup"], json!({"erasure": "active"})),
+                Product::Documents => {
+                    assert_eq!(config["cleanup"], json!({"erasure": "active"}));
+                    assert!(config.get("mandateChecks").is_none());
+                }
                 Product::Adapter => {
                     assert_eq!(config["allowedPrivateCidrs"], json!(["10.0.0.1/32"]))
                 }
@@ -11361,6 +11443,481 @@ exit 1
                 assert!(config.get("authentication").is_none());
             }
         }
+    }
+
+    const EVIDENCE_SECRETS: &str = "evidence-project/.generated/secrets";
+    const EVIDENCE_TARGET: &str = "evidence-target/target.yaml";
+    const SESSION_JWKS: &str = "session-call-context-jwks";
+
+    fn evidence_target_fixture(root: &Path) {
+        private_directory(&root.join("evidence-project")).unwrap();
+        private_directory(&root.join("evidence-target")).unwrap();
+        write_private(
+            &root.join(EVIDENCE_TARGET),
+            include_bytes!("../../../products/evidence/examples/standalone/local-target.yaml"),
+        )
+        .unwrap();
+    }
+
+    fn evidence_runner<'a>(root: &'a Path, terminate: &'a AtomicBool) -> ProductRunner<'a> {
+        evidence_target_fixture(root);
+        private_directory(&root.join("evidence-project/.generated")).unwrap();
+        private_directory(&root.join(EVIDENCE_SECRETS)).unwrap();
+        let mut input = breg_input(false);
+        input.plan.products = serde_json::from_value(json!([{
+            "id": "licences", "product": "evidence", "project": ".", "audience": "urn:test:evidence"
+        }]))
+        .unwrap();
+        input.plan.people.clear();
+        runner_with_context(Arc::new(input), root, terminate)
+    }
+
+    fn prepare_evidence_target(
+        runner: &ProductRunner<'_>,
+        entry: &plan::ProductPlan,
+    ) -> Result<Value> {
+        let target = runner.root.join(EVIDENCE_TARGET);
+        let issuer = &runner.input.plan.issuer;
+        runner.point_target_at_run(
+            &target,
+            (CHECK_BIND, &format!("{issuer}/keys")),
+            &runner.root.join(EVIDENCE_SECRETS),
+            &runner.root.join("evidence-package"),
+            entry,
+        )?;
+        evidence::read_yaml(&target)
+    }
+
+    #[test]
+    fn the_evidence_provider_root_gets_only_the_public_key_set() {
+        let run = tempfile::tempdir().unwrap();
+        let root = run.path();
+        let terminate = AtomicBool::new(false);
+        let runner = evidence_runner(root, &terminate);
+        assert!(!runner.input.needs_database());
+        assert!(!needs_mailpit(root, &runner.input.plan).unwrap());
+        let secrets = root.join(EVIDENCE_SECRETS);
+        let token = secrets.join("synthetic-source-token");
+        write_private(&token, b"fixture").unwrap();
+        // Preparing Evidence must work even when Session's signing key is unavailable.
+        fs::rename(
+            root.join(session_run::CALL_CONTEXT_KEY),
+            root.join("held-key"),
+        )
+        .unwrap();
+        let target = prepare_evidence_target(&runner, &runner.input.plan.products[0]).unwrap();
+        assert_eq!(target["secretProviders"]["file"]["root"], json!(secrets));
+        assert!(fs::read(token).unwrap() == b"fixture");
+        let jwks = secrets.join(SESSION_JWKS);
+        assert!(fs::read(&jwks).unwrap() == fs::read(root.join(SESSION_JWKS)).unwrap());
+        assert_eq!(
+            fs::metadata(jwks).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_dir(secrets).unwrap().count(), 2);
+        assert!(!root.join("evidence-candidate").try_exists().unwrap());
+    }
+
+    #[test]
+    fn an_existing_session_key_set_file_in_the_evidence_project_is_refused_and_kept() {
+        use std::os::unix::fs::symlink;
+
+        for linked in [false, true] {
+            let run = tempfile::tempdir().unwrap();
+            let root = run.path();
+            let terminate = AtomicBool::new(false);
+            let runner = evidence_runner(root, &terminate);
+            let path = root.join(EVIDENCE_SECRETS).join(SESSION_JWKS);
+            if linked {
+                symlink(root.join(SESSION_JWKS), &path).unwrap();
+            } else {
+                write_private(&path, b"project file").unwrap();
+            }
+            let Err(error) = prepare_evidence_target(&runner, &runner.input.plan.products[0])
+            else {
+                panic!("Evidence accepted an existing project file");
+            };
+            assert_eq!(
+                error.to_string(),
+                "Evidence project licences already has .generated/secrets/session-call-context-jwks. \
+                 rstack dev writes Session's public key set under that name. \
+                 Rename or delete that file in the project."
+            );
+            if linked {
+                assert_eq!(fs::read_link(path).unwrap(), root.join(SESSION_JWKS));
+            } else {
+                assert!(fs::read(path).unwrap() == b"project file");
+            }
+        }
+    }
+
+    #[test]
+    fn preparing_the_evidence_target_twice_in_one_run_keeps_the_key_set_and_does_not_refuse() {
+        use std::os::unix::fs::MetadataExt;
+
+        let run = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner = evidence_runner(run.path(), &terminate);
+        let prepare = || prepare_evidence_target(&runner, &runner.input.plan.products[0]).unwrap();
+        prepare();
+        let path = run.path().join(EVIDENCE_SECRETS).join(SESSION_JWKS);
+        let before = fs::metadata(&path).unwrap();
+        prepare();
+        assert_eq!(fs::metadata(&path).unwrap().ino(), before.ino());
+        assert!(fs::read(path).unwrap() == fs::read(run.path().join(SESSION_JWKS)).unwrap());
+    }
+
+    #[test]
+    fn an_authored_evidence_target_call_context_is_replaced_by_the_run_verifier() {
+        let run = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner = evidence_runner(run.path(), &terminate);
+        let path = run.path().join(EVIDENCE_TARGET);
+        let mut target = evidence::read_yaml(&path).unwrap();
+        target["authentication"]["callContext"] = json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/authored-jwks"}
+        });
+        write_private(&path, &generated_yaml(&target).unwrap()).unwrap();
+        let prepared = prepare_evidence_target(&runner, &runner.input.plan.products[0]).unwrap();
+        assert_eq!(
+            prepared["authentication"]["callContext"],
+            runner.call_context().unwrap().verifier()
+        );
+    }
+
+    #[test]
+    fn every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set() {
+        use registry_platform_config::{
+            CallContextVerifierConfig, SecretProvider, SecretProvidersConfig, SecretResolver,
+        };
+        use registry_platform_crypto::PrivateJwk;
+        use registry_platform_oidc::call_context::{CallContextSigner, CallContextVerifier};
+
+        let run = tempfile::tempdir().unwrap();
+        let root = run.path();
+        let terminate = AtomicBool::new(false);
+        let mut input = breg_input(false);
+        let (package, database) = additional_runtime_fixture(root);
+        input.project = root.canonicalize().unwrap();
+        fs::write(root.join("casework.yaml"), "{}").unwrap();
+        // An external bearer key source keeps Coordinator's issuer server out of startup.
+        input.plan.issuer = format!("http://{CHECK_BIND}");
+        input.plan.external_jwks_uri = Some(format!("{}/keys", input.plan.issuer));
+        input.plan.products = serde_json::from_value(json!([
+            {"product": "breg", "project": "registry", "audience": "urn:test:register"},
+            {"product": "evidence", "project": ".", "audience": "urn:test:evidence"},
+            {"product": "documents", "project": "documents", "audience": "urn:test:documents"},
+            {"product": "scheduling", "project": "scheduling", "audience": "urn:test:appointments"},
+            {"product": "casework", "project": ".", "audience": "urn:test:casework"},
+            {"product": "messaging", "project": ".", "audience": "urn:test:messaging"},
+            {"product": "coordinator", "project": ".", "audience": "urn:test:coordinator"},
+            {"product": "adapter", "project": ".", "audience": "urn:test:adapter"},
+            {"product": "render", "project": ".", "audience": "urn:test:render"}
+        ]))
+        .unwrap();
+        let mut runner = ProductRunner::new(Arc::new(input), root, &terminate).unwrap();
+        let issuer = Arc::new(Issuer::create(root).unwrap());
+        // Stop at the first product's database boundary, before any service starts.
+        let error = runner.start(None, &mut None, issuer).unwrap_err();
+        assert_eq!(error.to_string(), NEEDS_DATABASE);
+        let context = runner.call_context().unwrap();
+        let address: SocketAddr = context
+            .origin
+            .strip_prefix("http://")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            TcpListener::bind(address).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        let secrets = SecretResolver::new([SecretProvider::File], root).unwrap();
+        let key = secrets
+            .resolve(&secret_ref(session_run::CALL_CONTEXT_KEY))
+            .unwrap();
+        let key = PrivateJwk::parse(std::str::from_utf8(key.expose_secret()).unwrap()).unwrap();
+        let signer = CallContextSigner::from_private_jwk(&context.origin, key).unwrap();
+        let shared = context.verifier();
+        let public_keys = json!({"keys": [signer.public_jwk()]});
+        for entry in &runner.input.plan.products {
+            let product = entry.product;
+            let config = match product {
+                Product::Evidence => {
+                    // Evidence packages its runtime from the generated target.
+                    evidence_target_fixture(root);
+                    prepare_evidence_target(&runner, entry).unwrap()
+                }
+                Product::Breg | Product::Casework | Product::Messaging => {
+                    let path = runner
+                        .project_config(
+                            entry,
+                            product.name(),
+                            CHECK_BIND,
+                            &package,
+                            database.clone(),
+                        )
+                        .unwrap();
+                    crate::read_generated_yaml(&path, crate::MAXIMUM_RUN_REPORT_BYTES).unwrap()
+                }
+                _ => runner
+                    .additional_project_config(entry, root, CHECK_BIND, &package, Some(&database))
+                    .unwrap(),
+            };
+            let runtime = if product == Product::Coordinator {
+                &config["deployment"]
+            } else {
+                &config
+            };
+            let block = &runtime["authentication"]["callContext"];
+            assert!(block == &shared, "different verifier for {product:?}");
+            let provider_root = if product == Product::Evidence {
+                root.join(EVIDENCE_SECRETS)
+            } else {
+                root.to_owned()
+            };
+            assert!(config["secretProviders"]["file"]["root"] == json!(provider_root));
+            let providers: SecretProvidersConfig =
+                serde_json::from_value(config["secretProviders"].clone()).unwrap();
+            let secrets = providers.resolver(None).unwrap();
+            let settings: CallContextVerifierConfig =
+                serde_json::from_value(block.clone()).unwrap();
+            let verifier = CallContextVerifier::from_config(&settings, &secrets).unwrap();
+            assert!(verifier.trust_domain() == signer.trust_domain());
+            // The run keeps even its public key set in an owner-only file.
+            let jwks = secrets.resolve_reference(settings.document_ref()).unwrap();
+            assert!(
+                registry_platform_oidc::public_jwks_document(jwks.expose_secret()).unwrap()
+                    == public_keys,
+                "different public keys for {product:?}"
+            );
+        }
+        drop(runner);
+        assert!(TcpListener::bind(address).is_ok());
+    }
+
+    #[test]
+    fn starting_products_keeps_the_preview_call_context() {
+        for public_origin in [None, Some("https://preview.example.test")] {
+            let run = tempfile::tempdir().unwrap();
+            let root = run.path();
+            let terminate = AtomicBool::new(false);
+            let mut input = breg_input(false);
+            input.public_origin = public_origin.map(str::to_owned);
+            let mut runner = ProductRunner::new(Arc::new(input), root, &terminate).unwrap();
+            let origin = runner.prepare_preview_gateway().unwrap();
+            let expected = public_origin.unwrap_or(&origin);
+            let settings: registry_platform_config::CallContextVerifierConfig =
+                serde_json::from_value(runner.call_context().unwrap().verifier()).unwrap();
+            let path = root.join(settings.document_ref().name());
+            let jwks = fs::read(&path).unwrap();
+            let issuer = Arc::new(Issuer::create(root).unwrap());
+            let error = runner.start(None, &mut None, issuer).unwrap_err();
+            assert_eq!(error.to_string(), NEEDS_DATABASE);
+            let (breg, _) = breg_config(&runner, root, "breg");
+            let verifier = &breg["authentication"]["callContext"];
+            assert!(verifier["trustDomain"] == expected);
+            assert!(verifier["jwksSource"]["documentRef"] == settings.document_ref().as_str());
+            assert!(fs::read(path).unwrap() == jwks);
+        }
+    }
+
+    #[test]
+    fn a_product_whose_format_has_no_call_context_member_still_reads_its_runtime_file() {
+        let run = tempfile::tempdir().unwrap();
+        let root = run.path();
+        let terminate = AtomicBool::new(false);
+        let mut input = breg_input(false);
+        input.plan.products[0].product = Product::Discovery;
+        input.plan.people.clear();
+        let runner = runner_with_context(Arc::new(input), root, &terminate);
+        let config = runner
+            .additional_config(Product::Discovery, root, CHECK_BIND, root, None)
+            .unwrap();
+        let path = root.join("discovery-runtime.yaml");
+        write_private(&path, &generated_yaml(&config).unwrap()).unwrap();
+        let written = crate::read_generated_yaml(&path, crate::MAXIMUM_RUN_REPORT_BYTES).unwrap();
+        let schema: Value = serde_json::from_slice(include_bytes!(
+            "../../../products/discovery/schemas/runtime.schema.json"
+        ))
+        .unwrap();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        assert!(validator.is_valid(&written));
+        assert!(written.get("authentication").is_none());
+    }
+
+    // Runtime fixtures bypass startup and its reservation of the unserved origin.
+    fn runner_with_context<'a>(
+        input: Arc<RunInput>,
+        root: &'a Path,
+        terminate: &'a AtomicBool,
+    ) -> ProductRunner<'a> {
+        let mut runner = ProductRunner::new(input, root, terminate).unwrap();
+        runner.call_context = Some(session_run::PreviewCallContext::unserved(root).unwrap());
+        runner
+    }
+
+    fn mandate_input() -> RunInput {
+        let mut input = breg_input(false);
+        input.plan = serde_json::from_value(json!({
+            "issuer": "http://127.0.0.1:31000",
+            "products": [
+                {"product": "breg", "project": "registry", "audience": "urn:test:register"},
+                {"product": "documents", "project": "documents", "audience": "urn:test:documents"}
+            ],
+            "people": {
+                "checker": {"subject": "service", "client": "check-client", "grants": {"breg": {
+                    "profile": "checker", "scopes": ["mandates:verify"],
+                    "claims": {"registry_actor_kind": "service"},
+                    "breg_role": {"kind": "service", "scope_free_profiles": [], "mandate_register": "civil-register"}
+                }}},
+                "reader": {"subject": "reader", "client": "reader-client",
+                    "grants": {"documents": {"profile": "reader", "scopes": ["documents:read"]}}}
+            },
+            "journeyFile": "dev-journeys.yaml"
+        }))
+        .unwrap();
+        input
+    }
+
+    fn mandate_runner<'a>(
+        root: &'a Path,
+        terminate: &'a AtomicBool,
+        input: RunInput,
+    ) -> (ProductRunner<'a>, Value) {
+        let origins = input
+            .plan
+            .products
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                (
+                    entry.key().to_owned(),
+                    format!("http://127.0.0.1:{}", 31001 + index),
+                )
+            })
+            .collect();
+        let input = Arc::new(input);
+        let issuer = Arc::new(Issuer::create(root).unwrap());
+        let mut runner = runner_with_context(input.clone(), root, terminate);
+        runner.bindings = Some(RuntimeBindings::prepare(root, input, issuer, &origins).unwrap());
+        let config = runner
+            .additional_config(Product::Documents, root, "127.0.0.1:0", root, None)
+            .unwrap();
+        (runner, config)
+    }
+
+    #[test]
+    fn mandate_checks_bind_the_run_register_and_the_one_service_identity() {
+        use base64::Engine as _;
+        use registry_platform_crypto::PrivateJwk;
+        use registry_platform_httputil::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
+
+        let root = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        // The selected project is the second BReg in this run.
+        let mut input = mandate_input();
+        let register = LocalId::new("civil-register").unwrap();
+        input.plan.products[0].id = Some(register.clone());
+        input.plan.products.insert(
+            0,
+            serde_json::from_value(json!({
+                "id": "births", "product": "breg", "project": "births", "audience": "urn:test:births"
+            }))
+            .unwrap(),
+        );
+        let checker = input.plan.people.get_mut("checker").unwrap();
+        let grant = checker.grants.remove(&Product::Breg).unwrap();
+        checker.project_grants.insert(register.clone(), grant);
+        input
+            .breg_projects
+            .insert(register, input.breg_authority.take().unwrap());
+        let (runner, config) = mandate_runner(root.path(), &terminate, input);
+        let checks = &config["mandateChecks"];
+        registry_platform_oidc::mandate::MandateCheckRegistry::validate_configuration(
+            &serde_json::from_value(checks.clone()).unwrap(),
+        )
+        .unwrap();
+        assert!(checks.get("civil-register").is_some());
+        assert_eq!(checks.as_object().unwrap().len(), 1);
+        let binding = &checks["civil-register"];
+        assert_eq!(binding["audience"], "urn:test:register");
+        assert_eq!(binding["baseUrl"], "http://127.0.0.1:31002");
+        assert_eq!(binding["clientAssertionAudience"], runner.input.plan.issuer);
+        assert_eq!(binding["clientId"], "check-client");
+        assert_eq!(binding["scope"], "mandates:verify");
+        let filename = binding["privateKeyRef"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("secret:file/")
+            .unwrap();
+        let bytes = zeroize::Zeroizing::new(
+            crate::read_private(&root.path().join(filename))
+                .unwrap()
+                .unwrap(),
+        );
+        let key = PrivateJwk::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let provider = PrivateKeyJwt::new(
+            PrivateKeyJwtConfig::new(
+                binding["tokenEndpoint"].as_str().unwrap().parse().unwrap(),
+                binding["clientId"].as_str().unwrap(),
+                key,
+            )
+            .with_audience(binding["clientAssertionAudience"].as_str().unwrap())
+            .with_resource(binding["audience"].as_str().unwrap())
+            .with_scopes([binding["scope"].as_str().unwrap()]),
+        )
+        .unwrap();
+        let token = runner.runtime.block_on(provider.bearer_token()).unwrap();
+        let header = token.authorization_header_value();
+        let claims: Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(header.to_str().unwrap().split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(claims["aud"], binding["audience"]);
+        assert_eq!(claims["client_id"], binding["clientId"]);
+        assert_eq!(claims["scope"], binding["scope"]);
+        assert_eq!(claims["sub"], "service");
+        let mut report = json!({});
+        runner.report_client_credentials(&mut report, clock().unwrap() + 60);
+        assert!(report == json!({}));
+    }
+
+    #[test]
+    fn the_start_report_carries_no_call_context_or_mandate_check_key() {
+        let root = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut input = mandate_input();
+        input
+            .plan
+            .people
+            .get_mut("reader")
+            .unwrap()
+            .client_credentials = true;
+        let (runner, config) = mandate_runner(root.path(), &terminate, input);
+        let binding = &config["mandateChecks"]["civil-register"];
+        assert!(binding["privateKeyRef"].is_string());
+        assert_eq!(binding["baseUrl"], "http://127.0.0.1:31001");
+        let mut report = json!({});
+        runner.report_client_credentials(&mut report, clock().unwrap() + 60);
+        assert!(runner.created_kept_keys().is_empty());
+        assert!(
+            report
+                == json!({
+                    "issuer": runner.input.plan.issuer,
+                    "token_endpoint": binding["tokenEndpoint"],
+                    "clients": {"reader-client": {
+                        "key_file": root.path().join("client-credentials/reader"),
+                        "resources": ["urn:test:documents"]
+                    }}
+                })
+        );
     }
 
     #[test]
@@ -11674,8 +12231,7 @@ exit 1
         let scratch = tempfile::tempdir().unwrap();
         let terminate = AtomicBool::new(false);
         let runner =
-            ProductRunner::new(Arc::new(scopeless_breg_input()), scratch.path(), &terminate)
-                .unwrap();
+            runner_with_context(Arc::new(scopeless_breg_input()), scratch.path(), &terminate);
         let (config, _) = breg_config(&runner, scratch.path(), "breg");
         assert_eq!(
             config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
@@ -11699,7 +12255,7 @@ exit 1
             }}}
         }))
         .unwrap();
-        let runner = ProductRunner::new(Arc::new(input), scratch.path(), &terminate).unwrap();
+        let runner = runner_with_context(Arc::new(input), scratch.path(), &terminate);
         let (config, _) = breg_config(&runner, scratch.path(), "breg");
         assert_eq!(
             config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
@@ -11822,7 +12378,7 @@ exit 1
             })).unwrap();
             input.plan.people.insert(alias.to_owned(), person);
         }
-        let runner = ProductRunner::new(Arc::new(input), scratch.path(), &terminate).unwrap();
+        let runner = runner_with_context(Arc::new(input), scratch.path(), &terminate);
         let (config, _) = breg_config(&runner, scratch.path(), "breg");
         assert_eq!(
             config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
@@ -11853,7 +12409,7 @@ INVENTORY
             },
         );
         let terminate = AtomicBool::new(false);
-        let mut runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
+        let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
         runner.prepare_breg_hooks(root.path()).unwrap();
         let (config, _) = breg_config(&runner, root.path(), "breg");
         let hooks = config["destinations"]["hooks"].as_object().unwrap();
@@ -11987,7 +12543,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         }}))
         .unwrap();
         let terminate = AtomicBool::new(false);
-        let runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
+        let runner = runner_with_context(Arc::new(input), root.path(), &terminate);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let bind = listener.local_addr().unwrap();
         let database = DatabaseUrls {
@@ -12050,7 +12606,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             input.project_key = Some(crate::project_key(scratch.path(), scratch.path()));
             crate::ensure_private(&input.project_state(&root).unwrap(), true).unwrap();
             let terminate = AtomicBool::new(false);
-            let runner = ProductRunner::new(Arc::new(input), &root, &terminate).unwrap();
+            let runner = runner_with_context(Arc::new(input), &root, &terminate);
             let (config, _) = breg_config(&runner, &root, "breg");
             configs.push(config);
             keys.push(fs::read(root.join("breg-audit-key")).unwrap());
@@ -12100,7 +12656,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             }
             let input = Arc::new(input);
             let terminate = AtomicBool::new(false);
-            let runner = ProductRunner::new(Arc::clone(&input), &root, &terminate).unwrap();
+            let runner = runner_with_context(Arc::clone(&input), &root, &terminate);
             let mut identities = BTreeMap::new();
             for entry in &input.plan.products {
                 let resource = entry.resource_name();
@@ -12151,7 +12707,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         let root = scratch.path().join("run");
         super::super::private_directory(&root).unwrap();
         let terminate = AtomicBool::new(false);
-        let runner = ProductRunner::new(Arc::new(breg_input(true)), &root, &terminate).unwrap();
+        let runner = runner_with_context(Arc::new(breg_input(true)), &root, &terminate);
 
         // `bregctl field-encryption keygen` writes the key; the config only
         // names it.
@@ -12447,7 +13003,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         let root = scratch.path().join("run");
         super::super::private_directory(&root).unwrap();
         let terminate = AtomicBool::new(false);
-        let runner = ProductRunner::new(Arc::new(breg_input(false)), &root, &terminate).unwrap();
+        let runner = runner_with_context(Arc::new(breg_input(false)), &root, &terminate);
         runner.write_field_key().unwrap();
         assert_eq!(field_key_file(&root), None);
         let (config, _) = breg_config(&runner, &root, "breg");

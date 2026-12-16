@@ -286,6 +286,100 @@ impl Fixture {
 
 #[cfg(feature = "postgres-test")]
 #[tokio::test]
+async fn unverified_start_by_calendar_keeps_the_due_occurrence_for_a_mixed_workflow() {
+    let fixture = Fixture::new().await;
+    let store = fixture.store().await;
+    // The deployment allows a requester to start this same workflow manually.
+    let mut runtime = RuntimeConfig::loader()
+        .parse_str::<RuntimeConfig>(
+            include_str!("../../../products/coordinator/examples/single-flow-runtime.yaml"),
+            |_| None,
+        )
+        .unwrap()
+        .config;
+    runtime.namespace.clone_from(&fixture.namespace);
+    let (workflow, deployment) = runtime
+        .deployment
+        .as_ref()
+        .unwrap()
+        .workflows
+        .first_key_value()
+        .unwrap();
+    assert!(!deployment.starting_profiles.is_empty());
+    let mut value = project();
+    value["project"]["id"] = json!(workflow);
+    value["operations"] =
+        json!({"read":{"uses":"breg.read-record/v1","connection":"applications"}});
+    let flow = &mut value["workflow"];
+    flow["input"]["properties"]["company"] = json!({"type":"string","format":"uuid"});
+    flow["outcomes"]["reported"] = flow["input"].clone();
+    flow["start"] = json!("read");
+    flow["steps"]["read"] = json!({
+        "type":"call","operation":"read","next":"done",
+        "input":{"type":"literal","value":{
+            "collection":"applications","recordId":"00000000-0000-4000-8000-000000000001"
+        }}
+    });
+    let service = fixture.definition(&value);
+    assert_eq!(
+        store
+            .admit_calendar_due(&service, "month-end", &runtime)
+            .await
+            .unwrap(),
+        CalendarCheck::Idle
+    );
+    let cursor = fixture.now().await - chrono::Duration::days(90);
+    fixture.set_cursor(&service.workflow.id, cursor).await;
+    value["workflow"]["steps"]["read"]["as"] = json!("party");
+    let mut refusals = Vec::new();
+    for source in [
+        json!({"type":"starter","party":{"input":"/company"}}),
+        json!({"type":"context"}),
+    ] {
+        value["workflow"]["actingFor"] = source;
+        let definition = fixture.definition(&value);
+        runtime.validate_workflow(&definition.workflow).unwrap();
+        let error = store
+            .admit_calendar_due(&definition, "month-end", &runtime)
+            .await
+            .unwrap_err();
+        let row = fixture
+            .sql
+            .query_one(
+                &format!(
+                    "SELECT cursor_at, skipped_count, (SELECT count(*) FROM {ns}.jobs)
+                     FROM {ns}.calendar_cursors",
+                    ns = fixture.namespace
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, chrono::DateTime<chrono::Utc>>(0), cursor);
+        assert_eq!(row.get::<_, i64>(1), 0);
+        assert_eq!(row.get::<_, i64>(2), 0);
+        assert_eq!(fixture.runs().await, 0);
+        refusals.push((value["workflow"]["actingFor"]["type"].clone(), error.code));
+    }
+    assert!(matches!(
+        store
+            .admit_calendar_due(&service, "month-end", &runtime)
+            .await
+            .unwrap(),
+        CalendarCheck::Admitted(_)
+    ));
+    fixture
+        .sql
+        .batch_execute(&format!("DROP SCHEMA {} CASCADE", fixture.namespace))
+        .await
+        .unwrap();
+    for (source, code) in refusals {
+        assert_ne!(code, "definition.abi", "refuse {source} before snapshot");
+    }
+}
+
+#[cfg(feature = "postgres-test")]
+#[tokio::test]
 async fn calendar_admission_is_latest_only_atomic_and_fenced() {
     use async_trait::async_trait;
     use registry_coordinator::{

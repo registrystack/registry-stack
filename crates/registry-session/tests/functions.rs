@@ -9,7 +9,12 @@ mod support;
 use axum::http::StatusCode;
 use std::time::Duration;
 
-use support::{audience_of, AuditSink, Harness, Options, Page, TestClock, PERSON_AUDIENCE};
+use support::{
+    acting_for_json, assert_acting_for_mutation_ok, assert_journal_field, assert_journal_pair,
+    assert_journal_redacted, audience_of, fixture_audit_hasher, journal_reference,
+    parse_journal_lines, AuditSink, ExpectedJournalPair, Harness, Options, Page, TestClock,
+    ACTING_FOR_CLASS, ACTING_FOR_PATH, PERSON_AUDIENCE, PRINCIPAL_CLASS,
+};
 
 async fn service_started(sink: &AuditSink) -> Harness {
     service_started_with_rate(sink, false).await
@@ -30,8 +35,10 @@ async fn service_started_with(
         machine: bounded,
         service_identity: true,
         edit: Box::new(move |text| {
-            let text = text.replace("  serviceId: permits\n", "").replace(
-                "functions:\n",
+            let service_id = "functions:\n  serviceId: permits\n";
+            assert!(text.contains(service_id), "fixture must declare functions.serviceId");
+            let text = text.replace(
+                service_id,
                 "functions:\n  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/lookup-key}\n",
             ).replacen(
                 "      callers:\n",
@@ -40,7 +47,9 @@ async fn service_started_with(
             );
             let text = edit(text);
             if bounded {
-                text.replace("  serviceId: permits\n", "  serviceId: permits\n  serviceCallsPerPerson: {requestsPerMinute: 1, burst: 1}\n")
+                let bounded_text = text.replace("  serviceId: permits\n", "  serviceId: permits\n  serviceCallsPerPerson: {requestsPerMinute: 1, burst: 1}\n");
+                assert_ne!(bounded_text, text, "serviceCallsPerPerson must be inserted");
+                bounded_text
             } else {
                 text
             }
@@ -956,10 +965,12 @@ async fn the_check_and_pass_listeners_carry_their_503s_as_424() {
         audit_sink: Some(sink.clone()),
         functions: true,
         edit: Box::new(|document| {
-            document.replace(
-                "functions:\n  declarationDigest:",
-                "functions:\n  passes:\n    perSession: 1\n  declarationDigest:",
-            )
+            let edited = document.replace(
+                "functions:\n  serviceId: permits\n  declarationDigest:",
+                "functions:\n  serviceId: permits\n  passes:\n    perSession: 1\n  declarationDigest:",
+            );
+            assert_ne!(edited, document, "passes cap must be inserted");
+            edited
         }),
         ..Options::default()
     })
@@ -1138,93 +1149,430 @@ async fn each_pass_ends_once_in_the_journal() {
     }
 }
 
-#[tokio::test]
-async fn evidence_oid4vp_as_caller_swap_delivers_resident_token_matching_caller_header_and_refuses_unadmitted_kind(
-) {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use base64::Engine as _;
-    use serde_json::Value;
+#[test]
+fn evidence_oid4vp_function_target_is_refused_before_starting_a_session() {
+    use registry_platform_posture::{DeclaredPosture, Posture, PostureSource};
+    use registry_session::config::{check_runtime, RuntimeConfig};
 
-    const VERIFIER_AUDIENCE: &str = "https://verifier.example/api";
+    const VERIFIER_AUDIENCE: &str = "urn:example:verifier";
 
-    let sink = AuditSink::default();
-    let harness = Harness::start_with(Options {
-        audit_sink: Some(sink.clone()),
-        functions: true,
-        edit: Box::new(|text| {
-            text.replace(
-                "functions:\n",
-                &format!(
-                    "  - id: verifier\n    product: evidence-oid4vp\n    prefix: /api/verifier/\n    audience: {VERIFIER_AUDIENCE}\n    signIns: [citizen]\nfunctions:\n"
-                ),
+    let posture = DeclaredPosture {
+        posture: Posture::Development,
+        source: PostureSource::Flag,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = include_str!("gateway/runtime-functions.yaml").replace(
+        "functions:\n",
+        &format!(
+            "  - id: wallet-check\n    product: evidence-oid4vp\n    prefix: /api/verifier/\n    audience: {VERIFIER_AUDIENCE}\n    signIns: [citizen]\n    upstream:\n      cluster: verifier\n      prefixRewrite: /\nfunctions:\n"
+        ),
+    );
+
+    // Page-only configuration still loads and keeps admitted (`citizen`) and
+    // unadmitted (`staff`) sign-in kind scoping for the verifier module.
+    let page_only_path = dir.path().join("page-only.yaml");
+    std::fs::write(&page_only_path, &base).expect("write page-only runtime");
+    assert!(check_runtime(&page_only_path, true, posture)
+        .diagnostics
+        .is_empty());
+    let loaded = RuntimeConfig::load(&page_only_path, posture)
+        .expect("page-only evidence-oid4vp module loads")
+        .config;
+    let verifier = loaded
+        .modules
+        .iter()
+        .find(|module| module.id.as_str() == "wallet-check")
+        .expect("verifier module");
+    assert!(verifier.admits("citizen"));
+    assert!(!verifier.admits("staff"));
+    assert!(loaded.audience_set("citizen").contains(&VERIFIER_AUDIENCE));
+    assert!(!loaded.audience_set("staff").contains(&VERIFIER_AUDIENCE));
+
+    let base_as_caller = "        - {product: permits, module: registry}\n        - {product: casework, module: casework}\n";
+    let cases = [
+        (
+            "as-caller-admitted",
+            base.replace(
+                base_as_caller,
+                "        - {product: permits, module: registry}\n        - {product: wallet, module: wallet-check}\n",
+            )
+            .replace("signIns: [citizen, staff]", "signIns: [citizen]"),
+            "/functions/entries/renew/asCaller/1/module",
+        ),
+        (
+            "as-caller-unadmitted",
+            base.replace(
+                base_as_caller,
+                "        - {product: permits, module: registry}\n        - {product: casework, module: casework}\n        - {product: wallet, module: wallet-check}\n",
+            )
+            .replace("signIns: [citizen, staff]", "signIns: [staff]"),
+            "/functions/entries/renew/asCaller/2/module",
+        ),
+        (
+            "as-service",
+            base.replace(
+                "  entries:\n",
+                "  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n  entries:\n",
             )
             .replace(
-                "asCaller: [{product: permits, module: breg}, {product: casework, module: casework}]",
-                "asCaller: [{product: permits, module: breg}, {product: casework, module: casework}, {product: verifier, module: verifier}]",
-            )
-        }),
-        ..Options::default()
-    })
-    .await;
+                "      callers:\n",
+                "      asService:\n        role: lookup\n        products: [{product: permits, module: registry}, {product: wallet, module: wallet-check}]\n      callers:\n",
+            ),
+            "/functions/entries/renew/asService/products/1/module",
+        ),
+    ];
 
-    // A resident signed in under an admitted native kind calls the function, receives
-    // `registry-call-caller` and a pass, and swaps the pass as caller for their own
-    // verifier-audience token whose `sub` and `iss` match `registry-call-caller`.
-    let citizen = harness.sign_in("/apply/", "citizen-resident-a").await;
-    let call = harness.function_call(&citizen.cookie).await;
-    assert_eq!(call.status, StatusCode::OK);
-    let pass = call.header("registry-call-pass").expect("a call pass");
-    let caller_raw = call
-        .header("registry-call-caller")
-        .expect("registry-call-caller header");
-    let caller: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD
-            .decode(caller_raw)
-            .expect("base64url caller header"),
-    )
-    .expect("caller header JSON");
-    assert_eq!(caller["kind"], "person");
-    assert_eq!(caller["via"], "page");
-    assert_eq!(caller["person"]["subject"], "citizen-resident-a");
-    assert_eq!(caller["person"]["issuer"], harness.issuer.origin());
+    for (label, text, expected_path) in cases {
+        let path = dir.path().join(format!("{label}.yaml"));
+        std::fs::write(&path, &text).expect("write runtime");
+        let check = check_runtime(&path, true, posture);
+        let [diagnostic] = check.diagnostics.as_slice() else {
+            panic!(
+                "{label}: expected single refusal at {expected_path}, got {:?}",
+                check.diagnostics
+            );
+        };
+        assert_eq!(
+            diagnostic.code,
+            "platform.session-runtime.function-product-not-callable"
+        );
+        assert_eq!(diagnostic.path, expected_path);
+        assert!(diagnostic.message.contains("evidence-oid4vp"));
+        assert!(
+            RuntimeConfig::load(&path, posture).is_err(),
+            "{label}: RuntimeConfig::load must refuse before starting a session"
+        );
+    }
+}
 
-    let swap = harness
-        .door("POST", "/pass/products/verifier/v1/sessions", Some(pass))
-        .await;
-    assert_eq!(swap.status, StatusCode::OK);
-    let token = bearer(&swap);
-    let payload = token.split('.').nth(1).expect("JWT payload");
-    let claims: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD
-            .decode(payload)
-            .expect("base64url JWT payload"),
-    )
-    .expect("JWT claims JSON");
-    assert_eq!(claims["aud"], VERIFIER_AUDIENCE);
-    assert_eq!(
-        claims["sub"], caller["person"]["subject"],
-        "verifier token sub must equal registry-call-caller person.subject"
-    );
-    assert_eq!(
-        claims["iss"], caller["person"]["issuer"],
-        "verifier token iss must equal registry-call-caller person.issuer"
-    );
+#[test]
+fn a_test_clock_wall_base_tracks_elapsed_without_moving_monotonic_time() {
+    use registry_session::clock::Clock;
+    use time::OffsetDateTime;
 
-    // A caller signed in under a kind the `evidence-oid4vp` module does not admit (`staff`)
-    // is refused when the function tries to swap its pass for the verifier module.
-    let staff = harness.sign_in("/staff/", "staff-reviewer-1").await;
-    let staff_call = harness.function_call(&staff.cookie).await;
-    assert_eq!(staff_call.status, StatusCode::OK);
-    let staff_pass = staff_call
-        .header("registry-call-pass")
-        .expect("a staff call pass");
-    let refused = harness
-        .door(
-            "POST",
-            "/pass/products/verifier/v1/sessions",
-            Some(staff_pass),
+    let clock = TestClock::new();
+    let start = clock.now();
+    let base = OffsetDateTime::from_unix_timestamp_nanos(1_767_225_600_700_000_456)
+        .expect("valid wall base");
+    clock.set_wall_base(base);
+    assert_eq!(clock.wall_now(), base);
+    assert_eq!(clock.now(), start);
+
+    let step_one = Duration::new(0, 400_000_123);
+    clock.advance(step_one);
+    assert_eq!(clock.wall_now(), base + step_one);
+    assert_eq!(clock.now() - start, step_one);
+
+    let corrected = OffsetDateTime::from_unix_timestamp_nanos(1_767_225_500_850_000_000)
+        .expect("valid corrected wall base");
+    clock.set_wall_base(corrected);
+    assert_eq!(clock.now() - start, step_one);
+    assert_eq!(clock.wall_now(), corrected + step_one);
+
+    let step_two = Duration::from_millis(900);
+    clock.advance(step_two);
+    let total = step_one + step_two;
+    let expected = corrected + total;
+    assert_eq!(clock.now() - start, total);
+    assert_eq!(clock.wall_now(), expected);
+    let as_clock: &dyn Clock = clock.as_ref();
+    assert_eq!(as_clock.wall_now(), expected);
+}
+
+/// Across one sign-in's full acting-for lifecycle (choose, admit, allowed
+/// `asCaller` BReg swap, refused `asCaller` Casework swap, and clear), both
+/// journal halves carry the keyed party reference only where required, clear
+/// names the previously chosen pair with no `previousActingFor*` members, and
+/// no raw party UUID appears anywhere in the serialized journal.
+#[tokio::test]
+async fn journal_never_holds_a_party_uuid() {
+    use registry_platform_oidc::call_context::{
+        ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+    };
+    use registry_session::wire::ProblemKind;
+
+    const PARTY_CANARY: &str = "7b6e1d3a-4c8f-4e2b-9a1d-3f5c7e9b2d4a";
+    const SUBJECT_CANARY: &str = "staff-party-privacy-canary";
+
+    let sink = AuditSink::default();
+    let harness = started(&sink).await;
+    let staff = harness.sign_in("/staff/", SUBJECT_CANARY).await;
+    let origin = [("origin", harness.public.as_str())];
+
+    let body = acting_for_json(PERSON_AUDIENCE, PARTY_CANARY);
+    let chosen = harness
+        .public_request(
+            "PUT",
+            ACTING_FOR_PATH,
+            Some(&staff.cookie),
+            &[
+                ("content-type", "application/json"),
+                ("origin", harness.public.as_str()),
+            ],
+            Some(&body),
         )
         .await;
-    assert_eq!(refused.status, StatusCode::FORBIDDEN);
-    assert_eq!(refused.header("authorization"), None);
+    assert_acting_for_mutation_ok(&chosen, "choose synthetic party");
+    assert_eq!(chosen.status, StatusCode::NO_CONTENT, "choose party status");
+
+    let admitted = harness.function_call(&staff.cookie).await;
+    assert_eq!(admitted.status, StatusCode::OK, "admit renew");
+    assert!(
+        admitted.header("authorization").is_none(),
+        "admit must omit authorization header"
+    );
+    let pass = admitted
+        .header("registry-call-pass")
+        .expect("call pass")
+        .to_owned();
+    let call_id = admitted
+        .header("registry-call-id")
+        .expect("call id")
+        .to_owned();
+
+    let allowed = harness
+        .door("GET", "/pass/products/permits/records", Some(&pass))
+        .await;
+    assert_eq!(allowed.status, StatusCode::OK, "asCaller BReg swap");
+    let swapped_bearer = bearer(&allowed);
+    assert_eq!(
+        audience_of(swapped_bearer),
+        PERSON_AUDIENCE,
+        "asCaller BReg swap audience"
+    );
+    assert!(
+        allowed.header(ACTING_FOR_HEADER) == Some(PARTY_CANARY),
+        "asCaller BReg swap must carry chosen party header"
+    );
+    assert!(
+        allowed.header(ACTING_FOR_ACTOR_HEADER).is_none(),
+        "asCaller BReg swap must omit {ACTING_FOR_ACTOR_HEADER}"
+    );
+    let txn_token = allowed
+        .header(TXN_TOKEN_HEADER)
+        .expect("asCaller BReg swap carries txn-token");
+    let verifier = harness
+        .call_context_verifier
+        .as_ref()
+        .expect("call context verifier");
+    let verified = verifier
+        .verify_token_at(
+            txn_token,
+            PERSON_AUDIENCE,
+            swapped_bearer,
+            support::unix_now(),
+        )
+        .unwrap_or_else(|err| panic!("txn-token verification failed ({})", err.reason()));
+    let signed_party = verified
+        .acting_for
+        .as_ref()
+        .expect("asCaller BReg swap txn-token must carry actingFor");
+    assert_eq!(
+        signed_party.register, PERSON_AUDIENCE,
+        "signed actingFor register"
+    );
+    assert!(
+        signed_party.party == PARTY_CANARY,
+        "signed actingFor party did not match chosen party"
+    );
+
+    let refused = harness
+        .door("GET", "/pass/products/casework/tasks", Some(&pass))
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "refused swap status");
+    assert!(refused.marked(), "refused swap must carry session marker");
+    assert_eq!(
+        refused.header("content-type"),
+        Some("application/problem+json"),
+        "refused swap content-type"
+    );
+    let problem: serde_json::Value =
+        serde_json::from_str(&refused.body).expect("refused swap problem JSON");
+    assert_eq!(
+        problem["code"],
+        ProblemKind::ActingForUnsupported.code(),
+        "refused swap problem code"
+    );
+    assert_eq!(
+        problem["type"],
+        ProblemKind::ActingForUnsupported.type_uri(),
+        "refused swap problem type"
+    );
+    for header in [
+        "authorization",
+        TXN_TOKEN_HEADER,
+        ACTING_FOR_HEADER,
+        ACTING_FOR_ACTOR_HEADER,
+    ] {
+        assert!(
+            refused.header(header).is_none(),
+            "refused swap must omit {header}"
+        );
+    }
+
+    let cleared = harness
+        .public_request(
+            "DELETE",
+            ACTING_FOR_PATH,
+            Some(&staff.cookie),
+            &origin,
+            None,
+        )
+        .await;
+    assert_acting_for_mutation_ok(&cleared, "clear synthetic party");
+    assert_eq!(cleared.status, StatusCode::NO_CONTENT, "clear party status");
+
+    let me = harness.get("/session/me", Some(&staff.cookie)).await;
+    assert_eq!(me.status, StatusCode::OK, "/session/me after clear");
+    let me_body: serde_json::Value =
+        serde_json::from_str(&me.body).expect("/session/me JSON after clear");
+    assert!(
+        me_body
+            .get("actingFor")
+            .is_some_and(serde_json::Value::is_null),
+        "/session/me actingFor must be null after clear"
+    );
+
+    let raw = sink.text();
+    let cookie_val = staff.cookie.split_once('=').expect("session cookie pair").1;
+    let party_compact = PARTY_CANARY.replace('-', "");
+    let party_canaries = [
+        ("party UUID", PARTY_CANARY),
+        ("compact party UUID", party_compact.as_str()),
+    ];
+    assert_journal_redacted(
+        &raw,
+        &[
+            ("synthetic subject", SUBJECT_CANARY),
+            ("session cookie", cookie_val),
+            ("call pass", &pass),
+            ("swapped bearer", swapped_bearer),
+            ("txn-token", txn_token),
+        ],
+    );
+    assert_journal_redacted(&raw.to_ascii_lowercase(), &party_canaries);
+
+    let hasher = fixture_audit_hasher();
+    let expected_principal = journal_reference(
+        &hasher,
+        PRINCIPAL_CLASS,
+        [harness.issuer.origin(), SUBJECT_CANARY],
+    );
+    let expected_party_ref =
+        journal_reference(&hasher, ACTING_FOR_CLASS, [PERSON_AUDIENCE, PARTY_CANARY]);
+    assert!(
+        !expected_party_ref.is_empty()
+            && expected_party_ref != PARTY_CANARY
+            && !expected_party_ref
+                .to_ascii_lowercase()
+                .contains(&party_compact),
+        "keyed party reference must be non-empty and distinct from raw party UUID"
+    );
+
+    let entries = parse_journal_lines(&raw, 0, "full run journal");
+    for (index, entry) in entries.iter().enumerate() {
+        let lowered = serde_json::to_string(entry)
+            .expect("serialize journal entry")
+            .to_ascii_lowercase();
+        for (label, value) in party_canaries {
+            assert!(
+                !lowered.contains(value),
+                "serialized journal entry {index} leaked {label}"
+            );
+        }
+    }
+
+    let client_pseudonym = entries
+        .get(1)
+        .and_then(|entry| entry["record"]["clientPseudonym"].as_str())
+        .filter(|value| !value.is_empty())
+        .expect("sign-in response missing clientPseudonym");
+    let party = Some((PERSON_AUDIENCE, expected_party_ref.as_str()));
+    let base = ExpectedJournalPair {
+        action: "sign-in",
+        outcome: "ok",
+        reason: None,
+        sign_in: "staff",
+        client_pseudonym,
+        principal_pseudonym: &expected_principal,
+        party: None,
+        previous: None,
+    };
+    let fn_call = Some(("renew", call_id.as_str()));
+    let expected = [
+        ("sign-in", base, None, None),
+        (
+            "acting-for-set",
+            ExpectedJournalPair {
+                action: "acting-for-set",
+                party,
+                ..base
+            },
+            None,
+            None,
+        ),
+        (
+            "function-admit",
+            ExpectedJournalPair {
+                action: "function-admit",
+                party,
+                ..base
+            },
+            fn_call,
+            None,
+        ),
+        (
+            "allowed BReg swap",
+            ExpectedJournalPair {
+                action: "function-swap",
+                party,
+                ..base
+            },
+            fn_call,
+            Some(("caller", "breg", "breg")),
+        ),
+        (
+            "refused Casework swap",
+            ExpectedJournalPair {
+                action: "function-swap",
+                outcome: "refused",
+                reason: Some(ProblemKind::ActingForUnsupported.suffix()),
+                ..base
+            },
+            fn_call,
+            Some(("caller", "casework", "casework")),
+        ),
+        (
+            "acting-for-cleared",
+            ExpectedJournalPair {
+                action: "acting-for-cleared",
+                party,
+                ..base
+            },
+            None,
+            None,
+        ),
+    ];
+    assert_eq!(
+        entries.len(),
+        expected.len() * 2,
+        "full run must write request and response halves for every step"
+    );
+
+    let mut correlations = std::collections::HashSet::new();
+    for (pair, (label, common, fn_call, swap)) in entries.chunks_exact(2).zip(expected) {
+        assert_journal_pair(&pair[0], &pair[1], &common, &mut correlations, label);
+        let (function, call_id) = fn_call.unzip();
+        for (phase, entry) in [("request", &pair[0]), ("response", &pair[1])] {
+            let rec = &entry["record"];
+            let phase_label = format!("{label} {phase}");
+            assert_journal_field(rec, "function", function, &phase_label);
+            assert_journal_field(rec, "callId", call_id, &phase_label);
+            if let Some((authority, module, product)) = swap {
+                assert_journal_field(rec, "authority", Some(authority), &phase_label);
+                assert_journal_field(rec, "module", Some(module), &phase_label);
+                assert_journal_field(rec, "product", Some(product), &phase_label);
+            }
+        }
+    }
 }

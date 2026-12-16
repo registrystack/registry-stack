@@ -3405,6 +3405,69 @@ fn a_changed_registry_version_is_named_and_explained_in_the_change_set() {
 }
 
 #[test]
+fn mandate_checks_compare_service_access_per_source_without_record_grants() {
+    use registry_breg::package::{
+        CompiledRegistryChange, CompiledRegistryChangeTarget, CompiledRegistryChangeTargetKind,
+    };
+    use serde_json::json;
+
+    let mut source: serde_json::Value = serde_norway::from_str(include_str!(
+        "../../../products/breg/examples/guardian-for-child/registry.yaml"
+    ))
+    .unwrap();
+    let compile = |source: &serde_json::Value| {
+        let project = parse_project_json(&serde_json::to_vec(source).unwrap()).unwrap();
+        compile_project(&project, &[], CompileProfile::Production).unwrap()
+    };
+    let profile = "document-store-mandates";
+    let absent = compile(&source);
+    source["accessProfiles"][profile] = json!({
+        "actorKind": "service",
+        "principalClaim": "sub",
+        "requesterClients": ["documents-a", "documents-b"],
+        "requiredScopes": ["registry:mandates:check"],
+        "permissions": {"mandateChecks": ["guardianship"]}
+    });
+    let granted = compile(&source);
+    source["accessProfiles"][profile]["label"] = json!("Check mandates");
+    let relabelled = compile(&source);
+    source["accessProfiles"][profile]["requesterClients"] = json!(["documents-a"]);
+    let restricted = compile(&source);
+    source["accessProfiles"][profile]["requiredScopes"] = json!(["registry:mandates:verify"]);
+    let rescoped = compile(&source);
+
+    let expected = |code| {
+        vec![CompiledRegistryChange {
+            class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
+            code,
+            target: CompiledRegistryChangeTarget {
+                kind: CompiledRegistryChangeTargetKind::AccessProfile,
+                record_type_id: Some("guardianship".to_owned()),
+                member_id: Some(profile.to_owned()),
+            },
+        }]
+    };
+    let changes =
+        |before, after| compiled_registry_change_set(before, after, PRIOR_REVISION).changes;
+    assert!(changes(&granted, &granted).is_empty());
+    assert!(changes(&granted, &relabelled).is_empty());
+    assert_eq!(
+        [
+            changes(&absent, &granted),
+            changes(&granted, &absent),
+            changes(&relabelled, &restricted),
+            changes(&restricted, &rescoped),
+        ],
+        [
+            expected(CompiledRegistryChangeCode::AccessProfileAdded),
+            expected(CompiledRegistryChangeCode::AccessProfileRemoved),
+            expected(CompiledRegistryChangeCode::AccessProfileChanged),
+            expected(CompiledRegistryChangeCode::AccessProfileChanged),
+        ]
+    );
+}
+
+#[test]
 fn lookup_grant_addition_uses_its_routed_authority_without_storage_ddl() {
     let fixture = include_bytes!("../../../products/breg/evidence/registry/registry.yaml");
     let mut source: serde_json::Value = serde_norway::from_slice(fixture).unwrap();

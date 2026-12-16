@@ -19,8 +19,7 @@ use serde_json::{Map, Value};
 use crate::custody::DocumentStatus;
 use crate::problem::ProblemCode;
 use crate::project::{
-    AccessProfile, ActorKind, ActsAs, CustodianRule, DocumentPolicy, DocumentsProject,
-    RepresentedPrincipalGrants,
+    AccessProfile, ActorKind, ActsAs, CustodianRule, DocumentPolicy, DocumentsProject, PersonGrants,
 };
 
 /// The access profiles of a project, indexed by requester client.
@@ -220,7 +219,7 @@ pub struct CustodyAsk<'a> {
 /// any subject at its own issuer, and a subject other than its own is the
 /// person the document is held for. Under [`CustodianRule::Institution`]
 /// custody stays with the service and that person is recorded only as the
-/// represented principal; under [`CustodianRule::RepresentedPrincipal`]
+/// represented principal; under [`CustodianRule::Person`]
 /// that person is the custodian. A body that
 /// names an issuing institution other than the profile's is refused: the
 /// institution is the profile's, never the request's.
@@ -243,7 +242,7 @@ pub fn place_custody(
         (None, ActorKind::Service) => return Err(ProblemCode::RequestUnprocessable),
     };
     let own = subject == caller.subject;
-    let represented = (caller.role == ActsAs::RepresentedPrincipal).then(|| caller.subject.clone());
+    let represented = (caller.role == ActsAs::Person).then(|| caller.subject.clone());
     match (caller.kind, own) {
         (ActorKind::Human, false) => Err(ProblemCode::CustodyNotPermitted),
         (_, true) => Ok(Custody {
@@ -259,7 +258,7 @@ pub fn place_custody(
                 kind: caller.kind,
                 represented_principal: Some(subject.to_owned()),
             },
-            CustodianRule::RepresentedPrincipal => Custody {
+            CustodianRule::Person => Custody {
                 issuer: caller.issuer.clone(),
                 subject: subject.to_owned(),
                 kind: ActorKind::Human,
@@ -317,22 +316,21 @@ pub fn standing(
 ) -> Standing {
     let profile = &caller.profile_id;
     let in_custody = policy.custody_profiles.contains(profile);
-    let represented = *profile == policy.represented_principal_profile;
+    let person = *profile == policy.person_profile;
     let custodian = caller.issuer == custody.issuer
         && caller.subject == custody.subject
         && caller.kind == custody.kind
-        && (in_custody || represented);
+        && (in_custody || person);
     let owner = caller.issuer == reserver.issuer
         && caller.subject == reserver.subject
         && caller.kind == reserver.kind
         && in_custody
         && !custodian;
     let granting = policy.granting_profiles.contains(profile);
-    let represented_grants =
-        represented && policy.represented_principal_grants == RepresentedPrincipalGrants::Permitted;
+    let person_grants = person && policy.person_grants == PersonGrants::Permitted;
     // Only the holder grants. A reserving system that is not the custodian
     // keeps metadata and status visibility but no grant authority.
-    let may_grant = custodian && (granting || represented_grants);
+    let may_grant = custodian && (granting || person_grants);
     Standing {
         custodian,
         owner,
@@ -386,9 +384,10 @@ pub const fn may_request_erasure(standing: Standing) -> bool {
 }
 
 /// The actions `standing` allows on a document whose current version has
-/// `status`, in vocabulary order. `granted` is whether the caller holds an
-/// active grant on that version. A document whose removal was requested
-/// offers nothing but its share history: every grant on it is revoked.
+/// `status`, in vocabulary order. `granted` covers an active grant on that
+/// version or a mandate for this document's party and policy.
+/// A document whose removal was requested offers nothing but its share
+/// history because every grant on it is revoked.
 #[must_use]
 pub fn allowed_actions(
     standing: Standing,
@@ -847,7 +846,7 @@ mod tests {
     fn a_represented_principal_grants_only_where_the_policy_permits() {
         let citizen = citizen("citizen-1");
         let mut refusing = policy("citizen-delivery");
-        refusing.represented_principal_grants = RepresentedPrincipalGrants::Refused;
+        refusing.person_grants = PersonGrants::Refused;
         let refused = standing(&refusing, &held_for("citizen-1"), BY_APP, &citizen);
         assert!(refused.custodian && !refused.may_grant);
         assert_eq!(

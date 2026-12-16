@@ -675,8 +675,8 @@ The facade refuses a retention window longer than that source guarantee.
 
 Terminal response custody includes only the closed semantic headers `Content-Type`, `Location` and `ETag`, the exact status and body, and the original response id.
 `Content-Type` is optional for an empty response, and 204 is bodyless and has none.
-Fresh problems receive their effective trace before terminal storage.
-Replay keeps their body unchanged while per-attempt trace headers are regenerated.
+GovStack adds the trace ID to fresh problems before terminal storage.
+On exact GovStack replay, use the [response header to find the current attempt](#audit-and-data-minimisation).
 Response custody and terminal audit remain one PostgreSQL transaction.
 
 ## Authorisation and secrets
@@ -713,16 +713,52 @@ Record-level authorisation is not built.
 Admitting a client means trusting it with the full reach of the deployment credential.
 Review that reach before adding a client. See the [Adapter security model](../../security/adapter/).
 
-For recorded facade and payment refusals, `adapter_request_refusals_total{check}` rises by one.
+The `adapter_request_refusals_total{check}` counter groups refusals by failed check and rises by one for each recorded facade or payment refusal.
 The rate-limited `request refused` log uses fixed `failed_check` labels such as
 `credential-missing`, `token-signature`, `token-client`, `scope`, `operation` and `ownership`.
 The counter and log omit caller values. In development, instrumented JSON refusal bodies also
-include `failedCheck`.
+include `failedCheck`, except for invalid call context.
 See [Scrape metrics](../../operate/adapter/#scrape-metrics).
 
 {/* Evidence: crates/registry-adapter/src/metrics.rs, record_refusals;
     crates/registry-adapter/src/payments/http.rs, payment_router, run_only;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check. */}
+
+### Verify call context from Session
+
+{/* Evidence: crates/registry-adapter-core/src/runtime.rs;
+    crates/registry-adapter/src/serve.rs;
+    crates/registry-platform-oidc/src/call_context/verification.rs. */}
+
+To trace facade exchanges and payment requests to Session, add `authentication.callContext` beside the required top-level `oidc` block in the Adapter runtime file.
+Set `trustDomain` to Session's trust domain, `jwksSource.type` to `static`, and `jwksSource.documentRef` to a reference to Session's public ES256 key set.
+If startup fails at `documentRef`, check the file permissions and key set.
+The context grants no access. Calls without a `Txn-Token` still use the bearer alone.
+
+{/* Evidence: crates/registry-adapter/src/facade.rs authenticate;
+    crates/registry-adapter/src/govstack/consultation/mod.rs;
+    crates/registry-adapter/src/payments/http.rs;
+    crates/registry-adapter/tests/records_get_served.rs;
+    crates/registry-adapter/tests/postgres_journal_retention_served.rs. */}
+
+The facade and payment handlers stop at the first failed check.
+
+1. The Adapter verifies the bearer.
+2. With the verifier configured, the Adapter checks the signature and lifetime of any `Txn-Token`. It verifies the trust domain, the audience of the issuer entry that accepted the bearer, and the binding to that exact bearer. Failure gives `call-context.invalid`. Without the verifier, it ignores `Txn-Token`.
+3. Either `Registry-Acting-For` or `Registry-Acting-For-Actor` gives `acting-for.unsupported`, even without a verifier. Remove both headers from direct calls.
+4. A verified `tctx.actingFor` without a party header gives `call-context.invalid`.
+
+For these two refusals, the rate-limited log line names the code alongside the failed check.
+For `call-context.invalid`, use the reason in the log to check the keys, trust domain, and clocks.
+Each interface returns its own problem.
+
+| Log code | Generic facade problem class | GovStack problem type suffix | Payment problem code |
+|---|---|---|---|
+| `call-context.invalid` | `400` `facade.invalid-request` | `400` `bad-request` | `422` `adapter.payment.invalid-request` |
+| `acting-for.unsupported` | `403` `facade.forbidden` | `403` `forbidden` | `403` `adapter.payment.forbidden` |
+
+Neither refusal sends `WWW-Authenticate` or writes a journal or payment row.
+The verifier's reason stays in the log even in development. Only the party header refusal adds `failedCheck` with the value `operation` in development.
 
 ### Plain HTTP, private ranges and loopback
 
@@ -894,6 +930,23 @@ The durable `exchangeCreated` intent and the idempotency premark remain the reco
 A verified caller's refused call is one `callRefused` row: the 403 of an access profile and the 404 of a wrong record type.
 Probing is therefore auditable.
 A 401 is logged and not journaled, because no verified caller exists to name.
+
+{/* Evidence: crates/registry-adapter/src/facade.rs answer_async_status, caller_capabilities, ReplayedResponseRequestId;
+    crates/registry-adapter/tests/records_get_served.rs;
+    crates/registry-adapter/tests/postgres_govstack_write_audit.rs;
+    crates/registry-adapter/src/govstack/correlation.rs RequestCorrelation. */}
+
+For each exchange with verified [call context](#verify-call-context-from-session), only `exchangeCreated` carries `detail.callContext`.
+This includes exchanges opened for invalid requests, asynchronous status checks, and GovStack capabilities.
+Each status exchange records the status request's own context. Join later events by exchange ID.
+`callRefused` carries no context. The effective contract endpoint, probes, and unmatched routes write no exchange.
+
+For generic profiles and asynchronous status, use `x-registry-request-id` to find the exchange. These responses have no W3C trace.
+An exact replay retains the original response ID even though the journal gives the attempt its own exchange ID.
+
+For GovStack, match the trace ID in the response `traceparent` to `detail.traceId` on `exchangeCreated`, independently of `callContext.callId`.
+The Adapter continues a valid incoming trace or creates one, even without call context.
+On exact replay the header and journal identify the current attempt, while the stored problem body keeps the original `traceId`.
 
 Each row carries the exchange id, the concrete operation, the caller identity, the route id, and `occurred_at` (`timestamptz NOT NULL`, from the runtime clock at the event, indexed for retention deletes).
 It records no bodies: no request payloads, no response payloads, no field values and no filled query strings.
@@ -1206,6 +1259,50 @@ The payment host is a scoped exception to two facade rules.
 It retains exact bill snapshots, original connection bindings, prepared restricted BReg commands and verified provider observations for recovery, which the record facade never does, and those bounded payment facts never enter the generic route engine.
 It also links the public BReg client for restricted bill-binding and receipt Actions, a payment protocol crate and its provider connectors.
 The Adapter core and the shared engine keep their source-neutral dependency boundary, and the dependency gate enforces that split.
+
+### Trace a payment request
+
+{/* Evidence: crates/registry-adapter/src/payments/store.rs migrate;
+    crates/registry-adapter/src/payments/g2p_store.rs migrate_g2p;
+    crates/registry-adapter/tests/payment_store.rs;
+    crates/registry-adapter/src/payments/provider_mapping.rs;
+    crates/registry-adapter/src/payments/http.rs payment_trace;
+    crates/registry-adapter/src/payments/service.rs;
+    crates/registry-adapter/src/payments/g2p_service.rs;
+    crates/registry-adapter/src/serve.rs;
+    crates/registry-platform-httpsec/src/server.rs TraceContext;
+    crates/registry-platform-oidc/src/call_context/verification.rs to_audit;
+    crates/registry-platform-audit/src/call_context.rs;
+    crates/registry-adapter/tests/postgres_journal_retention_served.rs assert_payment_event. */}
+
+Match the trace ID in the payment response's `traceparent` header to `trace_id` on every event the request wrote.
+The Adapter continues a single valid incoming trace or generates one if the header is missing, invalid, or repeated.
+Payment problems have no `traceId` field.
+The payment host never forwards the caller's `traceparent` or `tracestate` to providers.
+
+The same rules apply with or without a record project.
+
+- `adapter_payment_events` holds successful and failed access for both collections and disbursements.
+  This includes collection connection refusals and early disbursement denials for an unknown connection, disallowed client, or missing scope.
+- Each status GET and each POST receipt lookup that reaches the service records its own access.
+  A status read can also record `provider.observed` in `adapter_payment_events` or `g2p.provider-observed` in `adapter_g2p_events`.
+  A receipt lookup writes only the access event.
+- Collection state changes, including receipt recording, go to `adapter_payment_events`.
+  Disbursement state changes, including provider confirmation, go to `adapter_g2p_events`.
+
+When the Adapter verifies [call context](#verify-call-context-from-session), every event records that request's audit fields in `call_context`.
+These fields omit tokens, raw subject identifiers, and pseudonyms.
+Use `callId` in `call_context` to identify the Session call that made the lookup or recorded the receipt.
+The trace ID is independent of both `callId` and `attempt_id`.
+Several payment attempts can share a trace.
+Without verified context, `call_context` is `NULL` and the request still records its trace.
+Background events leave both columns `NULL`.
+Startup migrations add both nullable columns and can run again without backfilling existing rows.
+
+Bearer, context, and party header refusals write no payment event.
+Body or path rejections before the service runs also write no event.
+An invalid context returns `422` `adapter.payment.invalid-request` without `failedCheck` even in development.
+Check the rate-limited refusal log for the verifier's reason.
 
 ### Collection
 

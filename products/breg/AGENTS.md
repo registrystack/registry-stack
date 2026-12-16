@@ -58,6 +58,8 @@ membership entries. A profile bounded through a source cannot write the
 fields its probe reads (`crates/registry-breg/src/membership.rs`,
 `crates/registry-breg/src/contract.rs`).
 Domain-specific compounds such as `group-membership` remain forbidden.
+Only `crates/registry-breg/src/artifacts.rs` may use the exact literal
+`person-context` for the platform mandate protocol's `MandateBasis::PersonContext`.
 Changing the blocklist is a boundary decision: record it in this file.
 
 ## Where the owning material lives

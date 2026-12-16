@@ -987,19 +987,161 @@ async fn every_problem_the_service_answers_is_in_the_closed_vocabulary() {
             .get(&format!("/v1/sessions/{}", "A".repeat(43)))
             .add_header("authorization", bearer(&token))
             .await,
+        server
+            .post("/v1/sessions")
+            .add_header("authorization", bearer(&token))
+            .add_header(
+                "Registry-Acting-For",
+                "00000000-0000-4000-8000-000000000001",
+            )
+            .json(&json!({ "policy": "national-id" }))
+            .await,
     ];
     let mut seen = Vec::new();
     for answer in answers {
         let body: Value = answer.json();
+        assert_valid("Problem", &body);
         let uri = body["type"].as_str().expect("a problem type").to_owned();
-        let code = uri
+        let suffix = uri
             .strip_prefix(PROBLEM_TYPE_BASE)
             .unwrap_or_else(|| panic!("{uri} is outside the service's problem base"));
-        let problem = ProblemCode::from_code(code)
+        let code = suffix.replace('/', ".");
+        let problem = ProblemCode::from_code(&code)
             .unwrap_or_else(|| panic!("{code} is not in ProblemCode::ALL"));
         assert_eq!(body["title"], problem.title());
         assert_eq!(answer.status_code().as_u16(), problem.http_status());
         seen.push(problem);
     }
-    assert!(seen.len() >= 5, "{seen:?}");
+    assert!(seen.len() >= 6, "{seen:?}");
+}
+
+#[tokio::test]
+async fn protected_session_routes_refuse_party_headers_in_production_and_development() {
+    use axum::http::StatusCode;
+    use common::{
+        assert_acting_for_unsupported, ACTING_FOR_CANARY_ACTOR, ACTING_FOR_HEADER_CASES,
+        ACTING_FOR_PARTY,
+    };
+    use registry_platform_config::Posture;
+
+    for posture in [Posture::Production, Posture::Development] {
+        let harness = Harness::new(&Options {
+            session_creation_burst: 1,
+            ..Options::default()
+        })
+        .await;
+        let (server, service) = harness.server_with_posture(posture).await;
+        let applicant = harness.applicant_token("portal", "user-1");
+        let unscoped = harness.token("portal", "user-1", "something:else");
+        let empty_subject = harness.applicant_token("portal", "");
+
+        // Ordinary authentication precedence still runs before the acting-for guard.
+        let anonymous = server
+            .post("/v1/sessions")
+            .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+            .json(&json!({"policy": "national-id"}))
+            .await;
+        anonymous.assert_status_unauthorized();
+        assert_eq!(anonymous.header("www-authenticate"), "Bearer");
+
+        let invalid = server
+            .post("/v1/sessions")
+            .add_header("authorization", "Bearer not-a-token")
+            .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+            .json(&json!({"policy": "national-id"}))
+            .await;
+        invalid.assert_status_unauthorized();
+
+        let wrong_scope = server
+            .post("/v1/sessions")
+            .add_header("authorization", bearer(&unscoped))
+            .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+            .json(&json!({"policy": "national-id"}))
+            .await;
+        wrong_scope.assert_status_forbidden();
+        assert_eq!(
+            wrong_scope.json::<Value>()["type"],
+            "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
+        );
+
+        let missing_sub = server
+            .post("/v1/sessions")
+            .add_header("authorization", bearer(&empty_subject))
+            .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+            .json(&json!({"policy": "national-id"}))
+            .await;
+        missing_sub.assert_status_forbidden();
+        assert_eq!(
+            missing_sub.json::<Value>()["type"],
+            "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
+        );
+
+        // Every acting-for header shape (valid, empty, duplicate, actor-only, both) is refused
+        // on POST /v1/sessions before rate limiting, body parsing, or session creation.
+        for headers in ACTING_FOR_HEADER_CASES {
+            let mut req = server
+                .post("/v1/sessions")
+                .add_header("authorization", bearer(&applicant));
+            for &(name, value) in *headers {
+                req = req.add_header(name, value);
+            }
+            let refused = req.json(&json!({"policy": "national-id"})).await;
+            let body = assert_acting_for_unsupported(&refused, posture);
+            assert_valid("Problem", &body);
+        }
+        assert!(
+            service.store().is_empty(),
+            "refused acting-for requests must not create sessions"
+        );
+
+        // Because the guard runs before the burst-1 rate limiter, a normal create succeeds.
+        let created = create(&server, &applicant, "national-id").await;
+        created.assert_status(StatusCode::CREATED);
+        let created_body: Value = created.json();
+        let reference = created_body["reference"].as_str().unwrap();
+        let request_id = request_id_of(created_body["requestUri"].as_str().unwrap());
+
+        // GET /v1/sessions/{reference}: ordinary auth precedence, then acting-for refusal for
+        // both live and unknown references.
+        server
+            .get(&format!("/v1/sessions/{reference}"))
+            .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+            .await
+            .assert_status_unauthorized();
+        let status_unscoped = server
+            .get(&format!("/v1/sessions/{reference}"))
+            .add_header("authorization", bearer(&unscoped))
+            .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+            .await;
+        status_unscoped.assert_status_forbidden();
+        assert_eq!(
+            status_unscoped.json::<Value>()["type"],
+            "https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"
+        );
+
+        for target_ref in [reference, &"A".repeat(43)] {
+            for headers in ACTING_FOR_HEADER_CASES {
+                let mut req = server
+                    .get(&format!("/v1/sessions/{target_ref}"))
+                    .add_header("authorization", bearer(&applicant));
+                for &(name, value) in *headers {
+                    req = req.add_header(name, value);
+                }
+                let refused = req.await;
+                let body = assert_acting_for_unsupported(&refused, posture);
+                assert_valid("Problem", &body);
+            }
+        }
+        status(&server, &applicant, reference)
+            .await
+            .assert_status_ok();
+
+        // Anonymous wallet request-object fetch is unaffected by party headers.
+        server
+            .get(&format!("/v1/requests/{request_id}"))
+            .add_header("Registry-Acting-For", ACTING_FOR_PARTY)
+            .add_header("Registry-Acting-For-Actor", ACTING_FOR_CANARY_ACTOR)
+            .await
+            .assert_status_ok();
+    }
 }

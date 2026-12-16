@@ -19,9 +19,11 @@
 //! re-renders its pinned problem under the answering request's trace, and a
 //! release's empty receipt answers as an empty 204 again.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use registry_platform_audit::CallContextAudit;
 use registry_platform_config::{Posture, PostureReport};
 
 use axum::extract::{FromRequest, Path, Query, Request, State};
@@ -44,6 +46,9 @@ use registry_platform_httpsec::{
     FrameworkRejection, ProblemBody, TraceContext,
 };
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
+use registry_platform_oidc::call_context::{
+    refuse_unsupported_acting_for, CallContextVerificationError,
+};
 use registry_scheduling_core::{
     type_uri, valid_identifier, valid_reference, AdmissionRequest, AvailabilityPreviewRequest,
     CancelAppointmentRequest, CreateAppointmentRequest, ExternalReference, ProblemCode,
@@ -57,7 +62,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::auth::{AuthenticationError, AuthenticationFailure, SchedulingAuthenticator};
+use crate::auth::{
+    Authenticated, AuthenticationError, AuthenticationFailure, SchedulingAuthenticator,
+};
 use crate::metrics::{serve_metrics, Metrics, MetricsState, METRICS_PATH};
 use crate::service::{
     Caller, CommitmentAnswer, DetailAdmission, RefusalCode, SchedulingService, ServiceError,
@@ -71,6 +78,8 @@ use crate::store::{BusyStoreError, PostgresStore};
 
 tokio::task_local! {
     static REQUEST_TRACE: TraceContext;
+    /// Only verified facts for this request's audit. No context supplies authority.
+    pub(crate) static REQUEST_CALL_CONTEXT: OnceCell<CallContextAudit>;
 }
 
 #[derive(Clone)]
@@ -188,12 +197,12 @@ async fn authenticate_busy_source(
     if access_profile.is_some_and(|profile| !valid_identifier(profile)) {
         return Err(HttpError::plain(ProblemCode::RequestInvalid));
     }
-    let token = bearer_token(headers)?;
-    state
-        .authenticator
-        .authenticate_busy_source(token, access_profile)
-        .await
-        .map_err(authentication_problem)
+    authenticate_request(state, headers, |verified| {
+        state
+            .authenticator
+            .authorize_busy_source(verified, access_profile)
+    })
+    .await
 }
 
 fn busy_request_problem(error: BusyRequestError) -> HttpError {
@@ -239,9 +248,12 @@ where
 async fn http_boundary(request: axum::http::Request<axum::body::Body>, next: Next) -> Response {
     let trace = TraceContext::from_headers(request.headers());
     let mut response = REQUEST_TRACE
-        .scope(trace.clone(), async move {
-            normalize_framework_rejection(next.run(request).await, request_problem)
-        })
+        .scope(
+            trace.clone(),
+            REQUEST_CALL_CONTEXT.scope(OnceCell::new(), async move {
+                normalize_framework_rejection(next.run(request).await, request_problem)
+            }),
+        )
         .await;
     trace.apply(response.headers_mut());
     response.headers_mut().insert(
@@ -397,12 +409,11 @@ async fn availability(
     HttpError,
 > {
     let caller_to_audit = if method == Method::GET {
-        let token = bearer_token(&headers)?;
-        state
-            .authenticator
-            .authenticate_availability(token)
-            .await
-            .map_err(|failure| authentication_problem(failure).with_scope_remedy())?
+        authenticate_request(&state, &headers, |verified| {
+            state.authenticator.authenticate_availability(verified)
+        })
+        .await
+        .map_err(HttpError::with_scope_remedy)?
     } else {
         // Axum also answers HEAD through this handler.
         authenticate_read(&state, &headers).await?;
@@ -661,17 +672,8 @@ async fn list_operational_appointments(
         end,
     )
     .map_err(|_| HttpError::plain(ProblemCode::RequestInvalid))?;
-    let token = bearer_token(&headers)?;
-    let authority = state
-        .authenticator
-        .authenticate_operational_read(
-            token,
-            access_profile.as_deref(),
-            filter,
-            state.service.observed_now(),
-        )
-        .await
-        .map_err(authentication_problem)?;
+    let authority =
+        authenticate_operational_read(&state, &headers, access_profile.as_deref(), filter).await?;
     Ok(Json(
         state
             .service
@@ -895,42 +897,97 @@ struct ExplainQuery {
 }
 
 async fn authenticate_read(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpError> {
-    let token = bearer_token(headers)?;
-    state
-        .authenticator
-        .authenticate_read(token)
-        .await
-        .map_err(|failure| authentication_problem(failure).with_scope_remedy())
+    authenticate_request(state, headers, |verified| {
+        state.authenticator.authorize_read(verified)
+    })
+    .await
+    .map_err(HttpError::with_scope_remedy)
+}
+
+async fn authenticate_operational_read(
+    state: &HttpState,
+    headers: &HeaderMap,
+    profile: Option<&str>,
+    filter: crate::operational::OperationalReadFilter,
+) -> Result<crate::operational::AuthorizedOperationalRead, HttpError> {
+    let now = state.service.observed_now();
+    authenticate_request(state, headers, |verified| {
+        state
+            .authenticator
+            .authorize_operational_read(verified, profile, filter, now)
+    })
+    .await
 }
 
 async fn authenticate_appointment_detail(
     state: &HttpState,
     headers: &HeaderMap,
 ) -> Result<(Caller, DetailAdmission), HttpError> {
-    let token = bearer_token(headers)?;
-    state
-        .authenticator
-        .authenticate_appointment_detail(token)
-        .await
-        .map_err(authentication_problem)
+    authenticate_request(state, headers, |verified| {
+        state.authenticator.authorize_appointment_detail(verified)
+    })
+    .await
 }
 
 async fn authenticate_explain(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpError> {
-    let token = bearer_token(headers)?;
-    state
-        .authenticator
-        .authenticate_explain(token)
-        .await
-        .map_err(|failure| authentication_problem(failure).with_scope_remedy())
+    authenticate_request(state, headers, |verified| {
+        state.authenticator.authorize_explain(verified)
+    })
+    .await
+    .map_err(HttpError::with_scope_remedy)
 }
 
 async fn authenticate_mutate(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpError> {
+    authenticate_request(state, headers, |verified| Ok(verified.caller)).await
+}
+
+/// Keep the bearer and its verifying issuer's audience together until the
+/// route admits the caller. A context cannot replace a failed profile check.
+async fn authenticate_request<T>(
+    state: &HttpState,
+    headers: &HeaderMap,
+    authorize: impl FnOnce(Authenticated<'_>) -> Result<T, AuthenticationFailure>,
+) -> Result<T, HttpError> {
     let token = bearer_token(headers)?;
-    state
-        .authenticator
-        .authenticate_mutate(token)
+    let auth = &state.authenticator;
+    let verified = auth
+        .verified_caller(token)
         .await
-        .map_err(authentication_problem)
+        .map_err(authentication_problem)?;
+    let audience = verified.audience;
+    let authority = finish_authentication(headers, authorize(verified))?;
+    if let Some(context) = auth
+        .verify_context(headers, audience, token)
+        .map_err(invalid_context)?
+    {
+        let context = crate::audit::call_context(state.service.audit_hasher(), &context).map_err(
+            |error| {
+                tracing::error!(%error, "the verified call context could not be audited");
+                HttpError::plain(ProblemCode::ServiceUnavailable)
+            },
+        )?;
+        REQUEST_CALL_CONTEXT.with(|slot| {
+            assert!(slot.set(context).is_ok(), "one call context per request");
+        });
+    }
+    Ok(authority)
+}
+
+fn invalid_context(error: CallContextVerificationError) -> HttpError {
+    let mut problem = HttpError::refused(RefusalCode::CallContextInvalid, error.failed_check());
+    problem.note = problem.note.map(|note| note.with_remedy(error.reason()));
+    problem
+}
+
+fn finish_authentication<T>(
+    headers: &HeaderMap,
+    result: Result<T, AuthenticationFailure>,
+) -> Result<T, HttpError> {
+    let authority = result.map_err(authentication_problem)?;
+    refuse_unsupported_acting_for(headers).map_err(|error| {
+        HttpError::refused(RefusalCode::ActingForUnsupported, error.failed_check())
+    })?;
+    Ok(authority)
 }
 
 fn bearer_token(headers: &HeaderMap) -> Result<&str, HttpError> {
@@ -1114,6 +1171,10 @@ struct DevelopmentGrantPeer;
 #[derive(Clone)]
 struct ReplayedRefusal;
 
+/// Record the check without exposing it through the development renderer.
+#[derive(Clone)]
+struct OperatorOnlyRefusal(RefusalNote);
+
 /// One answer from the closed vocabulary, as an HTTP answer: every product
 /// decision and every request-edge rejection renders through the same pinned
 /// document. A refusal of authority also carries the check it failed, which
@@ -1226,7 +1287,11 @@ impl IntoResponse for HttpError {
         }
 
         if let Some(note) = self.note {
-            response.extensions_mut().insert(note);
+            if self.problem == ProblemCode::CallContextInvalid {
+                response.extensions_mut().insert(OperatorOnlyRefusal(note));
+            } else {
+                response.extensions_mut().insert(note);
+            }
         }
         if let Some(declared) = self.declared {
             response.extensions_mut().insert(declared);
@@ -1255,7 +1320,12 @@ async fn record_refusals(
     if response.extensions().get::<ReplayedRefusal>().is_some() {
         return response;
     }
-    if let Some(note) = response.extensions().get::<RefusalNote>().copied() {
+    let extensions = response.extensions();
+    if let Some(note) = extensions.get::<RefusalNote>().copied().or_else(|| {
+        extensions
+            .get::<OperatorOnlyRefusal>()
+            .map(|private| private.0)
+    }) {
         let trace = current_trace();
         let declared = response.extensions().get::<DeclaredScope>();
         if response
@@ -1517,6 +1587,10 @@ mod tests {
             "operation" => {
                 HttpError::refused(RefusalCode::ProfileNotAuthorized, FailedCheck::Operation)
             }
+            "acting-for" => {
+                finish_authentication(&headers_with("registry-acting-for", "canary-party"), Ok(()))
+                    .unwrap_err()
+            }
             "task-grant-missing" => ServiceError::Refused {
                 code: RefusalCode::OperationNotAuthorized,
                 check: FailedCheck::TaskGrantMissing,
@@ -1671,6 +1745,7 @@ mod tests {
             ("token-signature", "token-signature"),
             ("scope", "scope"),
             ("operation", "operation"),
+            ("acting-for", "operation"),
             ("task-grant-missing", "task-grant-missing"),
             ("visibility", "visibility"),
             ("task-grant-lifetime", "task-grant-lifetime"),
@@ -1790,7 +1865,9 @@ mod tests {
         assert_eq!(
             refusals,
             [
+                "acting-for.unsupported",
                 "authentication.refused",
+                "call-context.invalid",
                 "grant.lifetime-too-long",
                 "operation.not-authorized",
                 "platform.task-grant.development-assertion",
@@ -1802,6 +1879,35 @@ mod tests {
                 assert_eq!(code.problem(), *problem);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn call_context_failure_is_operator_only_even_in_development() {
+        use tracing::instrument::WithSubscriber as _;
+
+        let captured = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let recorder = Arc::new(RefusalRecorder::new("scheduling").unwrap());
+        let app = with_refusal_recording(
+            Router::new().route(
+                "/",
+                get(|| async { invalid_context(CallContextVerificationError::MalformedToken) }),
+            ),
+            recorder,
+        )
+        .layer(name_failed_check(Posture::Development));
+        let response = app
+            .oneshot(traced_request("GET", "/"))
+            .with_subscriber(captured.subscriber())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert_eq!(body["code"], "call-context.invalid");
+        assert!(body.get("failedCheck").is_none());
+        assert!(!body.to_string().contains("malformed-token"));
+        let lines = refusal_lines(&captured);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["fields"]["remedy"], "malformed-token");
     }
 
     #[tokio::test]

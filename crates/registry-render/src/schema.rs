@@ -187,11 +187,16 @@ fn install_runtime_constraints(schema: &mut Value) {
                 {"required":["apiKeyRef"], "not":{"required":["oidc"]}}
             ]),
         );
+        auth.insert(
+            "dependentRequired".to_owned(),
+            json!({"callContext": ["oidc"]}),
+        );
     }
     // Absence is described by the optional members, not by null or an empty
     // object that the referenced schemas reject as an explicit value.
     for pointer in [
         "/$defs/AuthenticationRuntime/properties/apiKeyRef",
+        "/$defs/AuthenticationRuntime/properties/callContext",
         "/properties/secretProviders",
     ] {
         schema
@@ -202,6 +207,14 @@ fn install_runtime_constraints(schema: &mut Value) {
     }
     set_audit_destination_constraints(schema);
     set_signing_constraints(schema);
+    schema["allOf"]
+        .as_array_mut()
+        .expect("signing constraints supply the root allOf")
+        .append(
+            registry_platform_config::schema::jwks_document_provider_requirements()
+                .as_array_mut()
+                .expect("JWKS provider requirements are allOf members"),
+        );
     if let Some(definitions) = schema.get_mut("$defs").and_then(Value::as_object_mut) {
         definitions.extend(socket_definitions());
     }
@@ -489,6 +502,7 @@ mod tests {
         let runtime: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
         for pointer in [
             "/$defs/AuthenticationRuntime/properties/apiKeyRef",
+            "/$defs/AuthenticationRuntime/properties/callContext",
             "/properties/secretProviders",
         ] {
             let member = runtime.pointer(pointer).unwrap().as_object().unwrap();
@@ -834,6 +848,58 @@ mod tests {
                 "allowedClients": ["records-service"]
             }}}
         })
+    }
+
+    #[test]
+    fn call_context_is_judged_alike_by_schema_and_reader() {
+        let validator = validator(RUNTIME_SCHEMA_FILE);
+        let temporary = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let path = temporary.path().join("runtime.yaml");
+        let discovery = with(&signing_runtime_document(), "/signing", None);
+        let key = with(
+            &discovery,
+            "/authentication",
+            Some(json!({"apiKeyRef": "secret:file/api.key"})),
+        );
+        let context = json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/context-jwks"}
+        });
+        let member = "/authentication/callContext";
+        let configured = with(&discovery, member, Some(context.clone()));
+        for (document, accepted) in [
+            (key.clone(), true),
+            (with(&discovery, "/secretProviders", None), true),
+            (configured.clone(), true),
+            (with(&discovery, member, Some(Value::Null)), false),
+            (with(&key, member, Some(context)), false),
+            (with(&configured, "/secretProviders", None), false),
+            (
+                with(
+                    &configured,
+                    "/secretProviders",
+                    Some(json!({"environment": {}})),
+                ),
+                false,
+            ),
+        ] {
+            std::fs::write(&path, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+            let check = check_runtime_with_bundle(&path, false, None, None, DEVELOPMENT);
+            assert_eq!(
+                check
+                    .diagnostics
+                    .iter()
+                    .all(|finding| finding.severity != Severity::Error),
+                accepted,
+                "reader: {document}\n{:?}",
+                check.diagnostics
+            );
+            assert_eq!(
+                validator.is_valid(&document),
+                accepted,
+                "schema: {document}"
+            );
+        }
     }
 
     #[test]

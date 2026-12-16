@@ -113,6 +113,11 @@ fn a_membership_only_grant_never_serializes_as_unrestricted() {
     let source = parse_project_yaml(&serde_json::to_vec_pretty(&project).unwrap()).unwrap();
     let serialized = serde_json::to_value(source).unwrap();
     assert_eq!(serialized.pointer(ROWS), project.pointer(ROWS));
+    assert!(
+        serialized["accessProfiles"]["member"]["permissions"]["records"][0]
+            .get("actingFor")
+            .is_none()
+    );
 }
 
 #[test]
@@ -125,6 +130,166 @@ fn a_row_boundary_set_with_a_membership_entry_expands_like_the_inline_form() {
     let named = compile(&named).unwrap();
     assert_eq!(named.access(), inline.access());
     assert_eq!(named.ddl(), inline.ddl());
+}
+
+fn service_profile(profile: &mut Value) {
+    profile["actorKind"] = json!("service");
+    profile["requesterClients"] = json!(["coordinator-permits"]);
+    profile["principalClaim"] = json!("sub");
+}
+
+fn acting_for_record() -> Value {
+    let mut project = project();
+    project["accessProfiles"]["steward"]["principalClaim"] = json!("sub");
+    let member = &mut project["accessProfiles"]["member"];
+    service_profile(member);
+    member["permissions"]["records"][0]["actingFor"] = json!({"sourceLabel":"permits-procedure"});
+    project
+}
+
+fn assert_acting_for_refusal(project: &Value, code: &str) {
+    let failure = compile(project).expect_err("the compiler must refuse this actingFor grant");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(
+                |diagnostic| diagnostic.severity == DiagnosticSeverity::Error
+                    && diagnostic.code == code
+            ),
+        "wanted {code}: {failure:?}"
+    );
+}
+
+#[test]
+fn acting_for_grant_preserves_the_label_after_expansion_and_changes_the_revision() {
+    let mut project = acting_for_record();
+    project["rowBoundarySets"] = json!({"by-organization": project.pointer(ROWS).unwrap()});
+    *project.pointer_mut(ROWS).unwrap() = json!({"rowBoundarySet":"by-organization"});
+    let source = parse_project_yaml(&serde_json::to_vec_pretty(&project).unwrap()).unwrap();
+    let serialized = serde_json::to_value(&source).unwrap();
+    let grant = &serialized["accessProfiles"]["member"]["permissions"]["records"][0];
+    assert_eq!(grant["actingFor"]["sourceLabel"], "permits-procedure");
+    assert_eq!(
+        grant["rowBoundaries"],
+        project["rowBoundarySets"]["by-organization"]
+    );
+
+    let registry = compile_project(&source, &[], CompileProfile::Authoring).unwrap();
+    let facility = &registry.entities()["facility"];
+    let profile = serde_json::to_value(&facility.access_profiles["member"]).unwrap();
+    assert_eq!(profile["actingFor"], grant["actingFor"]);
+    assert_eq!(
+        facility.membership_boundaries["member"][0].membership_entity,
+        "membership"
+    );
+    project["accessProfiles"]["member"]["permissions"]["records"][0]["actingFor"]["sourceLabel"] =
+        json!("renewals-procedure");
+    assert_ne!(registry.revision(), compile(&project).unwrap().revision());
+}
+
+#[test]
+fn acting_for_grant_stays_out_of_the_odrl_export() {
+    let registry = compile(&acting_for_record()).unwrap();
+    let export = registry_breg::odrl_export::export_odrl(&registry, Some("member")).unwrap();
+    let grants = export.coverage["grants"].as_array().unwrap();
+    assert!(grants.iter().any(|grant| grant["operation"] == "get"));
+    for grant in grants
+        .iter()
+        .filter(|grant| matches!(grant["operation"].as_str(), Some("get" | "list")))
+    {
+        assert_eq!(grant["status"], "omitted");
+        assert!(grant["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("membership-boundaries")));
+    }
+}
+
+#[test]
+fn acting_for_grant_requires_an_explicit_service_actor() {
+    for kind in [None, Some("human"), Some("agent")] {
+        let mut project = acting_for_record();
+        let member = &mut project["accessProfiles"]["member"];
+        if let Some(kind) = kind {
+            member["actorKind"] = json!(kind);
+        } else {
+            member.as_object_mut().unwrap().remove("actorKind");
+        }
+        assert_acting_for_refusal(&project, "breg.access-profile.acting-for-not-service");
+    }
+}
+
+#[test]
+fn acting_for_grant_requires_named_clients() {
+    let mut project = acting_for_record();
+    project["accessProfiles"]["member"]
+        .as_object_mut()
+        .unwrap()
+        .remove("requesterClients");
+    assert_acting_for_refusal(&project, "breg.access-profile.acting-for-clients-required");
+}
+
+#[test]
+fn acting_for_grant_requires_membership_even_with_a_claim_boundary() {
+    let mut project = acting_for_record();
+    *project.pointer_mut(ROWS).unwrap() =
+        json!([{"field":"label","claim":"facility-label","operator":"equals"}]);
+    assert_acting_for_refusal(&project, "breg.access-profile.acting-for-unbounded");
+}
+
+#[test]
+fn acting_for_grant_refuses_an_unbounded_sibling_on_the_same_profile() {
+    let mut project = acting_for_record();
+    project["accessProfiles"]["member"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"recordType":"organization","operations":["get"],"readableFields":["name"],
+               "actingFor":{"sourceLabel":"permits-procedure"},"rowBoundaries":"unrestricted"}),
+        );
+    assert_acting_for_refusal(&project, "breg.access-profile.acting-for-unbounded");
+}
+
+#[test]
+fn acting_for_grant_refuses_a_sibling_without_targets() {
+    let mut project = acting_for_record();
+    project["accessProfiles"]["member"]["permissions"]["mandateChecks"] = json!(["membership"]);
+    assert_acting_for_refusal(&project, "breg.access-profile.acting-for-unbounded");
+}
+
+#[test]
+fn acting_for_grant_over_a_non_sub_source_is_refused_at_compile() {
+    let mut project = acting_for_record();
+    project.pointer_mut(DECLARATION).unwrap()["profiles"] = json!(["member", "steward"]);
+    project["accessProfiles"]["steward"]["principalClaim"] = json!("principal");
+    assert_acting_for_refusal(&project, "breg.access-profile.acting-for-principal-claim");
+}
+
+#[test]
+fn acting_for_grant_whose_profile_the_source_does_not_list_is_refused_at_compile() {
+    let mut project = acting_for_record();
+    project.pointer_mut(DECLARATION).unwrap()["profiles"] = json!(["steward"]);
+    assert_refusal(&project, "breg.access.membership-profile-not-listed",
+        "recordTypes[id=facility].accessProfiles[id=member].rowBoundaries[membership=membership:field=organization]");
+}
+
+#[test]
+fn acting_for_grant_requires_one_key_record_type_across_sources() {
+    let mut project = acting_for_record();
+    let mut second = project["recordTypes"]["membership"].clone();
+    second["route"] = json!("appointments");
+    project["recordTypes"]["appointment"] = second;
+    project
+        .pointer_mut(ROWS)
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"field":"organization","membership":"appointment"}));
+    compile(&project).expect("two sources keying organization are usable");
+    project["recordTypes"]["appointment"]["fields"][0]["target"] = json!("facility");
+    project.pointer_mut(ROWS).unwrap()[1]["field"] = json!("id");
+    assert_acting_for_refusal(&project, "breg.access-profile.acting-for-unbounded");
 }
 
 fn shape_is_refused(entry: Value) {
@@ -334,6 +499,47 @@ fn action_project() -> Value {
     project
 }
 
+fn acting_for_action() -> Value {
+    let mut project = action_project();
+    project["recordTypes"]["child"]["hooks"][0]["handler"] =
+        json!({"type":"url","destinationId":"record-events"});
+    let profile = &mut project["accessProfiles"]["registrar"];
+    service_profile(profile);
+    let grant = &mut profile["permissions"]["actions"][0];
+    grant["actingFor"] = json!({"sourceLabel":"permits-procedure"});
+    grant["targets"][0]["rowBoundaries"] = json!([{"field":"id","membership":"membership"}]);
+    grant["targets"][1]["rowBoundaries"] = json!([{"field":"parent","membership":"membership"}]);
+    project
+}
+
+#[test]
+fn acting_for_grant_on_an_immediate_action_preserves_the_label() {
+    let mut project = acting_for_action();
+    let registry = compile_production(&project).unwrap();
+    let grant = &registry.actions().actions[0].permissions[0];
+    let serialized = serde_json::to_value(grant).unwrap();
+    assert_eq!(serialized["actingFor"]["sourceLabel"], "permits-procedure");
+    assert!(!grant.targets.is_empty());
+    assert!(grant
+        .targets
+        .iter()
+        .all(|target| target.membership_boundaries.len() == 1));
+    project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["actingFor"]
+        ["sourceLabel"] = json!("renewals-procedure");
+    assert_ne!(
+        registry.revision(),
+        compile_production(&project).unwrap().revision()
+    );
+}
+
+#[test]
+fn acting_for_grant_refuses_one_unbounded_action_target() {
+    let mut project = acting_for_action();
+    project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
+        ["rowBoundaries"] = json!("unrestricted");
+    assert_acting_for_refusal(&project, "breg.access-profile.acting-for-unbounded");
+}
+
 #[test]
 fn production_admits_a_membership_bound_immediate_action_target() {
     let mut project = action_project();
@@ -372,8 +578,7 @@ fn a_timer_cannot_use_an_action_grant_with_membership() {
         "accessProfiles[id=registrar].permissions.actions[action=register-child].targets[recordType=child].rowBoundaries");
 }
 
-#[test]
-fn production_admits_membership_on_proposal_start_and_lifecycle_targets() {
+fn proposal_project() -> Value {
     let mut project = proposal_hooks_model::source(json!([]));
     let fixture = self::project();
     for id in ["membership", "organization"] {
@@ -388,6 +593,451 @@ fn production_admits_membership_on_proposal_start_and_lifecycle_targets() {
     project["recordTypes"]["target"]["fields"].as_array_mut().unwrap().push(
         json!({"id":"organization","type":"reference","target":"organization","classification":"internal"}),
     );
+    project
+}
+
+fn acting_for_proposal() -> Value {
+    let mut project = proposal_project();
+    let profile = &mut project["accessProfiles"]["clerk"];
+    service_profile(profile);
+    let permissions = &mut profile["permissions"];
+    permissions.as_object_mut().unwrap().remove("records");
+    for kind in ["actions", "proposals"] {
+        let grant = &mut permissions[kind][0];
+        grant["actingFor"] = json!({"sourceLabel":"permits-procedure"});
+        grant["targets"][0]["rowBoundaries"] = json!({"rowBoundarySet":"by-organization"});
+    }
+    project["rowBoundarySets"] =
+        json!({"by-organization":[{"field":"organization","membership":"membership"}]});
+    project
+}
+
+fn stating_profile_project() -> Value {
+    let mut project = acting_for_proposal();
+    project["actions"]["rename"] = project["actions"]["correct-name"].clone();
+    let permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
+    permissions["records"] = json!([
+        {"recordType":"target","operations":["get"],"readableFields":["name"],
+         "rowBoundaries":{"rowBoundarySet":"by-organization"},"actingFor":{"sourceLabel":"directory"}},
+        {"recordType":"organization","operations":["get"],"readableFields":["name"],
+         "rowBoundaries":[{"field":"id","membership":"membership"}],"actingFor":{"sourceLabel":"directory"}}
+    ]);
+    for kind in ["actions", "proposals"] {
+        let grants = permissions[kind].as_array_mut().unwrap();
+        let mut sibling = grants[0].clone();
+        sibling["action"] = json!("rename");
+        grants.push(sibling);
+    }
+    permissions["proposals"][0]["actingFor"]["sourceLabel"] = json!("renewals-procedure");
+    project
+}
+
+const MISSING_ACTING_FOR: &str = "this grant has no actingFor. On a profile that accepts a stated actor every Record, Action and Proposal grant carries actingFor. Add it, or move the grant to a separate profile";
+
+fn assert_stating_profile_refusal(failure: CompileFailure, path: &str, message: &str) {
+    let diagnostic = failure
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == "breg.access-profile.acting-for-unbounded" && d.path == path)
+        .unwrap_or_else(|| panic!("expected acting-for-unbounded at {path}: {failure:?}"));
+    assert_eq!(diagnostic.severity, DiagnosticSeverity::Error);
+    assert_eq!(diagnostic.message, message);
+}
+
+#[test]
+fn a_stating_profile_with_a_grant_without_acting_for_is_refused_at_compile() {
+    for (kind, selector) in [
+        ("records", "recordType=target"),
+        ("actions", "action=correct-name"),
+        ("proposals", "action=correct-name"),
+    ] {
+        let path = format!("project.accessProfiles[id=clerk].permissions.{kind}[{selector}]");
+        let mut project = stating_profile_project();
+        let grants = &project["accessProfiles"]["clerk"]["permissions"][kind];
+        let mut unmarked = grants[0].clone();
+        unmarked.as_object_mut().unwrap().remove("actingFor");
+        let marked = &grants[1];
+        for entries in [
+            json!([unmarked, marked]),
+            json!([marked, unmarked]),
+            // Only the other kinds of grant carry a marker.
+            json!([unmarked]),
+        ] {
+            project["accessProfiles"]["clerk"]["permissions"][kind] = entries;
+            assert_stating_profile_refusal(
+                compile(&project).unwrap_err(),
+                &path,
+                MISSING_ACTING_FOR,
+            );
+        }
+    }
+}
+
+#[test]
+fn stating_profile_diagnostics_do_not_render_malformed_grant_references() {
+    let mut project = stating_profile_project();
+    let permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
+    for (kind, key) in [
+        ("records", "recordType"),
+        ("actions", "action"),
+        ("proposals", "action"),
+    ] {
+        let grant = &mut permissions[kind][0];
+        grant.as_object_mut().unwrap().remove("actingFor");
+        grant[key] = json!("CANARY SECRET VALUE");
+    }
+    permissions["proposals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("party");
+    let failure = compile(&project).unwrap_err();
+    assert!(!format!("{failure:?}").contains("CANARY SECRET VALUE"));
+}
+
+#[test]
+fn a_module_cannot_add_an_unmarked_record_grant_to_a_stating_profile() {
+    let mut project = acting_for_record();
+    project["modules"] = json!({"directory": {"version": "1"}});
+    let source = parse_project_yaml(&serde_json::to_vec(&project).unwrap()).unwrap();
+    let module = registry_breg::contract::parse_module_yaml(
+        br#"{
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule",
+            "id":"directory","version":"1",
+            "extendRecordTypes":{"organization":{"accessProfiles":{"member":{
+                "principalClaim":"sub","requiredScopes":["records:read","membership:use"],
+                "operations":["get"],"readableFields":["name"],
+                "rowBoundaries":[{"field":"id","membership":"membership"}]
+            }}}}
+        }"#,
+    )
+    .unwrap();
+    assert_stating_profile_refusal(
+        compile_project(&source, &[module], CompileProfile::Authoring).unwrap_err(),
+        "project.accessProfiles[id=member].permissions.records[recordType=organization]",
+        MISSING_ACTING_FOR,
+    );
+}
+
+#[test]
+fn a_proposal_grant_not_bound_to_the_owner_on_a_stating_profile_is_refused_at_compile() {
+    for party in [None, Some("subject")] {
+        let mut project = acting_for_proposal();
+        project["actions"]["correct-name"]["execution"]["proposal"]["subject"] =
+            json!({"input":"value"});
+        let grant = &mut project["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+        grant["operations"] = json!(["get"]);
+        grant.as_object_mut().unwrap().remove("writableAttachments");
+        if let Some(party) = party {
+            grant["party"] = json!(party);
+        } else {
+            grant.as_object_mut().unwrap().remove("party");
+        }
+        assert_stating_profile_refusal(
+            compile(&project).unwrap_err(),
+            "project.accessProfiles[id=clerk].permissions.proposals[action=correct-name].party",
+            "bind this Proposal grant to party: owner. Under a stated actor a grant bound to no party, or to the subject, cannot keep one actor's Proposal from another",
+        );
+    }
+}
+
+#[test]
+fn grants_of_one_stating_profile_may_name_different_source_labels() {
+    let registry = compile_production(&stating_profile_project()).unwrap();
+    let record = &registry.entities()["target"].access_profiles["clerk"];
+    let action = registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "correct-name")
+        .unwrap();
+    let registry_breg::model::CompiledActionExecution::Proposal { proposal } = &action.execution
+    else {
+        panic!("expected a Proposal");
+    };
+    let start = &action.permissions[0];
+    let lifecycle = &proposal.permissions[0];
+    for (marker, label) in [
+        (&record.acting_for, "directory"),
+        (&start.acting_for, "permits-procedure"),
+        (&lifecycle.acting_for, "renewals-procedure"),
+    ] {
+        assert_eq!(marker.as_ref().unwrap().source_label, label);
+    }
+    assert_eq!(
+        lifecycle.party,
+        Some(registry_breg::model::ProposalParty::Owner)
+    );
+}
+
+#[test]
+fn acting_for_source_label_rejects_blank_and_overlong_values_on_each_grant_kind() {
+    let overlong_ascii = "a".repeat(257);
+    let overlong_multibyte = format!("{}a", "é".repeat(128));
+    assert_eq!(overlong_ascii.len(), 257);
+    assert_eq!(overlong_multibyte.len(), 257);
+    assert_eq!(overlong_multibyte.chars().count(), 129);
+
+    let cases = [
+        ("empty", ""),
+        ("spaces", "   "),
+        ("257 ascii bytes", overlong_ascii.as_str()),
+        ("257 multibyte bytes", overlong_multibyte.as_str()),
+    ];
+    for (kind, selector) in [
+        ("records", "recordType=target"),
+        ("actions", "action=correct-name"),
+        ("proposals", "action=correct-name"),
+    ] {
+        let expected_path = format!(
+            "project.accessProfiles[id=clerk].permissions.{kind}[{selector}].actingFor.sourceLabel"
+        );
+        for (case_name, label) in cases {
+            let mut project = stating_profile_project();
+            project["accessProfiles"]["clerk"]["permissions"][kind][0]["actingFor"]
+                ["sourceLabel"] = json!(label);
+            let failure =
+                compile(&project).expect_err(&format!("expected refusal for {kind} ({case_name})"));
+            let diagnostic = failure
+                .diagnostics()
+                .iter()
+                .find(|d| {
+                    d.code == "breg.acting-for.source-label-invalid" && d.path == expected_path
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected breg.acting-for.source-label-invalid at {expected_path} for {kind} ({case_name}): {failure:?}"
+                    )
+                });
+            assert_eq!(diagnostic.severity, DiagnosticSeverity::Error);
+            assert_eq!(
+                diagnostic.message,
+                "a statement source label must be nonblank and at most 256 UTF-8 bytes"
+            );
+        }
+    }
+}
+
+#[test]
+fn acting_for_source_label_accepts_256_utf8_bytes_and_preserves_authored_text() {
+    let max_ascii = "a".repeat(256);
+    let max_multibyte = "é".repeat(128);
+    assert_eq!(max_ascii.len(), 256);
+    assert_eq!(max_multibyte.len(), 256);
+    assert_eq!(max_multibyte.chars().count(), 128);
+
+    for (case_name, label) in [
+        ("256 ascii bytes", max_ascii.as_str()),
+        ("256 multibyte bytes", max_multibyte.as_str()),
+        ("exact authored newline", " permits\nprocedure "),
+    ] {
+        let mut project = stating_profile_project();
+        for kind in ["records", "actions", "proposals"] {
+            project["accessProfiles"]["clerk"]["permissions"][kind][0]["actingFor"]
+                ["sourceLabel"] = json!(label);
+        }
+        let registry = compile_production(&project)
+            .unwrap_or_else(|failure| panic!("expected {case_name} to compile: {failure:?}"));
+        let record = &registry.entities()["target"].access_profiles["clerk"];
+        let action = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == "correct-name")
+            .unwrap();
+        let registry_breg::model::CompiledActionExecution::Proposal { proposal } =
+            &action.execution
+        else {
+            panic!("expected a Proposal");
+        };
+        let start = &action.permissions[0];
+        let lifecycle = &proposal.permissions[0];
+        for marker in [&record.acting_for, &start.acting_for, &lifecycle.acting_for] {
+            assert_eq!(
+                marker.as_ref().unwrap().source_label,
+                label,
+                "exact authored value must be preserved for {case_name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn acting_for_source_label_refuses_forbidden_display_character_at_decode() {
+    for kind in ["records", "actions", "proposals"] {
+        let mut project = stating_profile_project();
+        project["accessProfiles"]["clerk"]["permissions"][kind][0]["actingFor"]["sourceLabel"] =
+            json!("permits\u{202e}procedure");
+        let failure = parse_project_yaml(&serde_json::to_vec_pretty(&project).unwrap())
+            .expect_err("forbidden display character must be refused at decode");
+        let expected_path =
+            format!("project.accessProfiles.clerk.permissions.{kind}[0].actingFor.sourceLabel");
+        let diagnostic = failure
+            .diagnostics()
+            .iter()
+            .find(|d| d.code == "config.invalid-value" && d.path == expected_path)
+            .unwrap_or_else(|| {
+                panic!("expected config.invalid-value at {expected_path} for {kind}: {failure:?}")
+            });
+        assert_eq!(diagnostic.severity, DiagnosticSeverity::Error);
+    }
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn acting_for_source_label_schema_uses_display_text() {
+    let documents = registry_breg::schema::documents().unwrap();
+    let schema: Value =
+        serde_json::from_str(&documents[registry_breg::schema::REGISTRY_PROJECT_SCHEMA_FILE])
+            .unwrap();
+    assert_eq!(
+        schema["$defs"]["ActingForSource"]["properties"]["sourceLabel"],
+        json!({"$ref": "#/$defs/DisplayText"})
+    );
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn authoring_schema_validates_acting_for_grants_and_mandate_checks() {
+    let documents = registry_breg::schema::documents().expect("authoring schemas generate");
+    let schema: Value =
+        serde_json::from_str(&documents[registry_breg::schema::REGISTRY_PROJECT_SCHEMA_FILE])
+            .expect("the project schema is JSON");
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .expect("the project schema compiles as 2020-12");
+
+    let mut valid = stating_profile_project();
+    assert!(
+        validator.is_valid(&valid),
+        "stating_profile_project() Record, Action, and Proposal actingFor grants must validate"
+    );
+
+    valid["accessProfiles"]["checker"] = json!({
+        "actorKind": "service",
+        "principalClaim": "sub",
+        "requiredScopes": ["mandate:check"],
+        "permissions": {"mandateChecks": ["membership"]}
+    });
+    assert!(
+        validator.is_valid(&valid),
+        "mandateChecks list of LocalId values must validate"
+    );
+
+    for kind in ["records", "actions", "proposals"] {
+        for (case_name, malformed) in [
+            ("missing sourceLabel", json!({})),
+            (
+                "unknown key",
+                json!({"sourceLabel": "permits-procedure", "extra": true}),
+            ),
+            ("non-string sourceLabel", json!({"sourceLabel": 1})),
+            ("null actingFor", json!(null)),
+            ("non-object actingFor", json!("permits-procedure")),
+            (
+                "forbidden display character",
+                json!({"sourceLabel": "permits\u{202e}procedure"}),
+            ),
+        ] {
+            let mut invalid = stating_profile_project();
+            invalid["accessProfiles"]["clerk"]["permissions"][kind][0]["actingFor"] = malformed;
+            assert!(
+                !validator.is_valid(&invalid),
+                "expected {kind} grant to fail schema for {case_name}"
+            );
+        }
+    }
+
+    for (case_name, malformed) in [
+        ("non-array", json!("membership")),
+        ("null", json!(null)),
+        ("non-LocalId", json!(["NotLocalId"])),
+        ("duplicate", json!(["membership", "membership"])),
+        ("non-string item", json!([1])),
+    ] {
+        let mut invalid = valid.clone();
+        invalid["accessProfiles"]["checker"]["permissions"]["mandateChecks"] = malformed;
+        assert!(
+            !validator.is_valid(&invalid),
+            "expected mandateChecks to fail schema for {case_name}"
+        );
+    }
+}
+
+#[test]
+fn an_unmarked_service_profile_can_still_hold_a_proposal_grant_without_a_party() {
+    let mut project = stating_profile_project();
+    let permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
+    for kind in ["records", "actions", "proposals"] {
+        for grant in permissions[kind].as_array_mut().unwrap() {
+            grant.as_object_mut().unwrap().remove("actingFor");
+        }
+    }
+    permissions["proposals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("party");
+    compile_production(&project)
+        .expect("an ordinary service need not bind the Proposal to its owner");
+}
+
+#[test]
+fn acting_for_grants_on_proposal_start_and_lifecycle_preserve_the_label() {
+    let project = acting_for_proposal();
+    let registry = compile_production(&project).unwrap();
+    let action = &registry.actions().actions[0];
+    let registry_breg::model::CompiledActionExecution::Proposal { proposal } = &action.execution
+    else {
+        panic!("expected a Proposal");
+    };
+    for (kind, grant) in [
+        (
+            "actions",
+            serde_json::to_value(&action.permissions[0]).unwrap(),
+        ),
+        (
+            "proposals",
+            serde_json::to_value(&proposal.permissions[0]).unwrap(),
+        ),
+    ] {
+        assert_eq!(grant["actingFor"]["sourceLabel"], "permits-procedure");
+        assert_eq!(
+            grant["targets"][0]["membershipBoundaries"][0]["membershipRecordType"],
+            "membership"
+        );
+        let mut changed = project.clone();
+        changed["accessProfiles"]["clerk"]["permissions"][kind][0]["actingFor"]["sourceLabel"] =
+            json!("renewals-procedure");
+        assert_ne!(
+            registry.revision(),
+            compile_production(&changed).unwrap().revision()
+        );
+    }
+}
+
+#[test]
+fn acting_for_grant_refuses_actions_and_proposals_without_targets() {
+    for kind in ["actions", "proposals"] {
+        let mut project = acting_for_proposal();
+        project["accessProfiles"]["clerk"]["permissions"][kind][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("targets");
+        assert_acting_for_refusal(&project, "breg.access-profile.acting-for-unbounded");
+    }
+}
+
+#[test]
+fn acting_for_grant_refuses_an_unbounded_proposal_target() {
+    let mut project = acting_for_proposal();
+    project["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"][0]
+        ["rowBoundaries"] = json!("unrestricted");
+    assert_acting_for_refusal(&project, "breg.access-profile.acting-for-unbounded");
+}
+
+#[test]
+fn production_admits_membership_on_proposal_start_and_lifecycle_targets() {
+    let mut project = proposal_project();
     for permission in ["actions", "proposals"] {
         let mut candidate = project.clone();
         candidate["accessProfiles"]["clerk"]["permissions"][permission][0]["targets"][0]
@@ -663,6 +1313,153 @@ fn project_with_validity(validity: Value) -> Value {
     fields.push(json!({"id": "valid-until", "type": "timestamp", "classification": "internal"}));
     project.pointer_mut(DECLARATION).unwrap()["validity"] = validity;
     project
+}
+
+fn membership_patch_project(mode: &str, rows: &Value) -> Value {
+    let mut project = project_with_validity(json!({"from":"valid-from","until":"valid-until"}));
+    let source = &mut project["recordTypes"]["membership"];
+    source.as_object_mut().unwrap().remove("accessRequirements");
+    let mut stewardship = source.clone();
+    stewardship["route"] = json!("stewardships");
+    project["recordTypes"]["stewardship"] = stewardship;
+
+    let member = &mut project["accessProfiles"]["member"];
+    member["principalClaim"] = json!("sub");
+    member["requiredScopes"] = json!("unrestricted");
+    member["requesterClients"] = json!(["bounded-client"]);
+    let targets = json!([{"recordType":"membership","rowBoundaries":rows}]);
+    let mut execution = json!({"mode":mode});
+    if mode == "proposal" {
+        execution["proposal"] = json!({
+            "review":{"type":"none"}, "application":{"mode":"manual"},
+            "retention":{"mode":"operator-erase"}
+        });
+        member["permissions"]["actions"] = json!([{
+            "action":"change-membership","operations":["start"],"targets":targets
+        }]);
+        member["permissions"]["proposals"] = json!([{
+            "action":"change-membership","operations":["get","submit","apply"],
+            "party":"owner","targets":targets
+        }]);
+    } else {
+        member["permissions"]["actions"] = json!([{
+            "action":"change-membership","operations":["invoke"],"results":["membership"],
+            "targets":targets
+        }]);
+    }
+    project["actions"] = json!({"change-membership":{
+        "execution":execution,
+        "inputs":[{"id":"membership","type":"reference","target":"membership",
+                   "required":true,"classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{
+            "id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+            "set":{"active":{"value":false}}
+        }]}
+    }});
+    project
+}
+
+const PATCH_TARGET: &str = "accessProfiles[id=member].permissions.actions[action=change-membership].targets[recordType=membership]";
+const PROPOSAL_TARGET: &str = "accessProfiles[id=member].permissions.proposals[action=change-membership].targets[recordType=membership]";
+const SCOPELESS_WRITE: &str = "breg.access.scopeless-membership-source-write";
+
+fn patch_errors(project: &Value) -> Vec<String> {
+    match compile_production(project) {
+        Ok(_) => Vec::new(),
+        Err(failure) => failure
+            .diagnostics()
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error)
+            .map(|d| format!("{} at {}", d.code, d.path))
+            .collect(),
+    }
+}
+
+fn target_errors(mode: &str, code: &str) -> Vec<String> {
+    let mut errors = vec![format!("{code} at {PATCH_TARGET}.rowBoundaries")];
+    if mode == "proposal" {
+        errors.push(format!("{code} at {PROPOSAL_TARGET}.rowBoundaries"));
+    }
+    errors
+}
+
+#[test]
+fn a_scopeless_profile_may_run_a_revoke_only_action() {
+    let mut failures = Vec::new();
+    for mode in ["immediate", "proposal"] {
+        let stewardship = json!([{"field":"organization","membership":"stewardship"}]);
+        for rows in [
+            json!([{"field":"principal","claim":"sub","operator":"equals"}]),
+            stewardship.clone(),
+        ] {
+            let mut project = membership_patch_project(mode, &rows);
+            let errors = patch_errors(&project);
+            if !errors.is_empty() {
+                failures.push((mode, rows, errors));
+            }
+            project["accessProfiles"]["member"]["requiredScopes"] = json!(["membership:manage"]);
+            compile_production(&project).expect("a scoped profile may revoke membership");
+        }
+        // A stewardship boundary alone cannot authorize reactivation without scopes.
+        let mut project = membership_patch_project(mode, &stewardship);
+        project["actions"]["change-membership"]["plan"]["effects"][0]["set"]["active"]["value"] =
+            json!(true);
+        assert_eq!(patch_errors(&project), target_errors(mode, SCOPELESS_WRITE));
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn a_scopeless_revoke_only_target_left_unrestricted_is_refused() {
+    for rows in [
+        json!("unrestricted"),
+        json!([{"field":"principal","claim":"team","operator":"equals"}]),
+    ] {
+        for mode in ["immediate", "proposal"] {
+            let mut project = membership_patch_project(mode, &rows);
+            let expected = target_errors(mode, SCOPELESS_WRITE);
+            assert_eq!(patch_errors(&project), expected, "{mode} {rows}");
+            project["accessProfiles"]["member"]
+                .as_object_mut()
+                .unwrap()
+                .remove("requesterClients");
+            let mut open = target_errors(mode, "breg.access.open-write-without-principal-boundary");
+            open.extend(expected);
+            assert_eq!(patch_errors(&project), open, "open {mode} {rows}");
+        }
+    }
+}
+
+#[test]
+fn a_plan_clearing_a_validity_field_grants_authority() {
+    // The member reads facilities through this source and writes it through a
+    // claim on the row. Both source-write checks must see the cleared field.
+    let rows = json!([{"field":"principal","claim":"sub","operator":"equals"}]);
+    let mut failures = Vec::new();
+    for field in ["valid-until", "valid-from"] {
+        let mut project = membership_patch_project("immediate", &rows);
+        let effect = &mut project["actions"]["change-membership"]["plan"]["effects"][0];
+        effect.as_object_mut().unwrap().remove("set");
+        effect["clear"] = json!([field]);
+        for scopes in [json!(["membership:manage"]), json!("unrestricted")] {
+            project["accessProfiles"]["member"]["requiredScopes"] = scopes.clone();
+            let mut expected = vec![
+                format!("breg.access.membership-source-key-write at {PATCH_TARGET}"),
+                format!("breg.access.membership-source-write at {PATCH_TARGET}"),
+            ];
+            if scopes == "unrestricted" {
+                expected.extend(target_errors("immediate", SCOPELESS_WRITE));
+            }
+            let actual = patch_errors(&project);
+            if actual != expected {
+                failures.push((field, scopes, actual, expected));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "field, scopes, actual, expected: {failures:#?}"
+    );
 }
 
 #[test]

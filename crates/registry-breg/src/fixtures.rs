@@ -1936,6 +1936,7 @@ fn action_profile_from_grant(
         .ok_or(FixtureError::AuthorityWideningRefused)?;
     Ok(AccessProfileSource {
         id: grant.profile_id.clone(),
+        acting_for: grant.acting_for.clone(),
         display: Default::default(),
         default: grant.default,
         actor_kind: grant.actor_kind,

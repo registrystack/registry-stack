@@ -40,8 +40,9 @@ use registry_evidence::{
     problem::ProblemCode,
     rhai_runtime::{DerivedConceptValue, DerivedValue},
     runtime::{
-        pack_source_failure, validate_secret_material, AuditInitializationFault, EvidenceRuntime,
-        RuntimeInitializationError, SigningInitializationFault,
+        pack_source_failure, validate_secret_material, AuditInitializationFault,
+        CallContextInitializationFault, EvidenceRuntime, RuntimeInitializationError,
+        SigningInitializationFault,
     },
     selector::{
         resolve_offline_fixture_authorization, resolve_offline_fixture_subjects,
@@ -133,6 +134,7 @@ enum CommandError {
     /// A missing Transit socket, a retired key version, and a key that is not
     /// the governed one each need a different fix, so each names itself.
     Signing(SigningInitializationFault),
+    CallContext(CallContextInitializationFault),
     /// The configured audit destination was not proven persistent.
     ///
     /// The fault names the side that failed and nothing else. Neither the
@@ -166,6 +168,7 @@ impl fmt::Display for CommandError {
             Self::Signing(fault) => {
                 write!(formatter, "runtime signing initialization failed: {fault}")
             }
+            Self::CallContext(fault) => fmt::Display::fmt(fault, formatter),
             Self::AuditRoot(fault) => write!(formatter, "audit destination check failed: {fault}"),
             Self::Service(reason) => write!(formatter, "service failed: {reason}"),
             Self::SourceBinding(error) => write!(
@@ -1546,6 +1549,17 @@ fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
                 );
             }
         }
+        CommandError::CallContext(fault) => {
+            let action = "Check the Session public key set under secretProviders.file.root, then run the check again.";
+            match fault {
+                CallContextInitializationFault::Unavailable => unavailable(
+                    check, "evidence.deployment.unavailable", fault.to_string(), action,
+                ),
+                CallContextInitializationFault::Invalid => check.push_deployment(
+                    Severity::Error, "evidence.deployment.invalid-input", fault.to_string(), action,
+                ),
+            }
+        }
         CommandError::AuditRoot(fault) => check.push_deployment(
             Severity::Error,
             "evidence.deployment.audit-outside-root",
@@ -1685,6 +1699,7 @@ fn runtime_initialization_error(error: RuntimeInitializationError) -> CommandErr
             CommandError::Audit("runtime audit initialization failed", fault)
         }
         RuntimeInitializationError::Signing(fault) => CommandError::Signing(fault),
+        RuntimeInitializationError::CallContext(fault) => CommandError::CallContext(fault),
         RuntimeInitializationError::Source(error) => CommandError::SourceBinding(error),
         RuntimeInitializationError::ChannelSource { pointer, cause } => {
             tracing::error!(%pointer, cause, "an Evidence source is on the wrong acquisition channel");

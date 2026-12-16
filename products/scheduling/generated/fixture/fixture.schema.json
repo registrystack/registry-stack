@@ -407,6 +407,7 @@
               "description": "A public problem code, exactly as a caller would receive it.",
               "enum": [
                 "access-profile.ambiguous",
+                "acting-for.unsupported",
                 "authentication.refused",
                 "booking.duplicate-active",
                 "cancellation.cutoff-passed",

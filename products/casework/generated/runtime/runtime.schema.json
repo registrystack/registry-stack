@@ -129,6 +129,10 @@
     "AuthenticationConfig": {
       "additionalProperties": false,
       "properties": {
+        "callContext": {
+          "$ref": "#/$defs/CallContextVerifierConfig",
+          "description": "Session's signed call context verifier. Omit to ignore Txn-Token."
+        },
         "oidc": {
           "$ref": "#/$defs/OidcConfig"
         }
@@ -225,6 +229,47 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "CallContextVerifierConfig": {
+      "additionalProperties": false,
+      "description": "A product's `authentication.callContext` block for verifying Session's\nsigned call context independently of the access token issuer.",
+      "properties": {
+        "jwksSource": {
+          "additionalProperties": false,
+          "description": "The mounted public key set for Session's call context signatures.",
+          "properties": {
+            "documentRef": {
+              "$ref": "#/$defs/SecretReference",
+              "description": "A `secret:file/` reference to the mounted public JWKS document.",
+              "pattern": "^secret:file/"
+            },
+            "type": {
+              "enum": [
+                "static"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "documentRef"
+          ],
+          "type": "object"
+        },
+        "trustDomain": {
+          "$ref": "#/$defs/Url",
+          "description": "Session's public origin exactly as signed in `aud`. Use the canonical\nHTTP or HTTPS origin with no path, trailing slash or default port.",
+          "not": {
+            "pattern": "^https://.*:443$|^http://.*:80$"
+          },
+          "pattern": "^https?://[^A-Z/?#]+$"
+        }
+      },
+      "required": [
+        "trustDomain",
+        "jwksSource"
+      ],
       "type": "object"
     },
     "CaseworkIssuer": {
@@ -1095,6 +1140,19 @@
           },
           "authentication": {
             "properties": {
+              "callContext": {
+                "properties": {
+                  "jwksSource": {
+                    "properties": {
+                      "documentRef": {
+                        "not": {
+                          "pattern": "^secret:env/"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "oidc": {
                 "properties": {
                   "issuers": {
@@ -1225,6 +1283,19 @@
           },
           "authentication": {
             "properties": {
+              "callContext": {
+                "properties": {
+                  "jwksSource": {
+                    "properties": {
+                      "documentRef": {
+                        "not": {
+                          "pattern": "^secret:file/"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "oidc": {
                 "properties": {
                   "issuers": {

@@ -466,7 +466,7 @@ use the same package and recorded digest.
 | `trust/https-ca.pem`, `trust/postgres-ca.pem` | Trust roots for the HTTPS and PostgreSQL certificates |
 | `postgres/server.crt`, `postgres/server.key`, `postgres/bootstrap-password`, `postgres/thunderid-password` | TLS pair for DNS name `postgres`, database admin password and ThunderID database password |
 | `postgres/schema/` | Four schema files from the pinned ThunderID image, staged below |
-| `session/secrets/` | Owner-only `registrar-client` and `audit-key` |
+| `session/secrets/` | Owner-only `registrar-client`, `audit-key` and `call-context.jwk` |
 | `breg/runtime/` | The serving copy [`stage-runtime.sh`](stage-runtime.sh) makes from `breg/admin/` after activation: `runtime.yaml`, sealed `package/`, and owner-only `secrets/` with only the serving database URL, database CA, cursor key and audit key |
 | `breg/admin/` | Same runtime file and package, separately staged for the explicit BReg admin commands. Also provide `admin-database-url` and the migration database URL in `secrets/`. |
 | `breg/rehearsal/` | Schema-test runtime, secrets and `credentials.yaml` for a separate database, used once to build the package |
@@ -525,6 +525,26 @@ mkdir -p "$REFERENCE_CONFIG"/{postgres/schema,session/secrets,session/audit,breg
   "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,browser-passwords,gateway,gateway-checked,relay}
 node "$RECIPE/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG" "$YAML_MODULE" "$PREVIEW/project"
 ```
+
+The browser function requires Session to sign call contexts. The generator
+writes a fresh private P-256 JWK with `alg: ES256` and a unique `kid` for
+this run only. Compose mounts it read-only for Session at
+`/run/session-secrets/call-context.jwk`, matching `callContext.signingKeyRef`.
+For a separate deployment, provision a dedicated key there with mode `0600`
+owned by Session. Keep it separate from sign-in, token exchange, service
+identity and product signing keys.
+
+To export the public set, run this command with the Session runtime and
+its secrets mounted at the same paths as in the Session container.
+
+```bash
+registry-session --runtime-config /run/reference/session.yaml --posture production call-context public-jwks
+```
+
+Share only the public JWKS on standard output after exit 0. Configure each
+receiving product separately for verification. This recipe prepares the
+Session signer only.
+
 BReg URLs target `postgres:5432`; runtime and migration use different roles and
 passwords and point at the same registry database. BReg's CA file carries
 `postgres-ca.pem`. Configure the local browser to resolve

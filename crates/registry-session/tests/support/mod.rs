@@ -20,6 +20,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use registry_platform_crypto::jws::{parse_compact_jws, JwsLimits};
 use registry_platform_crypto::{PrivateJwk, PublicJwk};
+use registry_platform_oidc::call_context::CallContextVerifier;
 use registry_platform_oidc::POSTURE_CLAIM;
 use registry_platform_posture::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_testing::fixtures;
@@ -124,6 +125,16 @@ struct SignedClient {
 
 pub const EXCHANGE_CLIENT: &str = "session-exchange";
 
+fn write_private_jwk(secrets: &Path, name: &str, key: &PrivateJwk) {
+    let mut private = serde_json::to_value(key.public()).expect("public key document");
+    private["d"] = json!(key.d.as_deref().expect("private fixture scalar"));
+    write_secret(
+        secrets,
+        name,
+        &serde_json::to_vec(&private).expect("key document"),
+    );
+}
+
 pub fn external_kind(
     issuer: &FakeIssuer,
     secrets: &Path,
@@ -142,13 +153,7 @@ pub fn external_kind(
         ("external-sign-in-key", key),
         ("external-exchange-key", &exchange_key),
     ] {
-        let mut private = serde_json::to_value(key.public()).expect("public key document");
-        private["d"] = json!(key.d.as_deref().expect("private fixture scalar"));
-        write_secret(
-            secrets,
-            name,
-            &serde_json::to_vec(&private).expect("key document"),
-        );
+        write_private_jwk(secrets, name, key);
     }
     let member = if client == STAFF_CLIENT {
         "staff"
@@ -1254,28 +1259,45 @@ impl std::io::Write for AuditSink {
     }
 }
 
+struct TestClockState {
+    elapsed: std::time::Duration,
+    wall_base: time::OffsetDateTime,
+}
+
 /// A clock that moves only when a test advances it.
 pub struct TestClock {
     start: std::time::Instant,
-    elapsed: Mutex<std::time::Duration>,
+    state: Mutex<TestClockState>,
 }
 
 impl TestClock {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             start: std::time::Instant::now(),
-            elapsed: Mutex::new(std::time::Duration::ZERO),
+            state: Mutex::new(TestClockState {
+                elapsed: std::time::Duration::ZERO,
+                wall_base: time::OffsetDateTime::now_utc(),
+            }),
         })
     }
 
     pub fn advance(&self, by: std::time::Duration) {
-        *self.elapsed.lock().expect("lock") += by;
+        self.state.lock().expect("lock").elapsed += by;
+    }
+
+    pub fn set_wall_base(&self, base: time::OffsetDateTime) {
+        self.state.lock().expect("lock").wall_base = base.to_offset(time::UtcOffset::UTC);
     }
 }
 
 impl registry_session::clock::Clock for TestClock {
     fn now(&self) -> std::time::Instant {
-        self.start + *self.elapsed.lock().expect("lock")
+        self.start + self.state.lock().expect("lock").elapsed
+    }
+
+    fn wall_now(&self) -> time::OffsetDateTime {
+        let state = self.state.lock().expect("lock");
+        state.wall_base + state.elapsed
     }
 }
 
@@ -1415,6 +1437,8 @@ pub struct Harness {
     /// The review listener's base URL, when source reads are configured.
     pub review: Option<String>,
     pub machine: Option<String>,
+    /// Public verifier for signed `Txn-Token` call contexts when configured.
+    pub call_context_verifier: Option<CallContextVerifier>,
     pub http: reqwest::Client,
     pub directory: TempDir,
     pub audit_path: PathBuf,
@@ -1453,22 +1477,28 @@ audit:\n  hashKeyRef: secret:file/audit-key\n  path: {audit}\n",
     )
 }
 
+pub const CALL_CONTEXT_BLOCK: &str =
+    "callContext:\n  signingKeyRef: secret:file/call-context-key\n";
+
 /// `text` with a pass listener at `pass` and a `renew` function the citizen
 /// and staff may call from a page, reaching the `permits` product through the
 /// BReg module and the `casework` product through the Casework module.
 fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::SocketAddr) -> String {
     let check_line = format!("checkListener: \"{check}\"\n");
     assert!(text.contains(&check_line) && text.contains("pages:\n"));
-    text.replace(
-        &check_line,
-        &format!("{check_line}passCheckListener: \"{pass}\"\n"),
-    )
-    .replace(
-        "pages:\n",
-        "functions:\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
-         asCaller: [{product: permits, module: breg}, {product: casework, module: casework}]\n      \
-         callers:\n        page:\n          \
-         signIns: [citizen, staff]\npages:\n",
+    format!(
+        "{}{CALL_CONTEXT_BLOCK}",
+        text.replace(
+            &check_line,
+            &format!("{check_line}passCheckListener: \"{pass}\"\n"),
+        )
+        .replace(
+            "pages:\n",
+            "functions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
+             asCaller: [{product: permits, module: breg}, {product: casework, module: casework}]\n      \
+             callers:\n        page:\n          \
+             signIns: [citizen, staff]\npages:\n",
+        )
     )
 }
 
@@ -1503,8 +1533,18 @@ fn with_source_reads(
 }
 
 fn with_machine(text: &str, address: std::net::SocketAddr) -> String {
+    assert!(
+        text.contains("passCheckListener:")
+            && text.contains("functions:\n  serviceId: permits\n")
+            && text.contains("          signIns: [citizen, staff]\n")
+            && text.contains("pages:\n"),
+        "with_machine requires the with_function fixture shape"
+    );
     text.replace("passCheckListener:", &format!("machineCheckListener: \"{address}\"\npassCheckListener:"))
-        .replace("functions:\n", "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n")
+        .replace(
+            "functions:\n  serviceId: permits\n",
+            "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n",
+        )
         .replace("          signIns: [citizen, staff]\n", "          signIns: [citizen, staff]\n        machine:\n          - {clientId: scheduler-client, role: scheduler}\n        coordinator:\n          - {clientId: coordinator-client}\n")
         .replace("pages:\n", "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n    page-only:\n      prefix: /api/functions/page-only\n      callers: {page: {signIns: [citizen]}}\npages:\n")
 }
@@ -1602,7 +1642,7 @@ impl Harness {
         std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).expect("mode");
         write_secret(&secrets, "citizen-secret", citizen_secret.as_bytes());
         write_secret(&secrets, "staff-secret", staff_secret.as_bytes());
-        write_secret(&secrets, "audit-key", &[0x5a; 32]);
+        write_secret(&secrets, "audit-key", &FIXTURE_AUDIT_KEY);
         if options.service_identity {
             write_secret(
                 &secrets,
@@ -1610,6 +1650,16 @@ impl Harness {
                 fixtures::ED25519_ROTATED_PRIVATE_JWK.as_bytes(),
             );
         }
+        let call_context_public_jwk = if options.functions {
+            let key = registry_platform_crypto::generate_private_jwk(
+                registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+            )
+            .expect("call context signing key");
+            write_private_jwk(&secrets, "call-context-key", &key);
+            Some(key.public())
+        } else {
+            None
+        };
         let audit_directory = root.join("audit");
         std::fs::create_dir(&audit_directory).expect("audit directory");
         std::fs::set_permissions(&audit_directory, std::fs::Permissions::from_mode(0o700))
@@ -1680,6 +1730,16 @@ impl Harness {
         std::fs::write(&config_path, text).expect("write document");
 
         let mut loaded = RuntimeConfig::load(&config_path, posture).expect("document loads");
+        let call_context_verifier = if loaded.config.call_context.is_some() {
+            call_context_public_jwk.map(|public_jwk| {
+                let jwks = serde_json::to_vec(&json!({ "keys": [public_jwk] }))
+                    .expect("call context jwks");
+                CallContextVerifier::from_jwks_bytes(loaded.config.origin(), &jwks)
+                    .expect("call context verifier")
+            })
+        } else {
+            None
+        };
         if let Some(issuer) = loopback_issuer {
             loaded.config.issuer = issuer;
         }
@@ -1749,6 +1809,7 @@ impl Harness {
             pass,
             review,
             machine,
+            call_context_verifier,
             http: browser(),
             directory,
             audit_path,
@@ -1767,12 +1828,32 @@ impl Harness {
 
     /// A sign-out request with the headers of `extra`.
     pub async fn sign_out(&self, cookie: Option<&str>, extra: &[(&str, &str)]) -> Page {
-        let mut request = self.http.post(format!("{}/session/sign-out", self.public));
+        self.public_request("POST", "/session/sign-out", cookie, extra, None)
+            .await
+    }
+
+    /// A request to the public listener with optional session cookie, extra
+    /// headers, and optional raw body.
+    pub async fn public_request(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        extra: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> Page {
+        let mut request = self.http.request(
+            reqwest::Method::from_bytes(method.as_bytes()).expect("method"),
+            format!("{}{path}", self.public),
+        );
         if let Some(cookie) = cookie {
             request = request.header("cookie", cookie);
         }
         for (name, value) in extra {
             request = request.header(*name, *value);
+        }
+        if let Some(body) = body {
+            request = request.body(body.to_owned());
         }
         page(request.send().await.expect("response")).await
     }
@@ -1919,4 +2000,150 @@ pub fn captured_logs() -> String {
         buffer
     });
     String::from_utf8(buffer.lock().expect("logs").clone()).expect("utf8")
+}
+
+pub const ACTING_FOR_PATH: &str = "/session/acting-for";
+pub const FIXTURE_AUDIT_KEY: [u8; 32] = [0x5a; 32];
+pub const ACTING_FOR_CLASS: &str = "session-acting-for-v1";
+pub const PRINCIPAL_CLASS: &str = "session-principal-v1";
+
+pub fn acting_for_json(register: &str, party: &str) -> String {
+    json!({ "register": register, "party": party }).to_string()
+}
+
+pub fn assert_acting_for_mutation_ok(page: &Page, label: &str) {
+    assert!(
+        page.status.is_success(),
+        "{label}: expected 2xx status, got {}",
+        page.status
+    );
+    assert!(!page.marked(), "{label}: 2xx mutation should not be marked");
+    assert!(
+        page.header("cache-control") == Some("no-store"),
+        "{label}: unexpected cache-control"
+    );
+    assert!(
+        page.set_cookie(SESSION_COOKIE).is_none(),
+        "{label}: mutation must not issue a new session cookie"
+    );
+}
+
+pub fn fixture_audit_hasher() -> registry_platform_audit::AuditKeyHasher {
+    registry_platform_audit::AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
+        FIXTURE_AUDIT_KEY.to_vec(),
+    ))
+    .expect("synthetic fixture audit profile")
+    .key_hasher()
+}
+
+pub fn journal_reference(
+    hasher: &registry_platform_audit::AuditKeyHasher,
+    class: &str,
+    parts: [&str; 2],
+) -> String {
+    hasher
+        .audit_reference_hash(class, "", &json!(parts).to_string())
+        .expect("journal reference")
+}
+
+pub fn parse_journal_lines(raw: &str, skip: usize, label: &str) -> Vec<Value> {
+    raw.lines()
+        .skip(skip)
+        .map(|line| {
+            serde_json::from_str(line).unwrap_or_else(|_| panic!("{label}: invalid journal JSON"))
+        })
+        .collect()
+}
+
+pub fn assert_journal_field(rec: &Value, field: &str, expected: Option<&str>, label: &str) {
+    match expected {
+        Some(want) => assert!(
+            rec.get(field).and_then(Value::as_str) == Some(want),
+            "{label} {field}"
+        ),
+        None => assert!(rec.get(field).is_none(), "{label} unexpected {field}"),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ExpectedJournalPair<'a> {
+    pub action: &'a str,
+    pub outcome: &'a str,
+    pub reason: Option<&'a str>,
+    pub sign_in: &'a str,
+    pub client_pseudonym: &'a str,
+    pub principal_pseudonym: &'a str,
+    pub party: Option<(&'a str, &'a str)>,
+    pub previous: Option<(&'a str, &'a str)>,
+}
+
+pub fn assert_journal_pair(
+    req: &Value,
+    resp: &Value,
+    expected: &ExpectedJournalPair<'_>,
+    correlations: &mut HashSet<String>,
+    label: &str,
+) {
+    let corr = req["correlation"].as_str().filter(|v| !v.is_empty());
+    assert!(
+        corr.is_some() && corr == resp["correlation"].as_str(),
+        "{label}: matching non-empty correlation"
+    );
+    assert!(
+        correlations.insert(corr.expect("correlation").to_owned()),
+        "{label}: distinct correlation"
+    );
+    assert!(
+        req["record"].get("outcome").is_none(),
+        "{label}: request must omit outcome"
+    );
+    assert!(
+        req["record"].get("reason").is_none(),
+        "{label}: request must omit reason"
+    );
+    let resp_label = format!("{label} response");
+    assert_journal_field(
+        &resp["record"],
+        "outcome",
+        Some(expected.outcome),
+        &resp_label,
+    );
+    assert_journal_field(&resp["record"], "reason", expected.reason, &resp_label);
+
+    let (party_reg, party_ref) = expected.party.unzip();
+    let (prev_reg, prev_ref) = expected.previous.unzip();
+    for (phase, entry) in [("request", req), ("response", resp)] {
+        let rec = &entry["record"];
+        let phase_label = format!("{label} {phase}");
+        assert!(
+            entry.get("phase").and_then(Value::as_str) == Some(phase),
+            "{phase_label}: unexpected phase"
+        );
+        assert_journal_field(rec, "event", Some("session"), &phase_label);
+        assert_journal_field(rec, "action", Some(expected.action), &phase_label);
+        assert_journal_field(rec, "signIn", Some(expected.sign_in), &phase_label);
+        assert_journal_field(
+            rec,
+            "clientPseudonym",
+            Some(expected.client_pseudonym),
+            &phase_label,
+        );
+        assert_journal_field(
+            rec,
+            "principalPseudonym",
+            Some(expected.principal_pseudonym),
+            &phase_label,
+        );
+        assert_journal_field(rec, "actingForRegister", party_reg, &phase_label);
+        assert_journal_field(rec, "actingForReference", party_ref, &phase_label);
+        assert_journal_field(rec, "previousActingForRegister", prev_reg, &phase_label);
+        assert_journal_field(rec, "previousActingForReference", prev_ref, &phase_label);
+    }
+}
+
+pub fn assert_journal_redacted(raw: &str, forbidden: &[(&str, &str)]) {
+    for (label, value) in forbidden {
+        assert!(!value.is_empty(), "empty forbidden {label}");
+        assert!(!raw.contains(value), "journal leaked raw {label}");
+    }
 }

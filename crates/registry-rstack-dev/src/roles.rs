@@ -7,20 +7,22 @@ use std::{
 
 use anyhow::Result;
 use registry_platform_config::{
-    identity_facts::{IdentityFacts, ACTOR_KIND_CLAIM},
+    identity_facts::{ActorKind, IdentityFacts, ACTOR_KIND_CLAIM},
     public_function_access::{
         check_breg_profiles, check_public_browse, scheduling_availability_scope, BregPublicList,
     },
     service_compiler::ProductKind,
     service_roles::{assign_roles, decode_role_document, derive_roles_with_purposes, ServiceRoles},
 };
-use registry_platform_yaml::{escape_pointer_segment, Document, Report, Severity, UniqueList};
+use registry_platform_yaml::{
+    escape_pointer_segment, Document, LocalId, Report, Severity, UniqueList,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
     dev_facts::DevFacts,
-    plan::{Grant, Plan, Product, ProductPlan, TestPerson},
+    plan::{Grant, MandateCheck, Plan, Product, ProductPlan, TestPerson},
 };
 
 #[derive(Deserialize)]
@@ -183,6 +185,7 @@ pub(super) fn resolve(
     document: &Document,
     authored: Plan<AuthoredPerson>,
     offline_check: bool,
+    mandate_checks: &BTreeMap<LocalId, MandateCheck>,
 ) -> Result<(Plan, Option<String>, Option<Value>)> {
     super::products::check_automatic_review_completions(root, &authored)?;
     let Plan {
@@ -468,7 +471,7 @@ pub(super) fn resolve(
     if let Some(service) = &compiled {
         check_public_browse_parity(service, &products, &public_breg_lists)?;
     }
-    let plan = Plan {
+    let mut plan = Plan {
         issuer,
         external_jwks_uri,
         external_breg,
@@ -496,6 +499,7 @@ pub(super) fn resolve(
             "Use clients that carry a single actor kind for each BReg project.",
         )])
     })?;
+    resolve_mandate_identities(document, &mut plan, mandate_checks, &facts)?;
     super::dev_facts::validate_holders(root, &plan)?;
     let review_access =
         if plan.preview.is_some() && plan.bindings.casework_context_provider.is_some() {
@@ -508,6 +512,93 @@ pub(super) fn resolve(
             None
         };
     Ok((plan, service_digest, review_access))
+}
+
+fn resolve_mandate_identities(
+    document: &Document,
+    plan: &mut Plan,
+    checks: &BTreeMap<LocalId, MandateCheck>,
+    facts: &BTreeMap<String, DevFacts>,
+) -> Result<()> {
+    let mut errors = Vec::new();
+    let actors: BTreeSet<_> = plan
+        .preview
+        .iter()
+        .flat_map(|preview| preview.actor_names())
+        .collect();
+    for (register, check) in checks {
+        let project = &plan.products[check.product_index];
+        let access = facts[project.key()]
+            .breg_access
+            .as_ref()
+            .expect("BReg access explanation");
+        // One held profile must cover the whole union. A token fixture
+        // can narrow the grant, so check the scope it actually carries.
+        let profiles: Vec<_> = access["explanation"]["mandateChecks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let resources = entry["resources"].as_array()?;
+                if !check
+                    .sources
+                    .iter()
+                    .all(|source| resources.iter().any(|id| id == source))
+                {
+                    return None;
+                }
+                Some((
+                    entry["profileId"].as_str()?,
+                    entry["requiredScopes"].as_array()?,
+                ))
+            })
+            .collect();
+        let mut candidates: Vec<_> = plan
+            .people
+            .iter_mut()
+            .filter_map(|(alias, person)| {
+                if person.client_credentials
+                    || plan.bindings.names_identity(alias)
+                    || actors.contains(alias.as_str())
+                    || person.checks_mandates()
+                {
+                    return None;
+                }
+                let grant = match &project.id {
+                    Some(id) => person.project_grants.get_mut(id),
+                    None => person.grants.get_mut(&project.product),
+                }?;
+                let [scope] = grant.scopes.as_slice() else {
+                    return None;
+                };
+                if grant.claims.get(ACTOR_KIND_CLAIM)?.as_str()? != ActorKind::Service.as_str() {
+                    return None;
+                }
+                profiles
+                    .iter()
+                    .any(|(id, required)| {
+                        grant.holds(id) && required.iter().all(|value| value == scope)
+                    })
+                    .then_some(grant.breg_role.as_mut()?)
+            })
+            .collect();
+        if let [role] = candidates.as_mut_slice() {
+            role.mandate_register = Some(register.clone());
+        } else {
+            let sources = check.sources.iter().cloned().collect::<Vec<_>>().join(", ");
+            errors.push(document.diagnostic_at_value(
+                Severity::Error,
+                "rstack.dev.mandate-check-identity",
+                "/people",
+                &format!("Register {register} needs exactly one service identity in people whose BReg access profile allows mandateChecks for {sources}, with one scope and no other use in this run. Found {}.", candidates.len()),
+                "Add one service identity with that role to people, or remove the extra one.",
+            ));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(document.report_with(errors).into());
+    }
+    Ok(())
 }
 
 fn check_public_browse_parity(
@@ -756,6 +847,7 @@ fn resolve_person(
                 kind: assignment.actor_kind,
                 scope_free_profiles: UniqueList::new(profiles)
                     .map_err(|error| error.to_string())?,
+                mandate_register: None,
             })
         } else {
             None
@@ -1163,7 +1255,8 @@ functions:\n\
             "actions": {"access": [], "routes": [], "actions": []},
             "statisticalDatasets": [],
             "externalViews": [],
-            "refreshExternalProjections": []
+            "refreshExternalProjections": [],
+            "mandateChecks": []
         });
         let mut identity_facts = IdentityFacts::new(
             "breg",

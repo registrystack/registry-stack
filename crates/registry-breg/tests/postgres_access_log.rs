@@ -24,11 +24,18 @@ use registry_breg::postgres::{
     PostgresSnapshotReadService, RegistryLockKey, RegistryStateTestIdentity,
 };
 use registry_breg::{compile_project, parse_project_json, CompileProfile, CompiledRegistry};
-use registry_platform_audit::AuditProfile;
+use registry_platform_audit::{derive_principal_pseudonym, AuditProfile};
 use registry_platform_httputil::FetchUrlPolicy;
+use registry_platform_oidc::call_context::{
+    CallContextCall, CallContextFunction, CallContextPerson, CallContextSigner,
+    CallContextSigningInput, CallContextVerifier, TXN_TOKEN_HEADER,
+};
 use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
-use registry_platform_testing::{oidc_verifier_config, MockIdp};
+use registry_platform_testing::{
+    access_token_test_key, assert_json_absent_strings, oidc_verifier_config, MockIdp,
+};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 use zeroize::Zeroizing;
@@ -274,6 +281,13 @@ async fn setup() -> (TestDatabase, Router, MockIdp) {
 }
 
 async fn setup_registry(registry: CompiledRegistry) -> (TestDatabase, Router, MockIdp) {
+    setup_registry_with_verifier(registry, None).await
+}
+
+async fn setup_registry_with_verifier(
+    registry: CompiledRegistry,
+    call_context: Option<CallContextVerifier>,
+) -> (TestDatabase, Router, MockIdp) {
     let database = TestDatabase::create(2).await;
     let registry = Arc::new(registry);
     let (migration, task) = database.connect_migration().await;
@@ -322,7 +336,8 @@ async fn setup_registry(registry: CompiledRegistry) -> (TestDatabase, Router, Mo
             keys,
             AuthorityClaimConfig::new("sub", Some("registry_purpose".into())),
         )
-        .unwrap(),
+        .unwrap()
+        .with_call_context_verifier(call_context),
     );
     let cursors = Arc::new(
         CursorCodec::new(Zeroizing::new(vec![0x63; 32]), Duration::from_secs(300)).unwrap(),
@@ -679,6 +694,132 @@ async fn batch_get_preserves_get_concealment_order_and_access_logging() {
     ] {
         assert!(!audit.contains(canary), "audit journal echoed canary");
     }
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn breg_access_log_and_subject_history_never_carry_call_context() {
+    const PERSON: &str = "signed-in-officer";
+    const ISSUER: &str = "https://issuer.example.test";
+    let signer = CallContextSigner::from_private_jwk(
+        "https://session.example.test",
+        access_token_test_key(jsonwebtoken::Algorithm::ES256),
+    )
+    .unwrap();
+    let jwks = serde_json::to_vec(&json!({"keys": [signer.public_jwk()]})).unwrap();
+    let verifier = CallContextVerifier::from_jwks_bytes(signer.trust_domain(), &jwks).unwrap();
+    let (db, app, idp) = setup_registry_with_verifier(compiled(), Some(verifier)).await;
+    let agency = token(&idp, "agency", "agency-service");
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let input = CallContextSigningInput {
+        call_id: "signed-entry-read".to_owned(),
+        audience: AUDIENCE.to_owned(),
+        call: CallContextCall::PersonFunction {
+            person: CallContextPerson {
+                sign_in_issuer: ISSUER.to_owned(),
+                subject: PERSON.to_owned(),
+                sign_in: "staff-login".to_owned(),
+            },
+            function: CallContextFunction {
+                function: "inspect-entry".to_owned(),
+                service: "staff-portal".to_owned(),
+                declaration_digest: digest.clone(),
+            },
+            service_role: Some("inspection-reader".to_owned()),
+            acting_for: None,
+        },
+    };
+    let signed = signer.sign(&input, &agency, 60).await.unwrap();
+    // The investigator exemption produces the companion audit for this read.
+    let request = Request::get(format!(
+        "/v1/records/entries/{RECORD_A}?accessProfile=investigator"
+    ))
+    .header("authorization", format!("Bearer {agency}"))
+    .header(TXN_TOKEN_HEADER, signed.as_str())
+    .body(Body::empty())
+    .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let entries = db.audit_entries();
+    let [attempt, delay, authorized, terminal] = entries.as_slice() else {
+        panic!("expected one read and its visibility-delay audit pair");
+    };
+    assert_eq!(attempt["schema"], "breg-audit/v3");
+    assert_eq!(attempt["phase"], "request");
+    let profile = AuditProfile::production_from_secret_bytes(vec![0x52; 32].into()).unwrap();
+    let pseudonym = derive_principal_pseudonym(&profile.key_hasher(), ISSUER, PERSON).unwrap();
+    let expected = json!({
+        "callerKind": "person", "via": "page", "callId": input.call_id, "signIn": "staff-login",
+        "principalPseudonym": pseudonym, "function": "inspect-entry",
+        "declarationDigest": digest, "serviceRole": "inspection-reader",
+    });
+    assert!(
+        attempt["record"]["callContext"] == expected,
+        "expected keyed request context"
+    );
+    assert_eq!(delay["schema"], "breg-access-log/v2");
+    assert_eq!(delay["phase"], "request");
+    assert_eq!(
+        delay["correlation"],
+        format!("{}:access-log", attempt["correlation"].as_str().unwrap())
+    );
+    assert_eq!(delay["record"]["operation"], "visibility-delay");
+    assert_eq!(authorized["schema"], delay["schema"]);
+    assert_eq!(terminal["schema"], attempt["schema"]);
+    db.assert_every_audit_request_answered_once();
+
+    advance_past_visibility_delay(&db).await;
+    let owner = token(&idp, "portal", SUBJECT);
+    let (status, page) = history(&app, &owner, RECORD_A, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+    assert_eq!(page["events"][0]["requester"], "agency");
+    assert_eq!(
+        page["events"][0]["exemptionReason"],
+        "investigation-policy-canary"
+    );
+
+    let subject_digest = hex::encode(Sha256::digest(PERSON.as_bytes()));
+    let raw = [
+        ISSUER,
+        PERSON,
+        &subject_digest,
+        "agency-service",
+        SUBJECT,
+        &agency,
+        &owner,
+        signed.as_str(),
+    ];
+    for entry in &entries {
+        assert!(assert_json_absent_strings(entry, ["agency", "portal", PURPOSE, RECORD_A]).is_ok());
+    }
+    for value in entries.iter().chain([&page]) {
+        assert!(
+            assert_json_absent_strings(value, raw).is_ok(),
+            "raw identity or token exposed"
+        );
+    }
+    let handles = [
+        "callContext",
+        "callId",
+        "principalPseudonym",
+        &pseudonym,
+        &input.call_id,
+        "staff-login",
+        "inspect-entry",
+        "staff-portal",
+        &digest,
+        "inspection-reader",
+    ];
+    for value in [delay, authorized, terminal, &page] {
+        assert!(
+            assert_json_absent_strings(value, handles).is_ok(),
+            "call context outside the read request"
+        );
+    }
+    drop(app);
+    drop(idp);
     db.cleanup().await;
 }
 
@@ -1328,6 +1469,19 @@ async fn forwarded_access_attribution_requires_a_verified_trusted_client_and_nev
     db.cleanup().await;
 }
 
+async fn advance_past_visibility_delay(db: &TestDatabase) {
+    db.admin
+        .execute(
+            "UPDATE registry_internal.registry_subject_access_log
+                SET accessed_at=accessed_at-interval '8 days',
+                    visible_after=visible_after-interval '8 days',
+                    expires_at=expires_at-interval '8 days'",
+            &[],
+        )
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn access_log_exemptions_are_delayed_audited_and_expire_without_runtime_delete_authority() {
     let (db, app, idp) = setup().await;
@@ -1353,7 +1507,7 @@ async fn access_log_exemptions_are_delayed_audited_and_expire_without_runtime_de
         .iter()
         .any(|entry| entry["schema"] == "breg-access-log/v2"
             && entry["record"]["operation"] == "visibility-delay"));
-    db.admin.execute("UPDATE registry_internal.registry_subject_access_log SET accessed_at=accessed_at-interval '8 days',visible_after=visible_after-interval '8 days',expires_at=expires_at-interval '8 days'",&[]).await.unwrap();
+    advance_past_visibility_delay(&db).await;
     let (_, visible) = history(&app, &owner, RECORD_A, "").await;
     assert_eq!(
         visible["events"][0]["exemptionReason"],

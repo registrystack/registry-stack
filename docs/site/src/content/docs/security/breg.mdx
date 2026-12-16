@@ -13,8 +13,8 @@ standards_referenced: []
 
 This page states what the Base Registry Engine (BReg) security invariants assume, what you must do
 for them to hold, and which limits a deployment accepts.
-The operator obligations are numbered 1 to 24, and each accepted residual risk carries a stable
-identifier from `BREG-RES-01` to `BREG-RES-30`.
+The operator obligations are numbered 1 to 25, and each accepted residual risk carries a stable
+identifier from `BREG-RES-01` to `BREG-RES-31`.
 The invariants themselves, each with its threat, enforcement point, refusal, and negative test, are
 the rows of the machine-checked BReg security invariant matrix in the registry-stack repository.
 This page does not repeat those rows; it names them by identifier (`BREG-SEC-NN`).
@@ -267,7 +267,9 @@ later rounds that could replay that text.
 A verified caller acting through a membership source (a person, service or agent, never a delegated token) can name one party on each request with `Registry-Acting-For: <uuid>`.
 Every governed BReg route either binds and enforces that header or refuses it explicitly (`BREG-SEC-297`).
 A shared route-layer gate rejects a malformed or repeated header with `400 request.acting-for-invalid` before any handler or database lookup runs, without an audit record, as it would a malformed bearer, and fails closed with `400 request.acting-for-not-applicable` if any route succeeds without handling the header.
-Routes that never accept the header (discovery metadata, statistics, GIS, Import ingestion runs, external refresh source-change hooks, review completions, and `GET /v1/acting-for/parties`) always refuse it with `400 request.acting-for-not-applicable`.
+Discovery metadata, statistics, GIS, Import ingestion runs, external refresh source-change hooks,
+review completions, `GET /v1/acting-for/parties`, and `POST /v1/mandate-checks` refuse a valid
+header with `400 request.acting-for-not-applicable`.
 An Action or Proposal grant accepts the header only if every target has a membership boundary.
 All membership keys must point to the same Record type.
 This prevents a caller from naming a party for an entire Action when membership constrains only some of its targets.
@@ -309,7 +311,11 @@ Apply checks inside the transaction that writes the effects, after the stale-rev
 A Proposal blocked by either refusal recovers only by Cancel. Its `applicationStatus` names the refusal as `reason` with `recovery: cancel`, the automatic applier blocks on the first attempt, an operator retry is refused, and repeating the refused Apply with the same idempotency key returns the same refusal.
 An immediate Action sent with the header runs the same check in its own transaction.
 Neither refusal carries a Record value or identifier.
-On a reviewer, steward, or system Apply, `changeContext.actingFor` is the party named when the Proposal was started: the applying actor's own grant admits the Apply, BReg does not recheck the submitter's membership at that point, and the Apply records no `memberships` rows.
+In v0.60.0, Apply checks the applying actor's authority and the Proposal's frozen party scope.
+A membership-bounded applying caller must still hold a current membership for the recorded party, and Apply checks and locks those membership rows.
+An own-right Apply by a reviewer or steward, or a system Apply, runs under its own grant and records no `memberships` rows.
+Apply does not recheck the submitter's mandate, and the reviewer is not told when that mandate ends.
+A valid submission may still be applied after that mandate expires, and `changeContext.actingFor` records the party named when the Proposal was started.
 An immediate Action or a Proposal Apply that changes several Record types writes one commit with a shared change context.
 The revisions route withholds that context for every Record in such a commit.
 The audit entry of a reviewer, steward or system Apply carries no `actingForReference`.
@@ -343,10 +349,240 @@ Sub-reads that run under a grant with no membership boundary, such as Record val
     BREG-SEC-299, BREG-SEC-300, BREG-SEC-301, BREG-SEC-302, BREG-SEC-303, BREG-SEC-304, BREG-SEC-305, BREG-SEC-306;
     crates/registry-breg/src/acting_for.rs, grant_supports_acting_for, check_party_scope;
     crates/registry-breg/src/api/proposals.rs, authorize_target;
-    crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch, authorize_start_inputs;
+    crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch, authorize_start_inputs,
+    lock_apply_memberships, proposal_review_value;
+    crates/registry-breg/src/review_store.rs, ReviewCreateRequest;
     crates/registry-breg/tests/acting_for_route_coverage.rs;
-    crates/registry-breg/tests/support/postgres_acting_for.rs;
+    crates/registry-breg/tests/support/postgres_acting_for.rs,
+    real_postgres_acting_for_proposal_oracle_messages_attachments_submission_and_apply_expiry,
+    real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships,
+    real_postgres_acting_for_system_apply_after_the_submitters_membership_expired;
     crates/registry-breg/tests/support/postgres_membership_validity.rs. */}
+
+### Stated actors
+
+A service profile with `actingFor` (`sourceLabel`) lets a named service client state who is acting
+for a party on requests that read or change party data.
+The service sends `Registry-Acting-For` and `Registry-Acting-For-Actor` under its own bearer token.
+BReg verifies the service credential and checks the stated actor's active, in-window membership in
+BReg's local membership source on every attempt.
+External or copied mandate sources are not supported.
+The client can discover its grants through `GET /v1/registry` without a statement.
+Metadata routes refuse requests that carry a statement.
+
+Header shape is checked before any handler or database lookup.
+A malformed or repeated party or actor header, an actor without a party, or a partial, repeated, or
+malformed run-header set returns `400 request.acting-for-invalid` without an audit record.
+Without `Registry-Acting-For-Actor`, BReg does not read run headers.
+BReg refuses a statement alongside a verified call context.
+When `authentication.callContext` is configured, a mismatched party returns
+`400 call-context.invalid`, and a verified context with `Registry-Acting-For-Actor` returns
+`400 request.acting-for-statement-not-accepted` even when the parties match.
+On a stating profile, omitting the actor header on a party-data route, with or without the party header, returns
+`400 request.acting-for-statement-required`.
+On any non-stating profile or other caller kind (an ordinary service, person, agent, or delegated
+token), a complete statement returns `400 request.acting-for-statement-not-accepted`.
+A successful stated response echoes `Registry-Acting-For` with the bound party and never echoes
+`Registry-Acting-For-Actor`.
+The shared route gate fails closed if a handler leaves a statement unbound or sets either reserved
+header.
+
+Five bounds limit any service allowed to state actors:
+
+- The profile must declare `actorKind: service` (`breg.access-profile.acting-for-not-service`), list
+  `requesterClients` (`breg.access-profile.acting-for-clients-required`), and put `actingFor` with
+  membership boundaries on every Record, Action, and Proposal grant
+  (`breg.access-profile.acting-for-unbounded`). Datasets, external views, projection refreshes, and
+  mandate checks are refused on a stating profile.
+- Every membership source referenced by a stating profile must list that profile in
+  `membership.profiles`, enforced at compilation and by PostgreSQL row-level security. Every profile
+  listed on that source must use `principalClaim: sub`
+  (`breg.access-profile.acting-for-principal-claim`).
+- The caller must already hold a valid actor subject and party pair. BReg returns the same
+  `403 acting-for.not-held` for an unknown party and a missing, inactive, or out-of-window mandate.
+  Whatever the grant, BReg refuses a complete statement before lookup with
+  `400 request.acting-for-statement-not-accepted` on `GET /v1/acting-for/parties`, on every `list`
+  and `snapshot` of a membership source, on relationship lists rooted at a membership-source Record,
+  and on ingestion-run routes.
+- The stated actor only narrows access to the named party through the grant's membership boundaries.
+  It never widens operations, fields, or row boundaries beyond the grant.
+- Every admitted stated request, every `acting-for.not-held` refusal, and every concealed Proposal
+  refusal under a statement is audited with `basis: service-stated`, the service client, keyed
+  `actingForReference` and `actorReference` (`breg-actor-v1`), `sourceLabel` when unambiguous, and
+  optional run details when sent.
+  BReg awaits the audit append before returning a stated refusal and answers `503 source.unavailable`
+  if that append fails.
+
+{/* Evidence: crates/registry-breg/src/access.rs, validate_acting_for_profile, accepts_statements;
+    crates/registry-breg/src/acting_for.rs, parse_stated_actor, parse_party_binding;
+    crates/registry-breg/src/api/acting_for.rs, enforce_acting_for_header, parse_run_headers,
+    a_statement_with_one_or_two_run_headers_or_a_malformed_one_is_invalid,
+    a_bound_statement_echoes_only_the_party_with_or_without_a_run,
+    handler_cannot_echo_a_stated_actor;
+    crates/registry-breg/src/api/mod.rs, refuse_membership_listing_statement;
+    crates/registry-breg/src/api/ingestion.rs, admit_ingestion;
+    crates/registry-breg/tests/membership_authoring.rs,
+    acting_for_grant_requires_an_explicit_service_actor,
+    acting_for_grant_requires_named_clients,
+    acting_for_grant_over_a_non_sub_source_is_refused_at_compile,
+    acting_for_grant_whose_profile_the_source_does_not_list_is_refused_at_compile,
+    a_stating_profile_with_a_grant_without_acting_for_is_refused_at_compile;
+    crates/registry-breg/tests/acting_for_route_coverage.rs,
+    metadata_lists_a_statement_grant_to_its_client_without_a_statement,
+    metadata_refuses_a_statement,
+    party_list_refuses_a_stated_actor,
+    membership_list_refuses_a_stated_actor_on_a_statement_grant,
+    membership_snapshot_refuses_a_statement_before_profile_selection_or_read,
+    a_path_rooted_at_a_membership_refuses_a_statement_but_keeps_headerless_reads,
+    ordinary_service_grant_refuses_a_stated_actor,
+    person_request_refuses_a_stated_actor;
+    crates/registry-breg/tests/http_auth.rs,
+    a_statement_with_a_verified_context_is_not_accepted,
+    a_statement_whose_party_differs_from_the_signed_party_is_an_invalid_context,
+    a_statement_without_a_context_key_ignores_the_txn_token;
+    crates/registry-breg/tests/support/postgres_acting_for.rs,
+    stated_actor_narrows_and_never_widens,
+    real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_and_non_membership. */}
+
+BReg never overwrites `registry.principal` with the stated actor.
+`registry.principal` remains the authenticated service caller's principal for claim row boundaries,
+subject access-log ownership, attachment uploader records, and non-stating membership probes.
+BReg sets `registry.stated_actor` transaction-locally with `set_config(..., true)`, resets it on
+every context switch, and reads it only inside membership probes compiled for a stating profile.
+
+On a stating profile, every Proposal grant must declare `party: owner`
+(`breg.access-profile.acting-for-unbounded`).
+A Proposal started under a statement binds its owner reference (`breg-proposal-stated-owner-v1`) to
+the database identifier, caller issuer, service principal, access profile, and stated actor.
+One stated actor cannot read, edit, submit, cancel, or download attachments of a Proposal started
+for another stated actor of the same party.
+A stating call also cannot touch a Proposal a person filed directly with their own token.
+After the stated actor's mandate ends, the stating profile receives `403 acting-for.not-held`, and
+an own-right service profile is not the Proposal's owner.
+A submitted Proposal is decided by authorised staff.
+A leftover draft does not expire automatically and stays until an authorised caller holding `cancel`
+cancels it, such as an own-right staff profile granted `cancel` on that Action.
+
+{/* Evidence: crates/registry-breg/src/membership.rs, source_predicate;
+    crates/registry-breg/src/postgres/context.rs, INSTALL_CLAIMS, party_settings;
+    crates/registry-breg/src/mutation/proposal.rs, proposal_owner_of;
+    crates/registry-breg/tests/membership_authoring.rs,
+    a_proposal_grant_not_bound_to_the_owner_on_a_stating_profile_is_refused_at_compile;
+    crates/registry-breg/tests/support/postgres_acting_for.rs,
+    stated_actor_never_changes_the_principal_for_ownership_claims_or_attachments,
+    stated_access_log_requires_bearer_ownership_and_a_current_actor_mandate,
+    two_stated_actors_cannot_touch_each_others_proposal,
+    steward_cancels_a_party_draft_after_revocation_blocks_stated_submit. */}
+
+Every stated read, Record write, Batch, immediate Action (target conditions and invoke), and
+Proposal operation rechecks the stated actor's current mandate.
+Stated writes take shared locks on the stated actor's admitting membership rows so a concurrent
+revocation waits for an in-flight write and stops subsequent attempts.
+Keyed requests naming a party bind the party basis (`own-token`, `person-context`, or
+`service-stated`), and `service-stated` requests also bind the stated actor.
+Replaying a spent key with another stated actor, with another basis, or against a pre-upgrade party
+receipt without a basis returns `409 idempotency.key-reused` without returning the stored answer or
+re-executing.
+Every keyed replay of a Record write, Batch, Action, or Proposal operation also rechecks the stated
+actor's current mandate and returns `403 acting-for.not-held` after revocation.
+As with direct Proposals, an own-right reviewer or steward Apply, or an automatic system Apply,
+checks its own grant and the Proposal's frozen party scope and does not recheck the stated actor's
+mandate.
+
+`Registry-Run-Id`, `Registry-Run-Step`, and `Registry-Run-Attempt` are optional as an all-or-none
+set on stated requests.
+When all three are sent, BReg audits `runReference` (activation-scoped hash under `breg-run-v1`),
+plain `runStep`, and numeric `runAttempt`.
+When none are sent, all three fields are omitted from audit.
+Run details are for audit only and never authorise a request, deduplicate work, or enter the
+idempotency binding, so a retry with new run or attempt headers still replays the stored answer.
+On single-Proposal routes, BReg probes all applicable statement grants before looking up the
+Proposal.
+When every probed grant fails (`403 acting-for.not-held`), BReg audits `basis: service-stated` with
+`sourceLabel` only if all probed grants share one label.
+When one or more probes hold and the Proposal is missing or concealed (`404 resource.not-found`),
+BReg audits `basis: service-stated` with `sourceLabel` only if all held grants share one label.
+When those grants carry different labels, `sourceLabel` is omitted.
+Coordinator stores the actor's issuer in the run but sends only the actor's `sub` to BReg.
+BReg cannot distinguish two people whose sign-in issuers assign them the same `sub`.
+Put a service's own work on a separate service profile without `actingFor`.
+See obligation 25 and `BREG-RES-31` for the residual risk and operator controls.
+
+{/* Evidence: crates/registry-breg/src/api/proposals.rs, source_label;
+    crates/registry-breg/src/audit.rs, insert_party, ACTOR_CLASSES;
+    crates/registry-breg/src/idempotency.rs, PartyBinding, insert_exact, insert_references;
+    crates/registry-breg/tests/support/postgres_acting_for.rs,
+    stated_immediate_action_checks_the_actor_on_target_conditions_and_invoke,
+    revocation_waits_for_an_in_flight_stated_write,
+    audit_records_actor_reference_basis_label_and_run,
+    a_statement_with_no_run_header_is_served_and_audited_without_a_run_reference,
+    not_held_under_a_statement_is_audited_as_service_stated,
+    a_refusal_before_lookup_records_the_shared_source_label,
+    a_refusal_before_lookup_with_two_labels_records_none,
+    a_missing_proposal_records_only_the_held_grant,
+    a_missing_proposal_records_the_shared_held_label,
+    a_missing_proposal_with_two_held_labels_records_none,
+    a_second_attempt_with_other_run_headers_replays_the_stored_answer,
+    replay_with_another_actor_is_refused,
+    replay_after_revocation_is_refused,
+    replay_with_another_basis_is_key_reused_and_never_the_stored_answer,
+    a_party_receipt_without_a_basis_answers_key_reused_and_does_not_run_again,
+    stated_batch_replay_requires_the_same_actor_and_a_current_mandate,
+    real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
+
+### Who can check a mandate
+
+The [mandate check](../../reference/mandate-checks/) lets a service ask whether one person
+can act for one party through one membership source.
+In the signed project, the register owner names the source in a service profile's `permissions.mandateChecks`.
+That profile must declare `actorKind: service` and admit the service's client and scopes.
+This permission works without Record read access.
+The service remains the authenticated caller throughout the check.
+It sends the party in the request body.
+`POST /v1/mandate-checks` refuses the `Registry-Acting-For` header.
+
+{/* Evidence: crates/registry-breg/src/api/mod.rs, route_set;
+    crates/registry-breg/src/api/mandate_checks.rs, admit_profile;
+    crates/registry-breg/tests/acting_for_route_coverage.rs, every_mounted_route_enforces_or_refuses_acting_for_header;
+    crates/registry-breg/tests/compiler_contract.rs, mandate_checks_retain_service_authority_without_record_access;
+    crates/registry-breg/tests/mandate_checks.rs, mandate_check_answers_profile_not_authorized_for_an_unmapped_client_or_source,
+    mandate_check_refuses_a_person_token, mandate_check_never_sets_registry_principal_to_the_actor. */}
+
+Granting mandate checks requires `authentication.callContext` and one register audience across issuer entries.
+For `person-context`, BReg verifies Registry Session's signature on the context in the body.
+It checks the trust domain and token lifetime before looking up membership.
+The signed selection must name this register's audience and the requested party.
+The signed caller must be a person whose sign-in issuer and subject match the requested actor.
+The Registry Document Store checks the person's bearer hash (`ath`) and target audience (`tctx.audience`)
+before forwarding the context.
+BReg cannot repeat those comparisons because it receives only the service's bearer.
+The signed context alone grants no access.
+
+{/* Evidence: crates/registry-breg/src/runtime_config.rs, check_mandate_checks;
+    crates/registry-breg/src/api/mandate_checks.rs, check();
+    crates/registry-documents/src/auth.rs, authenticate_with_context;
+    crates/registry-platform-oidc/src/call_context/verification.rs, verify_token_at, verify_forwarded_token_at,
+    verify_signed_claims_at, match_mandate_request;
+    crates/registry-breg/tests/mandate_checks.rs, mandate_check_needs_no_bearer_hash_and_no_person_bearer,
+    mandate_check_with_a_context_for_another_actor_party_or_register_is_call_context_invalid. */}
+
+The membership lookup uses the person's `sub` alone.
+Every profile in the source's `membership.profiles` must use `principalClaim: sub`.
+If two sign-in issuers assign the same subject to different people, the lookup cannot tell them apart.
+
+An allowed answer identifies the matching membership Record, its revision, and any expiry time.
+Missing, inactive, and out-of-window memberships all return `200` with only `outcome: refused`.
+An unknown party or one of the wrong Record type gets the same answer.
+An authorised `service-stated` request gets that refusal without a lookup.
+For a verified selection, only the request audit entry carries `callContext`.
+Only an allowed response entry includes the keyed membership reference and revision.
+
+{/* Evidence: crates/registry-breg/src/access.rs, validate_mandate_access;
+    crates/registry-breg/src/postgres/read.rs, probe_mandate, check_mandate;
+    crates/registry-breg/src/audit.rs, begin_mandate_check_audit, mandate_check_terminal_record;
+    crates/registry-breg/tests/compiler_contract.rs, mandate_probe_limits_the_stated_actor_and_party_to_one_current_row;
+    crates/registry-breg/tests/mandate_checks.rs, mandate_check_refuses_alike_for_no_row_inactive_out_of_window_and_unknown_party,
+    mandate_check_refuses_service_stated_basis_in_0_60, mandate_check_audit_records_basis_outcome_and_membership_only_when_allowed. */}
 
 ### Caller authentication
 
@@ -667,8 +903,9 @@ under the verified service identity. A profile for a public function can grant l
 lookups within the reviewed field and row reach. `rstack service check`
 (`rstack.service.function-public-authority`), `rstack dev` (`rstack.dev.invalid-role-assignment`),
 and `rstack identity generate` (`identity.deployment.public-function-authority`) refuse External
-View and projection refresh grants the service identity can reach and require each selected public
-BReg profile to require at least one scope that no non-selected profile in the project requires.
+View, projection refresh, and mandate check grants the service identity can reach. They also refuse
+selected profiles that accept a stated actor. Each selected public BReg profile must require at
+least one scope that no non-selected profile in the project requires.
 `rstack service check` and `rstack dev` also refuse a list grant without `requiredFilters` unless
 `callers.public.browse: owner-approved` is written in `service.yaml`
 (`rstack.service.function-public-browse`), and refuse `browse: owner-approved` when the function
@@ -689,7 +926,9 @@ access changed. See [Require search criteria for lists](../../configure/breg-acc
     crates/registry-platform-config/tests/public_function_access.rs,
     selected_and_alternate_profiles_cannot_reach_external_authority,
     public_breg_profiles_require_a_dedicated_scope_not_held_by_non_selected_profiles,
-    public_breg_lists_distinguish_search_and_browse_grants_and_parse_minimum_length;
+    public_breg_lists_distinguish_search_and_browse_grants_and_parse_minimum_length,
+    mandate_checks_follow_the_public_ceiling_and_scope_exclusivity,
+    stated_actor_grants_are_refused_while_own_membership_reads_stay_allowed;
     crates/registry-rstack/tests/service_plan.rs,
     public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together;
     crates/registry-rstack-dev/src/roles.rs,
@@ -1408,6 +1647,21 @@ and its ancestors. Deny other write access in every posture and group write acce
     {/* Evidence: crates/registry-breg/tests/postgres_access_log.rs,
         optional_subject_field_conceals_unlinked_record_until_bound. */}
 
+25. Separate service profiles for stated actors and limit who may state them.
+    Keep a service's own work on a separate profile without `actingFor`, because a stating profile
+    marks every Record, Action, and Proposal grant and requires a statement on every party-data
+    request.
+    Both profiles may share one client, but a dedicated service client for statement requests is
+    recommended in production so you can rotate or revoke it alone.
+    List only the needed clients in `requesterClients` and keep grant operations and fields narrow.
+    Ensure trusted issuers assign unambiguous `sub` values across the membership source, and monitor
+    `service-stated` audit entries and `acting-for.not-held` refusals (`BREG-RES-31`).
+    {/* Evidence: crates/registry-breg/src/access.rs, validate_acting_for_profile;
+        crates/registry-breg/tests/membership_authoring.rs,
+        acting_for_grant_requires_named_clients,
+        acting_for_grant_over_a_non_sub_source_is_refused_at_compile,
+        a_stating_profile_with_a_grant_without_acting_for_is_refused_at_compile. */}
+
 Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
 explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
 container read root-owned `0444` secret mounts. Write it only for a container that runs this
@@ -2007,6 +2261,38 @@ See [Referenced records in direct writes](#referenced-records-in-direct-writes).
 
 {/* Evidence: crates/registry-breg/tests/postgres_access_log.rs,
     optional_subject_field_conceals_unlinked_record_until_bound. */}
+
+### `BREG-RES-31`: a compromised service can falsely attribute a party request
+
+- Condition: someone controls a service client credential listed in a stating profile's
+  `requesterClients` and already knows an actor subject and party with an active, in-window
+  mandate.
+- Consequence: the holder can falsely attribute work to that named actor for that party.
+  The five bounds under [Stated actors](#stated-actors) still apply.
+  Data access stays within what an own-right grant over the same operations and fields would allow.
+  BReg receives only the actor's `sub` and never the actor's issuer.
+  Two sign-in issuers that assign the same `sub` to different people are not told apart by BReg, as
+  already documented for direct tokens (`BREG-RES-28`).
+  An own-right reviewer, steward, or automatic Apply also does not recheck the stated actor's
+  mandate after Submit.
+- Mitigation: isolate statement grants on a separate service profile.
+  Consider a dedicated service client in production so you can rotate its credentials separately.
+  Keep `requesterClients` and grant scope narrow, keep `sub` values unambiguous across trusted
+  issuers, and review `service-stated` audit entries and `acting-for.not-held` refusals
+  (obligation 25).
+- Related: `BREG-SEC-297`, `BREG-SEC-298`, `BREG-SEC-299`, `BREG-SEC-300`, `BREG-SEC-305`,
+  `BREG-SEC-306`.
+
+{/* Evidence: crates/registry-breg/src/access.rs, validate_acting_for_profile;
+    crates/registry-breg/src/audit.rs, insert_party, ACTOR_CLASSES;
+    crates/registry-breg/tests/acting_for_route_coverage.rs,
+    party_list_refuses_a_stated_actor,
+    membership_list_refuses_a_stated_actor_on_a_statement_grant,
+    membership_snapshot_refuses_a_statement_before_profile_selection_or_read;
+    crates/registry-breg/tests/support/postgres_acting_for.rs,
+    stated_actor_narrows_and_never_widens,
+    not_held_under_a_statement_is_audited_as_service_stated,
+    real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
 
 ## Report a vulnerability
 

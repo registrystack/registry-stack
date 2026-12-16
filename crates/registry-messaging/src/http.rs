@@ -62,10 +62,13 @@ use registry_platform_httpsec::{
     normalize_framework_rejection, request_body_limit_default, security_headers, CspBuilder,
     FrameworkRejection, ProblemBody, TraceContext,
 };
+use registry_platform_oidc::call_context::{
+    refuse_unsupported_acting_for, CallContextVerificationError, VerifiedCallContext,
+};
 use serde::Serialize;
 
-use crate::audit::MessagingAudit;
-use crate::auth::{AuthenticationError, MessagingAuthenticator};
+use crate::audit::{HttpRequestAudit, MessagingAudit, REQUEST_AUDIT};
+use crate::auth::{AuthenticationError, MessagingAuthenticator, RequestRefusal};
 use crate::callbacks;
 use crate::limits::{CallbackLimits, CallerLimits, LimitRefusal};
 use crate::messages::{
@@ -75,10 +78,6 @@ use crate::messages::{
 use crate::metrics::{count_requests, serve_metrics, LimitKind, Metrics, MetricsState};
 use crate::providers::CallbackReceivers;
 use crate::store::PostgresStore;
-
-tokio::task_local! {
-    static REQUEST_TRACE: TraceContext;
-}
 
 /// What `/ready` asks before it answers.
 #[derive(Clone, Debug)]
@@ -234,6 +233,8 @@ pub const OPERATIONS: &[Operation] = &[
         problems: &[
             ProblemCode::RequestInvalid,
             ProblemCode::AuthenticationRefused,
+            ProblemCode::CallContextInvalid,
+            ProblemCode::ActingForUnsupported,
             ProblemCode::OperationNotAuthorized,
             ProblemCode::ProfileNotAuthorized,
             ProblemCode::TemplateNotFound,
@@ -266,6 +267,7 @@ pub const OPERATIONS: &[Operation] = &[
         response_body: Some("MessageReceipt"),
         problems: &[
             ProblemCode::AuthenticationRefused, ProblemCode::ProfileNotAuthorized,
+            ProblemCode::CallContextInvalid, ProblemCode::ActingForUnsupported,
             ProblemCode::ReceiptUnresolved,
             ProblemCode::RequestInvalid, ProblemCode::RequestUnprocessable,
             ProblemCode::RequestBodyTooLarge, ProblemCode::RequestUnsupportedMediaType,
@@ -286,6 +288,8 @@ pub const OPERATIONS: &[Operation] = &[
         response_body: Some("MessageView"),
         problems: &[
             ProblemCode::AuthenticationRefused,
+            ProblemCode::CallContextInvalid,
+            ProblemCode::ActingForUnsupported,
             ProblemCode::ProfileNotAuthorized,
             ProblemCode::MessageNotVisible,
             ProblemCode::RequestMethodNotAllowed,
@@ -306,6 +310,8 @@ pub const OPERATIONS: &[Operation] = &[
         response_body: Some("MessageView"),
         problems: &[
             ProblemCode::AuthenticationRefused,
+            ProblemCode::CallContextInvalid,
+            ProblemCode::ActingForUnsupported,
             ProblemCode::ProfileNotAuthorized,
             ProblemCode::MessageNotVisible,
             ProblemCode::RequestMethodNotAllowed,
@@ -329,6 +335,8 @@ pub const OPERATIONS: &[Operation] = &[
         problems: &[
             ProblemCode::RequestInvalid,
             ProblemCode::AuthenticationRefused,
+            ProblemCode::CallContextInvalid,
+            ProblemCode::ActingForUnsupported,
             ProblemCode::OperationNotAuthorized,
             ProblemCode::ProfileNotAuthorized,
             ProblemCode::TemplateNotFound,
@@ -441,8 +449,12 @@ fn http_edge(router: Router, posture: Posture) -> Router {
 
 async fn http_boundary(request: axum::http::Request<axum::body::Body>, next: Next) -> Response {
     let trace = TraceContext::from_headers(request.headers());
-    let mut response = REQUEST_TRACE
-        .scope(trace.clone(), async move {
+    let audit = HttpRequestAudit {
+        trace: trace.clone(),
+        call_context: Default::default(),
+    };
+    let mut response = REQUEST_AUDIT
+        .scope(audit, async move {
             normalize_framework_rejection(next.run(request).await, framework_rejection_problem)
         })
         .await;
@@ -494,7 +506,7 @@ async fn submit_message(
     State(state): State<HttpState>,
     request: Request,
 ) -> Result<Response, HttpError> {
-    let caller = authenticate(&state, request.headers()).await?;
+    let caller = authenticate_audited(&state, request.headers()).await?;
     let requested = SubmissionRecord::new(&state, &caller, "messaging.message.requested")?;
     let mut audit = state
         .audit
@@ -677,7 +689,7 @@ async fn get_message(
     message_id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
 ) -> Result<Json<MessageView>, HttpError> {
-    let caller = authenticate(&state, &headers).await?;
+    let (caller, _context) = authenticate(&state, &headers).await?;
     let message_id = message_path(message_id)?;
     let service = visible_service(&state, &message_id)?;
     let message = service
@@ -691,7 +703,7 @@ async fn message_receipt(
     State(state): State<HttpState>,
     request: Request,
 ) -> Result<Response, HttpError> {
-    let caller = authenticate(&state, request.headers()).await?;
+    let caller = authenticate_audited(&state, request.headers()).await?;
     // Observation neither renders nor submits. Keep the original receipt
     // available even when the caller has spent its submission budget.
     if !is_json(request.headers()) {
@@ -723,7 +735,7 @@ async fn cancel_message(
     message_id: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
 ) -> Result<Json<MessageView>, HttpError> {
-    let caller = authenticate(&state, &headers).await?;
+    let caller = authenticate_audited(&state, &headers).await?;
     let message_id = message_path(message_id)?;
     let service = visible_service(&state, &message_id)?;
     let view = service
@@ -781,7 +793,7 @@ async fn preview_template(
     template: Result<Path<(String, String)>, PathRejection>,
     request: Request,
 ) -> Result<Response, HttpError> {
-    let caller = authenticate(&state, request.headers()).await?;
+    let caller = authenticate_audited(&state, request.headers()).await?;
     // A path that does not decode names no template the package ships, so
     // it is answered like one, after authentication.
     let (template_id, version) = template.map(|Path(named)| named).unwrap_or_default();
@@ -969,17 +981,61 @@ impl PreviewRecord {
     }
 }
 
-async fn authenticate(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpError> {
+async fn authenticate_audited(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpError> {
+    let (caller, context) = authenticate(state, headers).await?;
+    if let Some(context) = context {
+        let minimized = state.audit.call_context(&context).map_err(|error| {
+            tracing::error!(error = %error, "the Messaging call context could not be audited");
+            HttpError::problem(ProblemCode::ServiceUnavailable)
+        })?;
+        REQUEST_AUDIT
+            .with(|request| request.call_context.set(Arc::new(minimized)))
+            .map_err(|_| HttpError::problem(ProblemCode::ServiceUnavailable))?;
+    }
+    Ok(caller)
+}
+
+async fn authenticate(
+    state: &HttpState,
+    headers: &HeaderMap,
+) -> Result<(Caller, Option<VerifiedCallContext>), HttpError> {
     let result = match bearer_token(headers) {
-        Ok(token) => state.authenticator.authenticate_declaring(token).await,
-        Err(check) => Err(AuthenticationError::Refused(check).into()),
+        Ok(token) => {
+            state
+                .authenticator
+                .authenticate_with_context(token, headers)
+                .await
+        }
+        Err(check) => Err(RequestRefusal::Authentication(
+            AuthenticationError::Refused(check).into(),
+        )),
     };
-    result.map_err(|refusal| {
-        state.metrics.record_authentication_refusal(refusal.error);
-        authentication_problem(refusal.error)
-            .with_declared(refusal.declared)
-            .with_remedy(refusal.remedy)
-    })
+    let (caller, context) = result.map_err(|error| match error {
+        RequestRefusal::Authentication(refusal) => {
+            state.metrics.record_authentication_refusal(refusal.error);
+            authentication_problem(refusal.error)
+                .with_declared(refusal.declared)
+                .with_remedy(refusal.remedy)
+        }
+        RequestRefusal::CallContext(error) => invalid_context(error),
+    })?;
+    refuse_unsupported_acting_for(headers).map_err(|error| {
+        HttpError::refused(ProblemCode::ActingForUnsupported, error.failed_check())
+    })?;
+    if context
+        .as_ref()
+        .is_some_and(|verified| verified.acting_for.is_some())
+    {
+        return Err(invalid_context(
+            CallContextVerificationError::MissingActingForHeader,
+        ));
+    }
+    Ok((caller, context))
+}
+
+fn invalid_context(error: CallContextVerificationError) -> HttpError {
+    HttpError::refused(ProblemCode::CallContextInvalid, error.failed_check())
+        .with_remedy(Some(error.reason()))
 }
 
 /// The bearer credential an `Authorization` header carries, or the check that
@@ -1119,7 +1175,10 @@ enum Attribution {
 #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
 const fn attribution(problem: ProblemCode) -> Attribution {
     match problem {
-        ProblemCode::AuthenticationRefused | ProblemCode::CallbackUnverified => Attribution::Named,
+        ProblemCode::ActingForUnsupported
+        | ProblemCode::AuthenticationRefused
+        | ProblemCode::CallContextInvalid
+        | ProblemCode::CallbackUnverified => Attribution::Named,
         // Past authentication, the sender role, the sender profile, the
         // template and direct content are what the profile does not allow.
         ProblemCode::OperationNotAuthorized | ProblemCode::ProfileNotAuthorized => {
@@ -1227,8 +1286,8 @@ impl IntoResponse for HttpError {
 }
 
 fn current_trace() -> TraceContext {
-    REQUEST_TRACE
-        .try_with(Clone::clone)
+    REQUEST_AUDIT
+        .try_with(|request| request.trace.clone())
         .unwrap_or_else(|_| TraceContext::server_created())
 }
 
@@ -1684,6 +1743,674 @@ mod tests {
             ProblemCode::AuthenticationRefused,
         )
         .await;
+    }
+
+    mod call_context {
+        use super::*;
+        use crate::audit::tests::{journal_with_keys, test_audit_keys};
+        use crate::config::tests::{package_value, runtime_value, write_project};
+        use crate::config::{RuntimeConfig, DEFAULT_POSTURE};
+        use registry_platform_audit::{derive_client_pseudonym, derive_principal_pseudonym};
+        use registry_platform_httpsec::response_trace_id;
+        use registry_platform_oidc::call_context::{
+            ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+            CallContextService, CallContextSigner, CallContextSigningInput, RunCorrelation,
+            ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+        };
+        use registry_platform_testing::{
+            access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+        };
+        use std::fs;
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        fn signer() -> CallContextSigner {
+            let mut key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+            key.kid = Some("session".to_owned());
+            CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap()
+        }
+
+        fn fixture(
+            root: &std::path::Path,
+            signer: Option<&CallContextSigner>,
+            mut claims: serde_json::Value,
+        ) -> (RuntimeConfig, String) {
+            let secrets = root.join("secrets");
+            fs::DirBuilder::new().mode(0o700).create(&secrets).unwrap();
+            let mut runtime = runtime_value(root);
+            let issuer = &mut runtime["authentication"]["oidc"]["issuers"]["main"];
+            issuer["scopeClaim"] = json!("registry_scopes");
+            issuer["jwksSource"] =
+                json!({"type": "static", "documentRef": "secret:file/issuer-jwks"});
+            let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+            fs::write(
+                secrets.join("issuer-jwks"),
+                jwks_from_private_jwk(&key).to_string(),
+            )
+            .unwrap();
+            let now = chrono::Utc::now().timestamp();
+            claims["iss"] = issuer["issuer"].clone();
+            claims["aud"] = issuer["audience"].clone();
+            claims["iat"] = json!(now);
+            claims["exp"] = json!(now + 300);
+            let access =
+                sign_compact_jwt_with_key(&key, "at+jwt", key.kid.as_deref().unwrap(), claims);
+            if let Some(signer) = signer {
+                runtime["authentication"]["callContext"] = json!({
+                    "trustDomain": signer.trust_domain(),
+                    "jwksSource": {"type": "static", "documentRef": "secret:file/context-jwks"}
+                });
+                fs::write(
+                    secrets.join("context-jwks"),
+                    json!({"keys": [signer.public_jwk()]}).to_string(),
+                )
+                .unwrap();
+            }
+            let path = write_project(root, &runtime, &package_value());
+            (RuntimeConfig::load(path, DEFAULT_POSTURE).unwrap(), access)
+        }
+
+        async fn startup(
+            config: &RuntimeConfig,
+        ) -> Result<MessagingAuthenticator, crate::config::RuntimeConfigError> {
+            let resolver = config.secret_resolver()?;
+            crate::runtime::build_authenticator(
+                config,
+                &resolver,
+                starter_package().access_profiles(),
+            )
+            .await
+        }
+
+        async fn authenticated_state(
+            signer: Option<&CallContextSigner>,
+        ) -> (HttpState, Arc<MemorySink>, String) {
+            let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let (config, access) = fixture(root.path(), signer, sender_claims());
+            let auth = startup(&config).await.unwrap();
+            let (sink, audit) = journal_with_keys(test_audit_keys());
+            (state_over(auth, true, audit), sink, access)
+        }
+
+        async fn preview(signer: Option<&CallContextSigner>) -> (Router, Arc<MemorySink>, String) {
+            let (state, sink, access) = authenticated_state(signer).await;
+            (router(state), sink, access)
+        }
+
+        async fn with_header(
+            app: &Router,
+            access: &str,
+            name: &'static str,
+            value: &str,
+        ) -> Response {
+            let mut req = request("POST", PREVIEW, bearer(access), Some(&sample_request()));
+            req.headers_mut().insert(name, value.parse().unwrap());
+            app.clone().oneshot(req).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn unsupported_product_refuses_party_header_with_and_without_context_key() {
+            let signer = signer();
+            let untrusted = token(sender_claims());
+            for key in [None, Some(&signer)] {
+                let (app, sink, access) = preview(key).await;
+                for name in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+                    expect_problem(
+                        with_header(&app, &untrusted, name, "party-canary").await,
+                        ProblemCode::AuthenticationRefused,
+                    )
+                    .await;
+                    let response = with_header(&app, &access, name, "party-canary").await;
+                    assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+                    assert_eq!(problem(response).await.code, "acting-for.unsupported");
+                    assert!(sink.entries().is_empty());
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn txn_token_is_ignored_without_a_context_key() {
+            let (app, sink, access) = preview(None).await;
+            let response = with_header(&app, &access, TXN_TOKEN_HEADER, "malformed").await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let entries = sink.entries();
+            assert_eq!(entries.len(), 2);
+            assert!(entries
+                .iter()
+                .all(|entry| entry["record"].get("callContext").is_none()));
+        }
+
+        fn preview_function() -> CallContextFunction {
+            CallContextFunction {
+                function: "preview".to_owned(),
+                service: "notices".to_owned(),
+                declaration_digest: format!("sha256:{}", "a".repeat(64)),
+            }
+        }
+
+        // Distinct from the bearer client so a hash of the bearer cannot pass.
+        const MACHINE: &str = "machine-canary";
+
+        fn input() -> CallContextSigningInput {
+            CallContextSigningInput {
+                call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                audience: "urn:example:messaging".to_owned(),
+                call: CallContextCall::ServiceFunction {
+                    service: CallContextService::Machine {
+                        client: MACHINE.to_owned(),
+                        caller_role: None,
+                    },
+                    function: preview_function(),
+                    service_role: None,
+                },
+            }
+        }
+
+        #[tokio::test]
+        async fn preview_audits_verified_call_context_only_on_the_request() {
+            let signer = signer();
+            let keys = test_audit_keys();
+            let client = derive_client_pseudonym(&keys, MACHINE).unwrap();
+            let issuer = "https://signin.example.test";
+            let principal = derive_principal_pseudonym(&keys, issuer, "person-canary").unwrap();
+            let person = CallContextSigningInput {
+                call: CallContextCall::PersonFunction {
+                    person: CallContextPerson {
+                        sign_in_issuer: issuer.to_owned(),
+                        sign_in: "staff".to_owned(),
+                        subject: "person-canary".to_owned(),
+                    },
+                    function: preview_function(),
+                    service_role: Some("sender".to_owned()),
+                    acting_for: None,
+                },
+                ..input()
+            };
+            for (call, mut expected, pseudonym) in [
+                (
+                    input(),
+                    json!({"callerKind": "service", "via": "machine", "clientPseudonym": client}),
+                    client.as_str(),
+                ),
+                (
+                    person,
+                    json!({
+                        "callerKind": "person", "via": "page", "signIn": "staff",
+                        "serviceRole": "sender", "principalPseudonym": principal
+                    }),
+                    principal.as_str(),
+                ),
+            ] {
+                let (app, sink, access) = preview(Some(&signer)).await;
+                let signed = signer.sign(&call, &access, 60).await.unwrap();
+                let captured = crate::smtp::tests::Captured::install();
+                let response = with_header(&app, &access, TXN_TOKEN_HEADER, signed.as_str()).await;
+                let logs = captured.finish();
+                assert_eq!(response.status(), StatusCode::OK);
+                let returned = response_trace_id(response.headers()).unwrap();
+                let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                let body = std::str::from_utf8(&body).unwrap();
+                let entries = sink.entries();
+                assert_eq!(entries.len(), 2);
+                assert!(entries[0]["phase"] == "request");
+                assert!(entries[1]["phase"] == "response");
+                expected["callId"] = json!(call.call_id);
+                expected["function"] = json!("preview");
+                expected["declarationDigest"] = json!(preview_function().declaration_digest);
+                assert!(entries[0]["record"]["callContext"] == expected);
+                assert!(entries[0]["record"]["traceId"] == returned.as_str());
+                assert!(entries[1]["record"].get("callContext").is_none());
+                assert!(!entries[1].to_string().contains(pseudonym));
+                assert!(!body.contains(pseudonym));
+                assert!(!logs.contains(pseudonym));
+                let written = serde_json::to_string(&entries).unwrap();
+                for private in [
+                    MACHINE,
+                    "person-canary",
+                    issuer,
+                    access.as_str(),
+                    signed.as_str(),
+                ] {
+                    assert!(!written.contains(private));
+                    assert!(!body.contains(private));
+                    assert!(!logs.contains(private));
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn preview_without_context_audits_the_returned_generated_or_inbound_trace() {
+            let signer = signer();
+            let inbound = "fedcba9876543210fedcba9876543210";
+            let parent = format!("00-{inbound}-1234567890abcdef-01");
+            for trace in [None, Some(parent.as_str())] {
+                let (app, sink, access) = preview(Some(&signer)).await;
+                let response = match trace {
+                    Some(parent) => with_header(&app, &access, "traceparent", parent).await,
+                    None => post_json(app, PREVIEW, Some(&access), &sample_request()).await,
+                };
+                assert_eq!(response.status(), StatusCode::OK);
+                let returned = response_trace_id(response.headers()).unwrap();
+                if trace.is_some() {
+                    assert!(returned.as_str() == inbound);
+                }
+                let entries = sink.entries();
+                assert_eq!(entries.len(), 2);
+                assert!(entries
+                    .iter()
+                    .all(|entry| entry["record"].get("callContext").is_none()));
+                assert!(entries[0]["phase"] == "request");
+                assert!(entries[0]["record"]["traceId"] == returned.as_str());
+            }
+        }
+
+        #[tokio::test]
+        async fn unfinished_submission_omits_verified_call_context() {
+            let signer = signer();
+            let (state, sink, access) = authenticated_state(Some(&signer)).await;
+            let audit = Arc::clone(&state.audit);
+            let signed = signer.sign(&input(), &access, 60).await.unwrap();
+            let mut req = request("POST", MESSAGES_PATH, bearer(&access), Some(&submission()));
+            req.headers_mut()
+                .insert(IDEMPOTENCY_KEY_HEADER, "key-1".parse().unwrap());
+            req.headers_mut()
+                .insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+            let response = router(state).oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let returned = response_trace_id(response.headers()).unwrap();
+            let document = problem(response).await;
+            assert_eq!(document.problem(), Some(ProblemCode::ServiceUnavailable));
+            assert!(document.trace_id == returned.as_str());
+            audit.wait_for_detached_entries();
+            let entries = sink.entries();
+            assert_eq!(entries.len(), 2);
+            let requested = &entries[0]["record"];
+            let client = derive_client_pseudonym(&test_audit_keys(), MACHINE).unwrap();
+            assert!(requested["callContext"]["clientPseudonym"] == client);
+            assert!(requested["traceId"] == returned.as_str());
+            let unfinished = &entries[1]["record"];
+            assert!(unfinished["outcome"] == "unfinished");
+            assert!(unfinished.get("callContext").is_none());
+            let written = unfinished.to_string();
+            for private in [MACHINE, client.as_str(), access.as_str(), signed.as_str()] {
+                assert!(!written.contains(private));
+            }
+        }
+
+        // The pool is lazy. These tests reach the audit methods without a connection.
+        async fn with_message_store(
+            signer: &CallContextSigner,
+        ) -> (HttpState, Arc<MemorySink>, String) {
+            use crate::dispatch::{dispatcher, Transports};
+            use crate::messages::MessageStore;
+            use std::os::unix::fs::OpenOptionsExt as _;
+
+            let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let (mut config, access) = fixture(root.path(), Some(signer), sender_claims());
+            let (sink, audit) = journal_with_keys(test_audit_keys());
+            let mut state = state_over(startup(&config).await.unwrap(), true, audit);
+            config.database.runtime_url_ref = "secret:file/runtime-url".to_owned();
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(root.path().join("secrets/runtime-url"))
+                .unwrap();
+            std::io::Write::write_all(
+                &mut file,
+                b"postgresql://app@db.invalid/messaging?sslmode=verify-full",
+            )
+            .unwrap();
+            let store = PostgresStore::connect_runtime(
+                &config.database,
+                &config.secret_resolver().unwrap(),
+                config.development_witness(),
+            )
+            .unwrap();
+            let dispatch = dispatcher(
+                store.clone(),
+                "messaging",
+                Arc::new(Transports::new()),
+                state.audit.clone(),
+            )
+            .unwrap();
+            state.messages = Some(Arc::new(MessageService::new(
+                MessageStore::new(store, dispatch, state.audit.clone()),
+                state.audit.clone(),
+                config.retention,
+                Default::default(),
+            )));
+            (state, sink, access)
+        }
+
+        #[tokio::test]
+        async fn cancellation_carries_request_audit_across_the_dispatch_task_boundary() {
+            use crate::dispatch::{acting_as, Actor, MessageJob, MESSAGE_PART};
+            use registry_platform_dispatch::postgres::{
+                DispatchStore, JobKey, Transition, TransitionAudit, TransitionOutcome,
+            };
+
+            let signer = signer();
+            let (state, sink, access) = with_message_store(&signer).await;
+            let signed = signer.sign(&input(), &access, 60).await.unwrap();
+            let id = uuid::Uuid::new_v4();
+            let mut req = request(
+                "POST",
+                &format!("/v1/messages/{id}/cancel"),
+                bearer(&access),
+                None,
+            );
+            req.headers_mut()
+                .insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+            let trace = TraceContext::server_created();
+            let audit = HttpRequestAudit {
+                trace: trace.clone(),
+                call_context: Default::default(),
+            };
+            let dispatcher = state
+                .messages
+                .as_ref()
+                .unwrap()
+                .messages()
+                .dispatcher()
+                .clone();
+            // Dispatcher::cancel captures the caller before spawning the transaction.
+            let context = REQUEST_AUDIT
+                .scope(audit, async {
+                    let Ok(caller) = authenticate_audited(&state, req.headers()).await else {
+                        panic!("expected an authenticated cancellation");
+                    };
+                    let actor = Actor::Caller {
+                        access_profile: caller.profile.id.clone(),
+                        principal_pseudonym: state
+                            .audit
+                            .principal_pseudonym(&caller.identity)
+                            .unwrap(),
+                    };
+                    acting_as(actor, async { dispatcher.store().capture_context() }).await
+                })
+                .await;
+            tokio::spawn(async move {
+                let transition = TransitionAudit {
+                    key: JobKey::new(id, MESSAGE_PART).unwrap(),
+                    generation: 1,
+                    attempt: 0,
+                    record: MessageJob {
+                        provider: "relay".into(),
+                        sender_profile: "email".into(),
+                    },
+                    transition: Transition::Cancelled,
+                };
+                let store = dispatcher.store();
+                store
+                    .begin_transition_audit(&transition, &context)
+                    .await
+                    .unwrap();
+                store
+                    .record_transition_audit(&transition, TransitionOutcome::Committed, &context)
+                    .await
+                    .unwrap();
+                let operator =
+                    acting_as(Actor::OperatorTool, async { store.capture_context() }).await;
+                store
+                    .begin_transition_audit(&transition, &operator)
+                    .await
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+            let entries = sink.entries();
+            assert_eq!(entries.len(), 3);
+            assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+            let record = &entries[0]["record"];
+            assert_eq!(record["transition"], "cancelled");
+            assert_eq!(record["actor"]["kind"], "caller");
+            assert!(record["traceId"] == trace.trace_id.as_str());
+            let client = derive_client_pseudonym(&test_audit_keys(), MACHINE).unwrap();
+            assert!(record["callContext"]["clientPseudonym"] == client);
+            assert!(!record.to_string().contains(MACHINE));
+            for entry in &entries[1..] {
+                assert!(entry["record"].get("callContext").is_none());
+                assert!(entry["record"].get("traceId").is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn receipt_refusal_audits_the_verified_call_before_decoding_the_submission() {
+            let signer = signer();
+            let (state, sink, access) = with_message_store(&signer).await;
+            let signed = signer.sign(&input(), &access, 60).await.unwrap();
+            let mut req = request(
+                "POST",
+                MESSAGE_RECEIPT_PATH,
+                bearer(&access),
+                Some(&json!({})),
+            );
+            req.headers_mut()
+                .insert(IDEMPOTENCY_KEY_HEADER, "key-1".parse().unwrap());
+            req.headers_mut()
+                .insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+            let response = router(state).oneshot(req).await.unwrap();
+            let returned = response_trace_id(response.headers()).unwrap();
+            expect_problem(response, ProblemCode::RequestUnprocessable).await;
+            let entries = sink.entries();
+            assert_eq!(entries.len(), 2);
+            let record = &entries[0]["record"];
+            assert_eq!(record["event"], "messaging.message.receipt-read");
+            assert!(record["traceId"] == returned.as_str());
+            let client = derive_client_pseudonym(&test_audit_keys(), MACHINE).unwrap();
+            assert!(record["callContext"]["clientPseudonym"] == client);
+            assert!(entries[1]["record"].get("callContext").is_none());
+            assert_eq!(entries[1]["record"]["outcome"], "unresolved");
+        }
+
+        #[tokio::test]
+        async fn service_calls_preserve_run_and_webhook_facts_without_exposing_the_client() {
+            let signer = signer();
+            let (app, sink, access) = preview(Some(&signer)).await;
+            let run = RunCorrelation {
+                id: "run-1".into(),
+                step: "notify".into(),
+                attempt: 2,
+            };
+            let inline = "urn:registry:service:notices:function:preview";
+            for (service, via, client) in [
+                (
+                    CallContextService::Coordinator {
+                        client: MACHINE.into(),
+                        caller_role: Some("runner".into()),
+                        run: run.clone(),
+                    },
+                    "coordinator",
+                    MACHINE,
+                ),
+                (
+                    CallContextService::Schedule {
+                        client: MACHINE.into(),
+                        caller_role: Some("runner".into()),
+                        run: run.clone(),
+                        schedule: None,
+                    },
+                    "schedule",
+                    MACHINE,
+                ),
+                (
+                    CallContextService::QueuedWebhook {
+                        client: MACHINE.into(),
+                        caller_role: Some("runner".into()),
+                        run,
+                        event_id: "event-1".into(),
+                    },
+                    "webhook",
+                    MACHINE,
+                ),
+                (
+                    CallContextService::InlineWebhook {
+                        subject: inline.into(),
+                        event_id: "event-1".into(),
+                    },
+                    "webhook",
+                    inline,
+                ),
+            ] {
+                let call = CallContextSigningInput {
+                    call: CallContextCall::ServiceFunction {
+                        service,
+                        function: preview_function(),
+                        service_role: Some("sender".into()),
+                    },
+                    ..input()
+                };
+                let signed = signer.sign(&call, &access, 60).await.unwrap();
+                let response = with_header(&app, &access, TXN_TOKEN_HEADER, signed.as_str()).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let entries = sink.entries();
+                let context = &entries[entries.len() - 2]["record"]["callContext"];
+                let pseudonym = derive_client_pseudonym(&test_audit_keys(), client).unwrap();
+                assert!(context["clientPseudonym"] == pseudonym);
+                assert!(!context.to_string().contains(client));
+                assert_eq!(context["via"], via);
+                assert_eq!(context["serviceRole"], "sender");
+                if client == inline {
+                    assert!(context.get("callerRole").is_none());
+                    assert!(context.get("runId").is_none());
+                } else {
+                    assert_eq!(context["callerRole"], "runner");
+                    assert_eq!(context["runId"], "run-1");
+                    assert_eq!(context["runStep"], "notify");
+                    assert_eq!(context["runAttempt"], 2);
+                }
+                if via == "webhook" {
+                    assert_eq!(context["webhookEventId"], "event-1");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn startup_refuses_unusable_context_keys() {
+            let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let (config, _) = fixture(root.path(), Some(&signer()), sender_claims());
+            fs::write(root.path().join("secrets/context-jwks"), "document-canary").unwrap();
+            let error = startup(&config).await.unwrap_err();
+            assert_eq!(error.code(), "messaging.runtime.unreadable-jwks-secret");
+            assert_eq!(
+                error.pointer(),
+                "/authentication/callContext/jwksSource/documentRef"
+            );
+            assert!(!error.to_string().contains("document-canary"));
+        }
+
+        #[tokio::test]
+        async fn valid_context_preserves_the_bearer_profile() {
+            let signer = signer();
+            let (app, _, access) = preview(Some(&signer)).await;
+            let valid = signer.sign(&input(), &access, 60).await.unwrap();
+            let response = with_header(&app, &access, TXN_TOKEN_HEADER, valid.as_str()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let response = post_json(app, PREVIEW, Some(&access), &sample_request()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+
+            let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let (config, operator) = fixture(root.path(), Some(&signer), operator_claims());
+            let state = state_with(startup(&config).await.unwrap(), true);
+            let valid = signer.sign(&input(), &operator, 60).await.unwrap();
+            let mut req = request("POST", PREVIEW, bearer(&operator), Some(&sample_request()));
+            req.headers_mut()
+                .insert(TXN_TOKEN_HEADER, valid.as_str().parse().unwrap());
+            let Ok((_, Some(context))) = authenticate(&state, req.headers()).await else {
+                panic!("authentication must return the verified context");
+            };
+            assert_eq!(context.call_id, input().call_id);
+            expect_problem(
+                router(state).oneshot(req).await.unwrap(),
+                ProblemCode::OperationNotAuthorized,
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn invalid_call_context_is_refused_after_bearer_verification() {
+            let signer = signer();
+            let (app, sink, access) = preview(Some(&signer)).await;
+            let input = input();
+            let other = token(sender_claims());
+            expect_problem(
+                with_header(&app, &other, TXN_TOKEN_HEADER, "malformed").await,
+                ProblemCode::AuthenticationRefused,
+            )
+            .await;
+            let mismatched = signer.sign(&input, &other, 60).await.unwrap();
+            let mut wrong_audience = input.clone();
+            wrong_audience.audience = "urn:example:other".to_owned();
+            let wrong = signer.sign(&wrong_audience, &access, 60).await.unwrap();
+            let captured = crate::smtp::tests::Captured::install();
+            for context in ["malformed", mismatched.as_str(), wrong.as_str()] {
+                let response = with_header(&app, &access, TXN_TOKEN_HEADER, context).await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                assert_eq!(problem(response).await.code, "call-context.invalid");
+                assert!(sink.entries().is_empty());
+            }
+            let logs = captured.finish();
+            assert!(logs.contains("ath-mismatch"));
+            assert!(logs.contains("target-audience-mismatch"));
+            assert!(!logs.contains(&access));
+            assert!(!logs.contains(mismatched.as_str()));
+        }
+
+        #[tokio::test]
+        async fn every_authenticated_route_checks_context_before_party_headers_and_handler_work() {
+            let signer = signer();
+            let (app, sink, access) = preview(Some(&signer)).await;
+            let valid = signer.sign(&input(), &access, 60).await.unwrap();
+            for (method, path) in [
+                ("POST", MESSAGES_PATH),
+                ("POST", MESSAGE_RECEIPT_PATH),
+                ("GET", "/v1/messages/not-an-id"),
+                ("POST", "/v1/messages/not-an-id/cancel"),
+                ("POST", PREVIEW),
+            ] {
+                for (context, status, code) in [
+                    ("malformed", StatusCode::BAD_REQUEST, "call-context.invalid"),
+                    (
+                        valid.as_str(),
+                        StatusCode::FORBIDDEN,
+                        "acting-for.unsupported",
+                    ),
+                ] {
+                    let mut req = request(method, path, bearer(&access), None);
+                    req.headers_mut()
+                        .insert(TXN_TOKEN_HEADER, context.parse().unwrap());
+                    req.headers_mut()
+                        .insert(ACTING_FOR_HEADER, "party-canary".parse().unwrap());
+                    let response = app.clone().oneshot(req).await.unwrap();
+                    assert_eq!(response.status(), status, "{path}");
+                    assert_eq!(problem(response).await.code, code);
+                }
+            }
+            assert!(sink.entries().is_empty());
+        }
+
+        #[tokio::test]
+        async fn signed_party_without_a_party_header_is_invalid() {
+            let signer = signer();
+            let (app, sink, access) = preview(Some(&signer)).await;
+            let mut input = input();
+            input.call = CallContextCall::DirectPageParty {
+                person: CallContextPerson {
+                    sign_in_issuer: "https://identity.example.test".to_owned(),
+                    sign_in: "staff".to_owned(),
+                    subject: "person-canary".to_owned(),
+                },
+                acting_for: ActingForContext {
+                    register: "urn:example:register".to_owned(),
+                    party: "01234567-89ab-4cde-89ab-0123456789ab".to_owned(),
+                },
+            };
+            let signed = signer.sign(&input, &access, 60).await.unwrap();
+            let response = with_header(&app, &access, TXN_TOKEN_HEADER, signed.as_str()).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(problem(response).await.code, "call-context.invalid");
+            assert!(sink.entries().is_empty());
+        }
     }
 
     #[tokio::test]

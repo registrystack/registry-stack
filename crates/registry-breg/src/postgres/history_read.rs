@@ -238,10 +238,8 @@ impl PostgresSnapshotReadService {
         Ok(held)
     }
 
-    /// Record the Refused terminal of a read that failed after its attempt,
-    /// then hand back the failure. A terminal the destination refuses is
-    /// logged: the read already fails, and its held attempt then writes the
-    /// unfinished response instead.
+    /// Record the Refused terminal of a read that failed after its attempt.
+    /// Log a missing terminal and leave the attempt to write an unfinished response.
     async fn refused(
         &self,
         claims: &ClaimContext,
@@ -262,6 +260,7 @@ impl PostgresSnapshotReadService {
             .is_err()
         {
             tracing::error!("the refused history read's terminal audit entry was not recorded");
+            return super::read::unaudited_read_error(claims, error);
         }
         error
     }
@@ -596,29 +595,9 @@ impl SnapshotReadService for PostgresSnapshotReadService {
         request: RecordReadRefusal,
     ) -> ServiceFuture<'_, Result<(), ReadServiceError>> {
         Box::pin(async move {
-            crate::audit::record_http_refusal_audit(
-                &self.audit,
-                &self.expected,
-                crate::audit::HttpRefusalAudit {
-                    refusal_reason: request.refusal_reason,
-                    context: request
-                        .requester_client
-                        .as_deref()
-                        .map(crate::audit::RequestAuditContext::client_only),
-                    method: request.method.into(),
-                    operation_id: &request.operation_id,
-                    target_record: request.target_record.as_deref(),
-                    action_id: None,
-                    principal: request.principal.as_deref(),
-                    caller_issuer: request.caller_issuer.as_deref(),
-                    selected_access_profile: request.selected_access_profile.as_deref(),
-                    purpose_present: request.purpose_present,
-                    acting_for: request.acting_for,
-                    correlation: &request.correlation,
-                },
-            )
-            .await
-            .map_err(|_| ReadServiceError::Unavailable)
+            crate::audit::record_read_refusal_audit(&self.audit, &self.expected, request)
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)
         })
     }
 }

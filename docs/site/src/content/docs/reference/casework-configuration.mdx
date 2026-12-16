@@ -231,7 +231,7 @@ It never covers a cross-origin `jwks_uri` named by discovery, which must use `ht
 
 ### Key set source
 
-`jwksSource` defaults to `type: discovery`.
+On an OIDC issuer entry, `jwksSource` defaults to `type: discovery`.
 
 - `type: uri` with `uri` fetches the key set from a fixed address instead of the one discovery names.
   As an endpoint you declare, it inherits the declared issuer's allowance and can resolve to a private or loopback address on any origin.
@@ -287,6 +287,51 @@ A static `jwksSource` also requires atomically replacing its referenced document
 
 {/* Evidence: crates/registry-casework/src/config.rs RevokedKeyIds, revoked_key_ids;
     crates/registry-casework/src/auth.rs maximum_token_lifetime_seconds */}
+
+### Signed call context
+
+To record who initiated a function call through Session, add `authentication.callContext` alongside `authentication.oidc`.
+The verifier is optional.
+`rstack dev` supplies the verifier settings and public keys for the run.
+Use matching versions of the runner and Casework because older Casework versions reject the `callContext` setting.
+
+For your own deployment, set `trustDomain` to Session's public origin with a lower-case scheme and host.
+Omit any default port, trailing slash, path, query or fragment.
+Mount [Session's public ES256 key set](../../configure/session/#configure-call-context-signing) under `secretProviders.file.root`.
+Keep the private key with Session.
+Under `callContext`, set `jwksSource.type` to `static` and `jwksSource.documentRef` to the mounted file, for example `secret:file/session-jwks`.
+Issuer discovery and environment references cannot supply this key set.
+
+The offline configuration check does not read the file.
+If startup reports `casework.runtime.unreadable-jwks-secret` at `/authentication/callContext/jwksSource/documentRef`, check the mount, read permissions and public key format.
+Restart Casework after replacing the file because it loads the keys once.
+
+{/* Evidence: crates/registry-casework/src/config.rs AuthenticationConfig, check_runtime;
+    crates/registry-casework/src/runtime.rs serve_from_path;
+    crates/registry-platform-config/src/blocks.rs CallContextVerifierConfig, call_context_document_ref;
+    crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier::from_config;
+    crates/registry-rstack-dev/src/products.rs project_config, every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set */}
+
+Casework does not support acting for a party.
+After verifying the primary bearer, Casework checks the headers in order.
+
+1. Without a verifier, Casework ignores `Txn-Token`.
+   With a verifier, the header may be absent, but a repeated or invalid token returns `400 call-context.invalid`.
+2. Either `Registry-Acting-For` or `Registry-Acting-For-Actor` returns `403 acting-for.unsupported`, even without a verifier.
+3. If neither header is present but the verified context names a party in `tctx.actingFor`, Casework returns `400 call-context.invalid`.
+
+Neither refusal issues a Bearer challenge or opens an audit entry.
+For `call-context.invalid`, look up the response trace ID in the [operator log](../../security/casework/#scope-and-trust-boundaries) and read `remedy`.
+Check the public key set, trust domain and clocks.
+The context must match the exact primary bearer and the audience of the issuer entry that verified it.
+The signed lifetime must be 1 to 60 seconds.
+The fixed 30-second clock tolerance applies only to expiry, a future issue time and any not-before time.
+
+{/* Evidence: crates/registry-casework/src/http.rs authenticate_with_fit, refusal_response;
+    crates/registry-casework/src/auth.rs verify_caller;
+    crates/registry-platform-oidc/src/call_context.rs refuse_unsupported_acting_for, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_optional_header_at, verify_token_at;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_lifetime, validate_at */}
 
 ## Delegated staff readers
 
@@ -360,9 +405,13 @@ With a `stdout` destination it writes to standard error, so the command's own re
 
 ### Entry shape and failure behaviour
 
-Every entry carries the schema `registry-casework-audit/v1`, a phase, a posture, and a correlation shared by an operation's request entry and its response entries.
+Each `registry-casework-audit/v1` entry carries a phase, a posture and a correlation shared by the operation's entries.
+Before upgrading, update readers that reject unknown fields to accept `record.traceId` and `record.callContext` on HTTP request entries.
+Even without a verifier, an audited HTTP request carries the [trace ID returned to the caller](../../operate/casework-retention/#keep-the-audit-file).
+Casework omits `callContext` unless it verified a signed context.
+Response entries, including an `unfinished` outcome, omit both fields.
 
-- A requested operation writes one request entry before it opens the operation's transaction.
+- An audited operation requested by a caller writes one request entry before it opens the operation's transaction.
 - It writes one response entry for each domain event it records, after that transaction commits.
 - A destination that refuses either entry fails the request with `service.unavailable`, and a refused response leaves the committed change in place.
 - A requested operation that records no domain event, such as an idempotent replay, writes one response entry whose `outcome` is `replayed` or `unchanged`, and returns its result only after that entry is accepted.
@@ -371,7 +420,8 @@ Every entry carries the schema `registry-casework-audit/v1`, a phase, a posture,
 
 The database holds no audit state.
 
-{/* Evidence: crates/registry-casework/src/audit.rs registry-casework-audit/v1;
+{/* Evidence: crates/registry-casework/src/audit.rs registry-casework-audit/v1, published_audit_record, begin_with_schema;
+    crates/registry-casework/src/http.rs http_boundary;
     crates/registry-casework/tests/review_postgres.rs registry-casework-audit/v1 */}
 
 ## Context providers

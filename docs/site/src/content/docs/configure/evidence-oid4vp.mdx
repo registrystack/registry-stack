@@ -204,18 +204,24 @@ A request's lookup selects exactly one acquisition channel, with no fallback to 
 other. The lookup carries the session reference and the presenting principal, and the
 principal must be the one that created the session in `evidence-oid4vp`. `POST /v1/sessions`
 refuses a verified applicant token with a missing or empty `sub` claim with `403 forbidden` under
-the `token-subject` check. For native Registry Session sign-in kinds, declare a Session module with
-`product: evidence-oid4vp` on a dedicated audience, add the verifier's `requiredScope` to each
-admitted sign-in kind's `scopes`, list `oid4vp-applicant` in `sessionApps[].products` in
+the `token-subject` check. For native Registry Session sign-in kinds, declare a page-only Session
+module with `product: evidence-oid4vp` on a dedicated audience, add the verifier's `requiredScope`
+to each admitted sign-in kind's `scopes`, list `oid4vp-applicant` in `sessionApps[].products` in
 `PlatformIdentityDeployment` (from `--oid4vp-applicant-runtime-config` via
-`evidence-oid4vp generate identity-facts --role applicant`), and let the service function open
-sessions as the signed-in resident through Session `asCaller` (with `actorKind: human` and
-`applicantTokens.issuers.<id>.allowedClients` naming each admitted Session sign-in `clientId`).
-Standalone portals without Session supply a non-delegated per-person token whose `sub`
+`evidence-oid4vp generate identity-facts --role applicant`), and configure `actorKind: human` with
+`applicantTokens.issuers.<id>.allowedClients` naming each admitted Session sign-in `clientId`. Do
+not list an `evidence-oid4vp` module under a Session function's `asCaller` or `asService.products`:
+the `service.yaml` compiler omits `evidence-oid4vp` from its nine callable product kinds, and
+`registry-session check` refuses `evidence-oid4vp` in non-public `asCaller` or `asService.products`
+(`platform.session-runtime.function-product-not-callable`), refuses `evidence-oid4vp` in public
+`asService.products` (`platform.session-runtime.function-public-product`), and refuses `asCaller`
+on public functions (`platform.session-runtime.function-public-caller`).
+Standalone portals outside Session supply a non-delegated per-person token whose `sub`
 is the resident (tokens carrying an `act` or `may_act` claim are refused with HTTP 401), with
-`applicantTokens.issuers.<id>.allowedClients` naming that portal client. External Session sign-in kinds keep a shared service actor (`actorKind: service` with a
-non-empty `sub`, which binds no resident at the session level) until external product-token exchange
-grants enforce scopes. The caller states both the presenting principal and the session reference to
+`applicantTokens.issuers.<id>.allowedClients` naming that portal client. Under external scope-free
+Session sign-in kinds, a standalone portal client outside Session functions uses a shared service
+actor (`actorKind: service` with a non-empty `sub`, which binds no resident at the session level)
+while external product-token exchange grants remain held. The caller states both the presenting principal and the session reference to
 Evidence. Evidence refuses a principal that did not create the session with `503 source.unavailable`,
 but it cannot tell which relying party a session was meant for, so run one relying party per
 Evidence deployment that serves wallet channels. The Source's route sends Evidence's read to the
@@ -266,8 +272,15 @@ The pack route receives `{"lookup": "no-match", "values": {}}` and must return
     crates/registry-evidence/src/wallet_channel_tests.rs, holderPresented,
     wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
     crates/registry-evidence-oid4vp/src/service.rs, create_session;
-    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp, receipt_product_name;
+    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp,
+    ModuleProduct::callable_product_kind, receipt_product_name;
+    crates/registry-session/src/config/functions.rs,
+    session_refuses_function_reaching_evidence_oid4vp_module,
+    service_compiler_and_session_agree_on_callable_products;
+    crates/registry-session/tests/functions.rs,
+    evidence_oid4vp_function_target_is_refused_before_starting_a_session;
     crates/registry-session/src/offline.rs, receipt_findings;
+    crates/registry-platform-config/src/service_compiler.rs, ProductKind;
     products/evidence/contracts/oid4vp-profile.yaml, endpoints, evidence_read_contract. */}
 
 ## Check and serve

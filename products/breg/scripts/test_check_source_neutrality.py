@@ -186,6 +186,26 @@ class SourceNeutralityTests(unittest.TestCase):
                 violations,
             )
 
+    def test_only_the_mandate_basis_in_the_openapi_generator_is_neutral(self) -> None:
+        for filename, value, allowed in [
+            ("artifacts.rs", "person-context", True),
+            ("lib.rs", "person-context", False),
+            ("artifacts.rs", "person", False),
+            ("artifacts.rs", "person-context-extra", False),
+            ("artifacts.rs", "/v1/records/person", False),
+            ("artifacts.rs", "registry.person.requests", False),
+        ]:
+            with self.subTest(filename=filename, value=value), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "crates/registry-breg/src" / filename
+                source.parent.mkdir(parents=True)
+                source.write_text(f'const VALUE: &str = "{value}";\n', encoding="utf-8")
+                violations = CHECKER.find_violations(root)
+                if allowed:
+                    self.assertEqual([], violations)
+                else:
+                    self.assertTrue(any("metric/error identifier person" in item for item in violations), violations)
+
     def test_documentation_site_path_is_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

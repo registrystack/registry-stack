@@ -651,6 +651,14 @@ impl TestPerson {
             None => self.grants.get(&entry.product),
         }
     }
+
+    pub(super) fn checks_mandates(&self) -> bool {
+        self.grants
+            .values()
+            .chain(self.project_grants.values())
+            .filter_map(|grant| grant.breg_role.as_ref())
+            .any(|role| role.mandate_register.is_some())
+    }
 }
 
 /// The authority a test person holds in one product.
@@ -685,6 +693,10 @@ pub(super) struct BregRole {
     pub kind: registry_platform_config::identity_facts::ActorKind,
     #[serde(serialize_with = "serialize_scope_free_profiles")]
     pub scope_free_profiles: UniqueList<String>,
+    /// The authored register ID on the one grant selected for Documents.
+    /// A singleton BReg project keeps only its native key in the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mandate_register: Option<LocalId>,
 }
 
 fn serialize_scope_free_profiles<S: serde::Serializer>(
@@ -1330,6 +1342,104 @@ struct AuthoredPlan<Person = TestPerson> {
     sources: Option<DevelopmentSources>,
 }
 
+pub(super) struct MandateCheck {
+    pub product_index: usize,
+    pub sources: BTreeSet<String>,
+}
+
+/// Read only the cross-project references. Documents owns policy validation.
+fn mandate_checks(
+    root: &Path,
+    authored: &AuthoredPlan<super::roles::AuthoredPerson>,
+) -> Result<BTreeMap<LocalId, MandateCheck>> {
+    use registry_platform_yaml::{Diagnostic, NodeValue, Source};
+
+    let mut checks = BTreeMap::new();
+    let products = &authored.value.products;
+    let Some(documents) = products.iter().find(|p| p.product == Product::Documents) else {
+        return Ok(checks);
+    };
+    let path = root
+        .join(&documents.project)
+        .join(Product::Documents.manifest());
+    let bytes = read(
+        &path,
+        registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
+    )?;
+    let project = Reader::new(path.display().to_string()).scan(&bytes)?;
+    let Some(NodeValue::Mapping(policies)) = project
+        .as_ref()
+        .and_then(|node| node.pointer("/documentPolicies"))
+        .map(|node| &node.value)
+    else {
+        return Ok(checks);
+    };
+    // A singleton keeps the native key "breg". Its source still names
+    // the authored project, just as it does for repeated BReg projects.
+    let sources = authored.sources.as_ref().expect("projected plan");
+    let mut registers = BTreeMap::new();
+    for (index, product) in products.iter().enumerate() {
+        if product.product == Product::Breg {
+            let field = format!("/products/{index}/project");
+            let (_, source) = sources.locate(&authored.document, &field);
+            registers.insert(source.to_owned(), index);
+        }
+    }
+    let mut errors = Vec::new();
+    for policy in policies {
+        let Some(node) = policy.value.pointer("/representation/register") else {
+            continue;
+        };
+        let NodeValue::String(register) = &node.value else {
+            continue;
+        };
+        let Ok(register) = LocalId::new(register.text.as_str()) else {
+            continue;
+        };
+        if !identifier(&policy.key) {
+            continue;
+        }
+        let project_path = format!("/products/breg/projects/{register}/path");
+        let Some(&product_index) = registers.get(&project_path) else {
+            let mut error = Diagnostic::error(
+                "rstack.dev.mandate-register-not-in-run",
+                format!("/documentPolicies/{}/representation/register", policy.key),
+                format!("Document policy {} checks mandates at register {register}, and no BReg project in this run has that ID.", policy.key),
+                "Name the register after the BReg project under products, or add that project to this run.",
+            );
+            error.artifact = Some("DocumentsProject".to_owned());
+            error.source = Some(Source {
+                file: path.display().to_string(),
+                line: Some(node.span.start.line),
+                column: Some(node.span.start.column),
+            });
+            errors.push(error);
+            continue;
+        };
+        let Some(NodeValue::Sequence(items)) = policy
+            .value
+            .pointer("/representation/mandateSources")
+            .map(|node| &node.value)
+        else {
+            continue;
+        };
+        let check = checks.entry(register).or_insert_with(|| MandateCheck {
+            product_index,
+            sources: BTreeSet::new(),
+        });
+        check
+            .sources
+            .extend(items.iter().filter_map(|item| match &item.value {
+                NodeValue::String(id) if identifier(&id.text) => Some(id.text.clone()),
+                _ => None,
+            }));
+    }
+    if !errors.is_empty() {
+        return Err(Report::new(errors).into());
+    }
+    Ok(checks)
+}
+
 fn read_plan(
     root: &Path,
     offline_check: bool,
@@ -1338,13 +1448,18 @@ fn read_plan(
     let (authored, dev) = decode_authored_plan(root, terminate)?;
     authored
         .value
-        .validate_structure(
-            root,
+        .validate_structure(root)
+        .map_err(|refusal| refusal_report(&authored, &refusal))?;
+    let checks = mandate_checks(root, &authored)?;
+    authored
+        .value
+        .validate_run_issuer(
             authored
                 .value
                 .people
                 .values()
                 .any(|person| person.client_credentials),
+            !checks.is_empty(),
         )
         .map_err(|refusal| refusal_report(&authored, &refusal))?;
     super::products::preflight_schema_file(root, &authored.value)
@@ -1385,7 +1500,7 @@ fn read_plan(
         document,
         sources,
     } = authored;
-    let resolved = super::roles::resolve(root, &document, value, offline_check);
+    let resolved = super::roles::resolve(root, &document, value, offline_check, &checks);
     if resolved.is_err() {
         if let Some((source, expected)) = native_source.as_deref().zip(preview_native) {
             super::preview::verify_native_source(source, expected)?;
@@ -1393,6 +1508,10 @@ fn read_plan(
     }
     let (value, service, review_access) =
         resolved.map_err(|error| authored_error(&document, sources.as_ref(), error))?;
+    value
+        .validate_structure(root)
+        .and_then(|()| value.validate_people())
+        .map_err(|refusal| source_refusal_report(&document, sources.as_ref(), &refusal))?;
     Ok((
         AuthoredPlan {
             value,
@@ -1601,6 +1720,7 @@ fn source_refusal_report(
     document.report_with([diagnostic])
 }
 
+#[cfg(test)]
 fn validate_plan(root: &Path, decoded: &AuthoredPlan) -> Result<()> {
     decoded
         .value
@@ -1661,7 +1781,6 @@ pub(super) struct CheckedService {
 
 pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, CheckedService)> {
     let (decoded, authored_digests, review_access) = read_plan(root, true, terminate)?;
-    validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
     let external_sign_ins = check_preview_session(&decoded, preview.as_ref(), Some(true))?;
     read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
@@ -1792,7 +1911,6 @@ fn load_with_mode(
     use_dev_ui: Option<bool>,
 ) -> Result<LoadedPlan> {
     let (decoded, authored_digests, review_access) = read_plan(root, false, terminate)?;
-    validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
     let external_sign_ins = check_preview_session(&decoded, preview.as_ref(), use_dev_ui)?;
     let (scenarios, scenario_digest) =
@@ -2059,11 +2177,33 @@ impl<Person> Plan<Person> {
         Ok(())
     }
 
-    fn validate_structure(
+    pub(super) fn validate_run_issuer(
         &self,
-        root: &Path,
         has_marked_clients: bool,
-    ) -> SemanticResult<BTreeSet<Product>> {
+        has_mandate_checks: bool,
+    ) -> SemanticResult<()> {
+        if self.issuer != "run" {
+            return require(
+                self.application.is_none() && !self.bindings.binds_run_issuer() && !has_mandate_checks,
+                "/issuer",
+                "Applications, run issuer bindings and document policies with representation require the run issuer.",
+                "Set issuer to `run` in dev.yaml.",
+            );
+        }
+        require(
+            self.application.is_some()
+                || self.preview.is_some()
+                || self.paired_run_binding()
+                || self.runs_evidence()
+                || has_marked_clients
+                || has_mandate_checks,
+            "/issuer",
+            "The run issuer requires a preview, an application, a BReg or Coordinator review producer explicitly paired with Casework, Evidence, a document policy with representation, or an opted-in service identity.",
+            "Use a configured issuer for other plans, or declare the run issuer binding in this plan.",
+        )
+    }
+
+    fn validate_structure(&self, root: &Path) -> SemanticResult<()> {
         if let Some(binding) = &self.bindings.evidence_source {
             binding.validate_products(self)?;
         }
@@ -2144,18 +2284,6 @@ impl<Person> Plan<Person> {
                     .require_distinct_status(breg_grant, root)?;
             }
         }
-        require(
-            (self.issuer != "run"
-                || self.application.is_some()
-                || self.preview.is_some()
-                || self.paired_run_binding()
-                || self.runs_evidence()
-                || has_marked_clients)
-                && ((self.application.is_none() && !self.bindings.binds_run_issuer()) || self.issuer == "run"),
-            "/issuer",
-            "The run issuer requires a preview, an application, an explicitly bound BReg or Coordinator review producer paired with Casework, Evidence, or an opted-in service identity. Applications and run issuer bindings require issuer run.",
-            "Use issuer `run` with a preview, an application, the exact paired runIssuerBinding, Evidence, or clientCredentials. Other plans use a configured issuer.",
-        )?;
         require(
             !self.runs_evidence()
                 || (self.issuer == "run" && self.application.is_none())
@@ -2386,13 +2514,22 @@ impl<Person> Plan<Person> {
             "The plan must define test people for products that verify tokens.",
             "Add a test person with a grant for each product that verifies tokens.",
         )?;
-        Ok(products)
+        Ok(())
     }
 }
 
 impl Plan {
+    #[cfg(test)]
     fn validate(&self, root: &Path) -> SemanticResult<()> {
-        self.validate_structure(root, self.has_marked_clients())?;
+        self.validate_structure(root)?;
+        self.validate_run_issuer(
+            self.has_marked_clients(),
+            self.people.values().any(TestPerson::checks_mandates),
+        )?;
+        self.validate_people()
+    }
+
+    fn validate_people(&self) -> SemanticResult<()> {
         let mut coordinator_profiles = BTreeMap::new();
         let mut coordinator_clients = BTreeMap::new();
         for (name, person) in &self.people {
@@ -4369,6 +4506,370 @@ journeys: []
         );
     }
 
+    mod mandate_checks {
+        use super::*;
+        use registry_platform_yaml::Diagnostic;
+
+        fn example(path: &str) -> Value {
+            let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products")
+                .join(path);
+            Reader::new(path)
+                .scan(&fs::read(file).unwrap())
+                .unwrap()
+                .unwrap()
+                .to_json_value()
+        }
+
+        fn project(
+            edit: impl FnOnce(&mut Value, &mut Value, &mut Value, &mut Value),
+        ) -> Result<tempfile::TempDir> {
+            let scratch = tempfile::tempdir()?;
+            let root = canonical(&scratch);
+            let mut registry = example("breg/examples/guardian-for-child/registry.yaml");
+            registry["accessProfiles"]["checker"] = json!({
+                "actorKind": "service", "principalClaim": "sub",
+                "requesterClients": ["first-client", "second-client"],
+                "requiredScopes": ["mandates:verify"],
+                "permissions": {"mandateChecks": ["guardianship"]}
+            });
+            let mut documents = example("documents/examples/starter/documents.yaml");
+            documents["documentPolicies"]["citizen-delivery"]["representation"] = json!({
+                "register": "civil-register", "mandateSources": ["guardianship"],
+                "representativeProfiles": ["citizen"]
+            });
+            // The project ID, its audience and the native registry ID are distinct.
+            let mut dev = json!({
+                "apiVersion": API_VERSION, "kind": KIND, "issuer": "run",
+                "audiences": {"civil-register": "other-register", "documents": "urn:test:documents"},
+                "people": {
+                    "reader": {"subject": "reader", "client": "civil-registry-app", "roles": ["custodian"]},
+                    "first": {"subject": "first", "client": "first-client", "roles": ["checker"]}
+                },
+                "journeyFile": "dev-journeys.yaml"
+            });
+            let mut service = json!({
+                "apiVersion": service::SERVICE_API_VERSION, "kind": service::SERVICE_FORMAT.kind,
+                "products": {
+                    "breg": {"projects": {"civil-register": {"path": "registry"}}},
+                    "documents": {"path": "documents"}
+                },
+                "roles": {
+                    "checker": {"actorKind": "service", "accessProfiles": {"breg": ["checker"]}},
+                    "custodian": {"actorKind": "service", "accessProfiles": {"documents": ["custodian-app"]}}
+                }
+            });
+            edit(&mut dev, &mut service, &mut registry, &mut documents);
+            fs::write(root.join("service.yaml"), crate::generated_yaml(&service)?)?;
+            fs::create_dir(root.join("registry"))?;
+            fs::create_dir(root.join("documents"))?;
+            fs::write(
+                root.join("registry/registry.yaml"),
+                crate::generated_yaml(&registry)?,
+            )?;
+            fs::write(
+                root.join("documents/documents.yaml"),
+                crate::generated_yaml(&documents)?,
+            )?;
+            fs::write(root.join("dev.yaml"), crate::generated_yaml(&dev)?)?;
+            fs::write(
+                root.join("dev-journeys.yaml"),
+                include_bytes!(
+                    "../../../products/documents/examples/development-starter/dev-journeys.yaml"
+                ),
+            )?;
+            Ok(scratch)
+        }
+
+        fn check_policies(
+            edit: impl FnOnce(&mut Value, &mut Value, &mut Value, &mut Value),
+        ) -> Result<()> {
+            let scratch = project(edit)?;
+            check(&canonical(&scratch), &AtomicBool::new(false)).map(|_| ())
+        }
+
+        fn check_binding(
+            edit: impl FnOnce(&mut Value, &mut Value, &mut Value, &mut Value),
+        ) -> Result<()> {
+            check_policies(|dev, service, registry, documents| {
+                // The unrelated custodian qualifies the run issuer independently,
+                // so its validation cannot mask a missing mandate binding check.
+                dev["people"]["reader"]["clientCredentials"] = json!(true);
+                edit(dev, service, registry, documents);
+            })
+        }
+
+        fn refusal(result: Result<()>, file: &str, path: &str) -> Diagnostic {
+            let report = result.unwrap_err().downcast::<Report>().unwrap();
+            let [item] = report.diagnostics() else {
+                panic!("expected one plan refusal: {report}");
+            };
+            assert_eq!(item.severity, Severity::Error);
+            assert_eq!(item.path, path, "{report}");
+            assert!(
+                Path::new(&item.source.as_ref().unwrap().file).ends_with(file),
+                "{report}"
+            );
+            item.clone()
+        }
+
+        fn identity_refusal(result: Result<()>, sources: &str, count: usize) {
+            let item = refusal(result, "dev.yaml", "/people");
+            assert_eq!(item.code, "rstack.dev.mandate-check-identity");
+            assert_eq!(item.message, format!(
+                "Register civil-register needs exactly one service identity in people whose BReg access profile allows mandateChecks for {sources}, with one scope and no other use in this run. Found {count}."
+            ));
+            assert_eq!(
+                item.suggested_action,
+                "Add one service identity with that role to people, or remove the extra one."
+            );
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_register_outside_the_run_is_refused_at_plan_check() {
+            let result = check_binding(|_, _, _, documents| {
+                // Matching the audience alone must not select the register.
+                documents["documentPolicies"]["citizen-delivery"]["representation"]["register"] =
+                    json!("other-register");
+            });
+            let item = refusal(
+                result,
+                "documents/documents.yaml",
+                "/documentPolicies/citizen-delivery/representation/register",
+            );
+            assert_eq!(item.code, "rstack.dev.mandate-register-not-in-run");
+            assert_eq!(item.message, "Document policy citizen-delivery checks mandates at register other-register, and no BReg project in this run has that ID.");
+            assert_eq!(item.suggested_action, "Name the register after the BReg project under products, or add that project to this run.");
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn no_qualifying_service_identity_is_refused_at_plan_check() {
+            let result = check_binding(|dev, service, registry, documents| {
+                // Each policy has a checker, but neither identity covers both sources.
+                let types = &mut registry["recordTypes"];
+                types["wardship"] = types["guardianship"].clone();
+                types["wardship"]["route"] = json!("wardships");
+                let profiles = &mut registry["accessProfiles"];
+                profiles["checker"]["requesterClients"] = json!(["first-client"]);
+                profiles["ward-checker"] = profiles["checker"].clone();
+                profiles["ward-checker"]["requesterClients"] = json!(["second-client"]);
+                profiles["ward-checker"]["permissions"]["mandateChecks"] = json!(["wardship"]);
+                service["roles"]["ward-checker"] = json!({
+                    "actorKind": "service", "accessProfiles": {"breg": ["ward-checker"]}
+                });
+                dev["people"]["second"] = json!({
+                    "subject": "second", "client": "second-client", "roles": ["ward-checker"]
+                });
+                documents["documentPolicies"]["named-share"]["representation"] = json!({
+                    "register": "civil-register", "mandateSources": ["wardship"],
+                    "representativeProfiles": ["citizen"]
+                });
+            });
+            identity_refusal(result, "guardianship, wardship", 0);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn two_qualifying_service_identities_are_refused_at_plan_check() {
+            let result = check_binding(|dev, _, _, _| {
+                dev["people"]["second"] = json!({
+                    "subject": "second", "client": "second-client", "roles": ["checker"]
+                });
+            });
+            identity_refusal(result, "guardianship", 2);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_grant_with_two_scopes_does_not_qualify() {
+            let result = check_binding(|_, service, registry, _| {
+                // Each profile needs one scope. The resolved grant carries both.
+                let profiles = &mut registry["accessProfiles"];
+                profiles["alternate"] = profiles["checker"].clone();
+                profiles["alternate"]["requiredScopes"] = json!(["mandates:read"]);
+                service["roles"]["checker"]["accessProfiles"]["breg"] =
+                    json!(["checker", "alternate"]);
+            });
+            identity_refusal(result, "guardianship", 0);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_scope_free_grant_does_not_qualify() {
+            let result = check_binding(|_, _, registry, _| {
+                registry["accessProfiles"]["checker"]["requiredScopes"] = json!("unrestricted");
+            });
+            identity_refusal(result, "guardianship", 0);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_narrowed_grant_must_still_reach_the_mandate_profile() {
+            let result = check_binding(|dev, _, registry, _| {
+                registry["accessProfiles"]["checker"]["requiredScopes"] =
+                    json!(["mandates:read", "mandates:verify"]);
+                dev["people"]["first"]["tokenFixtures"]["breg"]["scopes"] =
+                    json!(["mandates:read"]);
+            });
+            identity_refusal(result, "guardianship", 0);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_grant_without_its_service_claim_does_not_qualify() {
+            let result = check_binding(|dev, _, _, _| {
+                dev["people"]["first"]["tokenFixtures"]["breg"]["omitClaims"] =
+                    json!(["registry_actor_kind"]);
+            });
+            identity_refusal(result, "guardianship", 0);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_published_credential_does_not_qualify() {
+            let result = check_binding(|dev, _, _, _| {
+                dev["people"]["first"]["clientCredentials"] = json!(true);
+            });
+            identity_refusal(result, "guardianship", 0);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_preview_actor_does_not_qualify() {
+            let result = check_binding(|dev, _, _, _| {
+                dev["preview"] =
+                    json!({"actor": "first", "page": "home", "breg": {"get": ["/v1/records"]}});
+            });
+            identity_refusal(result, "guardianship", 0);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_bound_identity_does_not_qualify() {
+            let result = check_binding(|dev, _, _, _| {
+                dev["bindings"]["coordinatorBregClient"] =
+                    json!({"connection": "registry", "identity": "first"});
+            });
+            identity_refusal(result, "guardianship", 0);
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn repeated_registers_report_separate_counts_in_id_order() {
+            let result = check_binding(|dev, service, _, documents| {
+                service["products"]["breg"]["projects"]["births"] = json!({"path": "registry"});
+                dev["audiences"]["births"] = json!("urn:test:births");
+                service["roles"]["checker"]["accessProfiles"] =
+                    json!({"civil-register": ["checker"]});
+                dev["people"]["second"] = json!({
+                    "subject": "second", "client": "second-client", "roles": ["checker"]
+                });
+                let policies = &mut documents["documentPolicies"];
+                policies["named-share"]["representation"] =
+                    policies["citizen-delivery"]["representation"].clone();
+                policies["named-share"]["representation"]["register"] = json!("births");
+            });
+            let report = result.unwrap_err().downcast::<Report>().unwrap();
+            let [births, civil] = report.diagnostics() else {
+                panic!("expected both register refusals: {report}");
+            };
+            for (item, id, count) in [(births, "births", 0), (civil, "civil-register", 2)] {
+                assert_eq!(item.code, "rstack.dev.mandate-check-identity");
+                assert_eq!(item.path, "/people");
+                assert!(
+                    item.message.starts_with(&format!("Register {id} ")),
+                    "{report}"
+                );
+                assert!(
+                    item.message.ends_with(&format!("Found {count}.")),
+                    "{report}"
+                );
+            }
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_represented_policy_alone_allows_the_run_issuer() {
+            let scratch = project(|_, _, _, _| {}).unwrap();
+            let root = canonical(&scratch);
+            let signals = AtomicBool::new(false);
+            check(&root, &signals).unwrap();
+            let mut plan = load_for_start(&root, &signals, false).unwrap().plan;
+            plan.order_products_for_start();
+            let input: crate::RunInput = serde_json::from_value(json!({
+                "run_id": "test", "project": root, "ttl_seconds": 60,
+                "plan": plan, "schema_people": [], "casework_principals": {}, "binaries": {}
+            }))
+            .unwrap();
+            fs::write(
+                root.join("input.json"),
+                crate::capture_input(&input).unwrap(),
+            )
+            .unwrap();
+            let mut restored = crate::read_run_input(&root).unwrap().plan;
+            assert!(restored.preview.is_none());
+            assert!(!restored.has_marked_clients());
+            let listener = crate::reserve_project_issuer(&mut restored, None, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                restored.issuer,
+                format!("http://{}", listener.local_addr().unwrap())
+            );
+            let project = restored.product(Product::Breg);
+            assert_eq!(project.audience, "other-register");
+            let grant = restored.people["first"].grant_for(project).unwrap();
+            assert_eq!(grant.scopes, ["mandates:verify"]);
+            let role = grant.breg_role.as_ref().unwrap();
+            assert_eq!(
+                role.mandate_register.as_ref().unwrap().as_str(),
+                "civil-register"
+            );
+            let error = crate::reserve_project_issuer(&mut restored, None, false).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "captured run issuer was already resolved"
+            );
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_checker_without_a_represented_policy_cannot_reserve_the_run_issuer() {
+            let scratch = project(|dev, _, _, documents| {
+                dev["issuer"] = json!("https://issuer.example.test");
+                documents["documentPolicies"]["citizen-delivery"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("representation");
+            })
+            .unwrap();
+            let mut plan = load_for_start(&canonical(&scratch), &AtomicBool::new(false), false)
+                .unwrap()
+                .plan;
+            plan.issuer = "run".to_owned();
+            let error = crate::reserve_project_issuer(&mut plan, None, false).unwrap_err();
+            assert!(error.to_string().contains("run issuer requires"), "{error}");
+        }
+
+        #[test]
+        #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
+        fn a_represented_policy_refuses_a_configured_issuer() {
+            let result = check_policies(|dev, _, _, _| {
+                dev["issuer"] = json!("https://issuer.example.test");
+            });
+            let item = refusal(result, "dev.yaml", "/issuer");
+            assert_eq!(item.code, "rstack.dev.invalid-plan");
+            assert!(item.message.contains("represent"), "{}", item.message);
+            assert!(
+                item.suggested_action.contains("run"),
+                "{}",
+                item.suggested_action
+            );
+        }
+    }
+
     #[test]
     fn product_only_run_issuer_requires_the_exact_explicit_paired_binding() {
         let (root, plan) = plan(
@@ -5144,7 +5645,8 @@ journeys: []
     fn accept_dev_structure(root: &Path, dev: &Value) {
         fs::write(root.join("dev.yaml"), dev.to_string()).unwrap();
         let (decoded, _) = decode_authored_plan(root, &AtomicBool::new(false)).unwrap();
-        decoded.value.validate_structure(root, false).unwrap();
+        decoded.value.validate_structure(root).unwrap();
+        decoded.value.validate_run_issuer(false, false).unwrap();
     }
 
     #[track_caller]

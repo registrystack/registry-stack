@@ -505,7 +505,7 @@ fn check(
     }
     let mut report = Report::default();
     let mut exit_code = 1;
-    let loaded = project.and_then(|path| match Definition::load_project(path) {
+    let loaded = project.and_then(|path| match Definition::load_for_check(path) {
         Ok(loaded) => {
             report.extend(loaded.1.warnings());
             Some(loaded)
@@ -1027,8 +1027,10 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         ProblemCode::WorkflowNotServed => "Name a workflow this deployment serves; its operator lists them with coordinatorctl deployment-status.",
         ProblemCode::RunNotVisible => "Check --run; a requester reaches only the runs it started in workflows whose startingProfiles list it, and an operator reaches only workflows whose operatorProfiles list it.",
         ProblemCode::InputInvalid => "Correct the --input file to satisfy the workflow's declared input schema and value bounds.",
+        ProblemCode::CallContextRequired => "Use a Coordinator that supports party calls and start the workflow from a page with the party selected. coordinatorctl start cannot supply a verified call context.",
+        ProblemCode::RequestActingForInvalid => "Use a lowercase, hyphenated party UUID in --input. Check that the token issuer supplies a sub claim of 1 to 512 visible ASCII characters.",
         ProblemCode::IdempotencyKeyInvalid => "Write an idempotency key of 1 to 256 bytes into the --key-file file.",
-        ProblemCode::IdempotencyKeyReused => "This idempotency key already started a run with different input; resend the original input to reach that run, or use another key for a different operation.",
+        ProblemCode::IdempotencyKeyReused => "To avoid a duplicate run, retry as the original caller with the original input, workflow, revision and idempotency key. If acting for a party, use the same actor and party. For signed page context, retry from the page.",
         ProblemCode::WorkflowRevisionMismatch => "Discover the active workflow revision before starting new work. To recover an earlier admission, retain its original workflow revision, caller identity, key and input.",
         ProblemCode::AdmissionRecoveryOnly => "This instance runs in recovery-only mode and admits no runs; send starts to the ordinary service.",
         ProblemCode::AdmissionHeld => "Starts stay held after a restore; once execution hold is released, admission history is complete and the prior deployment is fenced, an operator runs coordinatorctl release-admission-hold --reason-code database-restore --operator-reference REFERENCE --admission-history-complete --prior-deployment-fenced.",
@@ -1058,7 +1060,9 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         ProblemCode::AuditResponseUnavailable => "The operation may have completed; inspect the run, or run doctor for a deployment-wide action, before repeating it.",
         ProblemCode::RequestReasonInvalid => "Pass a valid --reason-code and, when required, an --operator-reference such as INC-1482 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit).",
         ProblemCode::RequestRetentionInvalid => "Choose a --before cutoff in the past.",
-        ProblemCode::DefinitionRefused
+        ProblemCode::ActingForUnsupported
+        | ProblemCode::CallContextInvalid
+        | ProblemCode::DefinitionRefused
         | ProblemCode::RequestBodyTooLarge
         | ProblemCode::RequestInvalid
         | ProblemCode::RequestLimitOutOfRange
@@ -2296,4 +2300,45 @@ impl serde::Serialize for PostureReport<'_> {
 /// Public command tree used by the supported CLI reference generator.
 pub fn command() -> clap::Command {
     Cli::command()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_context_advice_points_to_party_selection_on_a_page() {
+        let advice = ProblemCode::from_code("call-context.required")
+            .and_then(refusal_advice)
+            .unwrap();
+        assert!(advice.contains("page") && advice.contains("party"));
+        assert!(advice.contains("coordinatorctl start cannot supply"));
+        assert!(!advice.contains("--input"));
+    }
+
+    #[test]
+    fn acting_for_invalid_advice_covers_the_starter_input_and_token_subject() {
+        let advice = ProblemCode::from_code("request.acting-for-invalid")
+            .and_then(refusal_advice)
+            .unwrap();
+        assert!(advice.contains("--input") && advice.contains("party") && advice.contains("UUID"));
+        assert!(advice.contains("lowercase") && advice.contains("hyphenated"));
+        assert!(advice.contains("issuer") && advice.contains("sub"));
+        assert!(advice.contains("1 to 512") && advice.contains("visible ASCII"));
+    }
+
+    #[test]
+    fn key_reuse_advice_recovers_the_original_start_even_when_input_is_unchanged() {
+        let advice = ProblemCode::from_code("idempotency.key-reused")
+            .and_then(refusal_advice)
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(!advice.contains("with different input"), "{advice}");
+        for term in ["workflow", "revision", "key", "original input", "party"] {
+            assert!(advice.contains(term), "missing {term}: {advice}");
+        }
+        assert!(
+            advice.contains("caller") || advice.contains("owner") || advice.contains("identity")
+        );
+    }
 }

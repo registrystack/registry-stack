@@ -48,26 +48,21 @@ async fn read(
             .await;
         }
     };
-    let mut surface = match super::authorize_route_with_reason(&service, &route, &claims, &options)
+    let record_id = path.get("record_id");
+    let mut surface = match admit_record_read(
+        &service,
+        &route,
+        &claims,
+        &options,
+        &headers,
+        record_id,
+        &correlation,
+    )
+    .await
     {
         Ok(surface) => surface,
-        Err(super::RouteAdmissionError::Ambiguous(profiles)) => {
-            return crate::correlation::ambiguous_access_profile_response(profiles);
-        }
-        Err(super::RouteAdmissionError::Refused(refusal)) => {
-            return audited_read_concealment(
-                &service,
-                &route,
-                &options,
-                &claims,
-                path.get("record_id"),
-                &correlation,
-                refusal,
-            )
-            .await;
-        }
+        Err(response) => return response,
     };
-    let record_id = path.get("record_id");
     if let Err(error) = super::acting_for::bind_record_acting_for(
         &service.registry,
         &mut surface,

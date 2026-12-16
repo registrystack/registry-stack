@@ -15,7 +15,7 @@ pub struct AuthorityInventory {
     pub principal_claims: BTreeSet<String>,
     pub purpose_required: bool,
     /// Every client any grant restricts its requester to, across Record
-    /// profiles, statistical datasets, Action and Proposal permissions.
+    /// profiles, statistical datasets, mandate checks, Action and Proposal permissions.
     pub requester_clients: BTreeSet<String>,
     pub direct_claims: BTreeMap<String, DirectClaimExpectation>,
 }
@@ -105,14 +105,23 @@ pub fn authority_inventory(
             }
         }
     }
-    for dataset in registry.statistical_datasets().values() {
-        for profile in dataset.access_profiles.values() {
-            inventory.profile(
-                Some(profile.principal_claim.as_str()),
-                &profile.required_purposes,
-            )?;
-            inventory.clients(&profile.requester_clients);
-        }
+    for profile in registry
+        .statistical_datasets()
+        .values()
+        .flat_map(|dataset| dataset.access_profiles.values())
+        .chain(
+            registry
+                .access()
+                .mandate_checks
+                .iter()
+                .map(|grant| &grant.profile),
+        )
+    {
+        inventory.profile(
+            Some(profile.principal_claim.as_str()),
+            &profile.required_purposes,
+        )?;
+        inventory.clients(&profile.requester_clients);
     }
     for action in &registry.actions().actions {
         for grant in &action.permissions {

@@ -28,6 +28,7 @@ use crate::{
         Evidence, EvidenceDefinitions, EvidenceRequest, EvidenceRequestBatch, FlattenedJws,
         JwksDocument, SdJwtVcBatchEnvelope, UnsignedEvidenceEnvelope,
     },
+    problem::ProblemCode,
     public_check::{PUBLIC_CHECK_ANSWER_SCHEMA, PUBLIC_CHECK_ROUTE},
     EVIDENCE_REQUEST_BATCH_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_SCHEMA_V1,
     EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE, SD_JWT_VC_BATCH_SCHEMA_V1,
@@ -89,86 +90,11 @@ const PUBLIC_CHECK_ANSWER_SCHEMA_ID: &str =
     "https://registrystack.org/schemas/evidence/public-check-answer-v1alpha1.json";
 const TRACE_ID_PATTERN: &str = "^(?!0{32}$)[0-9a-f]{32}$";
 const TRACEPARENT_PATTERN: &str = "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$";
-const PROBLEM_TYPE_BASE: &str = "https://id.registrystack.org/problems/registry-evidence/";
 /// Unpadded base64url encoding of exactly one 32-byte P-256 affine coordinate.
 const HOLDER_KEY_COORDINATE_PATTERN: &str = "^[A-Za-z0-9_-]{43}$";
 /// What a caller must send as `requestNonce`, stated on the property so an
 /// OpenAPI reader sees it beside the pattern rather than only in a comment.
 const REQUEST_NONCE_DESCRIPTION: &str = "32 bytes from a cryptographically secure random source, encoded as unpadded base64url (43 characters), generated anew for each request. Registry Evidence echoes it as requestNonce in the signed payload; compare that echo with the value you sent. A value in any other form is refused with request.nonce-invalid.";
-const PROBLEM_VARIANTS: [(&str, u16, &str, &str); 12] = [
-    (
-        "evidence.invalid-request",
-        400,
-        "Evidence request is invalid",
-        "the Evidence request is invalid",
-    ),
-    (
-        "request.nonce-invalid",
-        400,
-        "Request nonce is invalid",
-        "requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request",
-    ),
-    (
-        "request.selector-invalid",
-        400,
-        "Selector is invalid",
-        "selector does not match an available request profile",
-    ),
-    (
-        "auth.invalid-credential",
-        401,
-        "Bearer access token is invalid",
-        "bearer access token validation failed",
-    ),
-    (
-        "platform.task-grant.development-assertion",
-        401,
-        "Development task assertion refused",
-        "task grant was issued in the development posture",
-    ),
-    (
-        "evidence.denied",
-        403,
-        "Evidence request is not permitted",
-        "the Evidence request is not permitted",
-    ),
-    (
-        "format.unsupported",
-        406,
-        "Requested format is not supported",
-        "the requested format is not supported",
-    ),
-    (
-        "evidence.unavailable",
-        422,
-        "Evidence could not be produced",
-        "evidence could not be produced for this request",
-    ),
-    (
-        "evidence.rate-limited",
-        429,
-        "Evidence request rate is exhausted",
-        "the Evidence request rate is exhausted",
-    ),
-    (
-        "source.unavailable",
-        503,
-        "Authoritative source is unavailable",
-        "the authoritative source is unavailable",
-    ),
-    (
-        "service.unavailable",
-        503,
-        "Service is unavailable",
-        "the request could not be served",
-    ),
-    (
-        "resource.not-found",
-        404,
-        "Requested resource was not found",
-        "the requested resource was not found",
-    ),
-];
 
 static SERVED_OPENAPI: OnceLock<Option<String>> = OnceLock::new();
 static REQUEST_VALIDATOR: OnceLock<Result<JSONSchema, ContractValidationError>> = OnceLock::new();
@@ -929,65 +855,32 @@ fn problem_schema() -> Value {
         "additionalProperties": false,
         "required": ["type", "title", "status", "detail", "code", "traceId"],
         "properties": {
-            "type": {
-                "type": "string",
-                "enum": [
-                    "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request",
-                    "https://id.registrystack.org/problems/registry-evidence/request/nonce-invalid",
-                    "https://id.registrystack.org/problems/registry-evidence/request/selector-invalid",
-                    "https://id.registrystack.org/problems/registry-evidence/auth/invalid-credential",
-                    "https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion",
-                    "https://id.registrystack.org/problems/registry-evidence/evidence/denied",
-                    "https://id.registrystack.org/problems/registry-evidence/format/unsupported",
-                    "https://id.registrystack.org/problems/registry-evidence/evidence/unavailable",
-                    "https://id.registrystack.org/problems/registry-evidence/evidence/rate-limited",
-                    "https://id.registrystack.org/problems/registry-evidence/source/unavailable",
-                    "https://id.registrystack.org/problems/registry-evidence/service/unavailable",
-                    "https://id.registrystack.org/problems/registry-evidence/resource/not-found"
-                ]
-            },
-            "title": {"type": "string", "enum": [
-                "Evidence request is invalid", "Request nonce is invalid", "Selector is invalid",
-                "Bearer access token is invalid", "Development task assertion refused",
-                "Evidence request is not permitted", "Requested format is not supported",
-                "Evidence could not be produced", "Evidence request rate is exhausted",
-                "Authoritative source is unavailable", "Service is unavailable", "Requested resource was not found"
-            ]},
+            "type": {"type": "string", "enum": ProblemCode::ALL.iter().map(|p| p.type_uri()).collect::<Vec<_>>()},
+            "title": {"type": "string", "enum": ProblemCode::ALL.iter().map(|p| p.title()).collect::<Vec<_>>()},
             "status": {"type": "integer", "enum": [400, 401, 403, 404, 406, 422, 429, 503]},
-            "code": {"type": "string", "enum": [
-                "evidence.invalid-request", "request.nonce-invalid", "request.selector-invalid",
-                "auth.invalid-credential", "platform.task-grant.development-assertion", "evidence.denied", "format.unsupported", "evidence.unavailable",
-                "evidence.rate-limited", "source.unavailable", "service.unavailable", "resource.not-found"
-            ]},
-            "detail": {"type": "string", "enum": [
-                "the Evidence request is invalid",
-                "requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request",
-                "selector does not match an available request profile",
-                "bearer access token validation failed",
-                "task grant was issued in the development posture", "the Evidence request is not permitted",
-                "the requested format is not supported", "evidence could not be produced for this request",
-                "the Evidence request rate is exhausted", "the authoritative source is unavailable",
-                "the request could not be served", "the requested resource was not found"
-            ]},
+            "code": {"type": "string", "enum": ProblemCode::ALL.iter().map(|p| p.code()).collect::<Vec<_>>()},
+            "detail": {"type": "string", "enum": ProblemCode::ALL.iter().map(|p| p.detail()).collect::<Vec<_>>()},
             "traceId": {"type": "string", "pattern": TRACE_ID_PATTERN},
             "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
         },
         "$comment": "Problem members are a closed safe shape. No request, authority, source, script, supported-value, subject-binding, candidate, or credential detail is returned."
     });
     schema["oneOf"] = Value::Array(
-        PROBLEM_VARIANTS
-            .into_iter()
-            .map(|(code, status, title, detail)| {
+        ProblemCode::ALL
+            .iter()
+            .map(|problem| {
+                let code = problem.code();
+                let status = problem.status().as_u16();
                 let failed_check = match (code, status) {
                     ("service.unavailable", 503) => json!({"const": "key-source-unavailable"}),
                     (_, 401 | 403 | 429) => json!({"type": "string"}),
                     _ => json!(false),
                 };
                 json!({"properties": {
-                    "type": {"const": format!("{PROBLEM_TYPE_BASE}{}", code.replace('.', "/"))},
-                    "title": {"const": title},
+                    "type": {"const": problem.type_uri()},
+                    "title": {"const": problem.title()},
                     "status": {"const": status},
-                    "detail": {"const": detail},
+                    "detail": {"const": problem.detail()},
                     "code": {"const": code},
                     "failedCheck": failed_check
                 }})
@@ -1199,9 +1092,9 @@ fn problem_content(codes: &[&str]) -> Value {
     let variants = codes
         .iter()
         .map(|code| {
-            let (_, status, title, detail) = PROBLEM_VARIANTS
+            let problem = ProblemCode::ALL
                 .iter()
-                .find(|(variant, _, _, _)| variant == code)
+                .find(|problem| problem.code() == *code)
                 .unwrap_or_else(|| panic!("unknown public problem code {code}"));
             json!({
                 "allOf": [
@@ -1209,10 +1102,10 @@ fn problem_content(codes: &[&str]) -> Value {
                     {
                         "type": "object",
                         "properties": {
-                            "type": {"type": "string", "enum": [format!("{PROBLEM_TYPE_BASE}{}", code.replace('.', "/"))]},
-                            "title": {"type": "string", "enum": [title]},
-                            "status": {"type": "integer", "enum": [status]},
-                            "detail": {"type": "string", "enum": [detail]},
+                            "type": {"type": "string", "enum": [problem.type_uri()]},
+                            "title": {"type": "string", "enum": [problem.title()]},
+                            "status": {"type": "integer", "enum": [problem.status().as_u16()]},
+                            "detail": {"type": "string", "enum": [problem.detail()]},
                             "code": {"type": "string", "enum": [code]}
                         }
                     }
@@ -1594,9 +1487,9 @@ fn openapi_document(
                             }
                         },
                         "400": {
-                            "description": "Malformed request, request nonce outside its canonical form, or invalid selector",
+                            "description": "Malformed request, request nonce outside its canonical form, invalid selector, or invalid call context",
                             "headers": evidence_response_headers(None),
-                            "content": problem_content(&["evidence.invalid-request", "request.nonce-invalid", "request.selector-invalid"])
+                            "content": problem_content(&["evidence.invalid-request", "request.nonce-invalid", "request.selector-invalid", "call-context.invalid"])
                         },
                         "401": {
                             "description": "Authentication failed",
@@ -1604,9 +1497,9 @@ fn openapi_document(
                             "content": problem_content(&["auth.invalid-credential", "platform.task-grant.development-assertion"])
                         },
                         "403": {
-                            "description": "Request is not authorized, including a recognized response format the bundle or matched grant does not permit",
+                            "description": "Acting for a party is unsupported, or the request is not authorized, including a recognized response format the bundle or matched grant does not permit",
                             "headers": evidence_response_headers(None),
-                            "content": problem_content(&["evidence.denied"])
+                            "content": problem_content(&["evidence.denied", "acting-for.unsupported"])
                         },
                         "406": {
                             "description": "Media negotiation is outside the closed Accept matrix",
@@ -1652,9 +1545,9 @@ fn openapi_document(
                             }
                         },
                         "400": {
-                            "description": "Malformed batch request, a request nonce outside its canonical form or repeated across items, or invalid selector",
+                            "description": "Malformed batch request, a request nonce outside its canonical form or repeated across items, invalid selector, or invalid call context",
                             "headers": evidence_response_headers(None),
-                            "content": problem_content(&["evidence.invalid-request", "request.nonce-invalid", "request.selector-invalid"])
+                            "content": problem_content(&["evidence.invalid-request", "request.nonce-invalid", "request.selector-invalid", "call-context.invalid"])
                         },
                         "401": {
                             "description": "Authentication failed",
@@ -1662,9 +1555,9 @@ fn openapi_document(
                             "content": problem_content(&["auth.invalid-credential", "platform.task-grant.development-assertion"])
                         },
                         "403": {
-                            "description": "At least one batch item is not authorized for signed audience-scoped evidence",
+                            "description": "Acting for a party is unsupported, or at least one batch item is not authorized for signed audience-scoped evidence",
                             "headers": evidence_response_headers(None),
-                            "content": problem_content(&["evidence.denied"])
+                            "content": problem_content(&["evidence.denied", "acting-for.unsupported"])
                         },
                         "406": {
                             "description": "The exact request-batch response media type was not selected",
@@ -1698,9 +1591,9 @@ fn openapi_document(
                             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EvidenceDefinitions"}}}
                         },
                         "400": {
-                            "description": "Malformed discovery request",
+                            "description": "Malformed discovery request or invalid call context",
                             "headers": response_headers(None),
-                            "content": problem_content(&["evidence.invalid-request"])
+                            "content": problem_content(&["evidence.invalid-request", "call-context.invalid"])
                         },
                         "401": {
                             "description": "Authentication failed",
@@ -1708,9 +1601,9 @@ fn openapi_document(
                             "content": problem_content(&["auth.invalid-credential", "platform.task-grant.development-assertion"])
                         },
                         "403": {
-                            "description": "Caller is not permitted",
+                            "description": "Acting for a party is unsupported, or the caller is not permitted",
                             "headers": response_headers(None),
-                            "content": problem_content(&["evidence.denied"])
+                            "content": problem_content(&["evidence.denied", "acting-for.unsupported"])
                         },
                         "429": {
                             "description": "Request rate exceeded",
@@ -2618,6 +2511,42 @@ mod tests {
     }
 
     #[test]
+    fn call_context_refusals_are_declared_only_on_bearer_operations() {
+        let document: Value = serde_json::from_str(
+            served_openapi_document().expect("served OpenAPI document builds"),
+        )
+        .expect("OpenAPI parses");
+        let mut routes = BTreeMap::<_, Vec<_>>::new();
+        for (path, operations) in document["paths"].as_object().expect("paths") {
+            for (method, operation) in operations.as_object().expect("operations") {
+                for (status, response) in operation["responses"].as_object().expect("responses") {
+                    if !response["content"]["application/problem+json"].is_object() {
+                        continue;
+                    }
+                    let route = (path.as_str(), method.as_str(), status.as_str());
+                    for code in problem_codes(response) {
+                        routes.entry(code).or_default().push(route);
+                    }
+                }
+            }
+        }
+        for (code, status) in [
+            ("call-context.invalid", "400"),
+            ("acting-for.unsupported", "403"),
+        ] {
+            assert_eq!(
+                routes[code],
+                [
+                    ("/v1/evidence", "post", status),
+                    ("/v1/evidence-definitions", "get", status),
+                    ("/v1/evidence/batch", "post", status),
+                ],
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
     fn openapi_describes_the_unauthenticated_public_check_and_its_preflight() {
         let document = openapi_document(
             &request_schema(),
@@ -3057,15 +2986,12 @@ mod tests {
         assert!(compiled.is_valid(&problem));
         problem["failedCheck"] = json!(false);
         assert!(!compiled.is_valid(&problem));
-        for (code, status, title, detail) in PROBLEM_VARIANTS {
-            let mut problem = json!({
-                "type": format!("{PROBLEM_TYPE_BASE}{}", code.replace('.', "/")),
-                "title": title,
-                "status": status,
-                "detail": detail,
-                "code": code,
-                "traceId": "0123456789abcdef0123456789abcdef"
-            });
+        let trace = registry_platform_httpsec::TraceId::parse("0123456789abcdef0123456789abcdef")
+            .expect("trace ID parses");
+        for variant in ProblemCode::ALL {
+            let code = variant.code();
+            let status = variant.status().as_u16();
+            let mut problem = json!(variant.body(trace.clone()));
             assert!(compiled.is_valid(&problem), "production {code}");
             problem["failedCheck"] = json!("key-source-unavailable");
             assert_eq!(

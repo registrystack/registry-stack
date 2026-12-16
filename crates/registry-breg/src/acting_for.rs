@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Request-scoped acting-for party header parsing and applicability checks.
+//! Request-scoped acting-for header parsing and applicability checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "runtime")]
+use registry_platform_oidc::call_context::ACTING_FOR_ACTOR_HEADER;
 #[cfg(feature = "runtime")]
 use uuid::Uuid;
 
@@ -14,7 +16,7 @@ use crate::model::{CompiledEntity, CompiledMembershipBoundary};
 
 /// Request header naming the party (`recordId` UUID) the caller acts for.
 #[cfg(feature = "runtime")]
-pub const ACTING_FOR_HEADER: &str = "registry-acting-for";
+pub use registry_platform_oidc::call_context::ACTING_FOR_HEADER;
 
 #[cfg(feature = "runtime")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,12 +30,62 @@ pub(crate) enum ActingForApplicabilityError {
     NotApplicable,
 }
 
-/// Parse an optional `Registry-Acting-For` header.
+/// A party-only operation must never use its caller's own memberships
+/// when the request names another actor.
+#[cfg(feature = "runtime")]
+pub(crate) fn parse_acting_for_header(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<Uuid>, ActingForHeaderError> {
+    if headers.contains_key(ACTING_FOR_ACTOR_HEADER) {
+        return Err(ActingForHeaderError::Invalid);
+    }
+    parse_acting_for_party(headers)
+}
+
+/// Validate the stated subject as received, borrowing it from the request.
+#[cfg(feature = "runtime")]
+pub(crate) fn parse_stated_actor(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<&str>, ActingForHeaderError> {
+    let mut values = headers.get_all(ACTING_FOR_ACTOR_HEADER).iter();
+    let Some(actor) = values.next() else {
+        return Ok(None);
+    };
+    let bytes = actor.as_bytes();
+    if values.next().is_some()
+        || !(1..=512).contains(&bytes.len())
+        || !bytes.iter().all(u8::is_ascii_graphic)
+    {
+        return Err(ActingForHeaderError::Invalid);
+    }
+    actor
+        .to_str()
+        .map(Some)
+        .map_err(|_| ActingForHeaderError::Invalid)
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn parse_party_binding(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<crate::idempotency::PartyBinding>, ActingForHeaderError> {
+    use crate::idempotency::PartyBinding;
+    match (
+        parse_acting_for_party(headers)?,
+        parse_stated_actor(headers)?,
+    ) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(ActingForHeaderError::Invalid),
+        (Some(party), None) => Ok(Some(PartyBinding::direct(party))),
+        (Some(party), Some(actor)) => Ok(Some(PartyBinding::stated(party, actor))),
+    }
+}
+
+/// Parse the party for the HTTP gate, before route-specific admission.
 ///
 /// Absent returns `Ok(None)`. A repeated header, an empty value, or any value
 /// that is not a canonical lowercase UUID returns `Err(Invalid)`.
 #[cfg(feature = "runtime")]
-pub(crate) fn parse_acting_for_header(
+pub(crate) fn parse_acting_for_party(
     headers: &axum::http::HeaderMap,
 ) -> Result<Option<Uuid>, ActingForHeaderError> {
     let mut values = headers.get_all(ACTING_FOR_HEADER).iter();
@@ -267,6 +319,40 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue};
     use serde_json::{json, Value};
     use PartyScopeViolation::{Outside, Transfer};
+
+    #[test]
+    fn stated_actor_accepts_visible_ascii_at_both_length_limits() {
+        let mut headers = HeaderMap::new();
+        assert!(parse_stated_actor(&headers).unwrap().is_none());
+        let visible = (b'!'..=b'~').collect::<Vec<_>>();
+        for actor in [b"!".as_slice(), &visible, &[b'~'; 512]] {
+            headers.insert(
+                ACTING_FOR_ACTOR_HEADER,
+                HeaderValue::from_bytes(actor).unwrap(),
+            );
+            assert!(parse_stated_actor(&headers)
+                .unwrap()
+                .is_some_and(|s| s.as_bytes() == actor));
+        }
+    }
+
+    #[test]
+    fn party_only_admission_never_drops_a_stated_actor() {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACTING_FOR_ACTOR_HEADER, HeaderValue::from_static("actor-2"));
+        assert_eq!(
+            parse_acting_for_header(&headers),
+            Err(ActingForHeaderError::Invalid)
+        );
+        headers.insert(
+            ACTING_FOR_HEADER,
+            HeaderValue::from_static("00000000-0000-4000-8000-0000000000aa"),
+        );
+        assert_eq!(
+            parse_acting_for_header(&headers),
+            Err(ActingForHeaderError::Invalid)
+        );
+    }
 
     #[test]
     fn parses_absent_valid_and_invalid_acting_for_headers() {

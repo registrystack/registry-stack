@@ -555,12 +555,15 @@
         "properties": {
           "code": {
             "enum": [
+              "acting-for.unsupported",
               "admission.held",
               "admission.recovery-only",
               "audit.response-unavailable",
               "authentication.refused",
               "binding.conflict",
               "binding.live-conflict",
+              "call-context.invalid",
+              "call-context.required",
               "check.not-waiting",
               "definition.refused",
               "deployment.activation-changed",
@@ -579,6 +582,7 @@
               "reconcile.raced",
               "reconcile.refused",
               "reconcile.unsupported",
+              "request.acting-for-invalid",
               "request.body-too-large",
               "request.invalid",
               "request.limit-out-of-range",
@@ -624,12 +628,15 @@
           },
           "type": {
             "enum": [
+              "https://id.registrystack.org/problems/registry-coordinator/acting-for/unsupported",
               "https://id.registrystack.org/problems/registry-coordinator/admission/held",
               "https://id.registrystack.org/problems/registry-coordinator/admission/recovery-only",
               "https://id.registrystack.org/problems/registry-coordinator/audit/response-unavailable",
               "https://id.registrystack.org/problems/registry-coordinator/authentication/refused",
               "https://id.registrystack.org/problems/registry-coordinator/binding/conflict",
               "https://id.registrystack.org/problems/registry-coordinator/binding/live-conflict",
+              "https://id.registrystack.org/problems/registry-coordinator/call-context/invalid",
+              "https://id.registrystack.org/problems/registry-coordinator/call-context/required",
               "https://id.registrystack.org/problems/registry-coordinator/check/not-waiting",
               "https://id.registrystack.org/problems/registry-coordinator/definition/refused",
               "https://id.registrystack.org/problems/registry-coordinator/deployment/activation-changed",
@@ -648,6 +655,7 @@
               "https://id.registrystack.org/problems/registry-coordinator/reconcile/raced",
               "https://id.registrystack.org/problems/registry-coordinator/reconcile/refused",
               "https://id.registrystack.org/problems/registry-coordinator/reconcile/unsupported",
+              "https://id.registrystack.org/problems/registry-coordinator/request/acting-for-invalid",
               "https://id.registrystack.org/problems/registry-coordinator/request/body-too-large",
               "https://id.registrystack.org/problems/registry-coordinator/request/invalid",
               "https://id.registrystack.org/problems/registry-coordinator/request/limit-out-of-range",
@@ -1640,6 +1648,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.reason-invalid"
                           ]
@@ -1650,7 +1659,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.reason-invalid."
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
           },
           "401": {
             "content": {
@@ -1696,6 +1705,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -1705,7 +1715,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "405": {
             "content": {
@@ -1880,6 +1890,29 @@
             },
             "description": "Authorized result"
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -1924,6 +1957,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -1933,7 +1967,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "405": {
             "content": {
@@ -2334,6 +2368,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.reason-invalid"
                           ]
@@ -2344,7 +2379,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.reason-invalid."
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
           },
           "401": {
             "content": {
@@ -2390,6 +2425,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -2399,7 +2435,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "405": {
             "content": {
@@ -2595,6 +2631,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.reason-invalid"
                           ]
@@ -2605,7 +2642,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.reason-invalid."
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
           },
           "401": {
             "content": {
@@ -2651,6 +2688,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -2660,7 +2698,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "405": {
             "content": {
@@ -2855,6 +2893,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.reason-invalid"
                           ]
@@ -2865,7 +2904,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.reason-invalid."
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
           },
           "401": {
             "content": {
@@ -2911,6 +2950,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -2920,7 +2960,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "405": {
             "content": {
@@ -3093,6 +3133,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.retention-invalid"
                           ]
@@ -3103,7 +3144,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.retention-invalid."
+            "description": "A problem: call-context.invalid, request.invalid, request.retention-invalid."
           },
           "401": {
             "content": {
@@ -3149,6 +3190,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -3158,7 +3200,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "405": {
             "content": {
@@ -3622,6 +3664,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.limit-out-of-range"
                           ]
@@ -3632,7 +3675,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.limit-out-of-range."
+            "description": "A problem: call-context.invalid, request.invalid, request.limit-out-of-range."
           },
           "401": {
             "content": {
@@ -3678,6 +3721,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -3687,7 +3731,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "405": {
             "content": {
@@ -3823,8 +3867,11 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
+                            "call-context.required",
                             "idempotency.key-invalid",
                             "input.invalid",
+                            "request.acting-for-invalid",
                             "request.invalid"
                           ]
                         }
@@ -3834,7 +3881,7 @@
                 }
               }
             },
-            "description": "A problem: idempotency.key-invalid, input.invalid, request.invalid."
+            "description": "A problem: call-context.invalid, call-context.required, idempotency.key-invalid, input.invalid, request.acting-for-invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -3880,6 +3927,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -3889,7 +3937,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "404": {
             "content": {
@@ -4117,6 +4165,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -4126,7 +4175,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -4172,6 +4221,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -4181,7 +4231,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "404": {
             "content": {
@@ -4342,6 +4392,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.reason-invalid"
                           ]
@@ -4352,7 +4403,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.reason-invalid."
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
           },
           "401": {
             "content": {
@@ -4398,6 +4449,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -4407,7 +4459,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "404": {
             "content": {
@@ -4636,6 +4688,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -4645,7 +4698,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -4691,6 +4744,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -4700,7 +4754,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "404": {
             "content": {
@@ -4919,6 +4973,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid"
                           ]
                         }
@@ -4928,7 +4983,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid."
+            "description": "A problem: call-context.invalid, request.invalid."
           },
           "401": {
             "content": {
@@ -4974,6 +5029,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -4983,7 +5039,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "404": {
             "content": {
@@ -5168,6 +5224,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.reason-invalid"
                           ]
@@ -5178,7 +5235,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.reason-invalid."
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
           },
           "401": {
             "content": {
@@ -5224,6 +5281,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -5233,7 +5291,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "404": {
             "content": {
@@ -5468,6 +5526,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "call-context.invalid",
                             "request.invalid",
                             "request.reason-invalid"
                           ]
@@ -5478,7 +5537,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, request.reason-invalid."
+            "description": "A problem: call-context.invalid, request.invalid, request.reason-invalid."
           },
           "401": {
             "content": {
@@ -5524,6 +5583,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -5533,7 +5593,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "404": {
             "content": {
@@ -5748,6 +5808,29 @@
             },
             "description": "Authorized result"
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -5792,6 +5875,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "acting-for.unsupported",
                             "operation.not-authorized"
                           ]
                         }
@@ -5801,7 +5885,7 @@
                 }
               }
             },
-            "description": "A problem: operation.not-authorized."
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
           },
           "404": {
             "content": {

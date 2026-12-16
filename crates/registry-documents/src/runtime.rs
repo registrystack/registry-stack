@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Service assembly: `documents serve` loads and checks the runtime
-//! configuration, confirms the database answers over the runtime
-//! credential and that its activation ledger names the deployed package
-//! for this deployment, opens the audit journal, activates content storage and the
-//! content verifier, loads each token issuer's signing keys, binds the
+//! configuration and optional Session context keys, activates the mandate
+//! check clients, confirms the database
+//! answers over the runtime credential and that its activation ledger names
+//! the deployed package for this deployment, opens the audit journal,
+//! activates content storage and the content verifier, loads each token
+//! issuer's signing keys, binds the
 //! listener, suspends every version verified under another verifier
 //! binding, and serves the HTTP surface beside the content verification
 //! worker, the erasure worker, and the cleanup pass.
@@ -34,6 +36,7 @@ use registry_documents_core::AccessProfiles;
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::{DeclaredPosture, PostureReport};
 use registry_platform_dispatch::postgres::{DispatchWorker, Dispatcher, WorkerConfig};
+use registry_platform_oidc::mandate::{InvalidMandateCheckConfig, MandateCheckRegistry};
 use registry_platform_yaml::Report;
 use thiserror::Error;
 use tokio::sync::{watch, Notify};
@@ -157,7 +160,8 @@ fn load_config(path: &Path, declared: DeclaredPosture) -> Result<RuntimeConfig, 
 /// Refuse a runtime document at `path` that breaks a rule against the
 /// project its package carries, such as a hook destination
 /// `destinations.hooks` does not bind, with the report `documentsctl check
-/// --project` gives for the same files: each finding at its position.
+/// PROJECT --runtime-config FILE` gives for the same files: each finding at
+/// its position.
 fn check_against_project(
     path: &Path,
     config: &RuntimeConfig,
@@ -333,8 +337,11 @@ async fn prepare_with(
         .unwrap_or_else(|| PostureReport::new(declared));
     posture.log_startup();
     let secrets = Arc::new(config.secret_resolver()?);
+    let call_context = config.call_context_verifier(&secrets)?;
     let package = load_package(&config)?;
     check_against_project(path, &config, &package)?;
+    let mandate_checks =
+        MandateCheckRegistry::activate(&config.mandate_checks, &secrets, config.peer_policy())?;
     let store = runtime_store(&config, &secrets)?;
     store
         .ping()
@@ -461,6 +468,13 @@ async fn prepare_with(
     };
     let project = Arc::new(package.project);
     let sources = config.issuer_sources(&secrets, &project).await?;
+    let authenticator = Arc::new(
+        DocumentsAuthenticator::new(sources, AccessProfiles::new(&project))
+            .map_err(|_| config.issuer_set_refusal())?
+            .with_peer_policy(config.peer_policy())
+            .with_call_context_verifier(call_context)
+            .with_mandate_checks(mandate_checks),
+    );
     let listener = tokio::net::TcpListener::bind(config.listener.bind.socket_addr())
         .await
         .map_err(RuntimeError::Listen)?;
@@ -496,11 +510,6 @@ async fn prepare_with(
             "versions verified under another verifier binding were suspended for verification again"
         );
     }
-    let authenticator = Arc::new(
-        DocumentsAuthenticator::new(sources, AccessProfiles::new(&project))
-            .map_err(|_| config.issuer_set_refusal())?
-            .with_peer_policy(config.peer_policy()),
-    );
     let service = Arc::new(DocumentService::new(
         store,
         project,
@@ -508,6 +517,13 @@ async fn prepare_with(
         jobs,
         audit,
         ServiceSettings {
+            register_audiences: Arc::new(
+                config
+                    .mandate_checks
+                    .into_iter()
+                    .map(|(id, binding)| (id, binding.audience))
+                    .collect(),
+            ),
             verifier_binding: verifier.binding_digest().to_owned(),
             ceiling,
             budget,
@@ -1311,6 +1327,9 @@ pub enum RuntimeError {
     Logging,
     #[error(transparent)]
     Config(#[from] RuntimeConfigError),
+    /// A mandate check client could not be built after offline validation.
+    #[error(transparent)]
+    MandateChecks(#[from] InvalidMandateCheckConfig),
     /// The runtime document was refused, with every rule it breaks.
     #[error("the Document Store runtime configuration was refused\n{}", .0.render_human().trim_end())]
     ConfigurationRefused(Report),
@@ -1741,6 +1760,51 @@ mod tests {
     #[test]
     fn the_command_tree_is_well_formed() {
         command().debug_assert();
+    }
+
+    #[tokio::test]
+    async fn startup_refuses_a_malformed_call_context_key_set_before_loading_the_package() {
+        use registry_platform_oidc::call_context::CallContextVerifierConfigError;
+
+        let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = directory.path().to_str().unwrap();
+        let path = directory.path().join("runtime.yaml");
+        let text = crate::config::tests::STARTER_RUNTIME
+            .replace("/run/secrets/registry-documents", root)
+            .replace(
+                "/srv/registry-documents/package",
+                &format!("{root}/package"),
+            );
+        // Without a context block startup proceeds to the missing package.
+        std::fs::write(&path, &text).unwrap();
+        assert!(matches!(
+            prepare(&path).await,
+            Err(RuntimeError::Package(_))
+        ));
+
+        std::fs::write(directory.path().join("context-jwks"), "malformed-canary").unwrap();
+        let configured = text.replace(
+            "authentication:\n",
+            "authentication:
+  callContext:
+    trustDomain: https://session.example.test
+    jwksSource:
+      type: static
+      documentRef: secret:file/context-jwks
+",
+        );
+        std::fs::write(&path, configured).unwrap();
+        let error = prepare(&path).await.unwrap_err();
+        assert!(matches!(
+            error,
+            RuntimeError::Config(RuntimeConfigError::CallContext(
+                CallContextVerifierConfigError::KeySet(_)
+            ))
+        ));
+        let diagnostic = format!("{error} {error:?}");
+        assert!(diagnostic.contains("authentication.callContext.jwksSource.documentRef"));
+        assert!(!diagnostic.contains("malformed-canary"));
+        assert!(!diagnostic.contains(root));
     }
 
     #[tokio::test]

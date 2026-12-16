@@ -38,6 +38,9 @@ use registry_platform_authcommon::{
 };
 use registry_platform_crypto::parse_json_strict;
 use registry_platform_httpsec::CspBuilder;
+use registry_platform_oidc::call_context::{
+    ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -109,7 +112,6 @@ struct ServerState {
     request_timeout: Duration,
     request_slots: Arc<Semaphore>,
     evaluations: EvaluationTracker,
-    #[cfg(test)]
     evaluation_time: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -145,8 +147,6 @@ fn build_app_with_tracker_at(
     runtime: Arc<EvidenceRuntime>,
     evaluation_time: Option<chrono::DateTime<chrono::Utc>>,
 ) -> (Router, EvaluationTracker, Arc<Metrics>) {
-    #[cfg(not(test))]
-    let _ = evaluation_time;
     let listener = &runtime.runtime_config().listener;
     let maximum_request_bytes = listener.maximum_request_bytes.get() as usize;
     let request_timeout = Duration::from_millis(listener.request_timeout_milliseconds.get());
@@ -165,7 +165,6 @@ fn build_app_with_tracker_at(
         request_timeout,
         request_slots: Arc::new(Semaphore::new(maximum_concurrent_requests)),
         evaluations: evaluations.clone(),
-        #[cfg(test)]
         evaluation_time,
     });
     let public_origin = &state.runtime.bundle().config.service.public_origin;
@@ -520,6 +519,7 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
         Some(remaining) => remaining,
         None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
+    let headers = call_context_headers(request.headers());
     let body = match tokio::time::timeout(
         body_budget,
         to_bytes(request.into_body(), state.maximum_request_bytes),
@@ -546,28 +546,17 @@ async fn create_evidence_negotiated(state: Arc<ServerState>, request: Request<Bo
     let evaluation_operation = operation.clone();
     let runtime = Arc::clone(&state.runtime);
     let evaluations = state.evaluations.clone();
-    #[cfg(test)]
     let evaluation_time = state.evaluation_time;
     let evaluation = evaluations.spawn(async move {
         let _request_slot = request_slot;
-        #[cfg(test)]
-        if let Some(evaluation_time) = evaluation_time {
-            return runtime
-                .evaluate_at_for_test(
-                    &evaluation_operation,
-                    &access_token,
-                    &evidence_request,
-                    format,
-                    evaluation_time,
-                )
-                .await;
-        }
         runtime
-            .evaluate_with_format(
+            .evaluate_at(
                 &evaluation_operation,
                 &access_token,
+                Some((headers, evaluation_operation.trace_id())),
                 &evidence_request,
                 format,
+                evaluation_time,
             )
             .await
     });
@@ -651,6 +640,7 @@ async fn create_evidence_batch_negotiated(
         Some(remaining) => remaining,
         None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
+    let headers = call_context_headers(request.headers());
     let body = match tokio::time::timeout(
         body_budget,
         to_bytes(request.into_body(), state.maximum_request_bytes),
@@ -675,23 +665,17 @@ async fn create_evidence_batch_negotiated(
     let evaluation_operation = operation.clone();
     let runtime = Arc::clone(&state.runtime);
     let evaluations = state.evaluations.clone();
-    #[cfg(test)]
     let evaluation_time = state.evaluation_time;
     let evaluation = evaluations.spawn(async move {
         let _request_slot = request_slot;
-        #[cfg(test)]
-        if let Some(evaluation_time) = evaluation_time {
-            return runtime
-                .evaluate_batch_at_for_test(
-                    &evaluation_operation,
-                    &access_token,
-                    &batch,
-                    evaluation_time,
-                )
-                .await;
-        }
         runtime
-            .evaluate_request_batch(&evaluation_operation, &access_token, &batch)
+            .evaluate_request_batch_at(
+                &evaluation_operation,
+                &access_token,
+                Some((headers, evaluation_operation.trace_id())),
+                &batch,
+                evaluation_time,
+            )
             .await
     });
     let result = match evaluation.await {
@@ -775,18 +759,16 @@ async fn public_check(State(state): State<Arc<ServerState>>, request: Request<Bo
     // instead of cancelling an audit write.
     let evaluation_operation = operation.clone();
     let runtime = Arc::clone(&state.runtime);
-    #[cfg(test)]
     let evaluation_time = state.evaluation_time;
     let evaluation = state.evaluations.spawn(async move {
         let _request_slot = request_slot;
-        #[cfg(test)]
-        if let Some(evaluation_time) = evaluation_time {
-            return runtime
-                .evaluate_public_check_at_for_test(&evaluation_operation, &check, evaluation_time)
-                .await;
-        }
         runtime
-            .evaluate_public_check(&evaluation_operation, &check)
+            .evaluate_public_check_at(
+                &evaluation_operation,
+                Some(evaluation_operation.trace_id()),
+                &check,
+                evaluation_time,
+            )
             .await
     });
     let result = match evaluation.await {
@@ -894,6 +876,7 @@ async fn discover_evidence(
         Some(remaining) => remaining,
         None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
+    let headers = call_context_headers(request.headers());
     match tokio::time::timeout(body_budget, to_bytes(request.into_body(), 0)).await {
         Ok(Ok(body)) if body.is_empty() => {}
         Ok(Ok(_)) | Ok(Err(_)) => {
@@ -907,7 +890,14 @@ async fn discover_evidence(
         Some(remaining) => remaining,
         None => return problem_response(PlainCode::ServiceUnavailable, "time-budget", &operation),
     };
-    match tokio::time::timeout(discovery_budget, state.runtime.discover(&access_token)).await {
+    match tokio::time::timeout(
+        discovery_budget,
+        state
+            .runtime
+            .discover_with_headers(&access_token, Some(headers)),
+    )
+    .await
+    {
         Ok(Ok(definitions)) => {
             match serialize_response(StatusCode::OK, JSON_MEDIA_TYPE, &definitions) {
                 Some(response) => response,
@@ -1172,6 +1162,18 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
 fn is_scheme_prefix(value: &str) -> bool {
     const SCHEME: &[u8] = b"Bearer";
     value.len() <= SCHEME.len() && SCHEME[..value.len()].eq_ignore_ascii_case(value.as_bytes())
+}
+
+/// Retain only the headers the receiver needs after body collection, including
+/// repeated fields so a duplicate token cannot become a single valid token.
+fn call_context_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut retained = HeaderMap::new();
+    for name in [TXN_TOKEN_HEADER, ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+        for value in headers.get_all(name) {
+            retained.append(name, value.clone());
+        }
+    }
+    retained
 }
 
 fn has_exact_content_type(headers: &HeaderMap, expected: &str) -> bool {

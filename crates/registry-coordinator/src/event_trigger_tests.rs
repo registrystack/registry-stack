@@ -525,6 +525,49 @@ fn definition(text: &str) -> Definition {
     Definition::load(project.path()).unwrap()
 }
 
+fn project_value() -> Value {
+    registry_platform_yaml::Reader::new("workflow.yaml")
+        .scan(project_text().as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value()
+}
+
+fn read_definitions() -> [Definition; 3] {
+    let mut project = project_value();
+    project["operations"] = json!({"read":{"uses":"breg.read-record/v1","connection":"source"}});
+    project["workflow"]["start"] = json!("read");
+    project["workflow"]["steps"]["read"] = json!({
+        "type":"call","operation":"read","next":"complete",
+        "input":{"type":"fields","fields":{
+            "collection":{"type":"literal","value":"contacts"},
+            "recordId":{"type":"input","path":"/recordId"}
+        }}
+    });
+    let service = definition(&project.to_string());
+    project["workflow"]["steps"]["read"]["as"] = json!("party");
+    project["workflow"]["actingFor"] = json!({"type":"starter","party":{"input":"/recordId"}});
+    let starter = definition(&project.to_string());
+    project["workflow"]["actingFor"] = json!({"type":"context"});
+    [service, starter, definition(&project.to_string())]
+}
+
+#[test]
+fn signed_event_maps_a_valid_party_id_but_identifies_the_producer() {
+    let (body, headers) = signed(&event());
+    let delivery = verify(&body, &headers).unwrap();
+    let mut other = event();
+    other["data"]["recordId"] = json!(Uuid::new_v4());
+    let (body, headers) = signed(&other);
+    let other = verify(&body, &headers).unwrap();
+    assert_eq!(delivery.actor.subject, other.actor.subject);
+    for definition in read_definitions() {
+        let trigger = &definition.workflow.event_triggers["record-saved"];
+        let input = trigger.map(&definition, &delivery.value).unwrap();
+        assert_eq!(input["recordId"], delivery.value["data"]["recordId"]);
+    }
+}
+
 #[test]
 fn authored_event_mapping_is_typed_and_part_of_the_workflow_revision() {
     let first = definition(project_text());
@@ -558,11 +601,7 @@ fn owner_generated_breg_event_schema_is_validated_without_changing_source_or_rev
     ))
     .unwrap();
     let original = canonicalize_json(&owner_schema).unwrap();
-    let mut authored = registry_platform_yaml::Reader::new("workflow.yaml")
-        .scan(project_text().as_bytes())
-        .unwrap()
-        .unwrap()
-        .to_json_value();
+    let mut authored = project_value();
     authored["workflow"]["eventTriggers"]["record-saved"]["event"] = json!({
         "type":"object","required":["data"],"properties":{"data":owner_schema}
     });
@@ -752,6 +791,79 @@ mod postgres {
                 &event.digest,
             )
             .await
+    }
+
+    #[tokio::test]
+    async fn unverified_start_by_plain_producer_or_signed_event_cannot_admit_or_replay() {
+        let database = std::env::var("COORDINATOR_TEST_DATABASE_URL")
+            .expect("a disposable PostgreSQL database is required");
+        let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
+        let store = Store::connect(&database, &namespace).await.unwrap();
+        store.migrate().await.unwrap();
+        let client = store.client().await.unwrap();
+        let runtime = runtime(&namespace);
+        let [service, starter, context] = read_definitions();
+        let binding = runtime.binding_digest_for(&service.workflow).unwrap();
+        let (body, headers) = signed(&event());
+        let replay = || verify(&body, &headers).unwrap();
+        let input = service.workflow.event_triggers["record-saved"]
+            .map(&service, &replay().value)
+            .unwrap();
+        store
+            .admit(&service, input.clone(), "producer", "used", &binding)
+            .await
+            .unwrap();
+        // Exact event replay can recover a run across a workflow revision.
+        let run = admit(&store, &service, &runtime, replay()).await.unwrap();
+        assert_eq!(
+            admit(&store, &service, &runtime, replay()).await.unwrap(),
+            run
+        );
+
+        let mut refusals = Vec::new();
+        for (source, definition) in [("starter", &starter), ("context", &context)] {
+            runtime.validate_workflow(&definition.workflow).unwrap();
+            let plain = |key| store.admit(definition, input.clone(), "producer", key, &binding);
+            refusals.push((
+                source,
+                "producer",
+                plain("fresh").await,
+                plain("used").await,
+            ));
+            let (fresh_body, fresh_headers) = signed(&event());
+            let fresh = verify(&fresh_body, &fresh_headers).unwrap();
+            refusals.push((
+                source,
+                "event",
+                admit(&store, definition, &runtime, fresh).await,
+                admit(&store, definition, &runtime, replay()).await,
+            ));
+        }
+        let counts = client
+            .query_one(
+                "SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM jobs)",
+                &[],
+            )
+            .await
+            .unwrap();
+        client
+            .batch_execute(&format!("DROP SCHEMA {namespace} CASCADE"))
+            .await
+            .unwrap();
+        assert_eq!(counts.get::<_, i64>(0), 2);
+        assert_eq!(counts.get::<_, i64>(1), 2);
+        for (source, path, fresh, replay) in refusals {
+            let fresh = fresh.expect_err("an unverified start must not create a run");
+            let replay = replay.expect_err("an unverified start must not recover a run");
+            assert_ne!(
+                fresh.code, "definition.abi",
+                "{path} must refuse {source} before snapshot"
+            );
+            assert_eq!(
+                fresh.code, replay.code,
+                "{path} must refuse {source} before duplicate lookup"
+            );
+        }
     }
 
     struct NoEffects {
@@ -1242,11 +1354,7 @@ mod postgres {
         .unwrap();
         data.as_object_mut().unwrap().remove("$id");
         data.as_object_mut().unwrap().remove("$schema");
-        let mut project = registry_platform_yaml::Reader::new("workflow.yaml")
-            .scan(project_text().as_bytes())
-            .unwrap()
-            .unwrap()
-            .to_json_value();
+        let mut project = project_value();
         let event = &mut project["workflow"]["eventTriggers"]["record-saved"];
         event["eventType"] = json!("proposal.submitted");
         event["dataSchema"] =

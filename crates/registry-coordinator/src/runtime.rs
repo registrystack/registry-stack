@@ -1333,18 +1333,34 @@ impl RuntimeConfig {
         }
         for (name, step) in &workflow.steps {
             if let crate::definition::Step::Call { call, .. } = step {
+                let authorization = self
+                    .connections
+                    .get(&call.connection)
+                    .and_then(ConnectionConfig::authorization);
+                let task_bound = authorization.is_some_and(|auth| auth.task_authority.is_some());
+                if task_bound && call.call_as == crate::definition::CallAs::Party {
+                    return Err(CoordinatorError::new(
+                        "coordinator.acting-for.unsupported-operation",
+                        "A party call cannot use a task grant.",
+                    )
+                    .at("workflow.yaml", format!("/workflow/steps/{name}/as"))
+                    .suggest(
+                        "Bind the party call to a BReg service connection without taskAuthority.",
+                    )
+                    .related(
+                        "runtime.yaml",
+                        &format!(
+                            "/connections/{}/authorization/taskAuthority",
+                            call.connection
+                        ),
+                        "This connection uses a task grant.",
+                    ));
+                }
                 if (call.operation == crate::protocol::Operation::InvokeBregAction
                     || call.operation == crate::protocol::Operation::LookupRecord
                     || call.operation == crate::protocol::Operation::ReadInForce
                     || call.operation.takes_proposal_action())
-                    && self
-                        .connections
-                        .get(&call.connection)
-                        .is_some_and(|binding| {
-                            binding
-                                .authorization()
-                                .is_some_and(|auth| auth.task_authority.is_some())
-                        })
+                    && task_bound
                 {
                     return Err(CoordinatorError::new("workflow-binding", "this BReg operation requires an explicitly permitted service profile")
                         .at("workflow.yaml", format!("/workflow/steps/{name}/operation"))
@@ -1352,14 +1368,7 @@ impl RuntimeConfig {
                 }
                 if call.operation.product() == "scheduling"
                     && call.operation.is_mutating()
-                    && self
-                        .connections
-                        .get(&call.connection)
-                        .is_some_and(|binding| {
-                            binding
-                                .authorization()
-                                .is_some_and(|auth| auth.task_authority.is_none())
-                        })
+                    && authorization.is_some_and(|auth| auth.task_authority.is_none())
                 {
                     return Err(CoordinatorError::new(
                         "workflow-binding",
@@ -1899,8 +1908,11 @@ fn stand_in(pointer: &str) -> &'static str {
     if pointer.ends_with("/baseUrl")
         || pointer.ends_with("/tokenEndpoint")
         || pointer.ends_with("/issuer")
+        || pointer == "/deployment/authentication/callContext/trustDomain"
     {
         "https://stand-in.invalid"
+    } else if pointer == "/deployment/authentication/callContext/jwksSource/type" {
+        "static"
     } else if pointer.ends_with("/resource")
         || pointer.ends_with("/exchangeAudience")
         || pointer.ends_with("/bootstrapResource")
@@ -1980,6 +1992,34 @@ fn serialize_database<S: serde::Serializer>(
 #[cfg(test)]
 mod loopback_tests {
     use super::*;
+
+    #[test]
+    fn call_context_defers_the_origin_and_source_type_without_skipping_the_provider_check() {
+        let example =
+            include_str!("../../../products/coordinator/examples/single-flow-runtime.yaml");
+        let document = example
+            .replace("  file:\n    root: /run/registry-coordinator/secrets\n", "")
+            .replace(
+                "  authentication:\n",
+                "  authentication:
+    callContext:
+      trustDomain: ${SESSION_ORIGIN}
+      jwksSource:
+        type: ${CONTEXT_SOURCE}
+        documentRef: secret:file/session-public.json
+",
+            );
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("runtime.yaml");
+        std::fs::write(&path, document).unwrap();
+        let checked = RuntimeConfig::check_file(&path, false);
+        assert!(checked.defers("/deployment/authentication/callContext/trustDomain"));
+        assert!(checked.defers("/deployment/authentication/callContext/jwksSource/type"));
+        assert!(checked.diagnostics.iter().any(|d| {
+            d.path == "/deployment/authentication/callContext/jwksSource/documentRef"
+                && d.suggested_action.contains("secretProviders.file.root")
+        }));
+    }
 
     #[test]
     fn development_loopback_listener_refuses_a_non_loopback_http_issuer() {

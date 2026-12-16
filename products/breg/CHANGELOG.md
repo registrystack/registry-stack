@@ -16,6 +16,74 @@
   `bregctl proposal-retention cleanup-attachments` is unchanged and still acts
   immediately without `--apply`.
 
+- A profile without required scopes (`requiredScopes: unrestricted`) can now
+  run an Action or Proposal write operation targeting a membership Record type
+  when the target carries a membership entry or a row boundary on the profile's
+  `principalClaim` and the plan cannot grant authority. A plan cannot grant
+  authority when its effects on that source only set `active` to the fixed
+  literal `false` or write or clear fields the membership probe ignores (Action
+  and Proposal plan effects support only `create` and `patch`, with no
+  tombstone effect). Direct Record writes (`create`, `patch`, `tombstone`,
+  `batch`, and `import`) remain refused with
+  `breg.access.scopeless-membership-source-write`, and `requesterClients` alone
+  does not satisfy the target boundary requirement. See
+  [Write a membership source without scopes](../../docs/site/src/content/docs/configure/breg-access.mdx#write-a-membership-source-without-scopes)
+  and [Let a person name a delegate with an invitation code](../../docs/site/src/content/docs/configure/breg-delegate-invitation.mdx).
+- BREAKING: Clearing a membership source's `validity` field (`from` or `until`)
+  in a fixed Action or Proposal plan is now classed as granting authority. This
+  breaks existing projects only where a scoped profile clears a `validity`
+  field on a membership source and either the profile is bounded through that
+  same source without a target boundary on the source's `key` over another leaf
+  membership source (`breg.access.membership-source-write`) or the target is
+  bounded by claims, fixed values, or a membership entry on a field other than
+  `key` (`breg.access.membership-source-key-write`). Scoped profiles not
+  bounded through that source with `rowBoundaries: unrestricted` on the target,
+  and scoped grants whose target is bounded on `key` over a different leaf
+  membership source, remain admitted. Scope-free profiles (`requiredScopes:
+  unrestricted`) are also refused with
+  `breg.access.scopeless-membership-source-write`. Before upgrading or
+  rebuilding, run `bregctl check`. To keep lifting a validity bound, move the
+  grant to a scoped profile not bounded through that source with
+  `rowBoundaries: unrestricted` on the target, or bound the target on `key`
+  over a separate leaf membership source. To end a mandate instead, replace
+  `clear` on the validity field with a fixed `active: false` patch.
+
+- A service grant may accept a stated actor with `actingFor: {sourceLabel}`.
+  BReg checks the stated actor's membership on each request. Use a separate
+  service profile for these grants and set `party: owner` on Proposal grants.
+  BReg binds Proposal ownership to the stated actor, service client and
+  profile. See
+  [Configure a service profile for a stated actor](../../docs/site/src/content/docs/configure/breg-access.mdx#configure-a-service-profile-for-a-stated-actor).
+- In Rust, `BaseRegistryClient::with_actor_statement` derives a client that
+  states an actor for a party. It sends `Registry-Acting-For` and
+  `Registry-Acting-For-Actor` on every request except health, readiness and
+  metadata reads. If you supply run details, it includes all three
+  `Registry-Run-*` headers on the same requests. The Node and Python clients
+  do not send these headers.
+- The generated TypeScript client does not send a stated actor. A service that
+  states an actor for a party uses the Rust client or sets the headers over
+  HTTP.
+- BReg now binds the idempotency key of a request that names a party to how
+  it established that party. Retrying a key first used for such a request
+  before the upgrade returns `409 idempotency.key-reused`. Read the Record
+  to check the outcome before attempting another write.
+- Finish or cancel ingestion runs that name a party before you upgrade.
+  After the upgrade their starter can no longer read, cancel or resume them.
+- A register owner can grant a service profile [`permissions.mandateChecks`](../../docs/site/src/content/docs/reference/breg-configuration.mdx#mandate-checks)
+  for named membership Record types without granting Record reads.
+  [`POST /v1/mandate-checks`](../../docs/site/src/content/docs/reference/mandate-checks.mdx)
+  checks one person's signed party selection against one source. An authorized
+  `service-stated` request always returns `refused` without a lookup.
+  Every membership profile on the source must use `principalClaim: sub`.
+  The lookup cannot distinguish equal subjects from different issuers.
+- For this permission, configure `authentication.callContext` and one register
+  audience across issuers. Update strict readers of `bregctl explain access`
+  to accept `mandateChecks` and audit readers to recognize `mandate-checks.check`.
+- Public function access checks (`rstack service check`, `rstack dev`, and
+  `rstack identity generate`) now refuse BReg mandate check grants the public
+  service identity can reach and stated actor grants on selected BReg profiles,
+  and require `mandateChecks` in `bregctl explain access` reports.
+
 - BREAKING: Rebuilding a 0.59 project can change its compiled revision even
   when its records and actions are unchanged. Registry Manifest now omits
   the default ODRL offer from BReg's `generated/manifest/dcat.jsonld`.
@@ -44,16 +112,18 @@
   `products/breg/examples/household-head/openapi.json` and the `membership`
   fixture revision pin) now include a required top-level `register` string on
   every page, including empty and paginated pages, alongside `parties` and
-  `pageInfo`. `register` carries the configured audience of the issuer rule
-  that accepted the bearer token, stays display-only (not an access decision),
-  and lets pages behind Registry Session read the list through the Session
-  module and send `PUT /session/acting-for` with the returned `register` and
-  chosen `party` without a manual audience string. Existing permission limits
-  are unchanged. The generated TypeScript clients for `minimal` and `facility`
-  both expose `acting-for.parties.list`. If a registry has no membership sources,
-  a valid request with a verified non-delegated token returns `200` with
-  `register`, `parties: []` and `pageInfo`. BReg sends the same
-  `WWW-Authenticate: Bearer` challenge on every `401` for this operation.
+  `pageInfo`. Update strict readers to accept it. `register` carries the
+  configured audience of the issuer rule that accepted the bearer token, stays
+  display-only (not an access decision, and the list grants no access), and lets
+  [pages behind Registry Session](../../docs/site/src/content/docs/configure/breg-access.mdx#choose-a-party-through-session)
+  read the list through the Session module and send `PUT /session/acting-for`
+  with the returned `register` and chosen `party` without a manual audience
+  string. Existing permission limits are unchanged. The generated TypeScript
+  clients for `minimal` and `facility` both expose `acting-for.parties.list`.
+  If a registry has no membership sources, a valid request with a verified
+  non-delegated token returns `200` with `register`, `parties: []` and
+  `pageInfo`. BReg sends the same `WWW-Authenticate: Bearer` challenge on every
+  `401` for this operation.
 
 - BREAKING: `400 query.filter-required` Problem responses, OpenAPI Problem
   examples and schemas, and `x-registry-queryProfiles` /

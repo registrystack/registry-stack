@@ -1,0 +1,217 @@
+---
+title: Mandate checks
+description: Implement the register endpoint that tells Document Store whether a person can act for a party through one membership source.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: reference
+locale: en
+standards_referenced: []
+---
+
+Implement `POST /v1/mandate-checks` so [Document Store](../documents-configuration/) can ask
+your register whether a person may act for a party through one membership source.
+The `/v1` path sets the contract version.
+A breaking change requires `/v2/mandate-checks`.
+
+{/* Evidence: crates/registry-platform-oidc/src/mandate.rs, MANDATE_CHECK_PATH and MandateCheckRequest;
+    crates/registry-documents/src/http.rs, check_mandates(). */}
+
+## Service credential
+
+Authenticate `Authorization: Bearer <service token>` separately from the person's signed selection.
+Document Store uses `client_credentials` with `private_key_jwt` and your register's audience as `resource`.
+The scope defaults to `registry:mandates:check`.
+Document Store never forwards the person's bearer.
+
+Require the register owner's permission for this service to check this source.
+In Base Registry Engine (BReg), the owner lists the source under an access profile's `permissions.mandateChecks`.
+That profile must declare `actorKind: service` and admit the client and its scopes.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, MandateCheckConfig and default_mandate_check_scope();
+    crates/registry-platform-httputil/src/client/private_key_jwt.rs, GRANT_TYPE;
+    crates/registry-platform-oidc/src/mandate/config.rs, PrivateKeyJwtConfig and with_resource();
+    crates/registry-platform-oidc/src/mandate/tests.rs, mandate_check_posts_once_to_the_fixed_route_with_the_service_credential;
+    crates/registry-breg/src/api/mandate_checks.rs, admit_profile();
+    crates/registry-breg/tests/http_auth.rs, served_openapi_describes_the_mandate_check_for_a_mandate_only_service. */}
+
+## Request
+
+Accept one `Content-Type: application/json` header and at most 16 KiB of strict JSON.
+Reject query parameters and duplicate or unknown members, including inside `actor`.
+The party and signed context travel in the body.
+Document Store sends neither `Registry-Acting-For` nor `Txn-Token` as a header to the register.
+
+In this synthetic example a guardian wants to read a document for a child.
+All fields shown are required for `person-context`.
+`synthetic.context.value` stands for the compact `Txn-Token` signed by Session.
+
+```json
+{
+  "basis": "person-context",
+  "actor": {
+    "issuer": "https://identity.example.com",
+    "subject": "guardian-17"
+  },
+  "party": "3f6c1a52-8b7e-4d0a-9c15-2e4b7a9d6f10",
+  "mandateSource": "guardianship",
+  "operation": "read",
+  "context": "synthetic.context.value"
+}
+```
+
+- `basis` is always `person-context` for Document Store and requires `context`.
+  With `service-stated` the service names the actor without signed evidence.
+  Omit `context` in that case.
+  An authorised `service-stated` request always returns `refused` without a membership lookup.
+- `actor.issuer` and `actor.subject` are non-blank strings without control characters.
+- `party` is the canonical lowercase UUID of the Record the membership key points to.
+- `mandateSource` is the membership Record type ID, matching `^[a-z][a-z0-9_-]{0,63}$`.
+  BReg returns it as `sources[].recordType` in [the party list](../breg-api/#acting-for-another-party).
+- `operation` must be `list`, `read`, or `download`.
+  BReg records the operation for audit and applies the same membership test to all three.
+
+{/* Evidence: crates/registry-breg/src/api/mandate_checks.rs, check();
+    crates/registry-breg/src/api/service.rs, ActingForPartySource;
+    crates/registry-breg/src/artifacts.rs, append_mandate_check_openapi();
+    crates/registry-platform-oidc/src/mandate.rs, MandateCheckRequest::parse, MandateBasis and MandateOperation;
+    crates/registry-platform-oidc/src/mandate/tests.rs, mandate_check_refused_answer_is_refused;
+    crates/registry-documents/tests/postgres_documents.rs, exercise_mandate_failure();
+    crates/registry-breg/tests/mandate_checks.rs, mandate_check_audit_records_basis_outcome_and_membership_only_when_allowed. */}
+
+## Verify the forwarded context
+
+For `person-context`, verify the signed selection before reading memberships.
+BReg requires one register audience across all configured issuers for mandate checks.
+
+1. Require a compact token with `typ: txntoken+jwt` and `alg: ES256`.
+   Reject token header parameters `jku`, `jwk`, `x5u`, and `x5c`.
+   Verify the signature using `kid` and the Session public keys configured in `authentication.callContext`.
+2. Validate the claims and require `aud` to equal the configured trust domain.
+   Require `exp - iat` between 1 and 60 seconds inclusive.
+   Apply 30 seconds of clock leeway to `iat`, `exp`, and optional `nbf` only.
+3. Require `rctx.callerKind` to be `person` and `rctx.via` to be `page`.
+   Match `tctx.actingFor.register` to your register's audience and `tctx.actingFor.party` to `party`.
+   Match `rctx.signInIssuer` to `actor.issuer` and `sub` to `actor.subject`.
+
+On every represented request, Document Store checks `ath` against the hash of the person's bearer.
+It also checks `tctx.audience` against its own audience.
+Require both claims at the register but skip those comparisons because only Document Store receives that bearer.
+
+{/* Evidence: crates/registry-platform-oidc/src/call_context/verification.rs, verify_forwarded_token_at(), verify_signed_claims_at(), match_mandate_request() and verify_token_at();
+    crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS and CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-platform-oidc/src/call_context/validation.rs, validate_structure() and validate_at();
+    crates/registry-platform-oidc/src/call_context/tests.rs, forwarded_context_verifies_without_a_bearer_and_keeps_every_other_check and direct_verification_still_requires_the_bearer_hash_and_the_audience;
+    crates/registry-documents/src/auth.rs, authenticate_with_context();
+    crates/registry-breg/tests/runtime_config.rs, check_refuses_mandate_checks_without_a_call_context_key. */}
+
+BReg matches the membership principal on `sub` alone.
+Every profile in the source's `membership.profiles` must use `principalClaim: sub`.
+Two sign-in issuers that assign the same subject are indistinguishable in this lookup.
+
+{/* Evidence: crates/registry-breg/src/access.rs, validate_mandate_access();
+    crates/registry-breg/src/postgres/read.rs, probe_mandate();
+    crates/registry-breg/tests/compiler_contract.rs, compile_refuses_mandate_checks_on_a_source_whose_profiles_do_not_use_sub. */}
+
+## Register responses
+
+Apply the checks in order.
+A database or audit failure at any stage overrides the answer.
+
+| Condition | HTTP status | Problem code or outcome |
+| --- | --- | --- |
+| Missing or rejected service credential, including a person token | `401` | `authentication.refused` |
+| Invalid request shape, size, content type or query, including `context` with `service-stated` | `400` | `request.invalid` |
+| No service profile authorises this source | `403` | `profile.not-authorized` |
+| Authorised `service-stated` request | `200` | `refused` |
+| `person-context` without `context` | `400` | `call-context.required` |
+| Context fails verification or a signed value does not match | `400` | `call-context.invalid` |
+| No current membership matches | `200` | `refused` |
+| A current membership matches | `200` | `allowed` |
+| Database or audit failure | `503` | `service.unavailable` |
+
+BReg also rejects `Registry-Acting-For` before the handler runs.
+A malformed or repeated header yields `400 request.acting-for-invalid`.
+A valid header yields `400 request.acting-for-not-applicable`.
+
+{/* Evidence: crates/registry-breg/src/api/mandate_checks.rs, check();
+    crates/registry-breg/src/api/acting_for.rs, refuse_not_applicable_layer();
+    crates/registry-breg/src/auth.rs, authentication_refused();
+    crates/registry-breg/src/postgres/read.rs, check_mandate();
+    crates/registry-breg/tests/mandate_checks.rs, mandate_check_refuses_a_person_token, mandate_check_audits_early_refusals_without_context_or_membership and mandate_check_withholds_the_answer_when_the_audit_writer_fails. */}
+
+### Allowed and refused
+
+Send `Content-Type: application/json` and `Cache-Control: no-store` with either `200` answer.
+Keep each body within 64 KiB.
+Omit absent members because the client rejects `null`, duplicates, and unknown members.
+
+Include `mandate` exactly when `outcome` is `allowed`.
+Match the subject and party in the requested source.
+The Record and membership must both be active.
+Include the start of the validity window and exclude its end.
+Prefer a membership with no end date, then the latest end date.
+Break ties by lowest Record ID.
+
+```json
+{
+  "outcome": "allowed",
+  "mandate": {
+    "recordId": "8a1f0c3e-5d2b-4e7a-b6c9-0f1e2d3c4b5a",
+    "revision": 3,
+    "source": "guardianship",
+    "validUntil": "2099-06-30T00:00:00Z"
+  }
+}
+```
+
+- `recordId` is the membership Record's canonical lowercase UUID.
+  `revision` is its positive 64-bit signed integer revision.
+- `source` must echo `mandateSource` exactly.
+- `validUntil` is the first instant the mandate no longer holds, in RFC 3339 UTC (`Z` or `+00:00`).
+  Omit it for an open end.
+- `copyAgeSeconds` is the optional age of a copy in seconds as an unsigned 64-bit integer.
+  Omit it for a native source.
+
+Return only `outcome` for a refusal.
+Use the same answer for a missing, inactive, or out-of-window membership.
+An unknown party or one of the wrong Record type gets that same answer.
+
+```json
+{"outcome": "refused"}
+```
+
+{/* Evidence: crates/registry-breg/src/membership.rs, current_source_predicate();
+    crates/registry-breg/src/api/metadata.rs, no_store();
+    crates/registry-breg/tests/compiler_contract.rs, mandate_probe_limits_the_stated_actor_and_party_to_one_current_row;
+    crates/registry-breg/tests/mandate_checks.rs, mandate_check_allows_an_active_membership_and_returns_record_revision_and_validity, mandate_check_refuses_alike_for_no_row_inactive_out_of_window_and_unknown_party and mandate_check_omits_valid_until_when_the_source_has_no_end;
+    crates/registry-platform-oidc/src/mandate.rs, MandateCheckAnswer::parse and Mandate::current;
+    crates/registry-platform-oidc/src/mandate/tests.rs, mandate_check_wrong_content_type_oversized_or_unknown_member_is_unavailable and mandate_check_allowed_answer_already_expired_is_unavailable. */}
+
+## How Document Store uses the answer
+
+On a cache miss the client makes one attempt per source.
+The connection timeout is 3 seconds and the request timeout is 5 seconds.
+All sources and credential acquisition share a 10-second budget.
+Any status other than `200`, including `404`, makes the check unavailable.
+So does a timeout, a malformed answer, or a mandate already expired on arrival.
+Even one unavailable source stops the request before document lookup with `503 mandate.unavailable` and `Retry-After: 5`.
+If every source refuses, lists return `403 mandate.refused`.
+Reads and downloads then return `404 resource.not-found`.
+Otherwise only documents for that register and party under policies naming an allowed source are in reach.
+
+The `no-store` header protects against HTTP caching.
+The client does not enforce its presence.
+Document Store reuses only allowed decisions in memory.
+The register and every request field except `context` must match.
+Reuse ends at `validUntil` or 60 seconds after the checks started, whichever comes first.
+A revocation can therefore take up to 60 seconds to affect access.
+
+{/* Evidence: crates/registry-platform-oidc/src/mandate/config.rs, CONNECT_TIMEOUT and REQUEST_TIMEOUT;
+    crates/registry-platform-oidc/src/mandate.rs, BUDGET, MandateCache, CacheKey and observe();
+    crates/registry-platform-oidc/src/mandate/tests.rs, mandate_cache_age_includes_observation_latency_and_is_bounded_locally and mandate_cache_never_outlives_valid_until;
+    crates/registry-documents/src/http.rs, check_mandates();
+    crates/registry-documents/src/service.rs, a_representative_sees_only_the_bound_party_under_an_allowed_policy;
+    crates/registry-documents/tests/postgres_documents.rs, access_stops_within_60_seconds_of_a_revocation, refused_mandate_is_403_on_list_and_concealed_404_on_read_and_download and unavailable_register_answers_503_for_an_existing_and_a_missing_document_alike. */}

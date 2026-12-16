@@ -335,6 +335,8 @@ formats:
         whenOmitted: open
       - pointer: /functions/serviceIdentities/*/productSigningKeys
         whenOmitted: closed
+      - pointer: /callContext/signingKeyRef
+        whenOmitted: closed
       - pointer: /pages/*/signIn
         whenOmitted: refused
       - pointer: /pages/*/match
@@ -528,6 +530,17 @@ formats:
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
         whenOmitted: open
+      # An access profile granting mandateChecks requires callContext.
+      - pointer: /authentication/callContext
+        whenOmitted: closed
+      - pointer: /authentication/callContext/trustDomain
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource/type
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource/documentRef
+        whenOmitted: refused
       - pointer: /attachmentVerification
         whenOmitted: open
       - pointer: /fieldEncryption
@@ -2131,6 +2144,16 @@ formats:
         whenOmitted: open
       - pointer: /authentication/oidc/availabilityScope
         whenOmitted: closed
+      - pointer: /authentication/callContext
+        whenOmitted: closed
+      - pointer: /authentication/callContext/trustDomain
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource/type
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource/documentRef
+        whenOmitted: refused
       - pointer: /package/expectedDigest
         whenOmitted: open
       - pointer: /taskGrantStatus
@@ -4432,17 +4455,17 @@ formats:
     stability: unpromised
     topLevel: project
     current:
-      apiVersion: id.registrystack.org/formats/documents/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
       kind: DocumentsProject
       checkedBy:
         file: crates/registry-documents-core/src/naming.rs
         symbol: DOCUMENTS_PROJECT_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/documents/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
       kind: DocumentsProject
     schema:
       path: products/documents/generated/project/project.schema.json
-      id: https://id.registrystack.org/schemas/documents/project/project.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json
       origin: generated
       generator: cargo run -p registry-documents --features schema --example project-schema -- --output products/documents/generated/project
       driftCheck: crates/registry-documents/src/schema.rs
@@ -4451,7 +4474,7 @@ formats:
       file: crates/registry-documents-core/src/project.rs
       function: decode
       type: DocumentsProject
-    check: documentsctl check --project {project}
+    check: documentsctl check {project}
     example: products/documents/examples/starter/documents.yaml
     conformance:
       requiredText: /project/id
@@ -4466,7 +4489,17 @@ formats:
         whenOmitted: refused
       - pointer: /accessProfiles/*/requesterClients
         whenOmitted: refused
-    restrictingMembers: [/accessProfiles/*/requiredScopes, /accessProfiles/*/requesterClients]
+      - pointer: /documentPolicies/*/representation
+        whenOmitted: closed
+      - pointer: /documentPolicies/*/representation/register
+        whenOmitted: refused
+      - pointer: /documentPolicies/*/representation/mandateSources
+        whenOmitted: refused
+      - pointer: /documentPolicies/*/representation/representativeProfiles
+        whenOmitted: refused
+    # Representation requires one to eight mandate sources. An empty
+    # representativeProfiles list grants no representative access.
+    restrictingMembers: [/accessProfiles/*/requiredScopes, /accessProfiles/*/requesterClients, /documentPolicies/*/representation/mandateSources]
   - id: documents/runtime
     product: documents
     title: Document Store runtime configuration
@@ -4494,7 +4527,7 @@ formats:
       file: crates/registry-documents/src/config.rs
       function: load
       type: RuntimeConfig
-    check: documentsctl check --project {project} --runtime-config {file}
+    check: documentsctl check {project} --runtime-config {file}
     example: products/documents/examples/starter/runtime.example.yaml
     conformance:
       requiredText: /authentication/oidc/issuers/main/audience
@@ -4514,6 +4547,39 @@ formats:
       - pointer: /authentication/oidc/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
+        whenOmitted: open
+      # For each policy declaring representation, the combined project and
+      # runtime check and startup require callContext and a mandateChecks
+      # binding for the policy's register.
+      - pointer: /authentication/callContext
+        whenOmitted: closed
+      - pointer: /authentication/callContext/trustDomain
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource/type
+        whenOmitted: refused
+      - pointer: /authentication/callContext/jwksSource/documentRef
+        whenOmitted: refused
+      - pointer: /mandateChecks
+        whenOmitted: closed
+      - pointer: /mandateChecks/*/audience
+        whenOmitted: refused
+      - pointer: /mandateChecks/*/baseUrl
+        whenOmitted: refused
+      - pointer: /mandateChecks/*/tokenEndpoint
+        whenOmitted: refused
+      - pointer: /mandateChecks/*/clientAssertionAudience
+        whenOmitted: refused
+      - pointer: /mandateChecks/*/clientId
+        whenOmitted: refused
+      - pointer: /mandateChecks/*/privateKeyRef
+        whenOmitted: refused
+      # Omission requests only registry:mandates:check.
+      - pointer: /mandateChecks/*/scope
+        whenOmitted: closed
+      # Without a pinned bundle, TLS uses platform roots for both endpoints.
+      - pointer: /mandateChecks/*/caBundleRef
         whenOmitted: open
       - pointer: /contentVerification
         whenOmitted: refused

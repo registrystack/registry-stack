@@ -2,7 +2,9 @@
   title: Problem codes
   columns: [Code, Status, When]
   rows:
+    - ['`acting-for.unsupported`', '403', 'Messaging does not accept requests on behalf of a represented party.']
     - ['`authentication.refused`', '401', 'The bearer credential is missing, invalid, or expired. Sign in again.']
+    - ['`call-context.invalid`', '400', 'The signed call context could not be verified for this request.']
     - ['`callback.unreadable`', '422', 'The callback was verified, but the provider''s receipt script could not read a delivery report from it.']
     - ['`callback.unverified`', '403', 'The callback did not verify for a provider this deployment accepts callbacks from.']
     - ['`content.invalid`', '422', 'The content does not have the parts the channel requires, or the template''s channel differs from the sender profile''s.']

@@ -19,6 +19,11 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use registry_platform_httpsec::{response_trace_id, TraceId};
+use registry_platform_oidc::call_context::{
+    CallContextCall, CallContextFunction, CallContextService, CallContextSigner,
+    CallContextSigningInput, TXN_TOKEN_HEADER,
+};
 use serde_json::{json, Value};
 use served_harness::upstream::{Response, UpstreamDouble};
 use served_harness::{Served, SECOND_CLIENT, SUBJECT};
@@ -33,15 +38,30 @@ fn repository_path(relative: &str) -> PathBuf {
 }
 
 fn post(served: &Served, token: &str, key: &str, traceparent: &str, body: &Value) -> RawResponse {
+    post_with_headers(served, token, key, &[("traceparent", traceparent)], body)
+}
+
+fn post_with_headers(
+    served: &Served,
+    token: &str,
+    key: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+) -> RawResponse {
     let body = body.to_string();
     let mut stream = TcpStream::connect(("127.0.0.1", served.port)).expect("connect to facade");
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("set facade timeout");
-    let request = format!(
-        "POST {CREATE_PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nContent-Type: application/json\r\nIdempotency-Key: {key}\r\ntraceparent: {traceparent}\r\nContent-Length: {}\r\n\r\n{body}",
+    let mut request = format!(
+        "POST {CREATE_PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nContent-Type: application/json\r\nIdempotency-Key: {key}\r\nContent-Length: {}\r\n",
         body.len()
     );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(&body);
     stream.write_all(request.as_bytes()).expect("send write");
     let mut bytes = Vec::new();
     stream.read_to_end(&mut bytes).expect("read facade reply");
@@ -55,7 +75,17 @@ struct RawResponse {
     traceparent: String,
 }
 
+fn trace_id(traceparent: &str) -> TraceId {
+    let mut headers = http::HeaderMap::new();
+    headers.insert("traceparent", traceparent.parse().expect("trace header"));
+    response_trace_id(&headers).expect("valid response traceparent")
+}
+
 impl RawResponse {
+    fn trace_id(&self) -> TraceId {
+        trace_id(&self.traceparent)
+    }
+
     fn parse(bytes: Vec<u8>) -> Self {
         let head_end = bytes
             .windows(4)
@@ -86,50 +116,178 @@ impl RawResponse {
 }
 
 #[tokio::test]
-async fn failed_exact_replay_keeps_body_and_journals_canonical_problem_per_attempt() {
+async fn govstack_exchange_created_records_the_response_trace() {
+    let upstream = UpstreamDouble::start();
+    upstream.respond_with(vec![batch_receipt("create", "1", "\"breg-1\"")]);
+    let served = Served::start_with_pack_endpoint_and_credential(
+        &upstream.url(""),
+        &repository_path("products/adapter/examples/breg-govstack"),
+        &repository_path("products/adapter/packs/breg-records/pack.yaml"),
+        "registry",
+        CREDENTIAL,
+    )
+    .await;
+    let response = post_with_headers(
+        &served,
+        &served.token("records.write"),
+        r#""generated-trace""#,
+        &[],
+        &json!({"data": {"name": "Ada", "email": "ada@example.test"}}),
+    );
+    assert_eq!(response.status, 201);
+    let created = served.journal_details("exchangeCreated").await;
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["traceId"], response.trace_id().as_str());
+    assert!(created[0].get("callContext").is_none());
+    assert_eq!(
+        served.journal_text().await.matches("\"traceId\"").count(),
+        1
+    );
+}
+
+fn service_call() -> CallContextSigningInput {
+    CallContextSigningInput {
+        call_id: uuid::Uuid::new_v4().simple().to_string(),
+        audience: served_harness::AUDIENCE.to_owned(),
+        call: CallContextCall::ServiceFunction {
+            service: CallContextService::Machine {
+                client: "synthetic-client".to_owned(),
+                caller_role: None,
+            },
+            function: CallContextFunction {
+                service: "portal".to_owned(),
+                function: "create".to_owned(),
+                declaration_digest: served_harness::digest_of(b"synthetic create"),
+            },
+            service_role: None,
+        },
+    }
+}
+
+async fn govstack_with_context(upstream: &UpstreamDouble) -> (Served, CallContextSigner) {
+    let project = repository_path("products/adapter/examples/breg-govstack");
+    let pack = repository_path("products/adapter/packs/breg-records/pack.yaml");
+    Served::start_with_pack_and_call_context(
+        &upstream.url(""),
+        &project,
+        Some(&pack),
+        "registry",
+        CREDENTIAL,
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn govstack_capabilities_record_the_effective_trace_and_context_only_on_creation() {
+    let upstream = UpstreamDouble::start();
+    let (served, signer) = govstack_with_context(&upstream).await;
+    let token = served.token("records.read");
+    let input = service_call();
+    let context = signer.sign(&input, &token, 60).await.expect("sign context");
+    let request = |accept| {
+        served.request(
+            "GET",
+            "/govstack/registries/v1/capabilities",
+            Some(&token),
+            &[
+                ("accept", accept),
+                ("traceparent", "invalid-trace"),
+                ("tracestate", "vendor=private"),
+                (TXN_TOKEN_HEADER, context.as_str()),
+            ],
+            b"",
+        )
+    };
+    let (status, head, body) = request("application/json");
+    assert_eq!(status, 200);
+    let trace = trace_id(header(&head, "traceparent").expect("effective trace"));
+    assert!(header(&head, "tracestate").is_none());
+    assert!(body.get("traceId").is_none() && body.get("callContext").is_none());
+    let created = served.journal_details("exchangeCreated").await;
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["traceId"], trace.as_str());
+    assert!(created[0]["callContext"]["callId"] == input.call_id);
+
+    assert_eq!(request("text/plain").0, 406);
+    let refused = served.journal_details("callRefused").await;
+    assert_eq!(refused.len(), 1);
+    assert!(refused[0].get("callContext").is_none() && refused[0].get("traceId").is_none());
+    let details = served.journal_text().await;
+    assert_eq!(details.matches("\"traceId\"").count(), 1);
+    assert_eq!(details.matches("\"callContext\"").count(), 1);
+    for private in ["invalid-trace", "vendor=private", context.as_str(), &token] {
+        assert!(!details.contains(private), "private data in journal");
+    }
+    assert_eq!(upstream.request_count(), 0);
+}
+
+#[tokio::test]
+async fn generic_profile_rows_record_no_trace() {
+    let upstream = UpstreamDouble::start();
+    let (served, signer) = Served::start_with_call_context(&upstream.url(""), None).await;
+    let token = served.token("records.read");
+    let input = service_call();
+    let context = signer.sign(&input, &token, 60).await.expect("sign context");
+    let (status, head, body) = served.request(
+        "GET",
+        "/v1/records/person/EeBJ3Sn9uLg?undeclared=value",
+        Some(&token),
+        &[
+            (
+                "traceparent",
+                "00-11111111111111111111111111111111-1111111111111111-01",
+            ),
+            (TXN_TOKEN_HEADER, context.as_str()),
+        ],
+        b"",
+    );
+    assert_eq!(status, 400);
+    assert!(header(&head, "traceparent").is_none());
+    assert!(body.get("traceId").is_none());
+    let created = served.journal_details("exchangeCreated").await;
+    assert_eq!(created.len(), 1);
+    assert!(created[0]["callContext"]["callId"] == input.call_id);
+    assert!(!served.journal_text().await.contains("\"traceId\""));
+    assert_eq!(upstream.request_count(), 0);
+}
+
+#[tokio::test]
+async fn govstack_replay_records_the_current_attempt_trace_and_keeps_the_original_body() {
     let upstream = UpstreamDouble::start();
     upstream.respond_with(vec![Response::json(
         422,
         &json!({"status": 422, "code": "action.refused"}).to_string(),
     )]);
-    let project = repository_path("products/adapter/examples/breg-govstack");
-    let pack = repository_path("products/adapter/packs/breg-records/pack.yaml");
-    let served = Served::start_with_pack_endpoint_and_credential(
-        &upstream.url(""),
-        &project,
-        &pack,
-        "registry",
-        "      type: static-authorization\n      tokenRef: secret:env/TEST_UPSTREAM_PASSWORD\n",
-    )
-    .await;
+    let (served, signer) = govstack_with_context(&upstream).await;
     let token = served.token("records.write");
     let key = r#""failed-create-audit""#;
     let body = json!({"data": {"name": "Ada", "email": "ada@example.test"}});
 
-    let first = post(
-        &served,
-        &token,
-        key,
-        "00-11111111111111111111111111111111-1111111111111111-01",
-        &body,
-    );
-    let replay = post(
-        &served,
-        &token,
-        key,
-        "00-22222222222222222222222222222222-2222222222222222-01",
-        &body,
-    );
+    let attempt = async |traceparent: &str| {
+        let input = service_call();
+        let context = signer.sign(&input, &token, 60).await.expect("sign context");
+        let response = post_with_headers(
+            &served,
+            &token,
+            key,
+            &[
+                ("traceparent", traceparent),
+                (TXN_TOKEN_HEADER, context.as_str()),
+            ],
+            &body,
+        );
+        (response, input.call_id)
+    };
+    let (first, first_call) =
+        attempt("00-11111111111111111111111111111111-1111111111111111-01").await;
+    let (replay, replay_call) =
+        attempt("00-22222222222222222222222222222222-2222222222222222-01").await;
 
-    assert_eq!(
-        first.status,
-        422,
-        "{}",
-        String::from_utf8_lossy(&first.body)
-    );
+    assert_eq!(first.status, 422);
     assert_eq!(replay.status, first.status);
-    assert_eq!(
-        replay.body, first.body,
+    assert!(
+        replay.body == first.body,
         "the stored Problem body replays exactly"
     );
     assert_ne!(
@@ -142,6 +300,27 @@ async fn failed_exact_replay_keeps_body_and_journals_canonical_problem_per_attem
         "replay performs no source send"
     );
 
+    let first_trace = first.trace_id();
+    let replay_trace = replay.trace_id();
+    assert_eq!(first_trace.as_str(), "11111111111111111111111111111111");
+    assert_eq!(replay_trace.as_str(), "22222222222222222222222222222222");
+    let problem: Value = serde_json::from_slice(&replay.body).expect("stored Problem");
+    assert_eq!(problem["traceId"], first_trace.as_str());
+
+    let created = served.journal_details("exchangeCreated").await;
+    assert_eq!(created.len(), 2);
+    let details = served.journal_text().await;
+    for (row, trace, call_id) in [
+        (&created[0], first_trace, first_call),
+        (&created[1], replay_trace, replay_call),
+    ] {
+        assert_eq!(row["traceId"], trace.as_str());
+        assert!(row["callContext"]["callId"] == call_id);
+        assert_eq!(details.matches(&call_id).count(), 1);
+    }
+    assert_eq!(details.matches("\"traceId\"").count(), 2);
+    assert_eq!(details.matches("\"callContext\"").count(), 2);
+
     let failures = served.journal_details("exchangeFailed").await;
     assert_eq!(
         failures.len(),
@@ -149,8 +328,8 @@ async fn failed_exact_replay_keeps_body_and_journals_canonical_problem_per_attem
         "the original and replay are both terminal attempts"
     );
     for failure in failures {
-        assert_eq!(failure["problemCode"], INVALID_CONTENT, "{failure}");
-        assert_eq!(failure["status"], 422, "{failure}");
+        assert_eq!(failure["problemCode"], INVALID_CONTENT);
+        assert_eq!(failure["status"], 422);
     }
 }
 
@@ -185,6 +364,23 @@ async fn a_bare_idempotency_key_is_refused_with_a_hint_to_quote_it() {
         String::from_utf8_lossy(&refused.body)
     );
     let problem: Value = serde_json::from_slice(&refused.body).expect("problem body is JSON");
+    let openapi: Value = serde_json::from_slice(
+        &std::fs::read(project.join("generated/openapi.json")).expect("read GovStack OpenAPI"),
+    )
+    .expect("GovStack OpenAPI is JSON");
+    let schema = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&openapi["components"]["schemas"]["Problem"])
+        .expect("the GovStack Problem schema compiles");
+    assert!(
+        schema.is_valid(&problem),
+        "the key refusal must satisfy the closed GovStack Problem schema: {problem}"
+    );
+    assert_eq!(problem["status"], refused.status);
+    assert_eq!(problem["traceId"], refused.trace_id().as_str());
+    let created = served.journal_details("exchangeCreated").await;
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["traceId"], refused.trace_id().as_str());
     let detail = problem["detail"].as_str().unwrap_or_default();
     assert!(
         detail.contains("quoted") && !detail.contains("8a6e0804"),
@@ -622,7 +818,7 @@ async fn a_stale_guard_whose_custody_cannot_be_read_is_journaled_as_internal() {
         .execute_sql("ALTER TABLE adapter_idempotency_entries RENAME TO unreadable_custody")
         .await;
 
-    let (status, _, problem) = patch(
+    let (status, head, problem) = patch(
         &served,
         &token,
         r#""unreadable-custody""#,
@@ -637,6 +833,11 @@ async fn a_stale_guard_whose_custody_cannot_be_read_is_journaled_as_internal() {
     assert_eq!(status, 500, "{problem}\n{}", served.stderr_text());
     let internal = "https://govstack.global/problems/digital-registries/internal-error";
     assert_eq!(problem["type"], internal, "{problem}");
+    let trace = trace_id(header(&head, "traceparent").expect("effective trace"));
+    assert_eq!(
+        served.journal_details("exchangeCreated").await[0]["traceId"],
+        trace.as_str()
+    );
     let kinds = served.journal_kinds().await;
     assert_eq!(kind_count(&kinds, "exchangeCreated"), 1, "{kinds:?}");
     let failures = served.journal_details("exchangeFailed").await;
@@ -773,4 +974,62 @@ async fn an_update_refuses_a_nested_object_member_even_when_its_schema_admits_on
         1,
         "the refused Update sends nothing"
     );
+}
+
+#[tokio::test]
+async fn govstack_contract_pin_mismatch_returns_a_traced_problem() {
+    use registry_adapter::engine::effective_contract::{
+        PIN_HEADER, PIN_PROBLEM_CODE, WELL_KNOWN_PATH,
+    };
+
+    let upstream = UpstreamDouble::start();
+    let (served, signer) = govstack_with_context(&upstream).await;
+    let token = served.token("records.write");
+    let (status, _, contract) = served.get(WELL_KNOWN_PATH, Some(&token));
+    assert_eq!(status, 200);
+    let schema = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&contract["contract"]["protocolProblems"]["schema"])
+        .expect("the effective contract protocol problem schema compiles");
+
+    // Create has no If-Match guard, so only the contract pin can produce a 412.
+    let wrong_pin = served_harness::digest_of(b"another effective contract");
+    let context = signer
+        .sign(&service_call(), &token, 60)
+        .await
+        .expect("sign context");
+    let (status, head, problem) = served.request(
+        "POST",
+        CREATE_PATH,
+        Some(&token),
+        &[
+            ("Accept", "application/json"),
+            ("Content-Type", "application/json"),
+            ("Idempotency-Key", r#""contract-pin-mismatch""#),
+            (PIN_HEADER, &wrong_pin),
+            (TXN_TOKEN_HEADER, context.as_str()),
+        ],
+        json!({"data": {"name": "Ada", "email": "ada@example.test"}})
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(status, 412);
+    assert_eq!(upstream.request_count(), 0);
+    trace_id(header(&head, "traceparent").expect("effective trace"));
+    assert!(
+        schema.is_valid(&problem),
+        "the pin refusal must satisfy the effective contract protocol problem schema: {problem}"
+    );
+    assert_eq!(problem["status"], status);
+    assert_eq!(problem["code"], PIN_PROBLEM_CODE);
+    assert_eq!(
+        problem["requestId"],
+        header(&head, "x-registry-request-id").expect("request id")
+    );
+
+    let refused = served.journal_details("callRefused").await;
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0]["code"], PIN_PROBLEM_CODE);
+    assert_eq!(refused[0]["status"], status);
+    assert!(refused[0].get("callContext").is_none());
 }

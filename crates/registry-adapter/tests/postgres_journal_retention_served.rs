@@ -21,6 +21,14 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use registry_adapter::journal::MAX_RETENTION_BATCH;
+use registry_adapter::payments::config::PaymentsConfig;
+use registry_platform_config::LoadedRuntimeConfig;
+use registry_platform_httpsec::{response_trace_id, TraceId};
+use registry_platform_oidc::call_context::{
+    ActingForContext, CallContextCall, CallContextFunction, CallContextPerson, CallContextService,
+    CallContextSigner, CallContextSigningInput, SignedCallContext, ACTING_FOR_ACTOR_HEADER,
+    ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
 use registry_platform_testing::{access_token_test_key, jwks_from_private_jwk};
 use served_harness::upstream::UpstreamDouble;
 use served_harness::{Served, StderrLog, AUDIENCE, ISSUER, PASSWORD, USERNAME};
@@ -190,6 +198,7 @@ impl SplitRoles {
             Some((project, profile, endpoint)),
             None,
             "production",
+            "",
         )
     }
 
@@ -209,6 +218,7 @@ impl SplitRoles {
             facade.map(|(_, project)| (project, None, "tracker")),
             Some((payments, packs)),
             "development",
+            "",
         )
     }
 
@@ -219,6 +229,7 @@ impl SplitRoles {
         facade: Option<(&Path, Option<&Path>, &str)>,
         payments: Option<(&Path, &[&Path])>,
         posture: &str,
+        context_config: &str,
     ) -> Self {
         let endpoints = match facade {
             Some((_, _, endpoint)) => format!(
@@ -266,7 +277,7 @@ audit:
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/TEST_CURSOR_KEY
-"#
+{context_config}"#
             ),
         )
         .expect("write the runtime config");
@@ -1254,6 +1265,390 @@ enum PaymentHost {
     Alone,
 }
 
+fn disbursement_token(serving: &SplitRoles) -> String {
+    payment_token(serving, "payments:disburse")
+}
+
+fn payment_token(serving: &SplitRoles, scope: &str) -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    registry_platform_testing::sign_compact_jwt_with_key(
+        &serving.key,
+        "at+jwt",
+        "canary-resource-key",
+        serde_json::json!({
+            "iss": ISSUER, "aud": AUDIENCE, "sub": "payment-workflow",
+            "client_id": "synthetic-client", "scope": scope,
+            "iat": now, "exp": now + 300, "jti": uuid::Uuid::new_v4().to_string()
+        }),
+    )
+}
+
+async fn start_payment_refusals(
+    host: PaymentHost,
+    posture: &str,
+    context_config: &str,
+) -> (SplitRoles, tokio_postgres::Client) {
+    let database = served_harness::schema_url().await;
+    let directory = private_scratch().unwrap();
+    let (payments, packs) = payments_fixture(directory.path(), true);
+    std::fs::write(&payments, disbursement_only_config(&payments)).unwrap();
+    let packs: Vec<_> = packs.iter().map(std::path::PathBuf::as_path).collect();
+    let project = Served::govstack_project();
+    let facade = match host {
+        PaymentHost::Alone => None,
+        PaymentHost::BesideFacade => Some((project.as_path(), None, "tracker")),
+    };
+    let mut serving = SplitRoles::spawn_launch(
+        &UpstreamDouble::start().url(""),
+        &database,
+        &database,
+        facade,
+        Some((&payments, &packs)),
+        posture,
+        context_config,
+    );
+    serving.wait_until_listening();
+    (serving, connect(&database).await)
+}
+
+async fn assert_no_payment_rows(client: &tokio_postgres::Client) {
+    for (table, _) in COLLECTIONS.into_iter().chain(DISBURSEMENTS) {
+        assert_empty_table(client, table).await;
+    }
+}
+
+async fn assert_empty_table(client: &tokio_postgres::Client, table: &str) {
+    let row = client
+        .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+        .await
+        .expect("count rows");
+    assert_eq!(row.get::<_, i64>(0), 0, "refusal wrote to {table}");
+}
+
+async fn assert_payment_refusal(
+    serving: &SplitRoles,
+    bearer: &str,
+    headers: &[(&str, &str)],
+    expected_status: u16,
+    failed_check: Option<&str>,
+) -> TraceId {
+    // A malformed id would itself return 422 before the access row is written.
+    let response = served_request_with_headers(
+        serving.port,
+        "GET",
+        "/v1/payments/cash-transfers/disbursements/00000000-0000-4000-8000-000000000002",
+        Some(bearer),
+        headers,
+    )
+    .await;
+    assert_payment_problem(response, expected_status, failed_check)
+}
+
+fn assert_payment_problem(
+    (status, head, body): (u16, String, String),
+    expected_status: u16,
+    failed_check: Option<&str>,
+) -> TraceId {
+    let code = match expected_status {
+        401 => "adapter.payment.authentication-required",
+        403 => "adapter.payment.forbidden",
+        404 => "adapter.payment.not-found",
+        422 => "adapter.payment.invalid-request",
+        _ => panic!("unexpected payment refusal status"),
+    };
+    assert_eq!(status, expected_status, "{code}");
+    let mut expected = serde_json::json!({
+        "type": format!("https://id.registrystack.org/problems/registry-adapter/{code}"),
+        "title": code,
+        "status": expected_status,
+        "code": code,
+    });
+    if let Some(check) = failed_check {
+        expected["failedCheck"] = serde_json::json!(check);
+    }
+    let body: serde_json::Value = serde_json::from_str(&body).expect("payment problem");
+    assert!(
+        body == expected,
+        "unexpected {code} problem or refusal detail"
+    );
+    let fields = response_headers(&head);
+    if status == 401 {
+        assert!(fields["www-authenticate"] == registry_platform_httpsec::bearer_challenge());
+    } else {
+        assert!(!fields.contains_key("www-authenticate"));
+    }
+    response_trace_id(&fields).expect("one valid payment traceparent")
+}
+
+fn response_headers(head: &str) -> http::HeaderMap {
+    let mut fields = http::HeaderMap::new();
+    for line in head.lines().skip(1) {
+        let (name, value) = line.split_once(':').expect("response header");
+        fields.append(
+            name.parse::<http::HeaderName>().expect("header name"),
+            value.trim().parse().expect("header value"),
+        );
+    }
+    fields
+}
+
+const PARTY: &str = "00000000-0000-4000-8000-000000000001";
+const PARTY_HEADERS: [(&str, &str); 2] = [
+    (ACTING_FOR_HEADER, PARTY),
+    (ACTING_FOR_ACTOR_HEADER, "synthetic-actor"),
+];
+const INVALID_CONTEXT: (&str, &str) = (TXN_TOKEN_HEADER, "invalid-context");
+
+#[tokio::test]
+async fn payment_refusal_checks_bearer_then_context_then_party() {
+    let keys = private_scratch().unwrap();
+    let (config, signer) = Served::call_context_config(keys.path());
+    let forged = Served::forged_token();
+    for host in [PaymentHost::Alone, PaymentHost::BesideFacade] {
+        for posture in ["production", "development"] {
+            let (serving, client) = start_payment_refusals(host, posture, &config).await;
+            let bearer = disbursement_token(&serving);
+            let development = posture == "development";
+            let operation = development.then_some("operation");
+            let input = CallContextSigningInput {
+                call_id: uuid::Uuid::new_v4().simple().to_string(),
+                audience: AUDIENCE.to_owned(),
+                call: CallContextCall::DirectPageParty {
+                    person: CallContextPerson {
+                        sign_in_issuer: "https://signin.example.test".to_owned(),
+                        subject: "synthetic-page-user".to_owned(),
+                        sign_in: "staff".to_owned(),
+                    },
+                    acting_for: ActingForContext {
+                        register: "synthetic-register".to_owned(),
+                        party: PARTY.to_owned(),
+                    },
+                },
+            };
+            let signed = signer
+                .sign(&input, &bearer, 60)
+                .await
+                .expect("sign context");
+            let context = (TXN_TOKEN_HEADER, signed.as_str());
+            for party in PARTY_HEADERS {
+                let invalid = [INVALID_CONTEXT, party];
+                assert_payment_refusal(
+                    &serving,
+                    &forged,
+                    &invalid,
+                    401,
+                    development.then_some("token-signature"),
+                )
+                .await;
+                assert_payment_refusal(&serving, &bearer, &invalid, 422, None).await;
+                assert_payment_refusal(&serving, &bearer, &[party], 403, operation).await;
+                // The signature must verify before the party header can trigger a 403.
+                assert_payment_refusal(&serving, &bearer, &[context, party], 403, operation).await;
+            }
+            assert_payment_refusal(&serving, &bearer, &[context], 422, None).await;
+            assert_no_payment_rows(&client).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn payment_refusal_rejects_either_party_header_without_a_context_key() {
+    for host in [PaymentHost::Alone, PaymentHost::BesideFacade] {
+        for posture in ["production", "development"] {
+            let (serving, client) = start_payment_refusals(host, posture, "").await;
+            let bearer = disbursement_token(&serving);
+            let check = (posture == "development").then_some("operation");
+            for party in PARTY_HEADERS {
+                assert_payment_refusal(&serving, &bearer, &[party], 403, check).await;
+                assert_payment_refusal(&serving, &bearer, &[INVALID_CONTEXT, party], 403, check)
+                    .await;
+            }
+            assert_no_payment_rows(&client).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn payment_refusal_traceparent_continues_a_valid_trace_or_generates_one() {
+    let forged = Served::forged_token();
+    let inbound = (
+        "traceparent",
+        "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+    );
+    for host in [PaymentHost::Alone, PaymentHost::BesideFacade] {
+        let (serving, client) = start_payment_refusals(host, "production", "").await;
+        let missing = assert_payment_refusal(&serving, &forged, &[], 401, None).await;
+        let invalid =
+            assert_payment_refusal(&serving, &forged, &[("traceparent", "invalid")], 401, None)
+                .await;
+        assert!(missing != invalid, "each refusal needs a fresh trace");
+        let continued = assert_payment_refusal(&serving, &forged, &[inbound], 401, None).await;
+        assert!(
+            continued.as_str() == "0123456789abcdef0123456789abcdef",
+            "payment refusal lost the inbound trace"
+        );
+        assert_no_payment_rows(&client).await;
+    }
+}
+
+#[tokio::test]
+async fn g2p_denial_and_failed_access_rows_record_the_verified_context() {
+    use registry_adapter::payments::model::digest;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let keys = private_scratch().unwrap();
+    let (config, signer) = Served::call_context_config(keys.path());
+    let principal = digest(&[ISSUER, "synthetic-client", "payment-workflow"]).unwrap();
+    let declaration = served_harness::digest_of(b"synthetic payment lookup");
+    let person = CallContextPerson {
+        sign_in_issuer: "https://signin.example.test".to_owned(),
+        subject: "synthetic-page-user".to_owned(),
+        sign_in: "staff".to_owned(),
+    };
+    let call = CallContextCall::PersonFunction {
+        person: person.clone(),
+        function: CallContextFunction {
+            service: "portal".to_owned(),
+            function: "payment-lookup".to_owned(),
+            declaration_digest: declaration.clone(),
+        },
+        service_role: Some("reader".to_owned()),
+        acting_for: None,
+    };
+    let inbound = "0123456789abcdef0123456789abcdef";
+    let traceparent = format!("00-{inbound}-0123456789abcdef-01");
+    for host in [PaymentHost::Alone, PaymentHost::BesideFacade] {
+        let (mut serving, client) = start_payment_refusals(host, "production", &config).await;
+        // The bearer lacks the disbursement scope. The fixture has no collection
+        // connection, so that lookup fails inside the service and goes through finish.
+        let bearer = payment_token(&serving, "payments:collect");
+        let id = Uuid::new_v4();
+        let mut private = vec![
+            bearer.clone(),
+            person.subject.clone(),
+            person.sign_in_issuer.clone(),
+            declaration.clone(),
+            "payment-lookup".to_owned(),
+            "payment-workflow".to_owned(),
+        ];
+        let mut expected = Vec::new();
+        for (resource, status, kind, attempt) in [
+            (
+                "cash-transfers/disbursements",
+                403,
+                "read-disbursement.adapter.payment.forbidden",
+                Uuid::nil(),
+            ),
+            (
+                "licence-fees/collections",
+                404,
+                "read.adapter.payment.not-found",
+                id,
+            ),
+        ] {
+            let path = format!("/v1/payments/{resource}/{id}");
+            for (with_context, with_trace) in
+                [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let mut headers = Vec::new();
+                let signed;
+                let context = if with_context {
+                    let input = CallContextSigningInput {
+                        call_id: Uuid::new_v4().simple().to_string(),
+                        audience: AUDIENCE.to_owned(),
+                        call: call.clone(),
+                    };
+                    signed = signer
+                        .sign(&input, &bearer, 60)
+                        .await
+                        .expect("sign context");
+                    headers.push((TXN_TOKEN_HEADER, signed.as_str()));
+                    private.push(signed.as_str().to_owned());
+                    private.push(input.call_id.clone());
+                    Some(json!({
+                        "callId": input.call_id, "callerKind": "person", "via": "page",
+                        "signIn": "staff", "function": "payment-lookup",
+                        "declarationDigest": declaration, "serviceRole": "reader"
+                    }))
+                } else {
+                    None
+                };
+                if with_trace {
+                    headers.push(("traceparent", traceparent.as_str()));
+                }
+                let response = served_request_with_headers(
+                    serving.port,
+                    "GET",
+                    &path,
+                    Some(&bearer),
+                    &headers,
+                )
+                .await;
+                assert!(
+                    private.iter().all(|value| !response.1.contains(value)),
+                    "private data in refusal headers"
+                );
+                let trace = assert_payment_problem(response, status, None);
+                assert_eq!(
+                    trace.as_str() == inbound,
+                    with_trace,
+                    "wrong effective trace"
+                );
+                expected.push((kind, attempt, context, trace));
+            }
+        }
+
+        serving.child.kill().expect("stop payment host");
+        serving.child.wait().expect("wait for payment host");
+        let log = serving.stderr.read_to_end();
+        assert!(
+            private.iter().all(|value| !log.contains(value)),
+            "private data in payment logs"
+        );
+        let rows = client
+            .query(
+                "SELECT deployment, posture, kind, attempt_id, principal, call_context, trace_id
+                 FROM adapter_payment_events ORDER BY sequence",
+                &[],
+            )
+            .await
+            .expect("read payment access events");
+        assert_eq!(rows.len(), expected.len(), "one access row per refusal");
+        for (row, (kind, attempt, context, trace)) in rows.iter().zip(expected) {
+            assert!(row.get::<_, &str>("deployment") == "govstack-split-roles");
+            assert!(row.get::<_, &str>("posture") == "production");
+            assert!(row.get::<_, &str>("kind") == kind, "expected {kind}");
+            assert!(
+                row.get::<_, Uuid>("attempt_id") == attempt,
+                "wrong attempt for {kind}"
+            );
+            assert!(row.get::<_, &str>("principal") == principal);
+            assert!(
+                row.get::<_, Option<serde_json::Value>>("call_context") == context,
+                "wrong context for {kind}"
+            );
+            assert!(
+                row.get::<_, Option<&str>>("trace_id") == Some(trace.as_str()),
+                "wrong trace for {kind}"
+            );
+        }
+        for (table, _) in COLLECTIONS.into_iter().chain(DISBURSEMENTS) {
+            if table != "adapter_payment_events" {
+                assert_empty_table(&client, table).await;
+            }
+        }
+        if matches!(host, PaymentHost::BesideFacade) {
+            assert_empty_table(&client, "adapter_journal_events").await;
+        }
+    }
+}
+
 /// Serve payments over a split runtime role that starts with no grants, and
 /// assert it ends holding exactly the privileges the payment host requires:
 /// the collection tables, and the G2P tables when `disbursements`, plus USAGE
@@ -1643,13 +2038,45 @@ async fn served_request(
     path: &str,
     bearer: Option<&str>,
 ) -> (u16, String, String) {
+    let (status, head, body) = served_request_with_headers(port, method, path, bearer, &[]).await;
+    (status, head.to_ascii_lowercase(), body)
+}
+
+async fn served_request_with_headers(
+    port: u16,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    headers: &[(&str, &str)],
+) -> (u16, String, String) {
+    served_request_with_body(port, method, path, bearer, headers, "").await
+}
+
+async fn served_request_with_body(
+    port: u16,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut request =
         format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     if let Some(token) = bearer {
         request.push_str(&format!("Authorization: Bearer {token}\r\n"));
     }
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !body.is_empty() {
+        request.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
     request.push_str("\r\n");
+    request.push_str(body);
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
@@ -1665,7 +2092,7 @@ async fn served_request(
     let (head, body) = response.split_once("\r\n\r\n").unwrap();
     (
         head.split_whitespace().nth(1).unwrap().parse().unwrap(),
-        head.to_ascii_lowercase(),
+        head.to_owned(),
         body.to_owned(),
     )
 }
@@ -1682,8 +2109,6 @@ async fn combined_probes_follow_the_journal_and_configured_payment_store() {
 
 async fn assert_payment_probes(host: PaymentHost) {
     use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
-    use serde_json::json;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     const READY: &str = r#"{"developmentSettings":[],"posture":"production","status":"ready"}"#;
     const NOT_READY: &str = r#"{"status":"not-ready"}"#;
@@ -1718,6 +2143,7 @@ async fn assert_payment_probes(host: PaymentHost) {
         facade,
         Some((&payments, &packs)),
         "production",
+        "",
     );
     serving.wait_until_listening();
     let probe = |method, path| served_request(serving.port, method, path, None);
@@ -1746,20 +2172,7 @@ async fn assert_payment_probes(host: PaymentHost) {
     let app = "/v1/payments/cash-transfers/disbursements/invalid-id";
     let (status, _) = served_get(serving.port, app, None).await;
     assert_eq!(status, 401);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let token = registry_platform_testing::sign_compact_jwt_with_key(
-        &serving.key,
-        "at+jwt",
-        "canary-resource-key",
-        json!({
-            "iss": ISSUER, "aud": AUDIENCE, "sub": "payment-workflow",
-            "client_id": "synthetic-client", "scope": "payments:disburse",
-            "iat": now, "exp": now + 300, "jti": uuid::Uuid::new_v4().to_string()
-        }),
-    );
+    let token = disbursement_token(&serving);
     let (status, body) = served_get(serving.port, app, Some(&token)).await;
     assert_eq!(status, 422, "{body}");
 
@@ -1892,44 +2305,16 @@ fn disbursement_only_config(payments: &Path) -> String {
     )
 }
 
-async fn served_disbursement_status(
+fn load_payments_fixture(
+    yaml: &str,
     posture: registry_platform_config::Posture,
-    development_peer: bool,
-) {
-    use registry_adapter::payments::{
-        config::{PaymentsConfig, API_VERSION, KIND},
-        g2p_model::{DisbursementInstruction, G2pAttempt, PreparedG2pRegistryAction},
-        g2p_store::G2pStore,
-        model::digest,
-        provider_mapping::{
-            PaymentEndpointRole, PaymentHttpMethod, PreparedProviderRequest, ProviderAcceptance,
-        },
-    };
+) -> LoadedRuntimeConfig<PaymentsConfig> {
+    use registry_adapter::payments::config::{API_VERSION, KIND};
     use registry_platform_config::{
-        DeclaredPosture, Posture, PostureSource, RuntimeConfigLoader, RuntimeEnvelope,
+        DeclaredPosture, PostureSource, RuntimeConfigLoader, RuntimeEnvelope,
     };
-    use serde_json::json;
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    };
-    use uuid::Uuid;
 
-    let upstream = UpstreamDouble::start();
-    let database = migrated_schema(
-        &upstream,
-        &Served::govstack_project(),
-        "marked-payment-peer",
-    )
-    .await;
-    let directory = private_scratch().unwrap();
-    let (payments, packs) = payments_fixture(directory.path(), true);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/", listener.local_addr().unwrap());
-    let yaml =
-        disbursement_only_config(&payments).replace("https://disbursements.example.test/", &base);
-    std::fs::write(&payments, &yaml).unwrap();
-    let loaded = RuntimeConfigLoader::new(
+    RuntimeConfigLoader::new(
         RuntimeEnvelope {
             api_version: API_VERSION,
             kind: KIND,
@@ -1939,8 +2324,884 @@ async fn served_disbursement_status(
             source: PostureSource::Flag,
         },
     )
-    .parse_str::<PaymentsConfig>(&yaml, |_| None)
-    .unwrap();
+    .parse_str::<PaymentsConfig>(yaml, |_| None)
+    .unwrap()
+}
+
+async fn signed_payment_context(
+    signer: &CallContextSigner,
+    token: &str,
+) -> (SignedCallContext, serde_json::Value) {
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let declaration = served_harness::digest_of(b"synthetic payment lookup");
+    let input = CallContextSigningInput {
+        call_id: Uuid::new_v4().simple().to_string(),
+        audience: AUDIENCE.to_owned(),
+        call: CallContextCall::ServiceFunction {
+            service: CallContextService::Machine {
+                client: "synthetic-client".to_owned(),
+                caller_role: None,
+            },
+            function: CallContextFunction {
+                service: "portal".to_owned(),
+                function: "payment-lookup".to_owned(),
+                declaration_digest: declaration.clone(),
+            },
+            service_role: Some("reader".to_owned()),
+        },
+    };
+    let signed = signer.sign(&input, token, 60).await.expect("sign context");
+    (
+        signed,
+        json!({
+            "callId": input.call_id, "callerKind": "service", "via": "machine",
+            "function": "payment-lookup", "declarationDigest": declaration, "serviceRole": "reader"
+        }),
+    )
+}
+
+fn assert_payment_event(
+    row: &tokio_postgres::Row,
+    id: uuid::Uuid,
+    kind: &str,
+    posture: registry_platform_config::Posture,
+    context: Option<&serde_json::Value>,
+    trace: Option<&TraceId>,
+) {
+    assert!(
+        row.get::<_, uuid::Uuid>("attempt_id") == id,
+        "wrong attempt for {kind}"
+    );
+    assert!(row.get::<_, &str>("kind") == kind, "expected {kind}");
+    assert_eq!(row.get::<_, &str>("posture"), posture.as_str());
+    assert!(
+        row.get::<_, Option<serde_json::Value>>("call_context")
+            .as_ref()
+            == context,
+        "wrong context for {kind}"
+    );
+    assert!(
+        row.get::<_, Option<&str>>("trace_id") == trace.map(TraceId::as_str),
+        "wrong trace for {kind}"
+    );
+}
+
+fn collection_candidate(
+    loaded: &LoadedRuntimeConfig<PaymentsConfig>,
+    request: &registry_payment_protocol::RequestCollection,
+) -> registry_adapter::payments::model::Attempt {
+    use registry_adapter::payments::model::{digest, Attempt, BillSnapshot};
+    use registry_payment_protocol::Money;
+
+    let connection = loaded.config.connections[0].clone();
+    let bill = BillSnapshot {
+        bill_id: request.bill_id,
+        bill_version: request.bill_version,
+        bill_digest: "a".repeat(64),
+        institution_id: connection.institution_id,
+        service_id: connection.service_id,
+        request_id: "request1".to_owned(),
+        tariff_id: "permit-fee".to_owned(),
+        tariff_version: 1,
+        tariff_digest: "b".repeat(64),
+        payer_id: "payer1".to_owned(),
+        payer_financial_address: "synthetic-payer".to_owned(),
+        money: Money {
+            value: "25.00".to_owned(),
+            currency: "USD".to_owned(),
+            scale: 2,
+        },
+        simulation: true,
+    };
+    let binding = connection.binding;
+    Attempt {
+        id: uuid::Uuid::new_v4(),
+        connection: connection.id,
+        principal: digest(&[ISSUER, "synthetic-client", "payment-workflow"]).unwrap(),
+        bill_snapshot_digest: bill.digest().unwrap(),
+        binding_revision: binding.revision(loaded.development.as_ref()).unwrap(),
+        provider_command: bill
+            .provider_command(&binding, loaded.development.as_ref())
+            .unwrap(),
+        bill,
+        binding,
+        provider_command_digest: None,
+        bind_action: None,
+        bound: false,
+        first_send_at: None,
+        transfer_id: None,
+        provider_acceptance: None,
+        observation: None,
+        report_action: None,
+        receipt_digest: None,
+        receipt: None,
+    }
+}
+
+async fn reserve_collection(
+    database: &str,
+    loaded: LoadedRuntimeConfig<PaymentsConfig>,
+    request: &registry_payment_protocol::RequestCollection,
+    key: &str,
+) -> registry_adapter::payments::model::Attempt {
+    use registry_adapter::payments::{model::digest, store::PaymentStore};
+
+    let attempt = collection_candidate(&loaded, request);
+    let manager = deadpool_postgres::Manager::new(database.parse().unwrap(), tokio_postgres::NoTls);
+    let pool = deadpool_postgres::Pool::builder(manager).build().unwrap();
+    let store = PaymentStore::new(
+        pool,
+        "govstack-split-roles".to_owned(),
+        loaded.posture.posture(),
+    )
+    .with_development(loaded.development);
+    store
+        .reserve(&attempt, key, &digest(request).unwrap())
+        .await
+        .unwrap()
+}
+
+fn start_collection(
+    directory: &Path,
+    database: &str,
+    provider: &UpstreamDouble,
+    listener: &tokio::net::TcpListener,
+) -> (
+    SplitRoles,
+    CallContextSigner,
+    LoadedRuntimeConfig<PaymentsConfig>,
+) {
+    use registry_platform_config::Posture;
+
+    let (config, signer) = Served::call_context_config(directory);
+    let (payments, _) = payments_fixture(directory, false);
+    let registry = format!("http://{}/", listener.local_addr().unwrap());
+    let yaml = std::fs::read_to_string(&payments)
+        .unwrap()
+        .replace("http://127.0.0.1:8099/", &provider.url("/"))
+        .replace("http://127.0.0.1:8080/", &registry);
+    std::fs::write(&payments, &yaml).unwrap();
+    let posture = Posture::Development;
+    let mut serving = SplitRoles::spawn_launch(
+        "",
+        database,
+        database,
+        None,
+        Some((&payments, &[])),
+        posture.as_str(),
+        &config,
+    );
+    serving.wait_until_listening();
+    (serving, signer, load_payments_fixture(&yaml, posture))
+}
+
+fn accept_collection(
+    provider: &UpstreamDouble,
+    command: &registry_payment_simulator_connector::ProviderCommand,
+) {
+    use serde_json::json;
+    use served_harness::upstream::Response;
+
+    provider.respond_with_headers(
+        Response::json(
+            200,
+            &json!({
+                "responseCode": "00", "responseDescription": "accepted",
+                "requestID": command.request_id, "rtpId": command.rtp_id,
+                "transferRequestId": "transfer-1"
+            })
+            .to_string(),
+        ),
+        vec![("x-payment-simulator".to_owned(), "synthetic".to_owned())],
+    );
+}
+
+const BILL_TRACE: (&str, &str) = (
+    "traceparent",
+    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+);
+
+fn bill_record(
+    id: uuid::Uuid,
+    data: &serde_json::Map<String, serde_json::Value>,
+) -> impl axum::response::IntoResponse {
+    use serde_json::json;
+
+    let revision = match data["paymentState"].as_str().unwrap() {
+        "due-unbound" => "1",
+        "attempt-bound" => "2",
+        "paid" => "3",
+        _ => panic!("unexpected fixture bill state"),
+    };
+    ([
+        BILL_TRACE,
+        ("etag", "\"breg-record\""),
+        ("link", "<https://id.registrystack.org/profiles/registry-record/v1>; rel=\"profile\", </v1/schemas/service-fee-bill>; rel=\"describedby\""),
+    ], axum::Json(json!({
+        "meta": {"registryId": "registry", "datasetId": "fees", "recordTypeId": "service-fee-bill"},
+        "data": {"recordId": id, "revisionId": revision, "domainData": data}
+    })))
+}
+
+async fn payment_events(database: &str) -> Vec<tokio_postgres::Row> {
+    connect(database)
+        .await
+        .query(
+            "SELECT attempt_id, kind, posture, call_context, trace_id
+             FROM adapter_payment_events ORDER BY sequence",
+            &[],
+        )
+        .await
+        .expect("read payment events")
+}
+
+#[tokio::test]
+async fn served_collection_transitions_and_reads_record_each_verified_context_and_trace() {
+    use registry_adapter::payments::registry::binding_inputs;
+    use registry_payment_protocol::RequestCollection;
+    use registry_platform_config::Posture;
+    use serde_json::json;
+    use served_harness::upstream::Response;
+    use uuid::Uuid;
+
+    let database = served_harness::schema_url().await;
+    let directory = private_scratch().unwrap();
+    let provider = UpstreamDouble::start();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (serving, signer, loaded) =
+        start_collection(directory.path(), &database, &provider, &listener);
+    let posture = Posture::Development;
+
+    // Reserve outside HTTP. The served retry recovers an already bound bill.
+    let request = RequestCollection {
+        bill_id: Uuid::new_v4(),
+        bill_version: 1,
+    };
+    let key = "collection-command";
+    let attempt = reserve_collection(&database, loaded, &request, key).await;
+    let id = attempt.id;
+
+    let mut data = binding_inputs(&attempt).unwrap();
+    data.insert("paymentState".to_owned(), json!("attempt-bound"));
+    let peer = axum::Router::new().route(
+        "/v1/records/service-fee-bills/{id}",
+        axum::routing::get(move || async move { bill_record(request.bill_id, &data) }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+
+    let command = attempt
+        .provider_command
+        .simulator()
+        .expect("expected simulator");
+    accept_collection(&provider, command);
+    let token = payment_token(&serving, "payments:collect");
+    let base = "/v1/payments/licence-fees/collections";
+    let body = serde_json::to_string(&request).unwrap();
+    let mut expected = Vec::new();
+    for (command_body, path, status, kinds) in [
+        (
+            Some((key, body.as_str())),
+            base.to_owned(),
+            202,
+            &[
+                "binding.recovered",
+                "provider.dispatching",
+                "provider.accepted",
+                "request.released",
+            ][..],
+        ),
+        (
+            Some((key, body.as_str())),
+            format!("{base}/receipt"),
+            200,
+            &["request-receipt.released"][..],
+        ),
+        (
+            None,
+            format!("{base}/{id}"),
+            200,
+            &["provider.observed", "read.released"][..],
+        ),
+    ] {
+        if command_body.is_none() {
+            provider.respond_with_headers(
+                Response::json(
+                    200,
+                    &json!({
+                        "transferRequestId": "transfer-1", "RequestId": command.request_id,
+                        "rtpId": command.rtp_id, "billId": command.bill_id,
+                        "amount": 25, "currency": "USD", "requestStatus": "PND",
+                        "paymentStatus": "PENDING", "lastUpdateDate": 1
+                    })
+                    .to_string(),
+                ),
+                vec![
+                    ("x-payment-simulator".to_owned(), "synthetic".to_owned()),
+                    ("x-correlationid".to_owned(), command.request_id.clone()),
+                ],
+            );
+        }
+        let (reported, context, trace) =
+            signed_collection_request(serving.port, &signer, &token, &path, command_body, status)
+                .await;
+        assert!(reported == id, "wrong collection");
+        for kind in kinds {
+            expected.push((*kind, context.clone(), trace.clone()));
+        }
+    }
+    server.abort();
+    let calls = provider.requests();
+    assert_eq!(calls.len(), 2, "one submission and one observation");
+    for call in calls {
+        assert!(
+            call.header("traceparent").is_none() && call.header("tracestate").is_none(),
+            "provider received trace headers"
+        );
+    }
+
+    let rows = payment_events(&database).await;
+    assert_eq!(rows.len(), 1 + expected.len());
+    assert_payment_event(&rows[0], id, "attempt.reserved", posture, None, None);
+    for (row, (kind, context, trace)) in rows[1..].iter().zip(expected) {
+        assert_payment_event(row, id, kind, posture, Some(&context), Some(&trace));
+    }
+}
+
+fn collection_action(
+    id: &str,
+    profile: &str,
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    use serde_json::json;
+
+    let inputs: Vec<_> = fields
+        .iter()
+        .map(|(name, value)| {
+            let field = if value.is_boolean() {
+                json!({"type": "boolean"})
+            } else if value.is_number() {
+                json!({"type": "int64"})
+            } else {
+                json!({"type": "string", "minimumLength": 1, "maximumLength": 128})
+            };
+            json!({
+                "id": name.to_ascii_lowercase(), "apiName": name, "fieldType": field,
+                "schema": {}, "required": true, "nullable": false, "classification": "internal"
+            })
+        })
+        .collect();
+    let route = format!("/v1/actions/{id}");
+    json!({
+        "id": id, "apiName": id.replace('-', "_"), "route": route,
+        "revision": served_harness::digest_of(id.as_bytes()), "display": {},
+        "execution": {"mode": "immediate"}, "inputMode": "fixed", "inputs": inputs,
+        "referenceInputs": [], "requiredConditionKeys": [], "resultEffects": [],
+        "access": {"selectedProfile": profile},
+        "routes": {"invoke": {
+            "method": "POST", "path": route, "requiresIdempotencyKey": true,
+            "operationId": format!("actions.{id}.invoke"),
+            "inputSchema": format!("action-{id}-invoke-input"),
+            "responseSchema": format!("action-{id}-invoke-response")
+        }},
+        "bounds": {"maximumTargets": 1, "maximumFieldMutations": 32, "maximumSnapshotBytes": 16384}
+    })
+}
+
+fn collection_registry(candidates: &[registry_adapter::payments::model::Attempt]) -> axum::Router {
+    use axum::{
+        extract::Path,
+        routing::{get, post},
+        Json,
+    };
+    use registry_adapter::payments::registry::binding_inputs;
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use uuid::Uuid;
+
+    let mut bills: BTreeMap<_, _> = candidates
+        .iter()
+        .map(|candidate| (candidate.bill.bill_id, binding_inputs(candidate).unwrap()))
+        .collect();
+    let fields = bills.values().next().expect("at least one bill");
+    let bind = collection_action("bind-payment-attempt", "payment-adapter-binder", fields);
+    let mut receipt_fields = fields.clone();
+    for name in ["paymentReceiptId", "providerReference", "receiptDigest"] {
+        receipt_fields.insert(name.to_owned(), json!("string"));
+    }
+    let receipt = collection_action(
+        "record-payment-receipt",
+        "payment-adapter-reporter",
+        &receipt_fields,
+    );
+    let metadata = json!({
+        "id": "registry", "version": "1", "metadataVersion": "2",
+        "revision": served_harness::digest_of(b"synthetic bill registry"),
+        "recordTypes": [], "operations": [], "actions": [bind, receipt]
+    });
+
+    // The bill only becomes bound or paid when the Adapter invokes the Action.
+    for fields in bills.values_mut() {
+        fields.remove("paymentAttemptId");
+        fields.remove("providerBindingRevision");
+        fields.insert("paymentState".to_owned(), json!("due-unbound"));
+    }
+    let bills = Arc::new(Mutex::new(bills));
+    let reader = Arc::clone(&bills);
+    axum::Router::new()
+        .route(
+            "/v1/registry",
+            get(move || async move { ([BILL_TRACE], Json(metadata)) }),
+        )
+        .route(
+            "/v1/records/service-fee-bills/{id}",
+            get(move |Path(id): Path<Uuid>| async move {
+                bill_record(id, &reader.lock().unwrap()[&id])
+            }),
+        )
+        .route(
+            "/v1/actions/{action}",
+            post(
+                move |Path(action): Path<String>, Json(body): Json<Value>| async move {
+                    let state = match action.as_str() {
+                        "bind-payment-attempt" => "attempt-bound",
+                        "record-payment-receipt" => "paid",
+                        _ => panic!("unexpected bill Action"),
+                    };
+                    let id: Uuid = serde_json::from_value(body["input"]["billId"].clone()).unwrap();
+                    let mut bills = bills.lock().unwrap();
+                    let bill = bills.get_mut(&id).expect("known bill");
+                    bill.extend(body["input"].as_object().unwrap().clone());
+                    bill.insert("paymentState".to_owned(), json!(state));
+                    (
+                        [BILL_TRACE],
+                        Json(json!({
+                            "action": action, "applicationId": uuid::Uuid::new_v4(), "results": {}
+                        })),
+                    )
+                },
+            ),
+        )
+}
+
+async fn signed_payment_request(
+    port: u16,
+    signer: &CallContextSigner,
+    token: &str,
+    path: &str,
+    command: Option<(&str, &str)>,
+    status: u16,
+) -> (String, serde_json::Value, TraceId) {
+    let (signed, context) = signed_payment_context(signer, token).await;
+    let inbound = uuid::Uuid::new_v4().simple().to_string();
+    let traceparent = format!("00-{inbound}-0123456789abcdef-01");
+    let mut headers = vec![
+        (TXN_TOKEN_HEADER, signed.as_str()),
+        ("traceparent", traceparent.as_str()),
+        ("tracestate", "fixture=synthetic"),
+    ];
+    let (method, body) = if let Some((key, body)) = command {
+        headers.push(("idempotency-key", key));
+        ("POST", body)
+    } else {
+        ("GET", "")
+    };
+    let (actual, head, response) =
+        served_request_with_body(port, method, path, Some(token), &headers, body).await;
+    assert_eq!(actual, status);
+    let trace = response_trace_id(&response_headers(&head)).expect("one valid payment traceparent");
+    assert!(trace.as_str() == inbound, "payment trace did not continue");
+    (response, context, trace)
+}
+
+async fn signed_collection_request(
+    port: u16,
+    signer: &CallContextSigner,
+    token: &str,
+    path: &str,
+    command: Option<(&str, &str)>,
+    status: u16,
+) -> (uuid::Uuid, serde_json::Value, TraceId) {
+    let (response, context, trace) =
+        signed_payment_request(port, signer, token, path, command, status).await;
+    let result: serde_json::Value = serde_json::from_str(&response).expect("payment response");
+    let id = result["collectionId"]
+        .as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .filter(|id| result["collectionId"] == serde_json::json!(id))
+        .expect("collection identifier");
+    (id, context, trace)
+}
+
+const COLLECTION_REQUEST_EVENTS: [&str; 6] = [
+    "attempt.reserved",
+    "binding.prepared",
+    "binding.verified",
+    "provider.dispatching",
+    "provider.accepted",
+    "request.released",
+];
+
+#[tokio::test]
+async fn payment_rows_and_response_share_one_trace_and_continue_a_valid_inbound_one() {
+    use registry_payment_protocol::{CollectionAccepted, RequestCollection};
+    use registry_platform_config::Posture;
+    use std::collections::HashSet;
+    use uuid::Uuid;
+
+    let database = served_harness::schema_url().await;
+    let directory = private_scratch().unwrap();
+    let provider = UpstreamDouble::start();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let (serving, signer, loaded) =
+        start_collection(directory.path(), &database, &provider, &listener);
+    let token = payment_token(&serving, "payments:collect");
+    let inbound = "0123456789abcdef0123456789abcdef";
+    let valid = format!("00-{inbound}-0123456789abcdef-01");
+    // A zero parent id invalidates the header even with a usable trace id.
+    let invalid = format!("00-{inbound}-0000000000000000-01");
+    let parents = [Some(&valid), Some(&valid), Some(&invalid), None];
+    let requests = parents.map(|_| RequestCollection {
+        bill_id: Uuid::new_v4(),
+        bill_version: 1,
+    });
+    let candidates = requests
+        .each_ref()
+        .map(|request| collection_candidate(&loaded, request));
+    let peer = collection_registry(&candidates);
+    let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+
+    let mut attempts = HashSet::new();
+    let mut generated = HashSet::new();
+    let mut expected = Vec::new();
+    for ((request, candidate), parent) in requests.iter().zip(&candidates).zip(parents) {
+        accept_collection(&provider, candidate.provider_command.simulator().unwrap());
+        let (signed, context) = signed_payment_context(&signer, &token).await;
+        let key = request.bill_id.to_string();
+        let mut headers = vec![
+            (TXN_TOKEN_HEADER, signed.as_str()),
+            ("idempotency-key", key.as_str()),
+        ];
+        if let Some(parent) = parent {
+            headers.push(("traceparent", parent.as_str()));
+        }
+        let (status, head, body) = served_request_with_body(
+            serving.port,
+            "POST",
+            "/v1/payments/licence-fees/collections",
+            Some(&token),
+            &headers,
+            &serde_json::to_string(request).unwrap(),
+        )
+        .await;
+        assert_eq!(status, 202);
+        let accepted: CollectionAccepted =
+            serde_json::from_str(&body).expect("accepted collection");
+        assert!(accepted.bill_id == request.bill_id, "wrong bill");
+        assert!(
+            attempts.insert(accepted.collection_id),
+            "distinct bills shared an attempt"
+        );
+        let trace =
+            response_trace_id(&response_headers(&head)).expect("one valid payment traceparent");
+        if parent == Some(&valid) {
+            assert!(trace.as_str() == inbound, "payment trace did not continue");
+        } else {
+            assert!(
+                trace.as_str() != inbound && generated.insert(trace.clone()),
+                "expected a fresh trace"
+            );
+        }
+        expected.push((accepted.collection_id, context, trace));
+    }
+    server.abort();
+
+    let rows = payment_events(&database).await;
+    let mut rows = rows.iter();
+    for (id, context, trace) in expected {
+        for kind in COLLECTION_REQUEST_EVENTS {
+            let row = rows.next().unwrap_or_else(|| panic!("missing {kind}"));
+            assert_payment_event(
+                row,
+                id,
+                kind,
+                Posture::Development,
+                Some(&context),
+                Some(&trace),
+            );
+        }
+    }
+    assert!(rows.next().is_none(), "unexpected collection event");
+}
+
+#[tokio::test]
+async fn served_collection_request_and_receipt_record_their_own_context_and_trace() {
+    use registry_payment_protocol::RequestCollection;
+    use registry_platform_config::Posture;
+    use serde_json::json;
+    use served_harness::upstream::Response;
+    use uuid::Uuid;
+
+    let database = served_harness::schema_url().await;
+    let directory = private_scratch().unwrap();
+    let provider = UpstreamDouble::start();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let (serving, signer, loaded) =
+        start_collection(directory.path(), &database, &provider, &listener);
+    let request = RequestCollection {
+        bill_id: Uuid::new_v4(),
+        bill_version: 1,
+    };
+    // Only the bill and simulator command are known up front. The HTTP request
+    // reserves the actual attempt and supplies its identity to the bind Action.
+    let candidate = collection_candidate(&loaded, &request);
+    let peer = collection_registry(std::slice::from_ref(&candidate));
+    let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+    let command = candidate
+        .provider_command
+        .simulator()
+        .expect("expected simulator");
+    accept_collection(&provider, command);
+
+    let token = payment_token(&serving, "payments:collect");
+    let base = "/v1/payments/licence-fees/collections";
+    let body = serde_json::to_string(&request).unwrap();
+    let (id, request_context, request_trace) = signed_collection_request(
+        serving.port,
+        &signer,
+        &token,
+        base,
+        Some(("collection-command", &body)),
+        202,
+    )
+    .await;
+
+    provider.respond_with_headers(
+        Response::json(
+            200,
+            &json!({
+                "transferRequestId": "transfer-1", "RequestId": command.request_id,
+                "rtpId": command.rtp_id, "billId": command.bill_id,
+                "amount": 25, "currency": "USD", "requestStatus": "COM",
+                "paymentStatus": "PAID", "PaymentReferenceID": "SIM-1", "lastUpdateDate": 1
+            })
+            .to_string(),
+        ),
+        vec![
+            ("x-payment-simulator".to_owned(), "synthetic".to_owned()),
+            ("x-correlationid".to_owned(), command.request_id.clone()),
+        ],
+    );
+    // Neither a transaction token nor a traceparent accompanies the observation.
+    let (status, head, _) = served_request_with_headers(
+        serving.port,
+        "GET",
+        &format!("{base}/{id}"),
+        Some(&token),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200);
+    let read_trace = response_trace_id(&response_headers(&head)).expect("generated payment trace");
+    assert!(
+        read_trace != request_trace,
+        "observation reused the request trace"
+    );
+
+    let (reported, receipt_context, receipt_trace) = signed_collection_request(
+        serving.port,
+        &signer,
+        &token,
+        &format!("{base}/{id}/record-receipt"),
+        Some(("receipt-command", &json!({"collectionId": id}).to_string())),
+        200,
+    )
+    .await;
+    server.abort();
+    assert!(reported == id, "receipt for a different collection");
+
+    let rows = payment_events(&database).await;
+    let mut rows = rows.iter();
+    for (context, trace, kinds) in [
+        (
+            Some(&request_context),
+            &request_trace,
+            &COLLECTION_REQUEST_EVENTS[..],
+        ),
+        (
+            None,
+            &read_trace,
+            &["provider.observed", "read.released"][..],
+        ),
+        (
+            Some(&receipt_context),
+            &receipt_trace,
+            &[
+                "receipt.prepared",
+                "receipt.recorded",
+                "record-receipt.released",
+            ][..],
+        ),
+    ] {
+        for kind in kinds {
+            let row = rows.next().unwrap_or_else(|| panic!("missing {kind}"));
+            assert_payment_event(row, id, kind, Posture::Development, context, Some(trace));
+        }
+    }
+    assert!(rows.next().is_none(), "unexpected collection event");
+}
+
+async fn signed_confirmation_request(
+    port: u16,
+    signer: &CallContextSigner,
+    token: &str,
+    attempt: &registry_adapter::payments::g2p_model::G2pAttempt,
+    status: u16,
+) -> (String, serde_json::Value, TraceId) {
+    let path = format!(
+        "/v1/payments/{}/disbursements/{}/record-provider-confirmation",
+        attempt.connection, attempt.id
+    );
+    let body = serde_json::json!({"disbursementId": attempt.id}).to_string();
+    signed_payment_request(
+        port,
+        signer,
+        token,
+        &path,
+        Some(("confirmation-command", &body)),
+        status,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn served_disbursement_submit_records_verified_context_and_trace() {
+    use registry_payment_protocol::{DisbursementAccepted, PaymentProblem, PaymentProblemCode};
+    use registry_platform_config::Posture;
+    use served_harness::upstream::Response;
+
+    let database = served_harness::schema_url().await;
+    let directory = private_scratch().unwrap();
+    let (config, signer) = Served::call_context_config(directory.path());
+    let (payments, packs) = payments_fixture(directory.path(), true);
+    let provider = UpstreamDouble::start();
+    let upstream = UpstreamDouble::start();
+    let yaml = disbursement_only_config(&payments)
+        .replace("https://disbursements.example.test/", &provider.url("/"))
+        .replace(
+            "https://breg.example.test/",
+            &upstream.url("/").replacen("http:", "https:", 1),
+        );
+    std::fs::write(&payments, &yaml).unwrap();
+    let packs: Vec<_> = packs.iter().map(std::path::PathBuf::as_path).collect();
+    let posture = Posture::Production;
+    let mut serving = SplitRoles::spawn_launch(
+        &upstream.url(""),
+        &database,
+        &database,
+        Some((&Served::govstack_project(), None, "tracker")),
+        Some((&payments, &packs)),
+        posture.as_str(),
+        &config,
+    );
+    serving.wait_until_listening();
+
+    let key = "command-key";
+    let (_, bound, request) = seed_bound_disbursement(&database, &yaml, posture, key).await;
+    let token = disbursement_token(&serving);
+
+    // A bound attempt has no provider result to report.
+    let (response, context, trace) =
+        signed_confirmation_request(serving.port, &signer, &token, &bound, 409).await;
+    let problem: PaymentProblem = serde_json::from_str(&response).expect("held confirmation");
+    assert!(problem == PaymentProblem::from(PaymentProblemCode::RecoveryHeld));
+    assert_eq!(provider.request_count(), 0);
+    assert_eq!(upstream.request_count(), 0);
+    let access = payment_events(&database).await;
+    assert_eq!(access.len(), 1);
+    assert_payment_event(
+        &access[0],
+        bound.id,
+        "record-provider-confirmation.adapter.payment.recovery-held",
+        posture,
+        Some(&context),
+        Some(&trace),
+    );
+    assert_eq!(disbursement_events(&database).await.len(), 2);
+
+    // Resume after the BReg binding. Dispatch and acceptance are the POST's state changes.
+    provider.respond_with(vec![Response::json(200, r#"{"id":"provider-reference"}"#)]);
+    let (response, context, trace) = signed_payment_request(
+        serving.port,
+        &signer,
+        &token,
+        &format!("/v1/payments/{}/disbursements", bound.connection),
+        Some((key, &serde_json::to_string(&request).unwrap())),
+        202,
+    )
+    .await;
+    let accepted: DisbursementAccepted =
+        serde_json::from_str(&response).expect("accepted disbursement");
+    let id = accepted.disbursement_id;
+    assert!(id == bound.id, "wrong disbursement attempt");
+
+    let calls = provider.requests();
+    assert_eq!(calls.len(), 1, "one provider submission");
+    assert_eq!(calls[0].method, "POST");
+    for name in [TXN_TOKEN_HEADER, "traceparent", "tracestate"] {
+        assert!(calls[0].header(name).is_none(), "provider received {name}");
+    }
+
+    let access = payment_events(&database).await;
+    assert_eq!(access.len(), 2);
+    assert_payment_event(
+        &access[1],
+        id,
+        "request-disbursement.released",
+        posture,
+        Some(&context),
+        Some(&trace),
+    );
+    let events = disbursement_events(&database).await;
+    assert_eq!(events.len(), 4);
+    assert_payment_event(&events[0], id, "g2p.attempt-reserved", posture, None, None);
+    assert_payment_event(&events[1], id, "g2p.instruction-bound", posture, None, None);
+    for (row, kind) in events[2..]
+        .iter()
+        .zip(["g2p.dispatch-started", "g2p.provider-accepted"])
+    {
+        assert_payment_event(row, id, kind, posture, Some(&context), Some(&trace));
+    }
+}
+
+async fn seed_bound_disbursement(
+    database: &str,
+    yaml: &str,
+    posture: registry_platform_config::Posture,
+    command_key: &str,
+) -> (
+    registry_adapter::payments::g2p_store::G2pStore,
+    registry_adapter::payments::g2p_model::G2pAttempt,
+    registry_payment_protocol::RequestDisbursement,
+) {
+    use registry_adapter::payments::{
+        g2p_model::{
+            canonical_digest, DisbursementInstruction, G2pAttempt, PreparedG2pRegistryAction,
+        },
+        g2p_store::G2pStore,
+        model::digest,
+        provider_mapping::{PaymentEndpointRole, PaymentHttpMethod, PreparedProviderRequest},
+    };
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let loaded = load_payments_fixture(yaml, posture);
     let connection = loaded.config.disbursements.into_iter().next().unwrap();
     let binding = connection.binding;
     let record_id = Uuid::new_v4();
@@ -1981,7 +3242,7 @@ async fn served_disbursement_status(
     let attempt = G2pAttempt::new(
         Uuid::new_v4(),
         connection.id,
-        principal.clone(),
+        principal,
         instruction,
         binding,
         prepared,
@@ -1994,7 +3255,65 @@ async fn served_disbursement_status(
     )
     .unwrap();
 
+    let manager = deadpool_postgres::Manager::new(database.parse().unwrap(), tokio_postgres::NoTls);
+    let pool = deadpool_postgres::Pool::builder(manager).build().unwrap();
+    let store = G2pStore::new(pool, "govstack-split-roles".to_owned(), posture);
+    let request = registry_payment_protocol::RequestDisbursement {
+        instruction_record_id: record_id,
+        instruction_version: attempt.instruction.instruction_version,
+    };
+    let mut identity = serde_json::to_value(&request).unwrap();
+    identity["domain"] = json!("registry-adapter/g2p-request/v1");
+    let request_digest = canonical_digest(&identity).unwrap();
+    let saved = store
+        .reserve(&attempt, command_key, &request_digest)
+        .await
+        .unwrap();
+    let bound = store
+        .record_bound(&saved.connection, &saved.principal, saved.id)
+        .await
+        .unwrap();
+    (store, bound, request)
+}
+
+async fn disbursement_events(database: &str) -> Vec<tokio_postgres::Row> {
+    connect(database)
+        .await
+        .query(
+            "SELECT attempt_id, kind, posture, call_context, trace_id
+             FROM adapter_g2p_events ORDER BY sequence",
+            &[],
+        )
+        .await
+        .expect("read disbursement events")
+}
+
+async fn served_disbursement_status(
+    posture: registry_platform_config::Posture,
+    development_peer: bool,
+    context: Option<(&str, &CallContextSigner)>,
+) {
+    use registry_adapter::payments::provider_mapping::ProviderAcceptance;
+    use registry_platform_config::Posture;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    let upstream = UpstreamDouble::start();
+    let database = migrated_schema(
+        &upstream,
+        &Served::govstack_project(),
+        "marked-payment-peer",
+    )
+    .await;
+    let directory = private_scratch().unwrap();
+    let (payments, packs) = payments_fixture(directory.path(), true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let yaml =
+        disbursement_only_config(&payments).replace("https://disbursements.example.test/", &base);
+    std::fs::write(&payments, &yaml).unwrap();
     let packs: Vec<_> = packs.iter().map(std::path::PathBuf::as_path).collect();
+    let (config, signer) = context.unzip();
     let mut serving = SplitRoles::spawn_launch(
         "",
         &database,
@@ -2002,30 +3321,16 @@ async fn served_disbursement_status(
         None,
         Some((&payments, &packs)),
         posture.as_str(),
+        config.unwrap_or_default(),
     );
     serving.wait_until_listening();
-    let manager = deadpool_postgres::Manager::new(database.parse().unwrap(), tokio_postgres::NoTls);
-    let pool = deadpool_postgres::Pool::builder(manager).build().unwrap();
-    let store = G2pStore::new(pool, "govstack-split-roles".to_owned(), posture);
-    let saved = store
-        .reserve(&attempt, "command-key", "request-digest")
-        .await
-        .unwrap();
+    let command_key = "command-key";
+    let (store, saved, request) =
+        seed_bound_disbursement(&database, &yaml, posture, command_key).await;
     let id = saved.id;
-    let reservation = connect(&database)
-        .await
-        .query_one(
-            "SELECT posture FROM adapter_g2p_events WHERE attempt_id = $1 AND kind = 'g2p.attempt-reserved'",
-            &[&id],
-        )
-        .await
-        .expect("read the reservation audit posture");
-    assert_eq!(reservation.get::<_, &str>(0), posture.as_str());
     let connection = &saved.connection;
-    store
-        .record_bound(connection, &principal, id)
-        .await
-        .unwrap();
+    let principal = saved.principal;
+    let intent = saved.provider_intent;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -2047,7 +3352,7 @@ async fn served_disbursement_status(
         .await
         .unwrap();
 
-    let calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(Vec::new()));
     let stub_calls = calls.clone();
     let response = json!({
         "correlation": intent.correlation_id,
@@ -2058,8 +3363,11 @@ async fn served_disbursement_status(
     });
     let peer = axum::Router::new().route(
         "/disbursements/status",
-        axum::routing::get(move || {
-            stub_calls.fetch_add(1, Ordering::Relaxed);
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            stub_calls
+                .lock()
+                .unwrap()
+                .push(headers.contains_key("traceparent") || headers.contains_key("tracestate"));
             let response = response.clone();
             async move {
                 let mut headers = axum::http::HeaderMap::new();
@@ -2074,71 +3382,211 @@ async fn served_disbursement_status(
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
-    let token = registry_platform_testing::sign_compact_jwt_with_key(
-        &serving.key,
-        "at+jwt",
-        "canary-resource-key",
-        json!({
-            "iss": ISSUER, "aud": AUDIENCE, "sub": SUBJECT, "client_id": CLIENT,
-            "scope": "payments:disburse", "iat": now, "exp": now + 300,
-            "jti": Uuid::new_v4().to_string()
-        }),
-    );
-    let (status, body) = served_get(
+    let token = disbursement_token(&serving);
+    let inbound = "0123456789abcdef0123456789abcdef";
+    let traceparent = format!("00-{inbound}-0123456789abcdef-01");
+    let mut headers = Vec::new();
+    let signed;
+    let expected_context = if let Some(signer) = signer {
+        let (token_context, expected) = signed_payment_context(signer, &token).await;
+        signed = token_context;
+        headers.extend([
+            (TXN_TOKEN_HEADER, signed.as_str()),
+            ("traceparent", traceparent.as_str()),
+            ("tracestate", "fixture=synthetic"),
+        ]);
+        Some(expected)
+    } else {
+        None
+    };
+    let (status, head, body) = served_request_with_headers(
         serving.port,
+        "GET",
         &format!("/v1/payments/{connection}/disbursements/{id}"),
         Some(&token),
+        &headers,
     )
     .await;
-    server.abort();
-    assert_eq!(calls.load(Ordering::Relaxed), 1, "{status}: {body}");
-    match posture {
+    let trace = response_trace_id(&response_headers(&head)).expect("one valid payment traceparent");
+    if signer.is_some() {
+        assert!(trace.as_str() == inbound, "payment trace did not continue");
+    }
+    let body: serde_json::Value = serde_json::from_str(&body).expect("payment response");
+    let access_kind = match posture {
         Posture::Production if development_peer => {
-            assert_eq!(status, 503, "{body}");
-            assert_eq!(body["title"], "adapter.payment.unavailable", "{body}");
-            assert!(
-                !body.to_string().contains("opaque-provider-response"),
-                "{body}"
-            );
+            assert_eq!(status, 503);
+            assert!(body["title"] == "adapter.payment.unavailable");
+            assert!(!body.to_string().contains("opaque-provider-response"));
+            "read-disbursement.adapter.payment.unavailable"
         }
         Posture::Development | Posture::Production => {
-            assert_eq!(status, 200, "{body}");
-            let observation = connect(&database)
-                .await
-                .query_one(
-                    "SELECT posture FROM adapter_g2p_events WHERE attempt_id = $1 AND kind = 'g2p.provider-observed'",
-                    &[&id],
-                )
-                .await
-                .expect("read the observation written by the served payment host");
-            assert_eq!(observation.get::<_, &str>(0), posture.as_str());
+            assert_eq!(status, 200);
+            "read-disbursement.released"
         }
-    }
-    let audits = connect(&database)
-        .await
-        .query(
-            "SELECT posture FROM adapter_payment_events WHERE attempt_id = $1 AND kind LIKE 'read-disbursement.%'",
-            &[&id],
+    };
+    // Looking up the original command has its own context and trace, but must
+    // neither observe the provider again nor append another G2P event.
+    let receipt = if let Some(signer) = signer {
+        let (signed, context) = signed_payment_context(signer, &token).await;
+        let (status, head, body) = served_request_with_body(
+            serving.port,
+            "POST",
+            &format!("/v1/payments/{connection}/disbursements/receipt"),
+            Some(&token),
+            &[
+                (TXN_TOKEN_HEADER, signed.as_str()),
+                ("idempotency-key", command_key),
+            ],
+            &serde_json::to_string(&request).unwrap(),
         )
-        .await
-        .unwrap();
-    assert_eq!(audits.len(), 1);
-    assert_eq!(audits[0].get::<_, &str>(0), posture.as_str());
+        .await;
+        assert_eq!(status, 200);
+        let accepted: registry_payment_protocol::DisbursementAccepted =
+            serde_json::from_str(&body).expect("disbursement receipt");
+        assert!(accepted.disbursement_id == id, "wrong disbursement receipt");
+        let receipt_trace =
+            response_trace_id(&response_headers(&head)).expect("generated payment trace");
+        assert!(
+            receipt_trace != trace,
+            "lookup reused the observation trace"
+        );
+        Some((context, receipt_trace))
+    } else {
+        None
+    };
+    let access = payment_events(&database).await;
+    assert_eq!(access.len(), 1 + usize::from(receipt.is_some()));
+    let assert_event = |row: &tokio_postgres::Row, kind: &str, request: bool| {
+        assert_payment_event(
+            row,
+            id,
+            kind,
+            posture,
+            expected_context.as_ref().filter(|_| request),
+            request.then_some(&trace),
+        );
+    };
+    assert_event(&access[0], access_kind, true);
+    if let Some((context, trace)) = receipt {
+        assert_payment_event(
+            &access[1],
+            id,
+            "request-disbursement-receipt.released",
+            posture,
+            Some(&context),
+            Some(&trace),
+        );
+    }
+    let events = disbursement_events(&database).await;
+    let seeded = [
+        "g2p.attempt-reserved",
+        "g2p.instruction-bound",
+        "g2p.dispatch-started",
+        "g2p.provider-accepted",
+    ];
+    assert_eq!(events.len(), seeded.len() + usize::from(status == 200));
+    for (row, kind) in events.iter().zip(seeded) {
+        assert_event(row, kind, false);
+    }
+    if status == 200 {
+        assert_event(&events[seeded.len()], "g2p.provider-observed", true);
+    }
+
+    if let Some(signer) = signer {
+        use registry_adapter::payments::{
+            g2p_model::PreparedG2pRegistryAction, g2p_registry::confirmation_inputs,
+        };
+        use registry_payment_protocol::ProviderConfirmation;
+
+        // Seed both transitions outside HTTP. The POST only returns an already
+        // recorded confirmation, without reporting to the registry.
+        let observed = store.get_scoped(connection, &principal, id).await.unwrap();
+        let action = PreparedG2pRegistryAction {
+            action: observed.binding.registry.report_action.clone(),
+            key: format!("g2p-confirm-{id}"),
+            inputs: confirmation_inputs(&observed).unwrap(),
+            evidence: "prepared".to_owned(),
+        };
+        store
+            .prepare_confirmation(connection, &principal, id, action)
+            .await
+            .unwrap();
+        store
+            .record_confirmation(connection, &principal, id)
+            .await
+            .unwrap();
+        let recorded = disbursement_events(&database).await;
+        let added = &recorded[events.len()..];
+        assert_eq!(added.len(), 2);
+        assert_event(&added[0], "g2p.confirmation-prepared", false);
+        assert_event(&added[1], "g2p.confirmation-recorded", false);
+
+        let (response, context, trace) =
+            signed_confirmation_request(serving.port, signer, &token, &observed, 200).await;
+        let confirmation: ProviderConfirmation =
+            serde_json::from_str(&response).expect("recorded confirmation");
+        confirmation.validate().unwrap();
+        let instruction = &observed.instruction;
+        assert!(confirmation.disbursement_id == id);
+        assert!(confirmation.instruction_record_id == instruction.record_id);
+        assert!(confirmation.instruction_id == instruction.instruction_id);
+        assert_eq!(
+            confirmation.instruction_version,
+            instruction.instruction_version
+        );
+        assert!(confirmation.binding_revision == observed.binding_revision);
+        assert!(!confirmation.simulation);
+        assert!(confirmation.money.value == instruction.amount());
+        assert!(confirmation.money.currency == instruction.currency);
+        assert_eq!(confirmation.money.scale, instruction.currency_scale);
+        assert!(confirmation.provider_reference == "provider-reference");
+        assert!(Some(confirmation.provider_result_digest) == observed.provider_result_digest);
+
+        let after = payment_events(&database).await;
+        assert_eq!(after.len(), access.len() + 1);
+        assert_payment_event(
+            &after[access.len()],
+            id,
+            "record-provider-confirmation.released",
+            posture,
+            Some(&context),
+            Some(&trace),
+        );
+        assert_eq!(disbursement_events(&database).await.len(), recorded.len());
+    }
+    server.abort();
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        [false],
+        "expected one provider call without trace headers"
+    );
 }
 
 #[tokio::test]
 async fn served_production_refuses_a_development_payment_peer_opaquely() {
-    served_disbursement_status(registry_platform_config::Posture::Production, true).await;
+    served_disbursement_status(registry_platform_config::Posture::Production, true, None).await;
 }
 
 #[tokio::test]
 async fn served_development_accepts_a_development_payment_peer() {
-    served_disbursement_status(registry_platform_config::Posture::Development, true).await;
+    served_disbursement_status(registry_platform_config::Posture::Development, true, None).await;
 }
 
 #[tokio::test]
 async fn served_production_records_disbursement_observation_posture() {
-    served_disbursement_status(registry_platform_config::Posture::Production, false).await;
+    served_disbursement_status(registry_platform_config::Posture::Production, false, None).await;
+}
+
+#[tokio::test]
+async fn served_disbursement_access_and_observation_share_verified_context_and_trace() {
+    let keys = private_scratch().unwrap();
+    let (config, signer) = Served::call_context_config(keys.path());
+    served_disbursement_status(
+        registry_platform_config::Posture::Production,
+        false,
+        Some((&config, &signer)),
+    )
+    .await;
 }
 
 fn private_scratch() -> std::io::Result<tempfile::TempDir> {

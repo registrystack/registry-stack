@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The minimized audit stream for sign-in, sign-out and service function
-//! calls. It names people and the sign-in clients only by keyed pseudonyms,
-//! and never holds a token, a call pass, a cookie, a state value, a path, a
-//! query or a network address. The gateway check writes nothing for a module
-//! or page call: only a session's start and its ends are recorded, and for a
+//! The minimized audit stream for sign-in, sign-out, acting-for choices and
+//! service function calls. It names people, sign-in clients and acting-for
+//! parties only by keyed pseudonyms, and never holds a token, a call pass, a
+//! cookie, a state value, a path, a query, a party UUID or a network address.
+//! The gateway check writes nothing for a module or page call: only a
+//! session's start and its ends, changes to its chosen party, and for a
 //! function call, its admission or a refusal of a known caller, each swap
-//! presented with a live pass, and the pass's end. A product path appears
-//! only as its route value, with every segment that could name a record
-//! replaced.
+//! presented with a live pass, and the pass's end are recorded. A pre-journal
+//! refused change of the chosen party writes nothing either: Session decides
+//! nothing about the party. Only a session that ends after an `acting-for-set`
+//! entry is written gets a compensating refusal. A product path appears only
+//! as its route value, with every segment that could name a record replaced.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -19,6 +22,7 @@ use std::time::{Duration, Instant};
 use registry_platform_audit::{
     AuditEntry, AuditError, AuditKeyHasher, AuditRequest, AuditUnavailable, AuditWriter,
 };
+use registry_platform_oidc::call_context::{ActingForContext, CallContextCallerKind};
 use serde_json::{json, Map, Value};
 
 use time::format_description::FormatItem;
@@ -55,11 +59,24 @@ pub enum JournalError {
     Time,
     #[error("public calls use the aggregate journal")]
     PublicCall,
+    #[error("an audit pseudonym could not be derived")]
+    Pseudonym,
+}
+
+impl From<PseudonymError> for JournalError {
+    fn from(_: PseudonymError) -> Self {
+        Self::Pseudonym
+    }
 }
 
 const AUDIT_SCHEMA: &str = "registry-session-audit/v1";
 const PRINCIPAL_CLASS: &str = "session-principal-v1";
 const CLIENT_CLASS: &str = "session-client-v1";
+const ACTING_FOR_CLASS: &str = "session-acting-for-v1";
+const ACTING_FOR_REGISTER: &str = "actingForRegister";
+const ACTING_FOR_REFERENCE: &str = "actingForReference";
+const PREVIOUS_ACTING_FOR_REGISTER: &str = "previousActingForRegister";
+const PREVIOUS_ACTING_FOR_REFERENCE: &str = "previousActingForReference";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
@@ -67,6 +84,10 @@ pub enum Action {
     SignOut,
     /// A renewal the issuer refused ended the session.
     SessionEnded,
+    /// A signed-in person chose or switched the party they act for.
+    ActingForSet,
+    /// A signed-in person cleared the party they act for.
+    ActingForCleared,
     /// A page's call to a service function was admitted and given a pass.
     FunctionAdmit,
     /// A function's host presented its live pass for the person's token to
@@ -86,6 +107,8 @@ impl Action {
             Self::SignIn => "sign-in",
             Self::SignOut => "sign-out",
             Self::SessionEnded => "session-ended",
+            Self::ActingForSet => "acting-for-set",
+            Self::ActingForCleared => "acting-for-cleared",
             Self::FunctionAdmit => "function-admit",
             Self::FunctionSwap => "function-swap",
             Self::SourceSwap => "source-swap",
@@ -200,7 +223,7 @@ impl CallFacts {
     /// A person's call to `function` from a page, at the cookie door.
     #[must_use]
     pub fn admission(function: &str, call_id: &str, declaration: &str) -> Self {
-        Self::call(function, call_id, "cookie")
+        Self::call(function, call_id, "cookie", CallContextCallerKind::Person)
             .with("via", "page")
             .with("declarationDigest", declaration)
     }
@@ -211,7 +234,7 @@ impl CallFacts {
         via: &str,
         declaration: &str,
     ) -> Self {
-        Self::call(function, call_id, "machine")
+        Self::call(function, call_id, "machine", CallContextCallerKind::Service)
             .with("via", via)
             .with("declarationDigest", declaration)
     }
@@ -232,7 +255,25 @@ impl CallFacts {
     /// A swap presented at the pass door with a live pass of a person's call.
     #[must_use]
     pub fn swap(function: &str, call_id: &str) -> Self {
-        Self::call(function, call_id, "pass")
+        Self::call(function, call_id, "pass", CallContextCallerKind::Person)
+    }
+
+    /// A swap presented at the pass door with a live non-public pass holder.
+    /// Public passes stay outside the per-call audit path.
+    pub(crate) fn swap_for_holder(
+        function: &str,
+        call_id: &str,
+        holder: &crate::pass::PassHolder,
+    ) -> Self {
+        let Some(caller_kind) = holder.caller_kind() else {
+            return Self(Map::new());
+        };
+        Self::call(function, call_id, "pass", caller_kind)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn caller_kind_value(&self) -> Option<&str> {
+        self.0.get("callerKind").and_then(Value::as_str)
     }
 
     /// A BReg source read at the review door, which has no function call id.
@@ -240,7 +281,7 @@ impl CallFacts {
     pub fn source_swap() -> Self {
         Self(Map::new())
             .with("door", "review")
-            .with("callerKind", "person")
+            .with("callerKind", CallContextCallerKind::Person.as_str())
     }
 
     pub(crate) fn credential_withheld_for(self, authorization: &str) -> Self {
@@ -250,6 +291,17 @@ impl CallFacts {
     /// The end of a person's call admitted at the cookie door.
     #[must_use]
     pub fn end(ended: &EndedPass) -> Self {
+        let (door, caller_kind, run) = match &ended.holder {
+            crate::pass::PassHolder::Person { .. } => {
+                ("cookie", CallContextCallerKind::Person, None)
+            }
+            crate::pass::PassHolder::Service { run, .. } => (
+                "machine",
+                CallContextCallerKind::Service,
+                Some(run.as_ref()),
+            ),
+            crate::pass::PassHolder::Public { .. } => return Self(Map::new()),
+        };
         let swaps: Map<String, Value> = ended
             .swaps
             .iter()
@@ -260,15 +312,10 @@ impl CallFacts {
                 )
             })
             .collect();
-        let door = match ended.holder {
-            crate::pass::PassHolder::Person { .. } => "cookie",
-            crate::pass::PassHolder::Service { .. } => "machine",
-            crate::pass::PassHolder::Public { .. } => return Self(Map::new()),
-        };
-        let mut facts = Self::call(&ended.function, &ended.call_id, door)
+        let mut facts = Self::call(&ended.function, &ended.call_id, door, caller_kind)
             .with("ended", ended.ended.as_str())
             .with("swaps", swaps);
-        if let crate::pass::PassHolder::Service { run, .. } = &ended.holder {
+        if let Some(run) = run {
             facts = match run {
                 Some(run) => facts.with("via", "coordinator").run(run),
                 None => facts.with("via", "machine"),
@@ -280,12 +327,12 @@ impl CallFacts {
         facts.bundle_digest(ended.bundle_digest.as_deref())
     }
 
-    fn call(function: &str, call_id: &str, door: &str) -> Self {
+    fn call(function: &str, call_id: &str, door: &str, caller_kind: CallContextCallerKind) -> Self {
         Self(Map::new())
             .with("function", function)
             .with("callId", call_id)
             .with("door", door)
-            .with("callerKind", "person")
+            .with("callerKind", caller_kind.as_str())
     }
 
     fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
@@ -330,6 +377,17 @@ impl CallFacts {
             None => self,
         }
     }
+
+    /// Attach the acting-for register and keyed reference for a party-bound
+    /// function admission or swap.
+    pub(crate) fn acting_for(
+        mut self,
+        journal: &Journal,
+        acting_for: &ActingForContext,
+    ) -> Result<Self, PseudonymError> {
+        journal.insert_acting_for(&mut self.0, acting_for, false)?;
+        Ok(self)
+    }
 }
 
 impl Journal {
@@ -366,6 +424,41 @@ impl Journal {
     /// The stable pseudonym of one person at `issuer`.
     pub fn person_at(&self, issuer: &str, subject: &str) -> Result<String, PseudonymError> {
         pseudonym(&self.hasher, PRINCIPAL_CLASS, &json!([issuer, subject]))
+    }
+
+    /// The stable keyed reference of one acting-for `(register, party)` pair
+    /// in this journal.
+    fn acting_for_reference(
+        &self,
+        acting_for: &ActingForContext,
+    ) -> Result<String, PseudonymError> {
+        pseudonym(
+            &self.hasher,
+            ACTING_FOR_CLASS,
+            &json!([acting_for.register, acting_for.party]),
+        )
+    }
+
+    /// Insert the clear register and keyed reference of an acting-for pair,
+    /// shared by choice records and function admission/swap records.
+    fn insert_acting_for(
+        &self,
+        fields: &mut Map<String, Value>,
+        acting_for: &ActingForContext,
+        previous: bool,
+    ) -> Result<(), PseudonymError> {
+        let (register_key, reference_key) = if previous {
+            (PREVIOUS_ACTING_FOR_REGISTER, PREVIOUS_ACTING_FOR_REFERENCE)
+        } else {
+            (ACTING_FOR_REGISTER, ACTING_FOR_REFERENCE)
+        };
+        let reference = self.acting_for_reference(acting_for)?;
+        fields.insert(
+            register_key.to_owned(),
+            Value::from(acting_for.register.as_str()),
+        );
+        fields.insert(reference_key.to_owned(), Value::from(reference));
+        Ok(())
     }
 
     /// Record the end of a session after its authority has been removed.
@@ -459,6 +552,82 @@ impl Journal {
             .await
     }
 
+    /// Record a signed-in person's choice of (or switch to) an acting-for
+    /// party before storing it, both halves written before it returns.
+    /// `previous` adds `previousActingForRegister` and
+    /// `previousActingForReference` only when it differs from `chosen`.
+    pub(crate) async fn record_acting_for_set(
+        &self,
+        kind: &str,
+        person: &str,
+        chosen: &ActingForContext,
+        previous: Option<&ActingForContext>,
+    ) -> Result<(), JournalError> {
+        self.record_acting_for_choice(kind, person, chosen, previous, Outcome::Ok, None)
+            .await
+    }
+
+    /// Record the compensating refusal when a session ended between an
+    /// `acting-for-set` entry and storing the choice, both halves written
+    /// before it returns. `reason` is the suffix of the problem code answered
+    /// to the caller (such as `expired`).
+    pub(crate) async fn record_acting_for_set_refused(
+        &self,
+        kind: &str,
+        person: &str,
+        chosen: &ActingForContext,
+        previous: Option<&ActingForContext>,
+        reason: &str,
+    ) -> Result<(), JournalError> {
+        self.record_acting_for_choice(
+            kind,
+            person,
+            chosen,
+            previous,
+            Outcome::Refused,
+            Some(reason),
+        )
+        .await
+    }
+
+    async fn record_acting_for_choice(
+        &self,
+        kind: &str,
+        person: &str,
+        chosen: &ActingForContext,
+        previous: Option<&ActingForContext>,
+        outcome: Outcome,
+        reason: Option<&str>,
+    ) -> Result<(), JournalError> {
+        let mut fields = Map::new();
+        self.insert_acting_for(&mut fields, chosen, false)?;
+        if let Some(previous) = previous.filter(|previous| *previous != chosen) {
+            self.insert_acting_for(&mut fields, previous, true)?;
+        }
+        self.begin_with(Action::ActingForSet, Some(kind), Some(person), fields)
+            .await?
+            .respond(outcome, reason, None)
+            .await
+            .map(drop)
+    }
+
+    /// Record that a signed-in person cleared their acting-for party after
+    /// removing it from the store, both halves written before it returns.
+    pub(crate) async fn record_acting_for_cleared(
+        &self,
+        kind: &str,
+        person: &str,
+        removed: &ActingForContext,
+    ) -> Result<(), JournalError> {
+        let mut fields = Map::new();
+        self.insert_acting_for(&mut fields, removed, false)?;
+        self.begin_with(Action::ActingForCleared, Some(kind), Some(person), fields)
+            .await?
+            .respond(Outcome::Ok, None, None)
+            .await
+            .map(drop)
+    }
+
     /// Record one step of a function call, both halves written before it
     /// returns, so a step the journal cannot hold does not go ahead. A step
     /// whose `outcome` is not ok names its `reason`, the suffix of the
@@ -534,30 +703,37 @@ impl Journal {
         reason: Option<&str>,
     ) -> Result<String, JournalError> {
         use crate::pass::PassHolder;
-        match holder {
+        let (kind, person, facts) = match holder {
             PassHolder::Person {
                 kind, principal, ..
+            } => (
+                Some(kind.as_str()),
+                Some(principal.as_str()),
+                facts.with("callerKind", CallContextCallerKind::Person.as_str()),
+            ),
+            PassHolder::Service {
+                client,
+                client_id: _,
+                role,
+                ..
             } => {
-                self.begin_with(action, Some(kind), Some(principal), facts.0)
-                    .await?
-                    .respond(outcome, reason, None)
-                    .await
-            }
-            PassHolder::Service { client, role, .. } => {
+                // Only the keyed journal pseudonym `client` enters the audit
+                // journal; never the raw verified `client_id`.
                 let facts = facts
-                    .with("callerKind", "service")
+                    .with("callerKind", CallContextCallerKind::Service.as_str())
                     .with("clientPseudonym", client.as_str());
                 let facts = match (action, role) {
                     (Action::FunctionAdmit, Some(role)) => facts.with("callerRole", role.as_str()),
                     _ => facts,
                 };
-                self.begin_with(action, None, None, facts.0)
-                    .await?
-                    .respond(outcome, reason, None)
-                    .await
+                (None, None, facts)
             }
-            PassHolder::Public { .. } => Err(JournalError::PublicCall),
-        }
+            PassHolder::Public { .. } => return Err(JournalError::PublicCall),
+        };
+        self.begin_with(action, kind, person, facts.0)
+            .await?
+            .respond(outcome, reason, None)
+            .await
     }
 
     pub(crate) async fn record_service_token(
@@ -812,7 +988,7 @@ fn pseudonym(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -885,6 +1061,67 @@ mod tests {
             [("citizen", "citizen-app")],
         )
         .expect("journal")
+    }
+
+    pub(crate) fn keyed_journal<'a>(
+        writer: AuditWriter,
+        issuer: &str,
+        clients: impl IntoIterator<Item = (&'a str, &'a str)>,
+        secret_byte: u8,
+    ) -> Journal {
+        let profile = AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(vec![
+            secret_byte;
+            32
+        ]))
+        .expect("keyed audit profile");
+        Journal::new(writer, profile.key_hasher(), issuer, clients).expect("keyed journal")
+    }
+
+    pub(crate) fn assert_keyed_service_journal(
+        raw_text: &str,
+        raw_clients: &[(&str, &str)],
+        calls: &[(&str, String, String, &str)],
+        actions: &[&str],
+    ) {
+        for (label, raw_client) in raw_clients {
+            assert!(!raw_text.contains(raw_client), "{label}: raw client leaked");
+        }
+        let entries: Vec<Value> = raw_text
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("journal json"))
+            .collect();
+        assert_eq!(entries.len(), calls.len() * actions.len() * 2);
+        assert!(
+            entries.iter().all(|e| {
+                e["record"]
+                    .as_object()
+                    .expect("record")
+                    .keys()
+                    .all(|key| CALL_KEYS.contains(&key.as_str()))
+            }),
+            "unexpected journal key"
+        );
+        for (label, call_id, pseudonym, via) in calls {
+            for action in actions {
+                let matching: Vec<&Value> = entries
+                    .iter()
+                    .filter(|e| {
+                        e["record"]["action"] == *action
+                            && e["record"]["callId"].as_str() == Some(call_id.as_str())
+                    })
+                    .collect();
+                assert_eq!(matching.len(), 2, "{label}: {action} pair");
+                assert!(
+                    matching.iter().all(|e| {
+                        let r = &e["record"];
+                        r["clientPseudonym"].as_str() == Some(pseudonym.as_str())
+                            && r["callerKind"] == "service"
+                            && (*action == "function-swap" || r["via"] == *via)
+                    }),
+                    "{label}: {action} record fields mismatch"
+                );
+            }
+        }
     }
 
     fn journal(lines: &Lines) -> (Journal, AuditWriter) {
@@ -1003,6 +1240,7 @@ mod tests {
                     session: crate::store::SessionKey::of_cookie("fixture"),
                     kind: "citizen".to_owned(),
                     principal: "person-pseudonym".to_owned(),
+                    acting_for: None,
                 },
                 ended: crate::pass::Ended::Released,
                 swaps: vec![(
@@ -1488,5 +1726,607 @@ mod tests {
         let after = std::fs::read_to_string(&path).expect("reopened file");
         assert!(after.contains("\"reopened\""), "{after}");
         assert!(!after.contains("\"locked\""), "{after}");
+    }
+
+    fn test_holders() -> (
+        crate::pass::PassHolder,
+        crate::pass::PassHolder,
+        crate::pass::PassHolder,
+    ) {
+        (
+            crate::pass::PassHolder::Person {
+                session: crate::store::SessionKey::of_cookie("session-a"),
+                kind: "citizen".to_owned(),
+                principal: "service-like-pseudonym".to_owned(),
+                acting_for: None,
+            },
+            crate::pass::tests::service_holder(
+                "person-like-pseudonym",
+                "scheduler-client",
+                Some("scheduler"),
+                None,
+            ),
+            crate::pass::PassHolder::Public {
+                declaration: "d".repeat(64),
+            },
+        )
+    }
+
+    #[test]
+    fn machine_and_service_call_facts_derive_caller_kind_from_holder_not_default_person() {
+        let digest = "d".repeat(64);
+        assert_eq!(
+            CallFacts::machine_admission("renew", "call-1", "machine", &digest).caller_kind_value(),
+            Some("service")
+        );
+
+        let (person, service, public) = test_holders();
+        let ended = |call_id: &str, holder| EndedPass {
+            function: "renew".to_owned(),
+            call_id: call_id.to_owned(),
+            holder,
+            ended: crate::pass::Ended::Released,
+            swaps: Vec::new(),
+            status: Some(200),
+            bundle_digest: None,
+            product_refused: false,
+        };
+        for (call_id, holder, expected) in [
+            ("call-person", person, Some("person")),
+            ("call-service", service, Some("service")),
+            ("call-public", public, None),
+        ] {
+            let swap = CallFacts::swap_for_holder("renew", call_id, &holder);
+            let end = CallFacts::end(&ended(call_id, holder));
+            assert_eq!(swap.caller_kind_value(), expected, "{call_id}");
+            assert_eq!(end.caller_kind_value(), expected, "{call_id}");
+            if expected.is_none() {
+                assert!(swap.0.is_empty() && end.0.is_empty(), "{call_id}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn record_holder_enforces_holder_caller_kind_and_rejects_public() {
+        let lines = Lines::default();
+        let (journal, writer) = journal(&lines);
+        let (person, service, public) = test_holders();
+
+        // Even if CallFacts carried the opposite callerKind, record_holder
+        // writes the verified holder's callerKind.
+        for (holder, call_id, facts) in [
+            (
+                &person,
+                "call-person",
+                CallFacts::swap("renew", "call-person")
+                    .with("callerKind", "service")
+                    .authority("service")
+                    .service_role(Some("lookup")),
+            ),
+            (
+                &service,
+                "call-service",
+                CallFacts::swap("renew", "call-service")
+                    .authority("service")
+                    .service_role(Some("lookup")),
+            ),
+        ] {
+            journal
+                .record_holder(Action::FunctionSwap, holder, facts, Outcome::Ok, None)
+                .await
+                .unwrap_or_else(|error| panic!("{call_id}: {error}"));
+        }
+        let err = journal
+            .record_holder(
+                Action::FunctionSwap,
+                &public,
+                CallFacts::swap("browse", "call-public"),
+                Outcome::Ok,
+                None,
+            )
+            .await
+            .expect_err("public holder must be rejected");
+        assert!(matches!(err, JournalError::PublicCall));
+
+        writer.wait_for_detached_entries();
+        let responses: Vec<Value> = lines
+            .entries()
+            .into_iter()
+            .filter(|entry| entry["phase"] == "response")
+            .map(|entry| entry["record"].clone())
+            .collect();
+        assert_eq!(responses.len(), 2);
+        for (record, (call_id, caller_kind)) in responses
+            .iter()
+            .zip([("call-person", "person"), ("call-service", "service")])
+        {
+            assert_eq!(record["callId"], call_id);
+            assert_eq!(record["callerKind"], caller_kind);
+            assert_eq!(record["serviceRole"], "lookup");
+            assert!(record.get("callerRole").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn service_holder_journal_records_only_keyed_client_pseudonym_never_raw_client_id() {
+        let lines = Lines::default();
+        let writer = AuditWriter::from_line_sink_without_posture(Box::new(lines.clone()));
+        let journal = keyed_journal(
+            writer.clone(),
+            "https://issuer.example",
+            [("citizen", "citizen-app")],
+            0x5a,
+        );
+        let digest = "d".repeat(64);
+        let run = RunCorrelation {
+            id: "00000000-0000-4000-8000-000000000001".to_owned(),
+            step: "review".to_owned(),
+            attempt: 2,
+        };
+        let cases = [
+            (
+                "machine",
+                "call-machine",
+                "raw-machine-client-canary",
+                Some("scheduler"),
+                None,
+            ),
+            (
+                "coordinator",
+                "call-coordinator",
+                "raw-coordinator-client-canary",
+                None,
+                Some(run),
+            ),
+        ];
+
+        let mut expected = Vec::with_capacity(cases.len());
+        for (label, call_id, raw_client_id, role, run) in &cases {
+            let via = if run.is_some() {
+                "coordinator"
+            } else {
+                "machine"
+            };
+            let pseudonym = journal.client(raw_client_id).expect("keyed pseudonym");
+            assert!(
+                pseudonym.starts_with("hmac-sha256:") && pseudonym != *raw_client_id,
+                "{label}: expected keyed pseudonym distinct from raw client id"
+            );
+            let holder =
+                crate::pass::tests::service_holder(&pseudonym, raw_client_id, *role, run.clone());
+            let admit = run.as_ref().map_or_else(
+                || CallFacts::machine_admission("renew", call_id, via, &digest),
+                |r| CallFacts::machine_admission("renew", call_id, via, &digest).run(r),
+            );
+            let swap = CallFacts::swap_for_holder("renew", call_id, &holder)
+                .authority("service")
+                .service_role(Some("lookup"))
+                .module("breg", Some("breg"))
+                .route("/records")
+                .method_class(true);
+            for (action, facts) in [(Action::FunctionAdmit, admit), (Action::FunctionSwap, swap)] {
+                journal
+                    .record_holder(action, &holder, facts, Outcome::Ok, None)
+                    .await
+                    .expect("record written");
+            }
+            journal
+                .record_end(&EndedPass {
+                    function: "renew".to_owned(),
+                    call_id: (*call_id).to_owned(),
+                    holder,
+                    ended: crate::pass::Ended::Released,
+                    swaps: vec![(
+                        "breg".to_owned(),
+                        crate::pass::SwapCounts { ok: 1, refused: 0 },
+                    )],
+                    status: Some(200),
+                    bundle_digest: None,
+                    product_refused: false,
+                })
+                .await
+                .expect("end recorded");
+            expected.push((*label, (*call_id).to_owned(), pseudonym, via));
+        }
+
+        writer.wait_for_detached_entries();
+        let raw_text =
+            String::from_utf8(lines.lines.lock().expect("lines").clone()).expect("utf-8");
+        let raw_clients: Vec<(&str, &str)> = cases.iter().map(|c| (c.0, c.2)).collect();
+        assert_keyed_service_journal(
+            &raw_text,
+            &raw_clients,
+            &expected,
+            &["function-admit", "function-swap", "function-end"],
+        );
+    }
+
+    /// A line sink that accepts `allow_lines` newline-terminated entries and
+    /// fails every write after that.
+    #[derive(Clone)]
+    struct FailAfterLines {
+        lines: Lines,
+        allow_lines: Arc<AtomicUsize>,
+    }
+
+    impl FailAfterLines {
+        fn new(allow_lines: usize) -> Self {
+            Self {
+                lines: Lines::default(),
+                allow_lines: Arc::new(AtomicUsize::new(allow_lines)),
+            }
+        }
+    }
+
+    impl Write for FailAfterLines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.allow_lines.load(Ordering::SeqCst) == 0 {
+                return Err(std::io::Error::other("the audit sink failed"));
+            }
+            let written = self.lines.write(bytes)?;
+            let newlines = bytes[..written].iter().filter(|&&b| b == b'\n').count();
+            if newlines > 0 {
+                let _ = self
+                    .allow_lines
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        Some(left.saturating_sub(newlines))
+                    });
+            }
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.lines.flush()
+        }
+    }
+
+    fn acting_for(register: &str, party: &str) -> ActingForContext {
+        ActingForContext {
+            register: register.to_owned(),
+            party: party.to_owned(),
+        }
+    }
+
+    fn keyed_test_journal(
+        sink: impl Write + Send + 'static,
+        secret_byte: u8,
+    ) -> (Journal, AuditWriter) {
+        let writer = AuditWriter::from_line_sink_without_posture(Box::new(sink));
+        let journal = keyed_journal(
+            writer.clone(),
+            "urn:issuer:test",
+            [("citizen", "citizen-app")],
+            secret_byte,
+        );
+        (journal, writer)
+    }
+
+    fn raw_text(lines: &Lines) -> String {
+        String::from_utf8(lines.lines.lock().expect("lines").clone()).expect("utf-8")
+    }
+
+    fn assert_no_canaries(label: &str, text: &str, canaries: &[&str]) {
+        for canary in canaries {
+            assert!(
+                !text.contains(canary),
+                "{label}: raw value leaked: {canary}"
+            );
+        }
+    }
+
+    async fn run_acting_for_op(
+        journal: &Journal,
+        op: &str,
+        kind: &str,
+        person: &str,
+        chosen: &ActingForContext,
+        previous: Option<&ActingForContext>,
+    ) -> Result<(), JournalError> {
+        match op {
+            "set" => {
+                journal
+                    .record_acting_for_set(kind, person, chosen, previous)
+                    .await
+            }
+            "refused" => {
+                journal
+                    .record_acting_for_set_refused(
+                        kind,
+                        person,
+                        chosen,
+                        previous,
+                        crate::wire::ProblemKind::Expired.suffix(),
+                    )
+                    .await
+            }
+            "clear" => {
+                journal
+                    .record_acting_for_cleared(kind, person, chosen)
+                    .await
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn acting_for_set_switch_refusal_and_clear_match_both_phases() {
+        let lines = Lines::default();
+        let (journal, writer) = keyed_test_journal(lines.clone(), 0x42);
+        let subject_canary = "subject-acting-for-canary";
+        let party_a = "11111111-1111-4111-8111-111111111111";
+        let party_b = "22222222-2222-4222-8222-222222222222";
+        let register_a = "urn:register:alpha";
+        let register_b = "urn:register:beta";
+        let pair_a = acting_for(register_a, party_a);
+        let pair_b = acting_for(register_b, party_b);
+
+        let person = journal.person(subject_canary).expect("person pseudonym");
+        let client = journal.client("citizen-app").expect("client pseudonym");
+        let ref_a = journal.acting_for_reference(&pair_a).expect("pair_a ref");
+        let ref_b = journal.acting_for_reference(&pair_b).expect("pair_b ref");
+
+        let expired = crate::wire::ProblemKind::Expired.suffix();
+        journal
+            .record_acting_for_set("citizen", &person, &pair_a, None)
+            .await
+            .expect("first set");
+        journal
+            .record_acting_for_set("citizen", &person, &pair_b, Some(&pair_a))
+            .await
+            .expect("switch");
+        journal
+            .record_acting_for_set("citizen", &person, &pair_b, Some(&pair_b))
+            .await
+            .expect("same pair omits previous");
+        journal
+            .record_acting_for_set_refused("citizen", &person, &pair_a, None, expired)
+            .await
+            .expect("compensating refusal without previous");
+        journal
+            .record_acting_for_set_refused("citizen", &person, &pair_b, Some(&pair_a), expired)
+            .await
+            .expect("compensating refusal with previous");
+        journal
+            .record_acting_for_cleared("citizen", &person, &pair_b)
+            .await
+            .expect("clear");
+
+        writer.wait_for_detached_entries();
+        assert_no_canaries(
+            "journal",
+            &raw_text(&lines),
+            &[subject_canary, party_a, party_b],
+        );
+
+        let entries = lines.entries();
+        assert_eq!(entries.len(), 12, "{entries:?}");
+
+        let expected_record =
+            |action: &str, chosen: (&str, &str), previous: Option<(&str, &str)>| {
+                let mut rec = json!({
+                    "event": "session",
+                    "action": action,
+                    "signIn": "citizen",
+                    "clientPseudonym": client,
+                    "principalPseudonym": person,
+                    "actingForRegister": chosen.0,
+                    "actingForReference": chosen.1,
+                });
+                if let Some((prev_reg, prev_ref)) = previous {
+                    rec["previousActingForRegister"] = Value::from(prev_reg);
+                    rec["previousActingForReference"] = Value::from(prev_ref);
+                }
+                rec
+            };
+
+        let a = (register_a, ref_a.as_str());
+        let b = (register_b, ref_b.as_str());
+        let cases = [
+            ("first set", "acting-for-set", a, None, "ok", None),
+            ("switch", "acting-for-set", b, Some(a), "ok", None),
+            ("same pair", "acting-for-set", b, None, "ok", None),
+            (
+                "refused first set",
+                "acting-for-set",
+                a,
+                None,
+                "refused",
+                Some("expired"),
+            ),
+            (
+                "refused switch",
+                "acting-for-set",
+                b,
+                Some(a),
+                "refused",
+                Some("expired"),
+            ),
+            ("clear", "acting-for-cleared", b, None, "ok", None),
+        ];
+
+        for (index, (label, action, chosen, previous, outcome, reason)) in
+            cases.into_iter().enumerate()
+        {
+            let request = &entries[index * 2];
+            let response = &entries[index * 2 + 1];
+            let base = expected_record(action, chosen, previous);
+            assert_eq!(request["schema"], AUDIT_SCHEMA, "{label}: request schema");
+            assert_eq!(response["schema"], AUDIT_SCHEMA, "{label}: response schema");
+            assert_eq!(request["phase"], "request", "{label}: request phase");
+            assert_eq!(response["phase"], "response", "{label}: response phase");
+            assert_eq!(
+                request["correlation"], response["correlation"],
+                "{label}: matching correlation"
+            );
+            assert_eq!(request["record"], base, "{label}: request record");
+
+            let mut expected_response = base;
+            expected_response["outcome"] = Value::from(outcome);
+            if let Some(reason) = reason {
+                expected_response["reason"] = Value::from(reason);
+            }
+            assert_eq!(
+                response["record"], expected_response,
+                "{label}: response record"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn acting_for_reference_is_keyed_over_both_inputs_and_reused_by_call_facts() {
+        let lines_one = Lines::default();
+        let (journal_one, writer_one) = keyed_test_journal(lines_one.clone(), 0x11);
+        let (journal_two, _writer_two) = keyed_test_journal(Lines::default(), 0x22);
+
+        let register_a = "urn:register:alpha";
+        let register_b = "urn:register:beta";
+        let party_a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let party_b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let pair_a = acting_for(register_a, party_a);
+
+        let expected =
+            AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(vec![0x11; 32]))
+                .expect("profile")
+                .key_hasher()
+                .audit_reference_hash(
+                    "session-acting-for-v1",
+                    "",
+                    &json!([register_a, party_a]).to_string(),
+                )
+                .expect("direct hash");
+
+        let ref_a = journal_one.acting_for_reference(&pair_a).expect("ref_a");
+        assert_eq!(ref_a, expected);
+        assert!(ref_a.starts_with("hmac-sha256:"), "{ref_a}");
+        assert_no_canaries("ref_a", &ref_a, &[party_a, register_a]);
+        assert_ne!(
+            ref_a,
+            journal_one
+                .acting_for_reference(&acting_for(register_a, party_b))
+                .expect("ref_same_reg"),
+            "reference must depend on party"
+        );
+        assert_ne!(
+            ref_a,
+            journal_one
+                .acting_for_reference(&acting_for(register_b, party_a))
+                .expect("ref_same_party"),
+            "reference must depend on register"
+        );
+        assert_ne!(
+            ref_a,
+            journal_two
+                .acting_for_reference(&pair_a)
+                .expect("ref_other_key"),
+            "reference must depend on journal key"
+        );
+        assert_ne!(
+            ref_a,
+            journal_one
+                .person_at(register_a, party_a)
+                .expect("principal hash"),
+            "session-acting-for-v1 must separate from session-principal-v1"
+        );
+        assert_ne!(
+            ref_a,
+            journal_one.client(party_a).expect("client hash"),
+            "session-acting-for-v1 must separate from session-client-v1"
+        );
+
+        // The shared party-member construction is reused by CallFacts for
+        // function admission and swap records.
+        let person = journal_one.person("subject-canary").expect("person");
+        let digest = "d".repeat(64);
+        for (action, facts) in [
+            (
+                Action::FunctionAdmit,
+                CallFacts::admission("renew", "call-1", &digest)
+                    .acting_for(&journal_one, &pair_a)
+                    .expect("admit party members"),
+            ),
+            (
+                Action::FunctionSwap,
+                CallFacts::swap("renew", "call-1")
+                    .acting_for(&journal_one, &pair_a)
+                    .expect("swap party members"),
+            ),
+        ] {
+            journal_one
+                .record_call(action, "citizen", Some(&person), facts, Outcome::Ok, None)
+                .await
+                .expect("call recorded");
+        }
+
+        writer_one.wait_for_detached_entries();
+        assert_no_canaries(
+            "call journal",
+            &raw_text(&lines_one),
+            &[party_a, "subject-canary"],
+        );
+
+        let entries = lines_one.entries();
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        for entry in &entries {
+            assert_eq!(entry["record"]["actingForRegister"], register_a);
+            assert_eq!(entry["record"]["actingForReference"], ref_a);
+        }
+    }
+
+    #[tokio::test]
+    async fn acting_for_journal_propagates_request_response_and_kind_failures() {
+        let subject_canary = "subject-failure-canary";
+        let party_canary = "33333333-3333-4333-8333-333333333333";
+        let previous_canary = "44444444-4444-4444-8444-444444444444";
+        let canaries = [subject_canary, party_canary, previous_canary];
+        let chosen = acting_for("urn:register:alpha", party_canary);
+        let previous = acting_for("urn:register:previous", previous_canary);
+
+        // Request-half failure (0 lines allowed) and response-half failure (1
+        // line allowed) both propagate Unavailable and mark the journal faulted.
+        for allow_lines in [0usize, 1usize] {
+            for op in ["set", "refused", "clear"] {
+                let sink = FailAfterLines::new(allow_lines);
+                let (journal, _writer) = keyed_test_journal(sink.clone(), 0x77);
+                let person = journal.person(subject_canary).expect("person");
+                let err =
+                    run_acting_for_op(&journal, op, "citizen", &person, &chosen, Some(&previous))
+                        .await
+                        .expect_err("expected failure");
+                assert!(
+                    matches!(err, JournalError::Unavailable(_)),
+                    "{op} allow_lines={allow_lines}: expected Unavailable, got {err:?}"
+                );
+                assert_no_canaries(op, &format!("{err} | {err:?}"), &canaries);
+                assert!(
+                    !journal.ready().await,
+                    "{op} allow_lines={allow_lines}: journal should be unready after fault"
+                );
+                assert_eq!(
+                    sink.lines.entries().len(),
+                    allow_lines,
+                    "{op} allow_lines={allow_lines}: unexpected entry count"
+                );
+                assert_no_canaries(op, &raw_text(&sink.lines), &canaries);
+            }
+        }
+
+        // Unknown sign-in kind fails before writing anything.
+        let lines = Lines::default();
+        let (journal, _writer) = keyed_test_journal(lines.clone(), 0x77);
+        let person = journal.person(subject_canary).expect("person");
+        for op in ["set", "refused", "clear"] {
+            let err = run_acting_for_op(&journal, op, "unknown", &person, &chosen, None)
+                .await
+                .expect_err("unknown kind must fail");
+            assert!(
+                matches!(err, JournalError::UnknownKind),
+                "{op}: expected UnknownKind, got {err:?}"
+            );
+            assert_no_canaries(op, &format!("{err} | {err:?}"), &canaries);
+        }
+        assert!(
+            lines.entries().is_empty(),
+            "unknown kind must write nothing"
+        );
     }
 }

@@ -3,6 +3,9 @@
 use http::StatusCode;
 use registry_platform_authcommon::RefusalNote;
 use registry_platform_httpsec::{ProblemBody, TraceId};
+use registry_platform_oidc::call_context::{
+    ACTING_FOR_UNSUPPORTED_CODE, CALL_CONTEXT_INVALID_CODE,
+};
 
 const PROBLEM_BASE: &str = "https://id.registrystack.org/problems/registry-evidence/";
 
@@ -15,8 +18,10 @@ pub enum ProblemCode {
     MalformedRequest,
     InvalidRequestNonce,
     InvalidSelector,
+    CallContextInvalid,
     AuthenticationFailed,
     DevelopmentAssertion,
+    ActingForUnsupported,
     NotAuthorized,
     ResponseFormatNotAcceptable,
     EvidenceNotAvailable,
@@ -56,8 +61,10 @@ impl PlainCode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefusalCode {
+    CallContextInvalid,
     AuthenticationFailed,
     DevelopmentAssertion,
+    ActingForUnsupported,
     NotAuthorized,
     RateLimited,
     KeySourceUnavailable,
@@ -66,8 +73,10 @@ pub(crate) enum RefusalCode {
 impl RefusalCode {
     pub(crate) const fn problem(self) -> ProblemCode {
         match self {
+            Self::CallContextInvalid => ProblemCode::CallContextInvalid,
             Self::AuthenticationFailed => ProblemCode::AuthenticationFailed,
             Self::DevelopmentAssertion => ProblemCode::DevelopmentAssertion,
+            Self::ActingForUnsupported => ProblemCode::ActingForUnsupported,
             Self::NotAuthorized => ProblemCode::NotAuthorized,
             Self::RateLimited => ProblemCode::RateLimited,
             Self::KeySourceUnavailable => ProblemCode::ServiceUnavailable,
@@ -109,8 +118,10 @@ impl ProblemCode {
         Self::MalformedRequest,
         Self::InvalidRequestNonce,
         Self::InvalidSelector,
+        Self::CallContextInvalid,
         Self::AuthenticationFailed,
         Self::DevelopmentAssertion,
+        Self::ActingForUnsupported,
         Self::NotAuthorized,
         Self::ResponseFormatNotAcceptable,
         Self::EvidenceNotAvailable,
@@ -125,8 +136,10 @@ impl ProblemCode {
             Self::MalformedRequest => "evidence.invalid-request",
             Self::InvalidRequestNonce => "request.nonce-invalid",
             Self::InvalidSelector => "request.selector-invalid",
+            Self::CallContextInvalid => CALL_CONTEXT_INVALID_CODE,
             Self::AuthenticationFailed => "auth.invalid-credential",
             Self::DevelopmentAssertion => registry_platform_oidc::DEVELOPMENT_ASSERTION_CODE,
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_CODE,
             Self::NotAuthorized => "evidence.denied",
             Self::ResponseFormatNotAcceptable => "format.unsupported",
             Self::EvidenceNotAvailable => "evidence.unavailable",
@@ -139,11 +152,12 @@ impl ProblemCode {
 
     pub const fn status(self) -> StatusCode {
         match self {
-            Self::MalformedRequest | Self::InvalidRequestNonce | Self::InvalidSelector => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::MalformedRequest
+            | Self::InvalidRequestNonce
+            | Self::InvalidSelector
+            | Self::CallContextInvalid => StatusCode::BAD_REQUEST,
             Self::AuthenticationFailed | Self::DevelopmentAssertion => StatusCode::UNAUTHORIZED,
-            Self::NotAuthorized => StatusCode::FORBIDDEN,
+            Self::ActingForUnsupported | Self::NotAuthorized => StatusCode::FORBIDDEN,
             Self::ResponseFormatNotAcceptable => StatusCode::NOT_ACCEPTABLE,
             Self::EvidenceNotAvailable => StatusCode::UNPROCESSABLE_ENTITY,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
@@ -159,8 +173,10 @@ impl ProblemCode {
             Self::MalformedRequest => "Evidence request is invalid",
             Self::InvalidRequestNonce => "Request nonce is invalid",
             Self::InvalidSelector => "Selector is invalid",
+            Self::CallContextInvalid => "Call context is invalid",
             Self::AuthenticationFailed => "Bearer access token is invalid",
             Self::DevelopmentAssertion => "Development task assertion refused",
+            Self::ActingForUnsupported => "Acting for a party is unsupported",
             Self::NotAuthorized => "Evidence request is not permitted",
             Self::ResponseFormatNotAcceptable => "Requested format is not supported",
             Self::EvidenceNotAvailable => "Evidence could not be produced",
@@ -176,8 +192,14 @@ impl ProblemCode {
             Self::MalformedRequest => "the Evidence request is invalid",
             Self::InvalidRequestNonce => REQUEST_NONCE_DETAIL,
             Self::InvalidSelector => "selector does not match an available request profile",
+            Self::CallContextInvalid => {
+                "the signed call context could not be verified for this request"
+            }
             Self::AuthenticationFailed => "bearer access token validation failed",
             Self::DevelopmentAssertion => "task grant was issued in the development posture",
+            Self::ActingForUnsupported => {
+                "Evidence does not accept requests on behalf of a represented party"
+            }
             Self::NotAuthorized => "the Evidence request is not permitted",
             Self::ResponseFormatNotAcceptable => "the requested format is not supported",
             Self::EvidenceNotAvailable => "evidence could not be produced for this request",

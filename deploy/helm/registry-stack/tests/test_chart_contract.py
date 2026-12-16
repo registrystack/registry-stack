@@ -1254,6 +1254,17 @@ class FunctionsConnectionsTest(ChartTest):
         self.assertFalse(any("ipBlock" in peer for rule in app_policy["egress"] for peer in rule["to"]))
 
 
+class OneHostInputsTest(unittest.TestCase):
+    def test_cluster_delivers_call_context_key_only_to_session(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        commands = script.replace("\\\n", "").splitlines()
+        session = next(line for line in commands if "create secret generic session-runtime-inputs " in line)
+        for name in ("registrar-client", "audit-key", "admin-client", "call-context.jwk"):
+            self.assertIn(f'--from-file="$REFERENCE_CONFIG/session/secrets/{name}"', session)
+        self.assertIn('--from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"', session)
+        self.assertEqual(script.count("call-context.jwk"), 1)
+
+
 class OneHostTest(ChartTest):
     """Session, its gateway and the page and function host on the chart."""
 

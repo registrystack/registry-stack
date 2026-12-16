@@ -2075,7 +2075,7 @@ class MessagingClientWorkflowStructureTest(unittest.TestCase):
                 self.assertIn('if [[ "${documents_in_release}" == true ]]; then', documents)
                 self.assertIn("for documents_binary in documents documentsctl; do", documents)
                 self.assertIn("--version", documents)
-                self.assertIn("--project products/documents/examples/starter", documents)
+                self.assertIn("check \\\n    products/documents/examples/starter \\", documents)
                 self.assertIn(
                     "--runtime-config products/documents/examples/starter/runtime.example.yaml",
                     documents,

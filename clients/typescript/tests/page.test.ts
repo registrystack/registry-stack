@@ -98,6 +98,42 @@ test('the session 401 expires sign-in without a product problem validator', asyn
   })
 })
 
+const unsupported = {
+  type: 'https://id.registrystack.org/problems/registry-platform/acting-for/unsupported',
+  title: 'Acting for a party not supported', status: 403, code: 'acting-for.unsupported',
+}
+const problemHeaders = { 'content-type': 'application/problem+json', 'cache-control': 'no-store' }
+const sessionHeaders = { ...problemHeaders, 'registry-session-answer': '1' }
+const claim = { path: { taskId: '00000000-0000-4000-8000-000000000001' }, headers: { 'If-Match': '"1"' } }
+
+test('a page write refused by Session with acting-for.unsupported was not forwarded', async () => {
+  const outcomes: string[] = []
+  const client = make(Casework, {
+    baseUrl,
+    fetch: async () => Response.json(unsupported, { status: 403, headers: sessionHeaders }),
+    observeMutation: () => outcome => { outcomes.push(outcome) },
+  })
+  const error = await client.call('claimReviewTask', claim).catch((caught: unknown) => caught)
+  assert.ok(error instanceof RegistryError)
+  const { kind, status, code, outcomeUnknown } = error
+  assert.deepEqual({ kind, status, code, outcomeUnknown, outcomes },
+    { kind: 'refused', status: 403, code: 'acting-for.unsupported', outcomeUnknown: false, outcomes: ['not-written'] })
+})
+
+test('acting-for.unsupported lookalikes and server answers still require a valid product problem', async () => {
+  for (const [body, status, headers, token] of [
+    [unsupported, 403, problemHeaders],
+    [{ ...unsupported, type: sessionType + 'refused' }, 403, sessionHeaders],
+    [{ ...unsupported, status: 409 }, 403, sessionHeaders],
+    [{ ...unsupported, status: 409 }, 409, sessionHeaders],
+    [unsupported, 403, sessionHeaders, () => 'fixture'],
+  ] as const) {
+    const fetch = async () => Response.json(body, { status, headers })
+    await assert.rejects(make(Casework, { baseUrl, fetch, token }).call('claimReviewTask', claim),
+      { kind: 'unexpected', status, code: undefined, problem: undefined })
+  }
+})
+
 test('a product answer carrying a session code is a product answer, in page and server mode', async () => {
   const lookalikes: Array<(kind: 'expired' | 'unavailable') => SessionShape> = [
     () => ({ header: null }), () => ({ header: '0' }), () => ({ header: 'yes' }),

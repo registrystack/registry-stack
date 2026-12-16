@@ -2071,8 +2071,10 @@ fn registry_source() -> String {
     .to_owned()
 }
 
-#[tokio::test]
-async fn concealed_read_audit_distinguishes_profile_admission_and_select_overreach() {
+async fn seeded_read_router(
+    compiled: registry_breg::CompiledRegistry,
+) -> (TestDatabase, axum::Router) {
+    let compiled = Arc::new(compiled);
     let database = TestDatabase::create(8).await;
     database
         .admin
@@ -2080,7 +2082,6 @@ async fn concealed_read_audit_distinguishes_profile_admission_and_select_overrea
         .await
         .expect("administrator installs btree_gist for temporal exclusion constraints");
     let (migration, migration_task) = database.connect_migration().await;
-    let compiled = Arc::new(compiled_registry_with_composite_lookup());
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs the complete compiled PostgreSQL schema");
@@ -2110,14 +2111,60 @@ async fn concealed_read_audit_distinguishes_profile_admission_and_select_overrea
         AuditProfile::production_from_secret_bytes(vec![0x7a; 32].into())
             .expect("test owns a strongly keyed audit profile"),
     );
-    let app = read_router(
-        pool.clone(),
-        compiled.clone(),
-        identity.clone(),
-        lock_key,
-        profile.clone(),
+    let app = read_router(pool, compiled, identity, lock_key, profile, None);
+    (database, app)
+}
+
+#[tokio::test]
+async fn service_lookup_returns_only_readable_fields_without_disclosing_the_selector() {
+    let mut source: Value = serde_json::from_str(&registry_source()).expect("read fixture is JSON");
+    source["recordTypes"]["widget"]["lookups"]
+        .as_array_mut()
+        .expect("widget has selector profiles")
+        .push(json!({"id": "by-secret", "fields": ["secret"]}));
+    source["accessProfiles"]["resolver"] = json!({
+        "actorKind": "service",
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["registry.lookup"],
+        "permissions": {"records": [{
+            "recordType": "widget",
+            "operations": ["lookup"],
+            "lookups": [{"selector": "by-secret", "valueOrigin": "request"}],
+            "readableFields": ["label", "jurisdiction"],
+            "rowBoundaries": "unrestricted"
+        }]}
+    });
+    let (database, app) = seeded_read_router(compile_registry_source(&source.to_string())).await;
+    let claims = VerifiedRequestClaims::authenticated_with_actor_kind(
+        "registry_principal",
+        "lookup-service",
+        BTreeSet::from(["registry.lookup".to_owned()]),
         None,
+        BTreeMap::new(),
+        registry_platform_oidc::ActorKind::Service,
+    )
+    .expect("service claims are verified");
+    let response = send_lookup(
+        &app,
+        "/v1/records/widgets:lookup?accessProfile=resolver",
+        Some(claims),
+        json!({"selector": "by-secret", "values": {"secret": format!("{SECRET_CANARY}-001")}}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["data"]["recordId"], VISIBLE_RECORD);
+    assert_eq!(
+        body["data"]["domainData"],
+        json!({"label": "label-001", "jurisdiction": "zone-a"})
     );
+    drop(app);
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn concealed_read_audit_distinguishes_profile_admission_and_select_overreach() {
+    let (database, app) = seeded_read_router(compiled_registry_with_composite_lookup()).await;
 
     for (query, claims, reason) in [
         (
@@ -2148,6 +2195,5 @@ async fn concealed_read_audit_distinguishes_profile_admission_and_select_overrea
         }
     }
     drop(app);
-    drop(pool);
     database.cleanup().await;
 }

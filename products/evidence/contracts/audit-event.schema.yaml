@@ -67,6 +67,11 @@ properties:
   sourceId: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
   adapterId: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
   executionBounds: {$ref: '#/$defs/execution-bounds'}
+  traceId:
+    type: string
+    pattern: '^[0-9a-f]{32}$'
+    not: {const: '00000000000000000000000000000000'}
+  callContext: {$ref: '#/$defs/call-context'}
   sourceIds:
     type: array
     minItems: 3
@@ -97,6 +102,27 @@ properties:
   safeErrorCategory: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
   durationMilliseconds: {type: integer, minimum: 0, maximum: 86400000}
 $defs:
+  call-context:
+    type: object
+    additionalProperties: false
+    required: [callerKind, via, callId]
+    properties:
+      callerKind: {enum: [person, service]}
+      via: {enum: [page, machine, coordinator, schedule, webhook]}
+      callId: {type: string}
+      function: {type: string}
+      declarationDigest: {type: string}
+      principalPseudonym: {$ref: '#/$defs/pseudonym'}
+      signIn: {type: string}
+      actingForRegister: {type: string}
+      actingForReference: {$ref: '#/$defs/pseudonym'}
+      serviceRole: {type: string}
+      clientPseudonym: {$ref: '#/$defs/pseudonym'}
+      callerRole: {type: string}
+      runId: {type: string}
+      runStep: {type: string}
+      runAttempt: {type: integer, minimum: 1, maximum: 4294967295}
+      webhookEventId: {type: string}
   execution-bounds:
     type: object
     additionalProperties: false
@@ -139,6 +165,8 @@ oneOf:
         - {required: [evidenceIds]}
         - {required: [signingKeyId]}
 allOf:
+  - if: {anyOf: [{required: [callContext]}, {required: [traceId]}]}
+    then: {properties: {phase: {const: access-attempt}}}
   - if: {required: [authorityRevision]}
     then: {required: [effectiveGrantDigest]}
   - if: {required: [effectiveGrantDigest]}

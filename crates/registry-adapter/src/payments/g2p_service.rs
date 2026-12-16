@@ -13,6 +13,7 @@ use super::{
         MappedProviderResponse, PaymentEndpointRole, PaymentMappingError, PaymentMappingRegistry,
         PreparedProviderRequest, ProviderAcceptance, ProviderHttpResponse,
     },
+    store::RequestAudit,
 };
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -610,6 +611,15 @@ impl G2pService {
     pub fn with_mapping(mut self, mapping: Arc<dyn G2pMappingPort>) -> Self {
         self.mapping = Some(mapping);
         self
+    }
+
+    pub(super) fn for_request(&self, audit: &RequestAudit) -> Self {
+        Self {
+            store: self.store.for_request(audit),
+            registry: Arc::clone(&self.registry),
+            provider: Arc::clone(&self.provider),
+            mapping: self.mapping.clone(),
+        }
     }
 
     /// Strictly local read of a previous request's acceptance. An unresolved

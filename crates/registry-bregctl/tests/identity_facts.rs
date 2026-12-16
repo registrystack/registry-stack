@@ -666,6 +666,71 @@ fn a_scopeless_agent_profile_does_not_block_the_facts() {
     assert!(!facts.contains("id: evidence-source"), "{facts}");
 }
 
+fn generate_json_report(project: &Path, runtime: &Path, output: &Path) -> serde_json::Value {
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_bregctl"))
+        .args(["--format", "json", "generate", "identity-facts"])
+        .arg(project)
+        .arg("--runtime-config")
+        .arg(runtime)
+        .arg("--output")
+        .arg(output)
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!stdout.contains("secret:") && !stderr.contains("secret:"));
+    assert!(result.status.success(), "{stdout}\n{stderr}");
+    assert!(result.stderr.is_empty());
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn delegate_invitation_names_both_scope_free_profiles_and_omits_them_from_facts() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = runtime(scratch.path());
+    edit_runtime(&runtime, "principal: registry_principal", "principal: sub");
+    edit_runtime(
+        &runtime,
+        "        allowedClients: [generic-registry-client]",
+        "        allowedClients:
+          - delegate-invitation-exchange
+          - registrar
+          - delegate-invitation-functions-redeem-service
+        clientActorKinds:
+          delegate-invitation-exchange: human
+          registrar: human
+          delegate-invitation-functions-redeem-service: service",
+    );
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/platform/examples/service-previews/delegate-invitation/project");
+    let output = scratch.path().join("facts.yaml");
+    let report = generate_json_report(&project, &runtime, &output);
+    let steps = report["nextSteps"].as_array().unwrap();
+    for id in ["resident", "delegate"] {
+        let omission = format!("`{id}` requires no scope and is left out");
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.as_str().unwrap().contains(&omission)),
+            "missing omission for {id}"
+        );
+    }
+
+    assert!(!std::fs::read_to_string(&output)
+        .unwrap()
+        .contains("secret:"));
+    let facts = read_facts(&output);
+    assert_eq!(
+        facts
+            .access_profiles
+            .iter()
+            .map(|profile| profile.id.as_str())
+            .collect::<Vec<_>>(),
+        ["delegation-redeemer", "registrar"]
+    );
+}
+
 #[test]
 fn a_scope_free_client_bound_profile_is_left_out_and_named() {
     let scratch = tempfile::tempdir().unwrap();
@@ -697,24 +762,7 @@ fn a_scope_free_client_bound_profile_is_left_out_and_named() {
             );
         }
         let output = scratch.path().join(format!("{name}.yaml"));
-        let result = std::process::Command::new(env!("CARGO_BIN_EXE_bregctl"))
-            .args(["--format", "json", "generate", "identity-facts"])
-            .arg(&project)
-            .arg("--runtime-config")
-            .arg(&runtime)
-            .arg("--output")
-            .arg(&output)
-            .env_remove("REGISTRY_STACK_POSTURE")
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(result.stderr.is_empty());
-        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let report = generate_json_report(&project, &runtime, &output);
         let steps = report["nextSteps"].as_array().unwrap();
         assert!(
             steps.iter().any(|step| {
@@ -876,6 +924,70 @@ fn a_renamed_purpose_claim_is_refused_and_writes_nothing() {
     let report = format!("{stdout}{stderr}");
     assert!(report.contains("authorityClaims.purpose"), "{report}");
     assert!(report.contains("support yet"), "{report}");
+}
+
+#[test]
+fn mandate_checks_state_each_service_once_with_its_own_requirements() {
+    use registry_thunderid_tooling::identity_facts::ActorKind;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = runtime(scratch.path());
+    edit_runtime(&runtime, "principal: registry_principal", "principal: sub");
+    edit_runtime(&runtime, "    purpose: registry_purpose\n", "");
+    edit_runtime(
+        &runtime,
+        "allowedClients: [generic-registry-client]",
+        "allowedClients: [documents-mandate-check, reader]\n        accessProfiles: [document-store-mandates, reader]",
+    );
+    let project = scratch.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let source = include_str!("../../../products/breg/examples/guardian-for-child/registry.yaml")
+        .replace(
+            "accessProfiles:",
+            r#"accessProfiles:
+  document-store-mandates:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [documents-mandate-check]
+    requiredScopes: [registry:mandates:check]
+    permissions:
+      mandateChecks: [guardianship]
+  reader:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [reader]
+    requiredScopes: [registry:person:read]
+    permissions:
+      mandateChecks: [guardianship]
+      records:
+        - recordType: person
+          operations: [get]
+          readableFields: [full-name]
+          rowBoundaries:
+            - {field: id, claim: person_id, operator: equals}"#,
+        );
+    std::fs::write(project.join("registry.yaml"), source).unwrap();
+    let output = scratch.path().join("facts.yaml");
+    let (ok, stdout, stderr) = generate_for(&project, &runtime, &output);
+    assert!(ok, "{stdout}\n{stderr}");
+    let facts = read_facts(&output);
+    let [service, reader] = facts.access_profiles.as_slice() else {
+        panic!("expected exactly the two listed service profiles");
+    };
+    assert_eq!(service.id, "document-store-mandates");
+    assert_eq!(service.actor_kind, Some(ActorKind::Service));
+    assert_eq!(
+        service.requester_clients.as_ref().unwrap(),
+        &["documents-mandate-check"]
+    );
+    assert_eq!(service.scopes, ["registry:mandates:check"]);
+    assert!(service.required_claims.is_empty());
+    assert!(!facts.claims.contains_key("registry_principal"));
+    assert!(!facts.claims.contains_key("sub"));
+    assert_eq!(reader.id, "reader");
+    assert_eq!(reader.requester_clients.as_ref().unwrap(), &["reader"]);
+    assert_eq!(reader.scopes, ["registry:person:read"]);
+    assert_eq!(reader.required_claims, ["person_id"]);
 }
 
 #[test]

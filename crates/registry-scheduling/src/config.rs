@@ -17,12 +17,13 @@ pub(crate) use registry_platform_config::describe_secret_failure;
 use registry_platform_config::identity_facts::valid_scope;
 use registry_platform_config::package::is_envelope_file;
 use registry_platform_config::{
-    sha256_uri, url_hook_destinations, AllowedClients, CallerIssuerCore, CallerIssuerEntry,
-    CallerIssuers, ConfigBlockError, ConfigBlockErrorKind, DatabaseTransportError, DeclaredPosture,
-    DevelopmentWitness, FoundExplicitSetting, MetricsBindError, OidcClientsConfig,
-    PackageDigestMismatch, PackageError, PackageErrorKind, PackageLimits, Posture, PostureReport,
-    PostureSource, PrivateRanges, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
-    RuntimeFileCheck, SecretReference, SecretResolver, VerifiedPackage, DEFAULT_STAND_IN,
+    sha256_uri, url_hook_destinations, AllowedClients, CallContextVerifierConfig, CallerIssuerCore,
+    CallerIssuerEntry, CallerIssuers, ConfigBlockError, ConfigBlockErrorKind,
+    DatabaseTransportError, DeclaredPosture, DevelopmentWitness, FoundExplicitSetting,
+    MetricsBindError, OidcClientsConfig, PackageDigestMismatch, PackageError, PackageErrorKind,
+    PackageLimits, Posture, PostureReport, PostureSource, PrivateRanges, RemovedKey,
+    RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretReference, SecretResolver,
+    VerifiedPackage, DEFAULT_STAND_IN,
 };
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
@@ -34,6 +35,7 @@ use registry_platform_httputil::destination::{
     validate_fixed_destination_path, EventDestinationPolicy, EventDestinationRequestTemplate,
 };
 use registry_platform_httputil::select::select_destination;
+use registry_platform_oidc::call_context::{CallContextVerifier, CallContextVerifierConfigError};
 use registry_platform_oidc::task_grant::{TaskGrantStatusEndpoint, TaskGrantStatusRegistry};
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, DeclaredKinds,
@@ -59,6 +61,7 @@ const MAXIMUM_POLICY_FILE_BYTES: usize = 1024 * 1024;
 
 /// The JSON Pointer of the `issuers` member.
 const ISSUERS_POINTER: &str = "/authentication/oidc/issuers";
+const CALL_CONTEXT_DOCUMENT_FIELD: &str = "authentication.callContext.jwksSource.documentRef";
 const AVAILABILITY_SCOPE_MEMBER: &str = "authentication.oidc.availabilityScope";
 
 /// The command that writes a Scheduling package, named by every package
@@ -389,6 +392,10 @@ pub struct LoadedSchedulingPolicy {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthenticationConfig {
     pub oidc: OidcConfig,
+    /// Verify Session's signed call context when present. If omitted, ignore
+    /// the context. Every protected route still requires a bearer token.
+    #[serde(default)]
+    pub call_context: Option<CallContextVerifierConfig>,
 }
 
 /// The access tokens this runtime accepts: the issuers that sign them, and
@@ -1033,6 +1040,12 @@ impl RuntimeConfig {
             "audit.hashKeyRef".to_owned(),
             self.audit.key.hash_key_ref.as_str(),
         ));
+        if let Some(context) = &self.authentication.call_context {
+            references.push((
+                CALL_CONTEXT_DOCUMENT_FIELD.to_owned(),
+                context.document_ref().as_str(),
+            ));
+        }
         for (id, entry) in self.authentication.oidc.issuers.iter() {
             if let Some(document_ref) = entry.core().provider.jwks_source.document_ref() {
                 references.push((
@@ -1420,6 +1433,19 @@ impl RuntimeConfig {
             }
         };
         Ok(std::sync::Arc::new(fetcher))
+    }
+
+    /// Load Session's public keys independently of the bearer issuers.
+    pub fn call_context_verifier(
+        &self,
+        secrets: &SecretResolver,
+    ) -> Result<Option<CallContextVerifier>, RuntimeConfigError> {
+        self.authentication
+            .call_context
+            .as_ref()
+            .map(|config| CallContextVerifier::from_config(config, secrets))
+            .transpose()
+            .map_err(RuntimeConfigError::from)
     }
 
     /// The access-token verifier profile of the issuer entry `id`.
@@ -2029,7 +2055,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         }
         ["taskGrantStatus", _, "statusPath"] => "/{grantId}",
-        ["taskGrantStatus", _, "baseUrl"]
+        ["authentication", "callContext", "jwksSource", "type"] => "static",
+        ["authentication", "callContext", "trustDomain"]
+        | ["taskGrantStatus", _, "baseUrl"]
         | ["taskGrantStatus", _, "tokenEndpoint"]
         | ["authentication", "oidc", "issuers", _, "issuer"]
         | ["authentication", "oidc", "issuers", _, "jwksSource", "uri"]
@@ -2158,6 +2186,8 @@ pub enum RuntimeConfigError {
     Oidc,
     #[error("the static OIDC signing keys could not be loaded: {message}")]
     OidcJwksSecret { issuer: String, message: String },
+    #[error("{CALL_CONTEXT_DOCUMENT_FIELD} must name Session's public ES256 key set: {0}")]
+    CallContext(#[from] CallContextVerifierConfigError),
 }
 
 /// The fix for a rebuilt package, named by every package refusal.
@@ -2208,6 +2238,7 @@ impl RuntimeConfigError {
             }
             Self::ReminderDestinationOriginMismatch { path, .. } => path,
             Self::Oidc => "authentication.oidc",
+            Self::CallContext(_) => CALL_CONTEXT_DOCUMENT_FIELD,
             Self::MissingTaskGrantStatus | Self::InvalidTaskGrantStatus => "taskGrantStatus",
             Self::OidcJwksSecret { .. }
             | Self::Issuer(_)
@@ -2307,7 +2338,9 @@ impl RuntimeConfigError {
             Self::HookDestinationInventoryMismatch => "scheduling.runtime.unbound-hook-destination",
             Self::DatabaseTransport(error) => error.code(),
             Self::Oidc => "scheduling.runtime-dependency.unavailable",
-            Self::OidcJwksSecret { .. } => "scheduling.runtime.unreadable-jwks-secret",
+            Self::OidcJwksSecret { .. } | Self::CallContext(_) => {
+                "scheduling.runtime.unreadable-jwks-secret"
+            }
             Self::Issuer(diagnostic)
             | Self::HookDestination(diagnostic)
             | Self::ReminderTransport(diagnostic) => &diagnostic.code,
@@ -2394,6 +2427,9 @@ impl RuntimeConfigError {
                     "Make the secret authentication.oidc.issuers.{issuer}.jwksSource.documentRef names readable and hold a JWKS document."
                 );
             }
+            Self::CallContext(_) => {
+                "Make authentication.callContext.jwksSource.documentRef point to a readable public ES256 JWKS from Session."
+            }
             Self::Issuer(diagnostic) | Self::HookDestination(diagnostic) | Self::ReminderTransport(diagnostic) => {
                 return diagnostic.suggested_action.clone();
             }
@@ -2426,6 +2462,7 @@ impl RuntimeConfigError {
                 | Self::PolicyChanged
                 | Self::Oidc
                 | Self::OidcJwksSecret { .. }
+                | Self::CallContext(_)
         )
     }
 
@@ -6209,6 +6246,59 @@ holdPolicy:
             .expect("development-loopback admits a loopback http issuer");
         load("loopback-plaintext", "127.0.0.1:8105", Some(issuer))
             .expect("loopback-plaintext admits a loopback http issuer");
+    }
+
+    #[test]
+    fn offline_check_defers_call_context_settings_without_loading_the_keys() {
+        let root = canonical_tempdir();
+        let (_, mut document) = development(root.path());
+        document["authentication"]["callContext"] = serde_json::json!({
+            "trustDomain": "${SCHEDULING_TEST_SESSION_ORIGIN}",
+            "jwksSource": {
+                "type": "${SCHEDULING_TEST_SESSION_KEY_SOURCE}",
+                "documentRef": "secret:file/session.json"
+            }
+        });
+        let path = write_operator(root.path(), document);
+        let check = check_runtime(&path, None, false, DEFAULT_POSTURE);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+        assert!(!root.path().join("secrets").exists());
+    }
+
+    #[test]
+    fn call_context_verifier_loads_only_the_configured_session_keys() {
+        let root = canonical_tempdir();
+        let (_, mut document) = development(root.path());
+        let directory = root.path().join("secrets");
+        std::fs::create_dir(&directory).unwrap();
+        let config = parse_runtime(&document).unwrap();
+        let secrets = config
+            .secret_providers
+            .resolver(config.development_witness())
+            .unwrap();
+        assert!(config.call_context_verifier(&secrets).unwrap().is_none());
+
+        document["authentication"]["callContext"] = serde_json::json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/session.json"}
+        });
+        let config =
+            RuntimeConfig::load(write_operator(root.path(), document), DEFAULT_POSTURE).unwrap();
+        let error = config.call_context_verifier(&secrets).unwrap_err();
+        assert_eq!(
+            error.pointer(),
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+
+        let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let keys = registry_platform_testing::jwks_from_private_jwk(&key);
+        std::fs::write(directory.join("session.json"), keys.to_string()).unwrap();
+        let verifier = config.call_context_verifier(&secrets).unwrap().unwrap();
+        assert_eq!(verifier.trust_domain(), "https://session.example.test");
+        assert_eq!(
+            verifier.key_set().key_ids().collect::<Vec<_>>(),
+            [key.kid.as_deref().unwrap()]
+        );
     }
 
     /// The runtime's static JWKS arm hands the resolved document to the

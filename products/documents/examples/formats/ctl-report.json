@@ -4,7 +4,12 @@
   "status": "complete",
   "apiVersion": "id.registrystack.org/formats/documents/ctl-report/v1alpha1",
   "kind": "DocumentsCtlReport",
-  "diagnostics": [],
+  "version": "0.60.0-dev",
   "filesChecked": 1,
-  "project": "products/documents/examples/starter"
+  "project": "products/documents/examples/starter",
+  "posture": {
+    "value": "production",
+    "source": "default"
+  },
+  "diagnostics": []
 }

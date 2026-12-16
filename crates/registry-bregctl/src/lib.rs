@@ -13923,6 +13923,7 @@ fn push_access_explanation(explanation: &Value, lines: &mut report::Lines) {
     explain_report::actions(&explanation["actions"]["actions"], lines);
     push_timer_access_explanation(&explanation["timers"], lines);
     push_membership_sources(&explanation["membershipSources"], lines);
+    push_mandate_checks(&explanation["mandateChecks"], lines);
     push_row_reach(&explanation["rowReach"], lines);
     explain_report::datasets(&explanation["statisticalDatasets"], lines);
     if explanation["consent"].is_object() {
@@ -13960,6 +13961,22 @@ fn push_membership_sources(sources: &Value, lines: &mut report::Lines) {
             pairs.push(("valid until", until.to_owned()));
         }
         lines.pairs_at(2, &pairs);
+    }
+}
+
+fn push_mandate_checks(checks: &Value, lines: &mut report::Lines) {
+    let Some(checks) = checks.as_array().filter(|checks| !checks.is_empty()) else {
+        return;
+    };
+    lines.heading("Mandate checks:");
+    for check in checks {
+        lines.item_at(
+            1,
+            &format!("profile {}", check["profileId"].as_str().unwrap_or("")),
+        );
+        let mut fields = vec![("membership sources", joined_or(&check["resources"], "none"))];
+        fields.extend(explain_report::caller_gates(check));
+        lines.pairs_at(2, &fields);
     }
 }
 
@@ -14440,6 +14457,9 @@ fn push_access_profile(profile: &Value, depth: usize, lines: &mut report::Lines)
                 .to_owned(),
         ),
     ];
+    if let Some(stated_actor) = explain_report::stated_actor_grant(profile) {
+        fields.push(stated_actor);
+    }
     if profile["taskGrant"].is_object() {
         fields.push((
             "task grant source issuer",
@@ -20230,6 +20250,86 @@ mod tests {
             rendered.contains("\n    profile record-reader\n"),
             "the profile group names what it groups: {rendered}"
         );
+        assert!(!rendered.contains("stated actor"), "{rendered}");
+        assert!(!rendered.contains("Mandate checks:"), "{rendered}");
+    }
+
+    #[test]
+    fn an_access_explanation_renders_stated_actor_and_mandate_checks_distinct_from_row_reach() {
+        let explanation = json!({
+            "recordTypes": [{
+                "recordType": "record",
+                "classification": "internal",
+                "profiles": [
+                    {"id": "ordinary-reader", "actorKind": "human", "principalClaim": "sub"},
+                    {
+                        "id": "stating-service",
+                        "actorKind": "service",
+                        "requesterClients": ["workflow-service"],
+                        "principalClaim": "sub",
+                        "actingFor": {"sourceLabel": "permits \"A\"\nintake"},
+                    },
+                ],
+            }],
+            "mandateChecks": [
+                {
+                    "profileId": "mandate-verifier",
+                    "resources": ["membership"],
+                    "actorKind": "service",
+                    "requesterClients": ["documents-service"],
+                    "principalClaim": "service_id",
+                    "requiredScopes": ["registry:mandates:check"],
+                    "requiredPurposes": ["delivery"],
+                },
+                {
+                    "profileId": "open-mandate-verifier",
+                    "resources": ["membership"],
+                    "actorKind": "service",
+                    "requesterClients": [],
+                    "principalClaim": "sub",
+                    "requiredScopes": [],
+                    "requiredPurposes": [],
+                },
+            ],
+            "rowReach": [{
+                "recordType": "record",
+                "profile": "stating-service",
+                "surface": "record",
+                "rows": "membership_bound",
+                "sourcePath": "project.accessProfiles[id=stating-service]",
+                "actingFor": {"usable": true, "keyRecordTypes": ["party"]},
+            }],
+        });
+        let mut lines = report::Lines::new();
+        push_access_explanation(&explanation, &mut lines);
+        let rendered = plain(lines.finish().as_bytes());
+        let expected_stated = r#"required (source label "permits \"A\"\nintake")"#;
+        let stated_lines: Vec<&str> = rendered
+            .lines()
+            .filter(|line| line.contains("stated actor"))
+            .collect();
+        assert_eq!(stated_lines.len(), 1, "{rendered}");
+        assert!(stated_lines[0].ends_with(expected_stated), "{rendered}");
+        let (before_stating, _) = rendered
+            .split_once("\n    profile stating-service\n")
+            .expect("stating-service profile rendered");
+        assert!(!before_stating.contains("stated actor"), "{rendered}");
+        assert!(rendered.contains("\nMandate checks:\n"), "{rendered}");
+        let collapsed = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+        for expected in [
+            "profile mandate-verifier membership sources membership actor kind service",
+            r#"requester clients ["documents-service"] principal claim service_id"#,
+            r#"required scopes (all) ["registry:mandates:check"] allowed purposes (any) ["delivery"]"#,
+            "profile open-mandate-verifier membership sources membership actor kind service",
+            "requester clients any principal claim sub",
+            "required scopes (all) unrestricted allowed purposes (any) unrestricted",
+            "acting-for usable (key Record types: party)",
+        ] {
+            assert!(
+                collapsed.contains(expected),
+                "missing {expected} in {rendered}"
+            );
+        }
     }
 
     #[test]

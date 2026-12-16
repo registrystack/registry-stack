@@ -13,7 +13,7 @@ pub(crate) use membership::probe_action_memberships;
 use membership::RecordMembership;
 mod proposal;
 pub(crate) use proposal::{
-    link_readable, proposal_http_method, proposal_operation_name, thread_of,
+    for_same_request, link_readable, proposal_http_method, proposal_operation_name, thread_of,
     CheckedProposalTaskAuthority, ProposalApplyPreflight, ProposalReadDisclosure,
 };
 pub(crate) use proposal::{PUBLIC_REASON_REFERENCE, REVIEW_PROGRESS_REFERENCE};
@@ -81,7 +81,7 @@ use crate::idempotency::{
     MAX_IMMEDIATE_ACTION_RESULTS,
 };
 use crate::ingestion_store::{
-    record_attempt, IngestionAttemptOutcome, IngestionChunkCommit, IngestionRunStatus,
+    record_attempt, IngestionAttemptOutcome, IngestionChunkCommit, IngestionRunStatus, RunParty,
 };
 pub use crate::ingestion_store::{IngestionChunkBinding, IngestionRefusal};
 use crate::model::{
@@ -1579,7 +1579,7 @@ impl MutationTransaction {
         run: &crate::ingestion_store::IngestionRunRecord,
         chunk_index: i64,
         reason: crate::ingestion_store::IngestionBlockedReason,
-        acting_for_reference: Option<&str>,
+        party: Option<&RunParty>,
         correlation: &RequestCorrelation,
     ) -> Result<(IngestionRefusal, Option<Value>), MutationError> {
         let (outcome, refusal) = match reason {
@@ -1617,7 +1617,7 @@ impl MutationTransaction {
             &audited_run,
             &self.expected.package_digest,
             &run.created_principal_reference,
-            acting_for_reference,
+            party,
             Some(&correlation.request_id().to_string()),
         );
         Ok((refusal, Some(blocked_record)))
@@ -1690,20 +1690,11 @@ impl MutationTransaction {
         // digest refuses divergent bytes, and a changed active package blocks
         // the run instead of reinterpreting the remaining source bytes.
         let mut ingestion_run = None;
-        let ingestion_acting_for_reference = request
-            .claims
-            .acting_for()
-            .filter(|_| request.ingestion.is_some())
-            .map(|party| {
-                crate::audit::acting_for_reference(
-                    &self.audit.profile().key_hasher(),
-                    &self.expected.activation_id,
-                    party,
-                )
-                .map_err(|_| MutationError::Unavailable)
-            })
-            .transpose()?;
+        let mut ingestion_party = None;
         if let Some(chunk_binding) = request.ingestion {
+            ingestion_party =
+                RunParty::from_claims(&self.audit, &self.expected.activation_id, request.claims)
+                    .map_err(|_| MutationError::Unavailable)?;
             if !chunk_binding.shape_is_valid() {
                 return Err(MutationError::InvalidRequest);
             }
@@ -1756,7 +1747,7 @@ impl MutationTransaction {
                         &run,
                         chunk_binding.chunk_index,
                         &run.created_principal_reference,
-                        ingestion_acting_for_reference.as_deref(),
+                        ingestion_party.as_ref(),
                         Some(&request.correlation.request_id().to_string()),
                     )
                 });
@@ -1811,7 +1802,7 @@ impl MutationTransaction {
                         &run,
                         chunk_binding.chunk_index,
                         crate::ingestion_store::IngestionBlockedReason::ActivePackageChanged,
-                        ingestion_acting_for_reference.as_deref(),
+                        ingestion_party.as_ref(),
                         &request.correlation,
                     )
                     .await?;
@@ -1859,7 +1850,7 @@ impl MutationTransaction {
                             &run,
                             chunk_binding.chunk_index,
                             crate::ingestion_store::IngestionBlockedReason::ImportAuthorityClosed,
-                            ingestion_acting_for_reference.as_deref(),
+                            ingestion_party.as_ref(),
                             &request.correlation,
                         )
                         .await?;
@@ -2322,7 +2313,7 @@ impl MutationTransaction {
                 &audited_run,
                 &self.expected.package_digest,
                 &chunk_binding.created_principal_reference,
-                ingestion_acting_for_reference.as_deref(),
+                ingestion_party.as_ref(),
                 Some(&request.correlation.request_id().to_string()),
             ));
         }

@@ -233,6 +233,15 @@ pub struct RuntimeConfig {
         )
     )]
     pub functions: Option<SessionFunctionsBlock>,
+    /// Call-context signing key configuration. Optional when no function admits
+    /// a non-public caller; required when any function admits a caller other
+    /// than `public`.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "CallContextConfig", skip_serializing_if = "Option::is_none")
+    )]
+    pub call_context: Option<CallContextConfig>,
     /// One confidential client per kind of sign-in, keyed by kind.
     #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
     #[cfg_attr(
@@ -379,6 +388,26 @@ impl ModuleProduct {
             | Self::Messaging
             | Self::Render
             | Self::Scheduling => self.as_str(),
+        }
+    }
+
+    /// The callable `service.yaml` product kind for this module product, or
+    /// `None` when a service function cannot call it.
+    pub(crate) const fn callable_product_kind(
+        self,
+    ) -> Option<registry_platform_config::service_compiler::ProductKind> {
+        use registry_platform_config::service_compiler::ProductKind;
+        match self {
+            Self::Adapter => Some(ProductKind::Adapter),
+            Self::Breg => Some(ProductKind::Breg),
+            Self::Casework => Some(ProductKind::Casework),
+            Self::Coordinator => Some(ProductKind::Coordinator),
+            Self::Documents => Some(ProductKind::Documents),
+            Self::Evidence => Some(ProductKind::Evidence),
+            Self::EvidenceOid4vp => None,
+            Self::Messaging => Some(ProductKind::Messaging),
+            Self::Render => Some(ProductKind::Render),
+            Self::Scheduling => Some(ProductKind::Scheduling),
         }
     }
 }
@@ -677,6 +706,15 @@ pub struct ProductTokensConfig {
         schemars(schema_with = "crate::schema::product_token_scopes_schema")
     )]
     pub scopes: ProductTokenScopes,
+}
+
+/// Call-context signing key configuration.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CallContextConfig {
+    /// File secret reference to a dedicated EC P-256 private signing JWK.
+    pub signing_key_ref: SecretReference,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -1710,6 +1748,31 @@ fn sign_in_authentication_findings(
                     "Configure a dedicated exchange client identifier.",
                 ));
             }
+        }
+    }
+    if let Some(call_context) = &config.call_context {
+        let reference = &call_context.signing_key_ref;
+        const POINTER: &str = "/callContext/signingKeyRef";
+        if reference.provider() != SecretProvider::File {
+            findings.push(Finding::new(
+                "platform.session-runtime.call-context-key-file-required",
+                POINTER,
+                "the call context signing key must be a file secret",
+                "Use a secret:file/ reference to a dedicated private signing JWK.",
+            ));
+        } else if !key_references.insert(reference.clone()) {
+            findings.push(Finding::new(
+                "platform.session-runtime.reused-sign-in-key-reference",
+                POINTER,
+                "another signer uses this signing key reference",
+                "Use a dedicated private signing JWK for call context signing.",
+            ));
+        }
+        if let Err(error) = config
+            .secret_providers
+            .check_reference("callContext.signingKeyRef", reference.as_str())
+        {
+            findings.push(block_finding(&error));
         }
     }
 }
@@ -4652,5 +4715,254 @@ audit:
             );
         }
         assert!(public_hits > 0 && non_public_hits > 0);
+    }
+
+    pub(crate) const CALL_CONTEXT_BLOCK: &str =
+        "callContext:\n  signingKeyRef: secret:file/call-context-key\n";
+
+    pub(crate) fn with_call_context(runtime: &str, body: &str) -> String {
+        format!("{runtime}callContext:\n{body}")
+    }
+
+    pub(crate) fn without_call_context(runtime: &str) -> String {
+        let stripped = runtime.replace(CALL_CONTEXT_BLOCK, "");
+        assert_ne!(
+            stripped, runtime,
+            "fixture must contain the callContext block"
+        );
+        stripped
+    }
+
+    pub(crate) fn offline_findings_of(text: &str) -> Vec<(String, String)> {
+        let (_directory, path) = written(text);
+        check_runtime(&path, false, TEST_PRODUCTION)
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| (diagnostic.code, diagnostic.path))
+            .collect()
+    }
+
+    pub(crate) fn assert_production_accepted(label: &str, text: &str) {
+        assert_eq!(
+            findings_of(text),
+            Vec::<(String, String)>::new(),
+            "{label}: dev findings"
+        );
+        assert_eq!(
+            offline_findings_of(text),
+            Vec::<(String, String)>::new(),
+            "{label}: offline findings"
+        );
+        let (_directory, path) = written(text);
+        assert!(
+            RuntimeConfig::load(&path, TEST_PRODUCTION).is_ok(),
+            "{label}: production load"
+        );
+        assert!(
+            RuntimeConfig::load_without_substitution(&path, TEST_PRODUCTION).is_ok(),
+            "{label}: load without substitution"
+        );
+    }
+
+    pub(crate) fn assert_production_refused(
+        label: &str,
+        text: &str,
+        expected_code: &str,
+        expected_path: &str,
+    ) {
+        let expected = [(expected_code.to_owned(), expected_path.to_owned())];
+        assert_eq!(findings_of(text), expected, "{label}: dev findings");
+        assert_eq!(
+            offline_findings_of(text),
+            expected,
+            "{label}: offline findings"
+        );
+        let (_directory, path) = written(text);
+        assert!(
+            RuntimeConfig::load(&path, TEST_PRODUCTION).is_err(),
+            "{label}: production load"
+        );
+    }
+
+    #[test]
+    fn call_context_is_optional_without_functions() {
+        assert_production_accepted("no functions and no callContext", &document());
+    }
+
+    #[test]
+    fn call_context_is_allowed_without_functions() {
+        let base = document();
+        assert_eq!(offline_findings_of(&base), Vec::<(String, String)>::new());
+        let text = with_call_context(&base, "  signingKeyRef: secret:file/call-context-key\n");
+        assert_production_accepted("callContext without functions", &text);
+    }
+
+    #[test]
+    fn call_context_signing_key_requires_a_file_secret_provider() {
+        let base = document();
+        assert_eq!(offline_findings_of(&base), Vec::<(String, String)>::new());
+
+        let env_ref = with_call_context(&base, "  signingKeyRef: secret:env/CALL_CONTEXT_KEY\n");
+        assert_production_refused(
+            "env secret ref",
+            &env_ref,
+            &code("call-context-key-file-required"),
+            "/callContext/signingKeyRef",
+        );
+
+        let env_only_base = base
+            .replace("  file:\n    root: /run/secrets\n", "")
+            .replace("secret:file/citizen-secret", "secret:env/CITIZEN_SECRET")
+            .replace("secret:file/staff-secret", "secret:env/STAFF_SECRET");
+        assert_eq!(
+            offline_findings_of(&env_only_base),
+            Vec::<(String, String)>::new()
+        );
+        let undeclared_file = with_call_context(
+            &env_only_base,
+            "  signingKeyRef: secret:file/call-context-key\n",
+        );
+        assert_production_refused(
+            "undeclared file provider",
+            &undeclared_file,
+            &code("undeclared-secret-provider"),
+            "/callContext/signingKeyRef",
+        );
+    }
+
+    #[test]
+    fn call_context_signing_key_refuses_reused_signer_references() {
+        let sign_in_base = external_sign_in(&document(), "citizen", "https://identity.example")
+            .replace(
+                "clientSecretRef: secret:file/citizen-secret",
+                "clientSigningKeyRef: secret:file/citizen-sign-in-key",
+            );
+        let product_tokens_base =
+            external_sign_in(&document(), "citizen", "https://identity.example");
+        let service_base = without_call_context(&functions_with_signing_identity());
+        let preview_product_base =
+            without_call_context(&super::functions::tests::development_service_keys());
+
+        let expected = code("reused-sign-in-key-reference");
+        for (label, base, reused_ref, production) in [
+            (
+                "service-identity",
+                &service_base,
+                "secret:file/service-key",
+                true,
+            ),
+            (
+                "sign-in-client",
+                &sign_in_base,
+                "secret:file/citizen-sign-in-key",
+                true,
+            ),
+            (
+                "product-tokens",
+                &product_tokens_base,
+                "secret:file/citizen-exchange-key",
+                true,
+            ),
+            (
+                "preview-product-signing",
+                &preview_product_base,
+                "secret:file/review-key",
+                false,
+            ),
+        ] {
+            let reused = with_call_context(base, &format!("  signingKeyRef: {reused_ref}\n"));
+            assert_eq!(
+                findings_of(&reused),
+                [(expected.clone(), "/callContext/signingKeyRef".to_owned())],
+                "{label}: dev findings for reused ref"
+            );
+            assert!(load(&reused).is_err(), "{label}: dev load for reused ref");
+            if production {
+                assert_production_refused(label, &reused, &expected, "/callContext/signingKeyRef");
+            }
+
+            let distinct = format!("{base}{CALL_CONTEXT_BLOCK}");
+            assert_eq!(
+                findings_of(&distinct),
+                Vec::<(String, String)>::new(),
+                "{label}: dedicated callContext key must pass"
+            );
+            assert!(
+                load(&distinct).is_ok(),
+                "{label}: startup load with dedicated callContext key"
+            );
+        }
+    }
+
+    #[test]
+    fn call_context_refuses_missing_key_and_unknown_member() {
+        let base = document();
+        assert_eq!(offline_findings_of(&base), Vec::<(String, String)>::new());
+
+        for (label, text, expected_code, expected_path) in [
+            (
+                "empty object",
+                format!("{base}callContext: {{}}\n"),
+                "config.missing-key",
+                "/callContext",
+            ),
+            (
+                "unknown member",
+                with_call_context(
+                    &base,
+                    "  signingKeyRef: secret:file/call-context-key\n  extraMember: true\n",
+                ),
+                "config.unknown-key",
+                "/callContext/extraMember",
+            ),
+        ] {
+            assert_production_refused(label, &text, expected_code, expected_path);
+        }
+    }
+
+    #[test]
+    fn call_context_refuses_null_substitution_and_inline_values() {
+        let base = document();
+        assert_eq!(offline_findings_of(&base), Vec::<(String, String)>::new());
+
+        for (label, text, expected_code, expected_path) in [
+            (
+                "null object",
+                format!("{base}callContext: null\n"),
+                "config.null-value",
+                "/callContext",
+            ),
+            (
+                "empty value",
+                format!("{base}callContext:\n"),
+                "config.null-value",
+                "/callContext",
+            ),
+            (
+                "null signingKeyRef",
+                with_call_context(&base, "  signingKeyRef: null\n"),
+                "config.null-value",
+                "/callContext/signingKeyRef",
+            ),
+            (
+                "env substitution in signingKeyRef",
+                with_call_context(&base, "  signingKeyRef: '${SECRET_REF}'\n"),
+                "config.substitution-not-allowed",
+                "/callContext/signingKeyRef",
+            ),
+        ] {
+            assert_production_refused(label, &text, expected_code, expected_path);
+        }
+
+        const CANARY: &str = "inline-call-context-canary";
+        let inline = with_call_context(&base, &format!("  signingKeyRef: '{CANARY}'\n"));
+        assert_production_refused(
+            "inline secret value",
+            &inline,
+            "config.invalid-value",
+            "/callContext/signingKeyRef",
+        );
+        let error = load(&inline).expect_err("inline secret must fail");
+        assert!(!error.to_string().contains(CANARY));
     }
 }

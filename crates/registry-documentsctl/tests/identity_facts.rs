@@ -296,7 +296,6 @@ fn check_lists_the_explicit_settings_right_after_the_posture() {
         "--format",
         "json",
         "check",
-        "--project",
         path(&project),
         "--runtime-config",
         path(&runtime),
@@ -454,7 +453,7 @@ fn a_standard_scope_name_is_refused_when_the_project_is_checked() {
         ),
     )
     .unwrap();
-    let checked = documentsctl(&["check", "--project", path(&project)]);
+    let checked = documentsctl(&["check", path(&project)]);
     assert!(!checked.status.success());
     let output = format!(
         "{}{}",
@@ -479,7 +478,6 @@ fn check_reports_an_empty_list_for_a_read_file_and_none_for_one_never_decoded() 
             "--format",
             "json",
             "check",
-            "--project",
             path(&project),
             "--runtime-config",
             path(runtime),

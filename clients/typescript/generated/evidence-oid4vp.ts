@@ -1,5 +1,5 @@
 // Generated for Stack version 0.60.0, client version 0.60.0.
-// Source SHA-256 9e61dcd5b9a361f182f518aa76471e2efc098de582d5380edc145355991cba6f
+// Source SHA-256 519b6346534c54cd1d231934a859ed8e65acf325243da9eec901e3dcbc9f518b
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
@@ -12,7 +12,7 @@ export type Schema_Jwks = ({ "keys": (Array<({ "alg": "EdDSA"; "crv": "Ed25519";
 export type Schema_OAuthError = ({ "error": ("invalid_request" | "temporarily_unavailable") })
 export type Schema_OAuthRateLimit = ({ "error": "temporarily_unavailable"; "failedCheck"?: "rate-limit" })
 export type Schema_Principal = ({ "issuer": (string); "subject": (string) })
-export type Schema_Problem = ({ "detail"?: (string); "failedCheck"?: (string); "status": (number); "title": (string); "type": (string) })
+export type Schema_Problem = ({ "code"?: (string); "detail"?: (string); "failedCheck"?: (string); "status": (number); "title": (string); "type": (string) })
 export type Schema_ReadRequest = ({ "principal": Schema_Principal; "reference": (string) })
 export type Schema_ReadResponse = ({ "context": ({ "clientId": (string); "createdBy": Schema_Principal; "nonce": (string); "policyId": (string); "receivedAt": (string); "responseKeyThumbprint": (string); "responseUri": (string) }); "presentation": (Record<string, (Array<(string)>)>) })
 export type Schema_ReadinessResponse = ({ "developmentSettings"?: (Array<({ "code": (string); "pointer"?: (string) })>); "posture"?: ("development" | "production"); "status": ("ready" | "not_ready") })
@@ -41,7 +41,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/OAuthError", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"enum\":[\"invalid_request\",\"temporarily_unavailable\"]}},\"required\":[\"error\"],\"type\":\"object\"}")],
   ["/components/schemas/OAuthRateLimit", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"const\":\"temporarily_unavailable\"},\"failedCheck\":{\"const\":\"rate-limit\"}},\"required\":[\"error\"],\"type\":\"object\"}")],
   ["/components/schemas/Principal", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"issuer\":{\"type\":\"string\"},\"subject\":{\"type\":\"string\"}},\"required\":[\"issuer\",\"subject\"],\"type\":\"object\"}")],
-  ["/components/schemas/Problem", JSON.parse("{\"properties\":{\"detail\":{\"type\":\"string\"},\"failedCheck\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"}},\"required\":[\"type\",\"title\",\"status\"],\"type\":\"object\"}")],
+  ["/components/schemas/Problem", JSON.parse("{\"properties\":{\"code\":{\"type\":\"string\"},\"detail\":{\"type\":\"string\"},\"failedCheck\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"}},\"required\":[\"type\",\"title\",\"status\"],\"type\":\"object\"}")],
   ["/components/schemas/ReadRequest", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"principal\":{\"$ref\":\"/components/schemas/Principal\"},\"reference\":{\"type\":\"string\"}},\"required\":[\"reference\",\"principal\"],\"type\":\"object\"}")],
   ["/components/schemas/ReadResponse", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"context\":{\"additionalProperties\":false,\"properties\":{\"clientId\":{\"type\":\"string\"},\"createdBy\":{\"$ref\":\"/components/schemas/Principal\"},\"nonce\":{\"type\":\"string\"},\"policyId\":{\"type\":\"string\"},\"receivedAt\":{\"type\":\"string\"},\"responseKeyThumbprint\":{\"type\":\"string\"},\"responseUri\":{\"type\":\"string\"}},\"required\":[\"nonce\",\"clientId\",\"responseUri\",\"responseKeyThumbprint\",\"policyId\",\"createdBy\",\"receivedAt\"],\"type\":\"object\"},\"presentation\":{\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"}},\"required\":[\"presentation\",\"context\"],\"type\":\"object\"}")],
   ["/components/schemas/ReadinessResponse", JSON.parse("{\"additionalProperties\":false,\"else\":{\"maxProperties\":1},\"if\":{\"properties\":{\"status\":{\"const\":\"ready\"}}},\"properties\":{\"developmentSettings\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"code\":{\"type\":\"string\"},\"pointer\":{\"type\":\"string\"}},\"required\":[\"code\"],\"type\":\"object\"},\"type\":\"array\"},\"posture\":{\"enum\":[\"development\",\"production\"]},\"status\":{\"enum\":[\"ready\",\"not_ready\"]}},\"required\":[\"status\"],\"then\":{\"required\":[\"posture\",\"developmentSettings\"]},\"type\":\"object\"}")],

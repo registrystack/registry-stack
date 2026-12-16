@@ -37,6 +37,11 @@ use registry_platform_crypto::{
     PrivateJwk,
 };
 use registry_platform_httputil::FetchUrlPolicy;
+use registry_platform_oidc::call_context::{
+    ActingForContext, CallContextCall, CallContextFunction, CallContextPerson, CallContextSigner,
+    CallContextSigningInput, CallContextVerificationError, CallContextVerifier, SignedCallContext,
+    ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
 use registry_platform_oidc::{
     access_token_typ_set, ActorKind, ClaimNames, DeclaredKinds, JwksFetcher, JwksFetcherConfig,
     OidcError, TokenVerifier, TokenVerifierConfig,
@@ -1603,6 +1608,12 @@ async fn openapi_lists_parties_for_non_delegated_service_and_agent_principals() 
             .await;
         assert_eq!(response.status(), StatusCode::OK, "{caller}");
         let document = body_json(response).await;
+        assert!(
+            document["paths"]
+                .get(registry_platform_oidc::mandate::MANDATE_CHECK_PATH)
+                .is_none(),
+            "{caller} has no mandate grant"
+        );
         let path = document["paths"].get("/v1/acting-for/parties");
         let schema = document["components"]["schemas"].get("BRegActingForPartiesPageV1");
         if let Some(path) = path {
@@ -1615,20 +1626,18 @@ async fn openapi_lists_parties_for_non_delegated_service_and_agent_principals() 
             let schema = schema.unwrap_or_else(|| {
                 panic!("advertised parties path must declare BRegActingForPartiesPageV1 ({caller})")
             });
-            let mut required = schema["required"]
-                .as_array()
-                .expect("BRegActingForPartiesPageV1.required is an array")
-                .iter()
-                .map(|value| value.as_str().expect("required field name is a string"))
-                .collect::<Vec<_>>();
-            required.sort_unstable();
+            assert_eq!(schema["additionalProperties"], false, "{caller}: {schema}");
             assert_eq!(
-                required,
-                ["pageInfo", "parties", "register"],
+                schema["required"],
+                json!(["register", "parties", "pageInfo"]),
                 "{caller}: {schema}"
             );
             assert_eq!(
                 schema["properties"]["register"]["type"], "string",
+                "{caller}: {schema}"
+            );
+            assert_eq!(
+                schema["properties"]["parties"]["items"]["additionalProperties"], false,
                 "{caller}: {schema}"
             );
             for (location, properties) in [
@@ -1656,6 +1665,153 @@ async fn openapi_lists_parties_for_non_delegated_service_and_agent_principals() 
         assert_eq!(schema.is_some(), path.is_some(), "{caller}");
     }
     assert_eq!(advertised_to, ["service", "agent"]);
+}
+
+#[tokio::test]
+async fn served_openapi_describes_the_mandate_check_for_a_mandate_only_service() {
+    use registry_platform_oidc::mandate::{MANDATE_CHECK_PATH, MAX_REQUEST_BYTES};
+
+    let source = include_str!("../../../products/breg/examples/guardian-for-child/registry.yaml")
+        .replace(
+            "accessProfiles:",
+            r#"accessProfiles:
+  checker:
+    principalClaim: sub
+    actorKind: service
+    requesterClients: [agent-client]
+    requiredScopes: [registry:mandates:check]
+    permissions:
+      mandateChecks: [guardianship]"#,
+        );
+    let harness =
+        contextual_harness_with(&source, AuthorityClaimConfig::new("sub", None), None).await;
+    let mut claims = json!({
+        "aud": AUDIENCE, "sub": PRINCIPAL, "azp": "agent-client",
+        "registry_actor_kind": "service", "scope": "registry:mandates:check"
+    });
+    let token = harness.idp.mint_token(claims.clone());
+    let response = harness.send("/openapi.json", &[bearer(&token)], None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let served = body_json(response).await;
+    assert!(served["paths"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .all(|path| !path.starts_with("/v1/records/")));
+    let artifact = harness
+        .registry
+        .artifacts()
+        .get("generated/openapi.json")
+        .unwrap();
+    let generated: Value = serde_json::from_slice(&artifact.bytes).unwrap();
+    let operation = &served["paths"][MANDATE_CHECK_PATH]["post"];
+    assert_eq!(operation["x-registry-maximumBytes"], MAX_REQUEST_BYTES);
+    assert_eq!(operation, &generated["paths"][MANDATE_CHECK_PATH]["post"]);
+    assert_eq!(
+        served["components"]["schemas"]["Problem"],
+        generated["components"]["schemas"]["Problem"]
+    );
+    for document in [&generated, &served] {
+        assert_mandate_schemas(document);
+    }
+
+    claims["scope"] = json!("registry.read");
+    let missing_scope = harness.idp.mint_token(claims);
+    for (path, credential) in [
+        ("/openapi.json", &missing_scope),
+        ("/openapi.json?accessProfile=registrar", &token),
+    ] {
+        let response = harness.send(path, &[bearer(credential)], None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(body_json(response).await["code"], "resource.not-found");
+    }
+}
+
+fn assert_mandate_schemas(document: &Value) {
+    use registry_platform_oidc::mandate::{
+        Mandate, MandateActor, MandateBasis, MandateCheckAnswer, MandateCheckRequest,
+        MandateOperation, MANDATE_CHECK_PATH,
+    };
+
+    let operation = &document["paths"][MANDATE_CHECK_PATH]["post"];
+    let validator = |body: &Value| {
+        let mut schema = body["content"]["application/json"]["schema"].clone();
+        schema["components"] = document["components"].clone();
+        jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap()
+    };
+    let request = validator(&operation["requestBody"]);
+    let mut check = MandateCheckRequest {
+        basis: MandateBasis::PersonContext,
+        actor: MandateActor {
+            issuer: "urn:synthetic:issuer".to_owned(),
+            subject: "guardian".to_owned(),
+        },
+        party: RECORD_ID.parse().unwrap(),
+        mandate_source: registry_platform_yaml::LocalId::new("guardianship").unwrap(),
+        operation: MandateOperation::Read,
+        context: Some("synthetic.context.value".to_owned()),
+    };
+    for action in [
+        MandateOperation::List,
+        MandateOperation::Read,
+        MandateOperation::Download,
+    ] {
+        check.operation = action;
+        assert!(request.is_valid(&json!(check)), "{action:?}");
+    }
+    for (field, value) in [
+        ("operation", json!("update")),
+        ("party", json!("ABCDEF00-0000-4000-8000-000000000001")),
+        ("mandateSource", json!("a".repeat(65))),
+        ("extra", json!(true)),
+    ] {
+        let mut invalid = json!(check);
+        invalid[field] = value;
+        assert!(!request.is_valid(&invalid), "{field}");
+    }
+    let mut extra = json!(check);
+    extra["actor"]["extra"] = json!(true);
+    assert!(!request.is_valid(&extra));
+    check.context = None;
+    assert!(!request.is_valid(&json!(check)));
+    check.basis = MandateBasis::ServiceStated;
+    assert!(request.is_valid(&json!(check)));
+    check.context = Some("synthetic.context.value".to_owned());
+    assert!(!request.is_valid(&json!(check)));
+
+    let answer = validator(&operation["responses"]["200"]);
+    let mandate = Mandate {
+        source: check.mandate_source,
+        record_id: ACTOR_ID.parse().unwrap(),
+        revision: 3,
+        valid_until: Some("2030-01-01T00:00:00Z".to_owned()),
+        copy_age_seconds: Some(2),
+    };
+    let mut allowed = json!(MandateCheckAnswer::Allowed { mandate });
+    assert!(answer.is_valid(&allowed));
+    for (field, value) in [
+        ("revision", json!(0)),
+        ("copyAgeSeconds", json!(-1)),
+        ("validUntil", json!("2030-01-01T01:00:00+01:00")),
+    ] {
+        let mut invalid = allowed.clone();
+        invalid["mandate"][field] = value;
+        assert!(!answer.is_valid(&invalid), "{field}");
+    }
+    let mut extra = allowed.clone();
+    extra["mandate"]["extra"] = json!(true);
+    assert!(!answer.is_valid(&extra));
+    let row = allowed["mandate"].as_object_mut().unwrap();
+    row.remove("validUntil");
+    row.remove("copyAgeSeconds");
+    assert!(answer.is_valid(&allowed));
+    assert!(answer.is_valid(&json!(MandateCheckAnswer::Refused {})));
+    assert!(!answer.is_valid(&json!({"outcome": "allowed"})));
+    allowed["outcome"] = json!("refused");
+    assert!(!answer.is_valid(&allowed));
 }
 
 async fn delegated_read_status(harness: &Harness, token: &str) -> StatusCode {
@@ -4280,13 +4436,17 @@ struct TwoIssuers {
 
 impl TwoIssuers {
     async fn new() -> Self {
-        Self::with_ids("first", "partner").await
+        Self::with_ids("first", "partner", None).await
     }
 
     /// The two entries under the ids `first_id` and `partner_id`, given to
     /// the authenticator in id order, as the runtime file lists them.
-    async fn with_ids(first_id: &str, partner_id: &str) -> Self {
-        Self::with_source_and_profiles(PROJECT, first_id, partner_id, None, None).await
+    async fn with_ids(
+        first_id: &str,
+        partner_id: &str,
+        verifier: Option<CallContextVerifier>,
+    ) -> Self {
+        Self::with_source_and_profiles(PROJECT, first_id, partner_id, None, None, verifier).await
     }
 
     async fn with_source_and_profiles(
@@ -4295,6 +4455,7 @@ impl TwoIssuers {
         partner_id: &str,
         first_profiles: Option<&[&str]>,
         partner_profiles: Option<&[&str]>,
+        verifier: Option<CallContextVerifier>,
     ) -> Self {
         let project = parse_project_yaml(source.as_bytes()).expect("project parses");
         let registry = Arc::new(
@@ -4329,7 +4490,8 @@ impl TwoIssuers {
             },
             authority_claims(),
         )
-        .expect("two issuer entries build one authenticator");
+        .expect("two issuer entries build one authenticator")
+        .with_call_context_verifier(verifier);
         let records = Arc::new(RecordingReadService::default());
         let service = Arc::new(HttpService::new(
             Arc::clone(&registry),
@@ -4347,20 +4509,85 @@ impl TwoIssuers {
     }
 
     async fn get(&self, uri: &str, token: &str) -> axum::response::Response {
-        let request = Request::builder()
-            .uri(uri)
-            .header(AUTHORIZATION, bearer(token))
-            .body(Body::empty())
-            .expect("request");
+        self.send_with_context(Request::get(uri), token, &[]).await
+    }
+
+    async fn read(&self, token: &str) -> axum::response::Response {
+        self.read_with_context(token, &[], None).await
+    }
+
+    async fn read_with_context(
+        &self,
+        token: &str,
+        contexts: &[&str],
+        party: Option<&str>,
+    ) -> axum::response::Response {
+        let mut request = Request::get(CASE_READ);
+        if let Some(party) = party {
+            request = request.header(ACTING_FOR_HEADER, party);
+        }
+        self.send_with_context(request, token, contexts).await
+    }
+
+    // The missing '=' reaches query validation only if admission lets the
+    // statement through. An ordinary grant would itself refuse the statement.
+    async fn statement_with_invalid_query(
+        &self,
+        token: &str,
+        party: &str,
+        context: Option<&str>,
+    ) -> axum::response::Response {
+        let request = Request::get(format!("{CASE_READ}&select"))
+            .header(ACTING_FOR_HEADER, party)
+            .header(ACTING_FOR_ACTOR_HEADER, ACTOR_ID);
+        let response = self
+            .send_with_context(request, token, context.as_slice())
+            .await;
+        assert_eq!(self.reads(), 0);
+        response
+    }
+
+    async fn send_with_context(
+        &self,
+        request: axum::http::request::Builder,
+        token: &str,
+        contexts: &[&str],
+    ) -> axum::response::Response {
+        let mut request = request.header(AUTHORIZATION, bearer(token));
+        for context in contexts {
+            request = request.header(TXN_TOKEN_HEADER, *context);
+        }
         self.app
             .clone()
-            .oneshot(request)
+            .oneshot(request.body(Body::empty()).expect("request"))
             .await
             .expect("router responds")
     }
 
-    async fn read(&self, token: &str) -> axum::response::Response {
-        self.get(CASE_READ, token).await
+    async fn assert_invalid_context(
+        &self,
+        token: &str,
+        contexts: &[&str],
+        party: Option<&str>,
+        expected: CallContextVerificationError,
+    ) {
+        let response = self.read_with_context(token, contexts, party).await;
+        self.assert_context_refusal(response, expected).await;
+    }
+
+    async fn assert_context_refusal(
+        &self,
+        response: axum::response::Response,
+        expected: CallContextVerificationError,
+    ) {
+        assert_eq!(
+            (response.status(), self.reads()),
+            (StatusCode::BAD_REQUEST, 0)
+        );
+        let note = refusal_note(&response);
+        assert_eq!(note.check, expected.failed_check());
+        assert_eq!(note.remedy, Some(expected.reason()));
+        assert_eq!(body_json(response).await["code"], "call-context.invalid");
     }
 
     fn reads(&self) -> usize {
@@ -4439,7 +4666,7 @@ async fn a_token_from_each_configured_issuer_is_verified_under_its_own_rules() {
 #[tokio::test]
 async fn with_two_issuer_entries_each_caller_carries_its_own_issuer_into_the_request() {
     for (first_id, partner_id) in [("first", "partner"), ("zeta", "alpha")] {
-        let harness = TwoIssuers::with_ids(first_id, partner_id).await;
+        let harness = TwoIssuers::with_ids(first_id, partner_id, None).await;
         let first = harness.read(&first_token(&harness, AUDIENCE, "JWT")).await;
         assert_eq!(first.status(), StatusCode::OK);
         let partner = harness
@@ -4529,6 +4756,7 @@ async fn parties_list_names_the_register_the_bearer_was_accepted_for() {
             partner_id,
             Some(&["public"]),
             Some(&["caseworker"]),
+            None,
         )
         .await;
 
@@ -4771,6 +4999,316 @@ async fn parties_list_names_register_on_populated_pages_and_refuses_bare_claims(
     );
 }
 
+// The partner accepts the second audience. The first is also configured,
+// but only for the other issuer.
+fn partner_service_token(harness: &TwoIssuers, jti: &str) -> String {
+    issued_token_with(
+        &harness.partner.issuer(),
+        PARTNER_AUDIENCE,
+        "at+jwt",
+        fixtures::ED25519_ROTATED_PRIVATE_JWK,
+        PARTNER_KID,
+        json!({"aud": [AUDIENCE, PARTNER_AUDIENCE], "sub": "case-service", "jti": jti}),
+    )
+}
+
+async fn context_harness() -> (TwoIssuers, CallContextSigner) {
+    let signer = CallContextSigner::from_private_jwk(
+        "https://session.example.test",
+        registry_platform_testing::access_token_test_key(Algorithm::ES256),
+    )
+    .unwrap();
+    let keys = serde_json::to_vec(&json!({"keys": [signer.public_jwk()]})).unwrap();
+    let verifier = CallContextVerifier::from_jwks_bytes(signer.trust_domain(), &keys).unwrap();
+    let harness = TwoIssuers::with_ids("first", "partner", Some(verifier)).await;
+    (harness, signer)
+}
+
+async fn service_swap(audience: &str) -> (TwoIssuers, String, SignedCallContext) {
+    let (harness, signer) = context_harness().await;
+    let token = partner_service_token(&harness, "original");
+    let input = CallContextSigningInput {
+        call_id: uuid::Uuid::new_v4().simple().to_string(),
+        audience: audience.to_owned(),
+        call: CallContextCall::PersonFunction {
+            person: CallContextPerson {
+                sign_in_issuer: harness.first.issuer(),
+                subject: "signed-in-person".to_owned(),
+                sign_in: "citizen".to_owned(),
+            },
+            function: CallContextFunction {
+                function: "read-case".to_owned(),
+                service: "portal".to_owned(),
+                declaration_digest: format!("sha256:{}", "a".repeat(64)),
+            },
+            service_role: Some("reader".to_owned()),
+            acting_for: None,
+        },
+    };
+    let context = signer.sign(&input, &token, 60).await.unwrap();
+    (harness, token, context)
+}
+
+#[tokio::test]
+async fn direct_context_for_a_person_keeps_the_service_bearers_principal_and_issuer() {
+    let (harness, token, context) = service_swap(PARTNER_AUDIENCE).await;
+    assert_eq!(harness.read(&token).await.status(), StatusCode::OK);
+    let response = harness
+        .read_with_context(&token, &[context.as_str()], None)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(harness.read(&token).await.status(), StatusCode::OK);
+    let requests = harness.records.requests.lock().expect("record requests");
+    assert_eq!(requests.len(), 3);
+    let bare = &requests[0].context;
+    let signed = &requests[1].context;
+    assert!(signed != bare, "the signed read lost its audit context");
+    assert!(
+        bare == &requests[2].context,
+        "the next read inherited context"
+    );
+    assert!(signed.principal() == Some(PRINCIPAL));
+    assert!(signed.caller_issuer() == Some(harness.partner.issuer().as_str()));
+    assert!(signed.selected_profile() == bare.selected_profile());
+    assert!(signed.purpose() == bare.purpose());
+    assert!(signed.row_boundaries() == bare.row_boundaries());
+    assert!(signed.acting_for().is_none());
+    assert!(signed.task_grant().is_none());
+}
+
+#[tokio::test]
+async fn context_binds_to_the_audience_of_the_verifying_issuer_entry() {
+    let (harness, token, context) = service_swap(AUDIENCE).await;
+    harness
+        .assert_invalid_context(
+            &token,
+            &[context.as_str()],
+            None,
+            CallContextVerificationError::TargetAudienceMismatch,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn direct_context_binds_to_the_exact_bearer_even_for_the_same_service() {
+    let (harness, _, context) = service_swap(PARTNER_AUDIENCE).await;
+    let other = partner_service_token(&harness, "replacement");
+    harness
+        .assert_invalid_context(
+            &other,
+            &[context.as_str()],
+            None,
+            CallContextVerificationError::AccessTokenHashMismatch,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn direct_context_refuses_duplicate_headers_even_when_identical() {
+    let (harness, token, context) = service_swap(PARTNER_AUDIENCE).await;
+    harness
+        .assert_invalid_context(
+            &token,
+            &[context.as_str(), context.as_str()],
+            None,
+            CallContextVerificationError::DuplicateHeader,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn direct_context_refuses_a_malformed_token_with_a_verifier() {
+    let (harness, token, _) = service_swap(PARTNER_AUDIENCE).await;
+    harness
+        .assert_invalid_context(
+            &token,
+            &["malformed"],
+            None,
+            CallContextVerificationError::MalformedToken,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn direct_context_is_ignored_without_a_verifier() {
+    let harness = TwoIssuers::new().await;
+    let token = partner_service_token(&harness, "original");
+    let response = harness
+        .read_with_context(&token, &["malformed"], None)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(harness.reads(), 1);
+}
+
+const PARTY: &str = "00000000-0000-4000-8000-0000000000bb";
+
+async fn page_party(register: &str) -> (TwoIssuers, String, SignedCallContext) {
+    let (harness, signer) = context_harness().await;
+    let token = issued_token_with(
+        &harness.partner.issuer(),
+        PARTNER_AUDIENCE,
+        "at+jwt",
+        fixtures::ED25519_ROTATED_PRIVATE_JWK,
+        PARTNER_KID,
+        json!({"sub": PRINCIPAL, "registry_actor_kind": "human"}),
+    );
+    let input = CallContextSigningInput {
+        call_id: uuid::Uuid::new_v4().simple().to_string(),
+        audience: PARTNER_AUDIENCE.to_owned(),
+        call: CallContextCall::DirectPageParty {
+            person: CallContextPerson {
+                sign_in_issuer: harness.partner.issuer(),
+                subject: PRINCIPAL.to_owned(),
+                sign_in: "citizen".to_owned(),
+            },
+            acting_for: ActingForContext {
+                register: register.to_owned(),
+                party: PARTY.to_owned(),
+            },
+        },
+    };
+    let context = signer.sign(&input, &token, 60).await.unwrap();
+    (harness, token, context)
+}
+
+#[tokio::test]
+async fn a_statement_with_a_verified_context_is_not_accepted() {
+    let (harness, token, context) = page_party(PARTNER_AUDIENCE).await;
+    let response = harness
+        .statement_with_invalid_query(&token, PARTY, Some(context.as_str()))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(response).await["code"],
+        "request.acting-for-statement-not-accepted"
+    );
+}
+
+#[tokio::test]
+async fn a_statement_whose_party_differs_from_the_signed_party_is_an_invalid_context() {
+    let (harness, token, context) = page_party(PARTNER_AUDIENCE).await;
+    let response = harness
+        .statement_with_invalid_query(&token, RECORD_ID, Some(context.as_str()))
+        .await;
+    harness
+        .assert_context_refusal(
+            response,
+            CallContextVerificationError::ActingForPartyMismatch,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_statement_with_a_malformed_context_checks_the_bearer_first() {
+    let (harness, _) = context_harness().await;
+    let response = harness
+        .statement_with_invalid_query("invalid", PARTY, Some("malformed"))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(response).await["code"], "authentication.refused");
+
+    let token = partner_service_token(&harness, "original");
+    let response = harness
+        .statement_with_invalid_query(&token, PARTY, Some("malformed"))
+        .await;
+    harness
+        .assert_context_refusal(response, CallContextVerificationError::MalformedToken)
+        .await;
+}
+
+#[tokio::test]
+async fn a_statement_without_a_context_key_ignores_the_txn_token() {
+    let harness = TwoIssuers::new().await;
+    let token = partner_service_token(&harness, "original");
+    for context in [None, Some("malformed")] {
+        let response = harness
+            .statement_with_invalid_query(&token, PARTY, context)
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(response).await["code"], "query.invalid");
+    }
+}
+
+// The caseworker grant has no membership boundary. Passing context verification
+// must still leave the route to refuse a party under that grant.
+#[tokio::test]
+async fn breg_bare_party_header_keeps_0_59_path_with_context_key_configured() {
+    let (harness, _) = context_harness().await;
+    let token = partner_token(&harness, PARTNER_AUDIENCE, "at+jwt");
+    let response = harness.read_with_context(&token, &[], Some(PARTY)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(response).await["code"],
+        "request.acting-for-not-applicable"
+    );
+    assert_eq!(harness.reads(), 0);
+}
+
+#[tokio::test]
+async fn breg_context_without_party_but_header_present_is_invalid() {
+    let (harness, token, context) = service_swap(PARTNER_AUDIENCE).await;
+    harness
+        .assert_invalid_context(
+            &token,
+            &[context.as_str()],
+            Some(PARTY),
+            CallContextVerificationError::UnexpectedActingForHeader,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn breg_context_party_requires_the_matching_header() {
+    let (harness, token, context) = page_party(PARTNER_AUDIENCE).await;
+    harness
+        .assert_invalid_context(
+            &token,
+            &[context.as_str()],
+            None,
+            CallContextVerificationError::MissingActingForHeader,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn breg_context_party_must_match_the_header_uuid() {
+    let (harness, token, context) = page_party(PARTNER_AUDIENCE).await;
+    harness
+        .assert_invalid_context(
+            &token,
+            &[context.as_str()],
+            Some(RECORD_ID),
+            CallContextVerificationError::ActingForPartyMismatch,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn breg_context_party_register_must_match_the_verifying_issuer_audience() {
+    let (harness, token, context) = page_party(AUDIENCE).await;
+    harness
+        .assert_invalid_context(
+            &token,
+            &[context.as_str()],
+            Some(PARTY),
+            CallContextVerificationError::ActingForRegisterMismatch,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn breg_context_matching_party_still_requires_an_applicable_grant() {
+    let (harness, token, context) = page_party(PARTNER_AUDIENCE).await;
+    let response = harness
+        .read_with_context(&token, &[context.as_str()], Some(PARTY))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(response).await["code"],
+        "request.acting-for-not-applicable"
+    );
+    assert_eq!(harness.reads(), 0);
+}
 /// Two issuers with one id would leave one of them checked under the
 /// other's rules, so the authenticator refuses them.
 #[tokio::test]

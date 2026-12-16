@@ -201,6 +201,30 @@ async fn authorize<'a>(
     Ok((action, addition_slot, authority))
 }
 
+pub(super) async fn visibility_refusal(
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    authority: &ProposalAuthority,
+    method: HttpMethod,
+    correlation: &RequestCorrelation,
+    error: MutationError,
+) -> Response {
+    match error {
+        MutationError::ActingForNotApplicable
+        | MutationError::ActingForNotHeld
+        | MutationError::AuthorizationRefused(_) => {
+            super::proposals::admitted_http_refusal(
+                mutations,
+                authority,
+                method,
+                correlation,
+                super::proposals::proposal_target_problem(error),
+            )
+            .await
+        }
+        error => super::proposals::proposal_target_problem(error),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn mutate(
     service: Arc<HttpService>,
@@ -247,16 +271,6 @@ async fn mutate(
     };
     if let Err(error) = mutations.proposal_visible(id, &authority).await {
         return match error {
-            MutationError::ActingForNotApplicable | MutationError::AuthorizationRefused(_) => {
-                super::proposals::admitted_http_refusal(
-                    mutations,
-                    &authority,
-                    mutation_method(removal, addition),
-                    &correlation,
-                    super::proposals::proposal_target_problem(error),
-                )
-                .await
-            }
             MutationError::MembershipPreconditionFailed => {
                 super::proposals::admitted_http_refusal_with(
                     mutations,
@@ -294,7 +308,16 @@ async fn mutate(
                 )
                 .await
             }
-            error => super::proposals::proposal_target_problem(error),
+            error => {
+                visibility_refusal(
+                    mutations,
+                    &authority,
+                    mutation_method(removal, addition),
+                    &correlation,
+                    error,
+                )
+                .await
+            }
         };
     }
     let Some(key) =

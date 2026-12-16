@@ -3,17 +3,21 @@
 //! Assembling the service from a loaded runtime file, and serving its
 //! public and private check listeners.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::middleware::map_response;
 use axum::Router;
 use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter};
-use registry_platform_config::LoadedRuntimeConfig;
+use registry_platform_config::{LoadedRuntimeConfig, SecretResolver};
+use registry_platform_crypto::PublicJwk;
 use registry_platform_httpsec::posture_mark;
 use registry_platform_httputil::PeerPolicy;
+use registry_platform_oidc::call_context::CallContextSigner;
 use registry_platform_posture::Posture;
 use registry_platform_ratelimit::token_bucket::{TokenBucketConfig, TokenBucketLimiter};
+use serde::Serialize;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -22,7 +26,7 @@ use crate::check::machine_door::machine_router;
 use crate::check::{carry_server_error, check_router, pass_router, review_router, Checker};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{describe_secret_failure, RateLimitConfig, RuntimeConfig};
-use crate::issuer::HttpIssuer;
+use crate::issuer::{dedicated_key, HttpIssuer};
 use crate::journal::{Journal, OpenWriter};
 use crate::public::{self, App};
 use crate::revoker;
@@ -67,6 +71,90 @@ const REAP_INTERVAL: Duration = Duration::from_secs(15);
 /// to reach the audit journal.
 const CALL_ENDS_GRACE: Duration = Duration::from_secs(5);
 
+const CALL_CONTEXT_SIGNING_KEY_FIELD: &str = "callContext.signingKeyRef";
+
+const NO_CALL_CONTEXT_KEY_LOG: &str =
+    "acting for a party is off because no call context signing key is configured";
+
+#[derive(Serialize)]
+struct PublicJwks<'a> {
+    keys: [&'a PublicJwk; 1],
+}
+
+fn secret_resolver(
+    loaded: &LoadedRuntimeConfig<RuntimeConfig>,
+) -> Result<SecretResolver, RuntimeError> {
+    loaded
+        .config
+        .secret_providers
+        .resolver(loaded.development.as_ref())
+        .map_err(|error| {
+            RuntimeError::Secret(describe_secret_failure(
+                "secretProviders",
+                "secret providers",
+                &error,
+            ))
+        })
+}
+
+fn load_call_context_signer(
+    config: &RuntimeConfig,
+    secrets: &SecretResolver,
+    reference: &str,
+    owners: &mut HashMap<String, String>,
+) -> Result<CallContextSigner, RuntimeError> {
+    let key = dedicated_key(secrets, CALL_CONTEXT_SIGNING_KEY_FIELD, reference, owners)?;
+    // `PrivateJwk::algorithm` infers ES256 for EC P-256 keys without an `alg`
+    // member, so require the explicit algorithm here before building the signer.
+    if key.kty != "EC" || key.crv.as_deref() != Some("P-256") || key.alg.as_deref() != Some("ES256")
+    {
+        return Err(RuntimeError::Secret(format!(
+            "{CALL_CONTEXT_SIGNING_KEY_FIELD} must hold an EC P-256 private signing JWK with alg ES256"
+        )));
+    }
+    if key.kid.as_deref().is_none_or(|kid| kid.trim().is_empty()) {
+        return Err(RuntimeError::Secret(format!(
+            "{CALL_CONTEXT_SIGNING_KEY_FIELD} must declare a non-empty kid"
+        )));
+    }
+    CallContextSigner::from_private_jwk(config.origin(), key)
+        .map_err(|error| RuntimeError::Secret(format!("{CALL_CONTEXT_SIGNING_KEY_FIELD}: {error}")))
+}
+
+/// Resolve `callContext.signingKeyRef` from a validated runtime file and
+/// serialize its public JWKS document as pretty-printed JSON ending with a
+/// newline.
+///
+/// Resolves no other secret or signer, opens no audit journal or listener, and
+/// makes no network call.
+pub fn call_context_public_jwks(
+    loaded: &LoadedRuntimeConfig<RuntimeConfig>,
+) -> Result<String, RuntimeError> {
+    let call_context = loaded.config.call_context.as_ref().ok_or_else(|| {
+        RuntimeError::Secret(format!(
+            "{CALL_CONTEXT_SIGNING_KEY_FIELD} is not configured"
+        ))
+    })?;
+    let secrets = secret_resolver(loaded)?;
+    let mut owners = HashMap::new();
+    let signer = load_call_context_signer(
+        &loaded.config,
+        &secrets,
+        call_context.signing_key_ref.as_str(),
+        &mut owners,
+    )?;
+    let mut document = serde_json::to_string_pretty(&PublicJwks {
+        keys: [signer.public_jwk()],
+    })
+    .map_err(|_| {
+        RuntimeError::Secret(format!(
+            "{CALL_CONTEXT_SIGNING_KEY_FIELD}: public JWKS could not be serialized"
+        ))
+    })?;
+    document.push('\n');
+    Ok(document)
+}
+
 fn limiter(rate: RateLimitConfig) -> Result<TokenBucketLimiter, RuntimeError> {
     TokenBucketLimiter::new(TokenBucketConfig {
         requests_per_minute: rate.requests_per_minute.get(),
@@ -105,17 +193,8 @@ impl Service {
         clock: Arc<dyn Clock>,
     ) -> Result<Self, RuntimeError> {
         let posture = loaded.posture.posture();
+        let secrets = secret_resolver(&loaded)?;
         let config = loaded.config;
-        let secrets = config
-            .secret_providers
-            .resolver(loaded.development.as_ref())
-            .map_err(|error| {
-                RuntimeError::Secret(describe_secret_failure(
-                    "secretProviders",
-                    "secret providers",
-                    &error,
-                ))
-            })?;
         let audit_reference = config.audit.key.hash_key_ref.as_str();
         let audit_key = secrets.resolve(audit_reference).map_err(|error| {
             RuntimeError::Secret(describe_secret_failure(
@@ -130,9 +209,21 @@ impl Service {
         .map_err(|error| RuntimeError::Audit(error.to_string()))?;
         drop(audit_key);
         let peer = PeerPolicy::from_posture(posture);
-        let (issuer, sign_in_keys) = HttpIssuer::new(&config, &secrets, peer)?;
+        let (issuer, mut key_owners) = HttpIssuer::new(&config, &secrets, peer)?;
+        let call_context_signer = config
+            .call_context
+            .as_ref()
+            .map(|call_context| {
+                load_call_context_signer(
+                    &config,
+                    &secrets,
+                    call_context.signing_key_ref.as_str(),
+                    &mut key_owners,
+                )
+            })
+            .transpose()?;
         let service_tokens =
-            crate::service_tokens::ServiceTokens::load(&config, &secrets, peer, &sign_in_keys)?;
+            crate::service_tokens::ServiceTokens::load(&config, &secrets, peer, &key_owners)?;
         let (ended, revoker) = revoker::channel(revoker::QUEUE_CAPACITY);
         let issuer = Arc::new(issuer.with_ended_sessions(ended.clone()));
 
@@ -185,9 +276,12 @@ impl Service {
                 reaper.reap();
             }
         });
-        let checker = Checker::new(config.clone(), store.clone(), issuer.clone())
+        let mut checker = Checker::new(config.clone(), store.clone(), issuer.clone())
             .with_service_tokens(service_tokens)
             .with_journal(journal.clone());
+        if let Some(signer) = call_context_signer {
+            checker = checker.with_call_context_signer(signer);
+        }
         // The private doors answer Envoy's HTTP check client, which drops a 5xx
         // answer whole, so each carries its own 5xx.
         let pass = config.pass_check_listener.map(|_| {
@@ -224,8 +318,12 @@ impl Service {
             grants: issuer,
             journal,
         });
+        let has_call_context_signer = checker.call_context_signer().is_some();
+        if !has_call_context_signer {
+            tracing::info!("{NO_CALL_CONTEXT_KEY_LOG}");
+        }
         Ok(Self {
-            public: public::router(app).layer(posture_mark(posture)),
+            public: public::router(app, has_call_context_signer).layer(posture_mark(posture)),
             check: check_router(checker)
                 .layer(map_response(carry_server_error))
                 .layer(posture_mark(posture)),
@@ -344,11 +442,20 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use std::io::{self, Write};
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::thread::{self, ThreadId};
 
+    use registry_platform_crypto::{generate_private_jwk, random_base64url, GeneratedKeyAlgorithm};
+    use serde_json::{json, Value};
+
     use super::*;
     use crate::clock::ManualClock;
+    use crate::config::tests::{
+        document, external_sign_in, functions_with_signing_identity, written, CALL_CONTEXT_BLOCK,
+        TEST_PRODUCTION,
+    };
+    use crate::issuer::tests::{fixture_key_document, write_fixture_secret};
     use crate::journal::{Action, Outcome};
 
     struct StallOnce {
@@ -433,5 +540,447 @@ mod tests {
             .await
             .expect("the original writer accepts new records");
         assert_eq!(observed.recv().await, Some(original));
+    }
+
+    fn fixture_secrets() -> (tempfile::TempDir, PathBuf, [String; 3]) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("secret directory");
+        let root = dir
+            .path()
+            .canonicalize()
+            .expect("canonical secret directory");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+            .expect("owner-only fixture directory");
+        let secrets = [
+            random_base64url(32).expect("fixture audit key"),
+            random_base64url(24).expect("fixture citizen secret"),
+            random_base64url(24).expect("fixture staff secret"),
+        ];
+        for (name, value) in [
+            ("audit-key", &secrets[0]),
+            ("citizen-secret", &secrets[1]),
+            ("staff-secret", &secrets[2]),
+        ] {
+            write_fixture_secret(&root, name, value);
+        }
+        (dir, root, secrets)
+    }
+
+    fn startup_document(base: &str, secrets_root: &Path) -> String {
+        assert!(
+            base.contains("root: /run/secrets")
+                && base.contains("hashKeyRef: secret:env/SESSION_AUDIT_KEY"),
+            "startup fixture must use the shared secret root and audit key placeholders"
+        );
+        base.replace(
+            "root: /run/secrets",
+            &format!("root: {}", secrets_root.display()),
+        )
+        .replace(
+            "hashKeyRef: secret:env/SESSION_AUDIT_KEY",
+            "hashKeyRef: secret:file/audit-key",
+        )
+    }
+
+    async fn build_service(text: &str) -> Result<Service, RuntimeError> {
+        let (_config_dir, config_path) = written(text);
+        let loaded = RuntimeConfig::load(&config_path, TEST_PRODUCTION)
+            .expect("startup fixture configuration loads");
+        let writer = AuditWriter::from_line_sink_without_posture(Box::new(io::sink()));
+        Service::build(loaded, Some(writer)).await
+    }
+
+    fn assert_value_free_diagnostic(
+        error: &str,
+        label: &str,
+        key_document: &Value,
+        raw: &str,
+        secrets: &[String],
+    ) {
+        assert!(
+            !error.contains(raw),
+            "diagnostic for {label} leaked raw JWK"
+        );
+        for field in ["d", "kid"] {
+            if let Some(value) = key_document
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+            {
+                assert!(
+                    !error.contains(value),
+                    "diagnostic for {label} leaked JWK {field}"
+                );
+            }
+        }
+        for secret in secrets {
+            assert!(
+                !error.contains(secret.as_str()),
+                "diagnostic for {label} leaked configured secret"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn context_key_sharing_another_signer_key_refuses_to_start() {
+        let (_dir, root, secrets) = fixture_secrets();
+        let signed = external_sign_in(
+            &functions_with_signing_identity(),
+            "citizen",
+            "https://identity.example",
+        )
+        .replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/citizen-key",
+        );
+        assert!(
+            signed.contains(CALL_CONTEXT_BLOCK),
+            "functions fixture must declare callContext.signingKeyRef"
+        );
+        let text = startup_document(&signed, &root);
+
+        let signers = [
+            (
+                "citizen-key",
+                "signIns.citizen.clientSigningKeyRef",
+                "context-shared-sign-in-kid",
+            ),
+            (
+                "citizen-exchange-key",
+                "signIns.citizen.productTokens.signingKeyRef",
+                "context-shared-exchange-kid",
+            ),
+            (
+                "service-key",
+                "functions.serviceIdentities.0.signingKeyRef",
+                "context-shared-service-kid",
+            ),
+        ]
+        .map(|(file, field, changed_kid)| {
+            let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("signer key");
+            let doc = fixture_key_document(&key);
+            write_fixture_secret(&root, file, &doc.to_string());
+            (doc, field, changed_kid)
+        });
+
+        for (mut duplicate, other_field, changed_kid) in signers {
+            duplicate["kid"] = json!(changed_kid);
+            let raw = duplicate.to_string();
+            write_fixture_secret(&root, "call-context-key", &raw);
+
+            let error = build_service(&text)
+                .await
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("startup must refuse callContext key shared with {other_field}")
+                })
+                .to_string();
+            assert!(
+                error.contains("callContext.signingKeyRef")
+                    && error.contains(other_field)
+                    && error.contains("holds the same key as"),
+                "refusal must name callContext.signingKeyRef and {other_field} in either order"
+            );
+            assert_value_free_diagnostic(&error, other_field, &duplicate, &raw, &secrets);
+        }
+
+        let context_key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("context key");
+        write_fixture_secret(
+            &root,
+            "call-context-key",
+            &fixture_key_document(&context_key).to_string(),
+        );
+        assert!(
+            build_service(&text).await.is_ok(),
+            "startup accepts a distinct valid ES256 callContext key"
+        );
+    }
+
+    #[tokio::test]
+    async fn context_key_without_alg_or_kid_refuses_to_start() {
+        let (_dir, root, secrets) = fixture_secrets();
+        let text = startup_document(&format!("{}{CALL_CONTEXT_BLOCK}", document()), &root);
+
+        let es256 = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+        let es256_doc = fixture_key_document(&es256);
+        let without = |field: &str| {
+            let mut doc = es256_doc.clone();
+            doc.as_object_mut().expect("key object").remove(field);
+            doc
+        };
+        let with_field = |field: &str, value: &str| {
+            let mut doc = es256_doc.clone();
+            doc[field] = json!(value);
+            doc
+        };
+
+        for (label, key_document) in [
+            ("missing alg", without("alg")),
+            ("missing kid", without("kid")),
+            ("empty kid", with_field("kid", "")),
+            (
+                "wrong key type Ed25519",
+                fixture_key_document(
+                    &generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).expect("Ed25519 key"),
+                ),
+            ),
+            (
+                "wrong curve and alg ES384",
+                fixture_key_document(
+                    &generate_private_jwk(GeneratedKeyAlgorithm::Es384).expect("ES384 key"),
+                ),
+            ),
+            ("wrong alg on P-256", with_field("alg", "ES384")),
+            (
+                "public JWK without private member",
+                serde_json::to_value(es256.public()).expect("fixture public key"),
+            ),
+        ] {
+            let raw = key_document.to_string();
+            write_fixture_secret(&root, "call-context-key", &raw);
+            let error = build_service(&text)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("startup must refuse invalid callContext key: {label}"))
+                .to_string();
+            assert!(
+                error.contains("callContext.signingKeyRef"),
+                "refusal for {label} must name callContext.signingKeyRef"
+            );
+            assert_value_free_diagnostic(&error, label, &key_document, &raw, &secrets);
+        }
+
+        write_fixture_secret(&root, "call-context-key", &es256_doc.to_string());
+        assert!(
+            build_service(&text).await.is_ok(),
+            "startup accepts a valid ES256 callContext key"
+        );
+    }
+
+    async fn build_service_capturing_logs(text: &str) -> (Result<Service, RuntimeError>, String) {
+        use std::sync::Mutex;
+        use tracing::instrument::WithSubscriber as _;
+
+        // Ensure the test binary's global subscriber keeps every callsite
+        // enabled even if an earlier parallel test hit it without one.
+        let _ = crate::check::tests::captured_logs();
+
+        #[derive(Clone)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().expect("log buffer").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let sink = Buffer(bytes.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let result = build_service(text).with_subscriber(subscriber).await;
+        let logs =
+            String::from_utf8(bytes.lock().expect("log buffer").clone()).expect("utf8 startup log");
+        (result, logs)
+    }
+
+    #[tokio::test]
+    async fn startup_accepts_optional_no_context_key_without_functions() {
+        let (_dir, root, _secrets) = fixture_secrets();
+        let text = startup_document(&document(), &root);
+        assert!(
+            !text.contains("functions:") && !text.contains("callContext:"),
+            "optional no-key control must omit functions and callContext"
+        );
+        assert!(
+            build_service(&text).await.is_ok(),
+            "startup accepts a configuration with no functions and no callContext key"
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_logs_once_only_when_context_key_is_absent() {
+        let (_dir, root, secrets) = fixture_secrets();
+        let without_key = startup_document(&document(), &root);
+        let (result, logs_without) = build_service_capturing_logs(&without_key).await;
+        assert!(result.is_ok(), "startup without callContext key succeeds");
+        assert_eq!(
+            logs_without.matches(NO_CALL_CONTEXT_KEY_LOG).count(),
+            1,
+            "startup without callContext key must emit the absent-key log line once"
+        );
+        for secret in &secrets {
+            assert!(
+                !logs_without.contains(secret.as_str()),
+                "startup log leaked configured secret"
+            );
+        }
+
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+        let key_doc = fixture_key_document(&key);
+        let raw = key_doc.to_string();
+        write_fixture_secret(&root, "call-context-key", &raw);
+        let with_key = startup_document(&format!("{}{CALL_CONTEXT_BLOCK}", document()), &root);
+        let (result, logs_with) = build_service_capturing_logs(&with_key).await;
+        assert!(result.is_ok(), "startup with callContext key succeeds");
+        assert!(
+            !logs_with.contains(NO_CALL_CONTEXT_KEY_LOG),
+            "startup with callContext key must not log that acting for a party is off"
+        );
+        assert_value_free_diagnostic(&logs_with, "startup log", &key_doc, &raw, &secrets);
+    }
+
+    #[test]
+    fn context_signer_uses_runtime_origin_and_refuses_invalid_kid() {
+        let (_dir, root, secrets) = fixture_secrets();
+        let text = startup_document(&format!("{}{CALL_CONTEXT_BLOCK}", document()), &root);
+        let (_config_dir, config_path) = written(&text);
+        let loaded = RuntimeConfig::load(&config_path, TEST_PRODUCTION)
+            .expect("startup fixture configuration loads");
+        let resolver = loaded
+            .config
+            .secret_providers
+            .resolver(loaded.development.as_ref())
+            .expect("secret resolver");
+
+        let es256 = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+        let es256_doc = fixture_key_document(&es256);
+        for (label, kid) in [("blank kid", "   "), ("control character kid", "bad\nkid")] {
+            let mut invalid = es256_doc.clone();
+            invalid["kid"] = json!(kid);
+            let raw = invalid.to_string();
+            write_fixture_secret(&root, "call-context-key", &raw);
+            let mut owners = HashMap::new();
+            let error = load_call_context_signer(
+                &loaded.config,
+                &resolver,
+                "secret:file/call-context-key",
+                &mut owners,
+            )
+            .expect_err("invalid kid must be refused")
+            .to_string();
+            assert!(
+                error.contains(CALL_CONTEXT_SIGNING_KEY_FIELD),
+                "refusal for {label} must name callContext.signingKeyRef"
+            );
+            assert_value_free_diagnostic(&error, label, &invalid, &raw, &secrets);
+        }
+
+        write_fixture_secret(&root, "call-context-key", &es256_doc.to_string());
+        let mut owners = HashMap::new();
+        let signer = load_call_context_signer(
+            &loaded.config,
+            &resolver,
+            "secret:file/call-context-key",
+            &mut owners,
+        )
+        .expect("valid ES256 key builds signer");
+        assert_eq!(signer.trust_domain(), loaded.config.origin());
+        assert_eq!(Some(signer.key_id()), es256.kid.as_deref());
+    }
+
+    #[test]
+    fn call_context_public_jwks_projects_public_key_without_resolving_unrelated_secrets() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use registry_platform_crypto::PRIVATE_JWK_MEMBERS;
+        use registry_platform_oidc::call_context::CallContextKeySet;
+        use registry_platform_oidc::public_jwks_document;
+
+        let dir = tempfile::tempdir().expect("secret directory");
+        let root = dir
+            .path()
+            .canonicalize()
+            .expect("canonical secret directory");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+            .expect("owner-only fixture directory");
+
+        // Write ONLY call-context-key; omit audit-key, citizen-secret,
+        // staff-secret, and service-key so resolving any other secret fails.
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+        let key_doc = fixture_key_document(&key);
+        write_fixture_secret(&root, "call-context-key", &key_doc.to_string());
+
+        let text = startup_document(&functions_with_signing_identity(), &root);
+        let (_config_dir, config_path) = written(&text);
+        let loaded =
+            RuntimeConfig::load(&config_path, TEST_PRODUCTION).expect("runtime config loads");
+
+        let jwks = call_context_public_jwks(&loaded).expect("public JWKS serializes");
+        assert!(jwks.ends_with('\n'));
+        let parsed = public_jwks_document(jwks.as_bytes()).expect("strict public JWKS");
+        let keys = parsed["keys"].as_array().expect("keys array");
+        assert_eq!(keys.len(), 1);
+        assert_eq!(
+            keys[0],
+            serde_json::to_value(key.public()).expect("expected public JWK")
+        );
+        let object = keys[0].as_object().expect("JWK object");
+        for member in PRIVATE_JWK_MEMBERS {
+            assert!(!object.contains_key(member));
+        }
+        assert!(
+            !jwks.contains(key.d.as_deref().expect("private scalar")),
+            "serialized public JWKS leaked private scalar"
+        );
+        let key_set = CallContextKeySet::from_jwks_bytes(jwks.as_bytes())
+            .expect("CallContextKeySet accepts serialized JWKS");
+        assert_eq!(key_set.len(), 1);
+    }
+
+    #[test]
+    fn call_context_public_jwks_refuses_absent_config_and_unusable_key() {
+        let (_dir, root, secrets) = fixture_secrets();
+
+        let without_call_context = startup_document(&document(), &root);
+        let (_config_dir, config_path) = written(&without_call_context);
+        let loaded = RuntimeConfig::load(&config_path, TEST_PRODUCTION)
+            .expect("runtime config without callContext loads");
+        let error = call_context_public_jwks(&loaded)
+            .expect_err("absent callContext must be refused")
+            .to_string();
+        assert!(error.contains(CALL_CONTEXT_SIGNING_KEY_FIELD));
+
+        let with_call_context =
+            startup_document(&format!("{}{CALL_CONTEXT_BLOCK}", document()), &root);
+        let (_config_dir2, config_path2) = written(&with_call_context);
+        let loaded_with_key = RuntimeConfig::load(&config_path2, TEST_PRODUCTION)
+            .expect("runtime config with callContext loads");
+
+        // Missing file on disk.
+        let error = call_context_public_jwks(&loaded_with_key)
+            .expect_err("missing key file must be refused")
+            .to_string();
+        assert!(error.contains(CALL_CONTEXT_SIGNING_KEY_FIELD));
+
+        // Public-only JWK and missing alg must be refused without leaking values.
+        let es256 = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+        let mut without_alg = fixture_key_document(&es256);
+        without_alg
+            .as_object_mut()
+            .expect("key object")
+            .remove("alg");
+        for (label, doc) in [
+            (
+                "public-only JWK",
+                serde_json::to_value(es256.public()).expect("public JWK"),
+            ),
+            ("missing alg", without_alg),
+        ] {
+            let raw = doc.to_string();
+            write_fixture_secret(&root, "call-context-key", &raw);
+            let error = call_context_public_jwks(&loaded_with_key)
+                .expect_err("unusable key must be refused")
+                .to_string();
+            assert!(error.contains(CALL_CONTEXT_SIGNING_KEY_FIELD));
+            assert_value_free_diagnostic(&error, label, &doc, &raw, &secrets);
+        }
     }
 }

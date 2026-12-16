@@ -1,10 +1,10 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/documents/project/project.v1alpha1.schema.json
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json
 # A complete Document Store project: three DocumentPolicies, the access profiles
 # they reference, and the after-commit URL observers for document events.
-# Startup configuration: `documentsctl check --project` checks it, and the
+# Startup configuration: `documentsctl check <project>` checks it, and the
 # runtime reads it from its package at start. A document grant keeps its
 # expiry; who may hold it follows the active package.
-apiVersion: id.registrystack.org/formats/documents/project/v1alpha1
+apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
 kind: DocumentsProject
 project:
   id: civil-registry-documents
@@ -28,8 +28,8 @@ accessProfiles:
     requiredScopes: [documents:own]
     requesterClients: [citizen-portal]
     actorKind: human
-    # represented-principal: the person on whose behalf custody is held.
-    actsAs: represented-principal
+    # person: the person a document is held for, signing in as themselves.
+    actsAs: person
   staff:
     principalClaim: sub
     requiredScopes: [documents:staff]
@@ -62,14 +62,13 @@ documentPolicies:
     # custody under this policy. Empty here: the citizen holds a delivered
     # document, and the issuing institution never grants on it.
     grantingProfiles: []
-    # The profile a represented principal authenticates under.
-    representedPrincipalProfile: citizen
-    # Whether the represented principal may issue document grants itself.
-    representedPrincipalGrants: permitted
-    # Who holds a document placed for a named person: represented-principal
-    # makes that person its custodian; institution keeps it with the
-    # reserving system.
-    custodian: represented-principal
+    # The profile the person a document is held for authenticates under.
+    personProfile: citizen
+    # Whether the person a document is held for may issue document grants themselves.
+    personGrants: permitted
+    # Who holds a document placed for a named person: person makes that person
+    # its custodian; institution keeps it with the reserving system.
+    custodian: person
     # Profiles a document grant may name as its recipient (named persons only).
     recipientProfiles: [reader]
     # Operator profiles that may list and read this policy's verification,
@@ -96,8 +95,8 @@ documentPolicies:
     custodyProfiles: [custodian-app]
     grantingProfiles: [custodian-app]
     # The person the document concerns, when one is named; never a custodian here.
-    representedPrincipalProfile: citizen
-    representedPrincipalGrants: refused
+    personProfile: citizen
+    personGrants: refused
     custodian: institution
     recipientProfiles: [staff]
     operatorProfiles: [operations]
@@ -114,9 +113,9 @@ documentPolicies:
     label: Named share
     custodyProfiles: [custodian-app, citizen]
     grantingProfiles: []
-    representedPrincipalProfile: citizen
-    representedPrincipalGrants: permitted
-    custodian: represented-principal
+    personProfile: citizen
+    personGrants: permitted
+    custodian: person
     recipientProfiles: [reader, staff]
     operatorProfiles: [operations]
     recoveryProfiles: [operations]

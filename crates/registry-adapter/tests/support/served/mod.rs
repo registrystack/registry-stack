@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use registry_platform_oidc::call_context::CallContextSigner;
 use registry_platform_testing::{
     access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
 };
@@ -207,7 +208,7 @@ impl StderrLog {
     }
 
     /// Everything the adapter wrote, once it has exited and the pipe closed.
-    fn read_to_end(&mut self) -> String {
+    pub(super) fn read_to_end(&mut self) -> String {
         if let Some(reader) = self.reader.take() {
             reader.join().expect("the stderr reader finishes");
         }
@@ -247,7 +248,7 @@ impl Drop for Served {
     }
 }
 
-async fn schema_url() -> String {
+pub(super) async fn schema_url() -> String {
     let base = std::env::var("ADAPTER_TEST_DATABASE_URL")
         .expect("ADAPTER_TEST_DATABASE_URL names a disposable PostgreSQL test server");
     let serial = NEXT_SCHEMA.fetch_add(1, Ordering::Relaxed);
@@ -268,6 +269,14 @@ async fn schema_url() -> String {
     let url = format!("{base}{separator}options=-csearch_path%3D{schema}");
     tokio_postgres::Config::from_str(&url).expect("the scoped url parses");
     url
+}
+
+fn private_directory() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap()
 }
 
 impl Served {
@@ -297,6 +306,85 @@ impl Served {
 
     pub async fn start(upstream_url: &str) -> Self {
         Self::start_with_project(upstream_url, &Self::example_project()).await
+    }
+
+    pub(super) async fn start_with_call_context(
+        upstream_url: &str,
+        posture: Option<&str>,
+    ) -> (Self, CallContextSigner) {
+        Self::start_with_pack_and_call_context(
+            upstream_url,
+            &Self::example_project(),
+            None,
+            "tracker",
+            BASIC_CREDENTIAL,
+            posture,
+        )
+        .await
+    }
+
+    pub(super) async fn start_with_pack_and_call_context(
+        upstream_url: &str,
+        project: &Path,
+        pack: Option<&Path>,
+        endpoint: &str,
+        credential: &str,
+        posture: Option<&str>,
+    ) -> (Self, CallContextSigner) {
+        // The verifier loads the public set once at startup.
+        let keys = private_directory();
+        let (config, signer) = Self::call_context_config(keys.path());
+        let mut served = Self::spawn_in_posture(
+            upstream_url,
+            project,
+            pack,
+            endpoint,
+            CURSOR_KEY,
+            &[],
+            &format!("cursorKeyRef: secret:env/TEST_CURSOR_KEY\n{config}"),
+            credential,
+            86_400,
+            DEFAULT_RUNTIME_ID,
+            None,
+            posture,
+            access_token_test_key(jsonwebtoken::Algorithm::ES256),
+            None,
+        )
+        .await;
+        served.wait_until_listening();
+        (served, signer)
+    }
+
+    pub(super) fn call_context_config(keys: &Path) -> (String, CallContextSigner) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let signer = CallContextSigner::from_private_jwk("https://session.example.test", key)
+            .expect("fixture context signer");
+        let document = keys.join("session");
+        std::fs::write(
+            &document,
+            json!({"keys": [signer.public_jwk()]}).to_string(),
+        )
+        .expect("write the public context key set");
+        std::fs::set_permissions(document, std::fs::Permissions::from_mode(0o600))
+            .expect("restrict the public context key set to the fixture owner");
+        let config = format!(
+            r#"secretProviders:
+  environment: {{}}
+  file:
+    root: {}
+authentication:
+  callContext:
+    trustDomain: {}
+    jwksSource:
+      type: static
+      documentRef: secret:file/session
+"#,
+            json!(keys),
+            signer.trust_domain()
+        );
+        (config, signer)
     }
 
     /// Start one logical deployment, optionally sharing an existing test
@@ -676,12 +764,38 @@ impl Served {
         posture: Option<&str>,
         key: registry_platform_crypto::PrivateJwk,
     ) -> Self {
-        let mut served = Self::spawn_in_posture(
-            upstream_url, &Self::example_project(), None, "tracker", CURSOR_KEY, &[],
+        Self::start_in_posture_with_config(
+            upstream_url,
+            posture,
+            key,
             "cursorKeyRef: secret:env/TEST_CURSOR_KEY\n",
-            "      type: basic\n      usernameRef: secret:env/TEST_UPSTREAM_USERNAME\n      passwordRef: secret:env/TEST_UPSTREAM_PASSWORD\n",
-            86_400, DEFAULT_RUNTIME_ID, None, posture, key, None,
-        ).await;
+        )
+        .await
+    }
+
+    async fn start_in_posture_with_config(
+        upstream_url: &str,
+        posture: Option<&str>,
+        key: registry_platform_crypto::PrivateJwk,
+        config: &str,
+    ) -> Self {
+        let mut served = Self::spawn_in_posture(
+            upstream_url,
+            &Self::example_project(),
+            None,
+            "tracker",
+            CURSOR_KEY,
+            &[],
+            config,
+            BASIC_CREDENTIAL,
+            86_400,
+            DEFAULT_RUNTIME_ID,
+            None,
+            posture,
+            key,
+            None,
+        )
+        .await;
         served.wait_until_listening();
         served
     }
@@ -731,13 +845,7 @@ impl Served {
         let partner_entry = partner.map_or_else(String::new, |_| format!(
             "    partner:\n      issuer: https://partner.example.test\n      audience: {AUDIENCE}\n      jwksSource: {{type: static, documentRef: 'secret:env/TEST_PARTNER_JWKS'}}\n      allowedClients: [partner-client]\n      scopeClaim: scp\n"
         ));
-        let directory = tempfile::Builder::new()
-            .permissions({
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::Permissions::from_mode(0o700)
-            })
-            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
-            .unwrap();
+        let directory = private_directory();
         let runtime = directory.path().join("runtime.yaml");
         std::fs::write(
             &runtime,

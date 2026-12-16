@@ -15,11 +15,12 @@ use registry_platform_audit::{
     MIN_AUDIT_ROTATE_BYTES,
 };
 use registry_platform_config::{
-    AccessTokenType, AuditKeyConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
-    ConfigBlockError, ConfigBlockErrorKind, DatabaseTransportError, DeclaredPosture,
-    DevelopmentWitness, FoundExplicitSetting, MetricsBindError, OidcClientsConfig, Posture,
-    PostureReport, PostureSource, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
-    RuntimeFileCheck, SecretReference, SecretResolver, DEFAULT_STAND_IN,
+    AccessTokenType, AuditKeyConfig, CallContextVerifierConfig, CallerIssuerCore,
+    CallerIssuerEntry, CallerIssuers, ConfigBlockError, ConfigBlockErrorKind,
+    DatabaseTransportError, DeclaredPosture, DevelopmentWitness, FoundExplicitSetting,
+    MetricsBindError, OidcClientsConfig, Posture, PostureReport, PostureSource, RemovedKey,
+    RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretReference, SecretResolver,
+    DEFAULT_STAND_IN,
 };
 pub use registry_platform_config::{
     AdmittedClients, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
@@ -32,6 +33,7 @@ pub use registry_platform_config::{
     MAX_ASSERTION_ISSUER_CLIENT_BYTES as MAXIMUM_ASSERTION_ISSUER_CLIENT_BYTES,
     UNAVAILABLE_CODE as RUNTIME_CONFIG_UNAVAILABLE_CODE,
 };
+use registry_platform_oidc::call_context::CallContextVerifierConfigError;
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, DeclaredKinds,
     IssuerNetworkPolicy, IssuerSetError, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig,
@@ -77,6 +79,8 @@ where
 
 /// The JSON Pointer of the `issuers` member.
 const ISSUERS_POINTER: &str = "/authentication/oidc/issuers";
+
+const CALL_CONTEXT_DOCUMENT_REF: &str = "authentication.callContext.jwksSource.documentRef";
 
 /// The default listener binding. Each Registry Stack runtime has its own
 /// default port so a laptop can run several side by side.
@@ -322,6 +326,10 @@ impl std::fmt::Debug for TlsTrustProfileConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthenticationConfig {
     pub oidc: OidcConfig,
+    /// Verify Session's signed call context when present. If omitted, ignore
+    /// Txn-Token. The bearer and its access profile still decide access.
+    #[serde(default)]
+    pub call_context: Option<CallContextVerifierConfig>,
 }
 
 /// The OIDC issuers whose access tokens this runtime accepts, each with the
@@ -715,6 +723,12 @@ impl RuntimeConfig {
             "audit.hashKeyRef".to_owned(),
             self.audit.key.hash_key_ref.as_str(),
         ));
+        if let Some(context) = &self.authentication.call_context {
+            references.push((
+                CALL_CONTEXT_DOCUMENT_REF.to_owned(),
+                context.document_ref().as_str(),
+            ));
+        }
         for (id, entry) in self.authentication.oidc.issuers.iter() {
             if let Some(document_ref) = entry.core().provider.jwks_source.document_ref() {
                 references.push((
@@ -1749,7 +1763,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
         ["package", "expectedDigest"] => {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         }
-        ["authentication", "oidc", "issuers", _, "issuer"]
+        ["authentication", "callContext", "jwksSource", "type"] => "static",
+        ["authentication", "callContext", "trustDomain"]
+        | ["authentication", "oidc", "issuers", _, "issuer"]
         | ["authentication", "oidc", "issuers", _, "jwksSource", "uri"]
         | ["providers", _, "authentication", "tokenEndpoint"] => "https://deferred.invalid",
         ["providers", _, "baseUrl"] => "https://deferred.invalid/",
@@ -1854,6 +1870,8 @@ pub enum RuntimeConfigError {
     Oidc,
     #[error("the static OIDC signing keys could not be loaded: {message}")]
     OidcJwksSecret { issuer: String, message: String },
+    #[error("authentication.callContext.jwksSource.documentRef must name Session's public ES256 key set: {0}")]
+    CallContext(#[from] CallContextVerifierConfigError),
 }
 
 /// The package refusal that a pinned digest decides.
@@ -1926,6 +1944,7 @@ impl RuntimeConfigError {
             }
             Self::Package(_) => "/package/root".to_owned(),
             Self::Oidc => "/authentication/oidc".to_owned(),
+            Self::CallContext(_) => "/authentication/callContext/jwksSource/documentRef".to_owned(),
             Self::OidcJwksSecret { issuer, .. } => pointer_to(&[
                 "authentication",
                 "oidc",
@@ -1980,7 +1999,9 @@ impl RuntimeConfigError {
             Self::ProviderTypeMismatch { .. } => "messaging.runtime.provider-type-mismatch",
             Self::MissingProviderSource { .. } => "messaging.package.missing-provider-source",
             Self::Oidc => "messaging.runtime-dependency.unavailable",
-            Self::OidcJwksSecret { .. } => "messaging.runtime.unreadable-jwks-secret",
+            Self::OidcJwksSecret { .. } | Self::CallContext(_) => {
+                "messaging.runtime.unreadable-jwks-secret"
+            }
         }
     }
 
@@ -2066,6 +2087,9 @@ impl RuntimeConfigError {
             Self::Oidc => {
                 "Restore access to the configured OIDC issuer or mounted JWKS, then retry."
             }
+            Self::CallContext(_) => {
+                "Make Session's public ES256 JWKS readable at authentication.callContext.jwksSource.documentRef."
+            }
             Self::OidcJwksSecret { issuer, .. } => {
                 return format!(
                     "Make the secret authentication.oidc.issuers.{issuer}.jwksSource.documentRef names readable and hold a JWKS document."
@@ -2116,6 +2140,7 @@ impl RuntimeConfigError {
                 | Self::MissingProviderSource { .. }
                 | Self::InvalidSecretProviders
                 | Self::Oidc
+                | Self::CallContext(_)
                 | Self::OidcJwksSecret { .. }
         )
     }
@@ -2207,7 +2232,11 @@ fn block_finding(error: &ConfigBlockError) -> (&'static str, &'static str) {
         ),
         ConfigBlockErrorKind::SecretProviderDisabled => (
             "messaging.runtime.secret-provider-disabled",
-            "Enable the provider the reference names under secretProviders, or reference an enabled one.",
+            if error.field() == CALL_CONTEXT_DOCUMENT_REF {
+                "Set secretProviders.file.root to the absolute path of the directory containing Session's mounted public JWKS."
+            } else {
+                "Enable the provider the reference names under secretProviders, or reference an enabled one."
+            },
         ),
         ConfigBlockErrorKind::Empty => ("messaging.runtime.empty-value", "Give the member a value."),
         ConfigBlockErrorKind::InvalidDigest => (
@@ -4611,6 +4640,83 @@ pub(crate) mod tests {
             .unwrap_err();
         let report = startup_report(&path, &error, DEFAULT_POSTURE).unwrap();
         assert_eq!(report.diagnostics().len(), 3, "{error}");
+    }
+
+    #[test]
+    fn call_context_offline_check_defers_the_origin_and_checks_the_document_provider() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime_value(root.path());
+        runtime["authentication"]["callContext"] = json!({
+            "trustDomain": "${SESSION_ORIGIN}",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/context-jwks"}
+        });
+        let path = write_project(root.path(), &runtime, &package_value());
+        let check = check_runtime_file(&path, CheckedAgainst::Nothing, false, DEFAULT_POSTURE);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+
+        runtime["authentication"]["callContext"]["trustDomain"] =
+            json!("https://session.example.test");
+        runtime["secretProviders"] = json!({"environment": {}});
+        runtime["audit"]["hashKeyRef"] = json!("secret:env/AUDIT_KEY");
+        std::fs::write(&path, serde_norway::to_string(&runtime).unwrap()).unwrap();
+        let check = check_runtime_file(&path, CheckedAgainst::Nothing, false, DEFAULT_POSTURE);
+        let error = load(runtime).unwrap_err();
+        assert_eq!(error.code(), "messaging.runtime.secret-provider-disabled");
+        assert_eq!(
+            error.pointer(),
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+        assert_eq!(
+            codes_and_pointers(&check.diagnostics),
+            [(error.code(), error.pointer().as_str())]
+        );
+        let action = &check.diagnostics[0].suggested_action;
+        assert_eq!(action, &error.suggested_action());
+        assert!(action.contains("secretProviders.file"), "{action}");
+        let remedy = action.to_lowercase();
+        assert!(
+            remedy.contains("mount") && remedy.contains("public") && remedy.contains("jwks"),
+            "{action}"
+        );
+    }
+
+    #[test]
+    fn deferred_call_context_still_checks_the_file_provider() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime_value(root.path());
+        runtime["authentication"]["callContext"] = json!({
+            "trustDomain": "${SESSION_ORIGIN}",
+            "jwksSource": {"type": "${SOURCE_TYPE}", "documentRef": "secret:file/context-jwks"}
+        });
+        runtime["audit"]["hashKeyRef"] = json!("secret:env/AUDIT_KEY");
+        let path = root.path().canonicalize().unwrap().join("runtime.yaml");
+        let check = |value: &Value| {
+            std::fs::write(&path, serde_norway::to_string(value).unwrap()).unwrap();
+            check_runtime_file(&path, CheckedAgainst::Nothing, false, DEFAULT_POSTURE)
+        };
+        let pointer = "/authentication/callContext/jwksSource/documentRef";
+        let mut disabled = runtime.clone();
+        disabled["secretProviders"] = json!({"environment": {}});
+        let refused = check(&disabled);
+        assert_eq!(
+            codes_and_pointers(&refused.diagnostics),
+            [("messaging.runtime.secret-provider-disabled", pointer)]
+        );
+        assert_eq!(refused.diagnostics[0].severity, Severity::Error);
+        let action = &refused.diagnostics[0].suggested_action;
+        assert!(action.contains("secretProviders.file"), "{action}");
+
+        let valid = check(&runtime);
+        assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+
+        runtime["authentication"]["callContext"]["jwksSource"]["documentRef"] =
+            json!("secret:file/${SESSION_JWKS}");
+        let refused = check(&runtime);
+        assert_eq!(
+            codes_and_pointers(&refused.diagnostics),
+            [("config.substitution-not-allowed", pointer)]
+        );
+        assert_eq!(refused.diagnostics[0].severity, Severity::Error);
     }
 
     #[test]

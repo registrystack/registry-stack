@@ -19,7 +19,7 @@ use crate::api::{
 use crate::audit::{record_http_refusal_audit, HttpRefusalAudit, RegistryAudit};
 use crate::correlation::RequestCorrelation;
 use crate::event_destination::ActivatedEventDestinationRegistry;
-use crate::ingestion_store::{self, IngestionAttemptOutcome, IngestionRunStatus};
+use crate::ingestion_store::{self, IngestionAttemptOutcome, IngestionRunStatus, RunParty};
 use crate::model::CompiledRegistry;
 use crate::mutation::{
     valid_strong_etag, BatchMutationItem, BatchMutationRequest, IngestionChunkBinding,
@@ -958,21 +958,12 @@ impl PostgresRecordMutationService {
         ingestion_context_reference(&self.expected.database_id, claims)
     }
 
-    fn ingestion_acting_for_reference(
+    fn ingestion_party(
         &self,
         claims: &ClaimContext,
-    ) -> Result<Option<String>, IngestionServiceError> {
-        claims
-            .acting_for()
-            .map(|party| {
-                crate::audit::acting_for_reference(
-                    &self.audit.profile().key_hasher(),
-                    &self.expected.activation_id,
-                    party,
-                )
-                .map_err(|_| IngestionServiceError::Unavailable)
-            })
-            .transpose()
+    ) -> Result<Option<RunParty>, IngestionServiceError> {
+        RunParty::from_claims(&self.audit, &self.expected.activation_id, claims)
+            .map_err(|_| IngestionServiceError::Unavailable)
     }
 
     async fn verify_ingestion_acting_for_in_tx(
@@ -1280,7 +1271,7 @@ impl PostgresRecordMutationService {
         };
         ingestion_store::validate_new_run(&run)
             .map_err(|_| IngestionServiceError::RequestInvalid)?;
-        let acting_for_reference = self.ingestion_acting_for_reference(&claims)?;
+        let party = self.ingestion_party(&claims)?;
         let request_correlation = correlation.request_id().to_string();
         // The request entry is accepted before the run is opened: an audit
         // outage refuses the creation instead of opening a run nobody
@@ -1296,7 +1287,8 @@ impl PostgresRecordMutationService {
                     entity_id: &run.entity_id,
                     profile_id: &run.profile_id,
                     principal_reference: &run.created_principal_reference,
-                    acting_for_reference: acting_for_reference.as_deref(),
+                    party: party.as_ref(),
+                    audit_context: claims.audit_context(),
                     correlation: &request_correlation,
                 },
             )
@@ -1361,7 +1353,7 @@ impl PostgresRecordMutationService {
             &record,
             &self.expected.package_digest,
             &record.created_principal_reference,
-            acting_for_reference.as_deref(),
+            party.as_ref(),
             Some(&request_correlation),
         );
         attempt.reach_commit();
@@ -1558,7 +1550,7 @@ impl PostgresRecordMutationService {
         let Some(principal) = claims.principal() else {
             return Err(IngestionServiceError::RequestInvalid);
         };
-        let acting_for_reference = self.ingestion_acting_for_reference(&claims)?;
+        let party = self.ingestion_party(&claims)?;
         let request_correlation = correlation.request_id().to_string();
         // The request entry is accepted before the run is read or closed: an
         // audit outage leaves the run open and resumable.
@@ -1574,7 +1566,8 @@ impl PostgresRecordMutationService {
                     profile_id: claims.access_profile(),
                     principal_reference: &self
                         .ingestion_principal_reference(principal, claims.caller_issuer())?,
-                    acting_for_reference: acting_for_reference.as_deref(),
+                    party: party.as_ref(),
+                    audit_context: claims.audit_context(),
                     correlation: &request_correlation,
                 },
             )
@@ -1623,7 +1616,7 @@ impl PostgresRecordMutationService {
             &cancelled,
             &self.expected.package_digest,
             &cancelled.created_principal_reference,
-            acting_for_reference.as_deref(),
+            party.as_ref(),
             Some(&request_correlation),
         );
         attempt.reach_commit();
@@ -1670,7 +1663,7 @@ impl PostgresRecordMutationService {
         }
         let principal_reference =
             self.ingestion_principal_reference(principal, claims.caller_issuer())?;
-        let acting_for_reference = self.ingestion_acting_for_reference(&claims)?;
+        let party = self.ingestion_party(&claims)?;
         self.verify_ingestion_acting_for_held(&input.entity_id, &claims)
             .await?;
         let client = self.client().await?;
@@ -1765,7 +1758,8 @@ impl PostgresRecordMutationService {
                         entity_id: &run.entity_id,
                         profile_id: &run.profile_id,
                         principal_reference: &principal_reference,
-                        acting_for_reference: acting_for_reference.as_deref(),
+                        party: party.as_ref(),
+                        audit_context: claims.audit_context(),
                         correlation: &request_correlation,
                     },
                 )
@@ -1863,7 +1857,7 @@ impl PostgresRecordMutationService {
                 &run,
                 input.chunk_index,
                 &principal_reference,
-                acting_for_reference.as_deref(),
+                party.as_ref(),
                 Some(&request_correlation),
             );
             // The attempt row above moved the run's last-attempt marker, so
@@ -1921,7 +1915,8 @@ impl PostgresRecordMutationService {
                         entity_id: &run.entity_id,
                         profile_id: &run.profile_id,
                         principal_reference: &principal_reference,
-                        acting_for_reference: acting_for_reference.as_deref(),
+                        party: party.as_ref(),
+                        audit_context: claims.audit_context(),
                         correlation: &request_correlation,
                     },
                 )
@@ -1981,7 +1976,7 @@ impl PostgresRecordMutationService {
                 &audited_run,
                 &active.0,
                 &run.created_principal_reference,
-                acting_for_reference.as_deref(),
+                party.as_ref(),
                 Some(&request_correlation),
             );
             attempt.reach_commit();
@@ -2382,7 +2377,7 @@ impl PostgresRecordMutationService {
         };
         let principal_reference =
             self.ingestion_principal_reference(principal, claims.caller_issuer())?;
-        let acting_for_reference = self.ingestion_acting_for_reference(&claims)?;
+        let party = self.ingestion_party(&claims)?;
         let request_correlation = correlation.request_id().to_string();
         // The request entry is accepted before the run or the stored chunk is
         // read: an audit outage refuses the recovery instead of releasing a
@@ -2398,7 +2393,8 @@ impl PostgresRecordMutationService {
                     entity_id,
                     profile_id: claims.access_profile(),
                     principal_reference: &principal_reference,
-                    acting_for_reference: acting_for_reference.as_deref(),
+                    party: party.as_ref(),
+                    audit_context: claims.audit_context(),
                     correlation: &request_correlation,
                 },
             )
@@ -2488,7 +2484,7 @@ impl PostgresRecordMutationService {
             &run,
             stored.chunk_index,
             &principal_reference,
-            acting_for_reference.as_deref(),
+            party.as_ref(),
             Some(&request_correlation),
         );
         attempt.reach_commit();
@@ -2616,7 +2612,7 @@ fn strict_claim_context(
     .map(|claims| {
         claims
             .with_audit_context(context.audit_context().cloned())
-            .with_acting_for(context.acting_for())
+            .with_party_binding(context.party_binding().cloned())
     })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| claims.with_human_identity(context.human_identity().cloned()))
@@ -2673,7 +2669,7 @@ fn strict_action_context(
         claims
             .with_target_memberships(context.target_memberships().clone())
             .with_audit_context(context.audit_context().cloned())
-            .with_acting_for(context.acting_for())
+            .with_party_binding(context.party_binding().cloned())
     })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| match context.task_grant() {
@@ -2769,6 +2765,58 @@ fn receipt_json(
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::VerifiedRequestClaims;
+    use crate::contract::ActingForSource;
+    use crate::idempotency::PartyBinding;
+    use registry_platform_oidc::ActorKind;
+
+    #[test]
+    fn strict_action_claims_keep_the_stated_actor_separate_from_the_service() {
+        let verified = VerifiedRequestClaims::authenticated(
+            "sub",
+            "service",
+            Default::default(),
+            None,
+            Default::default(),
+        )
+        .unwrap()
+        .with_contextual_authority(
+            Some(ActorKind::Service),
+            Some("client".into()),
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        let mut context = AuthorizedActionContext::new(
+            "file".into(),
+            "service".into(),
+            None,
+            "writer".into(),
+            Default::default(),
+            Default::default(),
+        )
+        .with_audit_context(&verified);
+        let binding = PartyBinding::stated(Uuid::from_u128(42), "person");
+        let source = ActingForSource {
+            source_label: "filing".into(),
+        };
+        context
+            .bind_action_party(Some(binding.clone()), Some(&source))
+            .unwrap();
+        let claims = strict_action_context(&context, "file").unwrap();
+        assert_eq!(claims.principal(), "service");
+        assert_eq!(claims.access_profile(), "writer");
+        assert!(claims.party_binding() == Some(&binding));
+        let stated = claims.audit_context().unwrap().stated.as_ref().unwrap();
+        assert!(stated.actor == "person");
+        assert_eq!(stated.source_label.as_deref(), Some("filing"));
+    }
+}
+
+#[cfg(test)]
 mod action_timeout_tests {
     use super::*;
 
@@ -2786,6 +2834,135 @@ mod action_timeout_tests {
             action_timeout_for_http_deadline(Duration::from_millis(1)),
             Duration::from_millis(1)
         );
+    }
+}
+
+#[cfg(test)]
+mod record_context_tests {
+    use super::*;
+    use crate::api::VerifiedRequestClaims;
+    use crate::contract::{ActingForSource, ActorKindSource};
+    use crate::idempotency::PartyBinding;
+    use crate::postgres::read::strict_claim_context as read_claims;
+    use registry_platform_oidc::ActorKind;
+
+    const PARTY: Uuid = Uuid::from_u128(42);
+    const RECORD: &str = "benefit-application";
+    const PROFILE: &str = "household-head";
+
+    fn record_context(
+        kind: ActorKind,
+        principal: &str,
+    ) -> (CompiledRegistry, AuthorizedRequestContext) {
+        let mut project = crate::parse_project_yaml(include_bytes!(
+            "../../../../products/breg/examples/household-head/registry.yaml"
+        ))
+        .unwrap();
+        if kind == ActorKind::Service {
+            let profile = project
+                .access_profiles
+                .iter_mut()
+                .find(|p| p.id == PROFILE)
+                .unwrap();
+            profile.actor_kind = Some(ActorKindSource::Service);
+            profile.requester_clients = ["client".to_owned()].into();
+            for grant in &mut profile.permissions.entities {
+                grant.acting_for = Some(ActingForSource {
+                    source_label: grant.entity.clone(),
+                });
+            }
+            let marker = Some(ActingForSource {
+                source_label: "filing".into(),
+            });
+            profile.permissions.actions[0].acting_for = marker.clone();
+            profile.permissions.proposals[0].acting_for = marker;
+        }
+        let registry =
+            crate::compile_project(&project, &[], crate::CompileProfile::Authoring).unwrap();
+        let verified = VerifiedRequestClaims::authenticated(
+            "sub",
+            principal,
+            ["registry:households:act".to_owned()].into(),
+            None,
+            Default::default(),
+        )
+        .unwrap()
+        .with_contextual_authority(
+            Some(kind),
+            Some("client".into()),
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap();
+        let context =
+            AuthorizedRequestContext::new(Some(principal.into()), None, PROFILE.into(), Vec::new())
+                .with_audit_context(&verified);
+        (registry, context)
+    }
+
+    fn stated_context() -> (CompiledRegistry, AuthorizedRequestContext) {
+        let (registry, mut context) = record_context(ActorKind::Service, "service");
+        let source = registry.entities()[RECORD].access_profiles[PROFILE]
+            .acting_for
+            .as_ref();
+        context
+            .bind_record_party_for_test(Some(PartyBinding::stated(PARTY, "person")), source)
+            .unwrap();
+        (registry, context)
+    }
+
+    fn assert_statement(claims: &ClaimContext, context: &AuthorizedRequestContext) {
+        assert_eq!(claims.principal(), Some("service"));
+        assert_eq!(claims.acting_for(), Some(PARTY));
+        assert!(claims.party_binding().unwrap().stated_actor() == Some("person"));
+        assert_eq!(claims.audit_context(), context.audit_context());
+        let stated = claims.audit_context().unwrap().stated.as_ref().unwrap();
+        assert!(stated.actor == "person");
+        assert_eq!(stated.source_label.as_deref(), Some(RECORD));
+    }
+
+    #[test]
+    fn read_keeps_the_selected_record_statement() {
+        let (registry, context) = stated_context();
+        let claims = read_claims(&registry, &context, RECORD).unwrap();
+        assert_statement(&claims, &context);
+    }
+
+    #[test]
+    fn write_with_a_reference_keeps_the_selected_record_statement() {
+        let (registry, context) = stated_context();
+        // Target row boundaries are admitted before the route binds its party.
+        let reference = context.clone().with_acting_for(None);
+        let write = context.with_reference_context("household", reference);
+        let claims = direct_write_claim_context(&registry, &write, RECORD).unwrap();
+        assert_eq!(claims.reference_row_boundaries("household"), Some("[]"));
+        assert_statement(&claims, &write);
+    }
+
+    #[test]
+    fn unmarked_record_grants_keep_direct_and_ordinary_calls_unstated() {
+        let (registry, mut context) = record_context(ActorKind::Human, "person");
+        let source = registry.entities()[RECORD].access_profiles[PROFILE]
+            .acting_for
+            .as_ref();
+        assert_eq!(
+            context.bind_record_party_for_test(Some(PartyBinding::stated(PARTY, "other")), source),
+            Err(crate::problem::ProblemCode::RequestActingForStatementNotAccepted)
+        );
+        for binding in [None, Some(PartyBinding::direct(PARTY))] {
+            context
+                .bind_record_party_for_test(binding.clone(), source)
+                .unwrap();
+            for claims in [
+                read_claims(&registry, &context, RECORD).unwrap(),
+                direct_write_claim_context(&registry, &context, RECORD).unwrap(),
+            ] {
+                assert_eq!(claims.principal(), Some("person"));
+                assert!(claims.party_binding() == binding.as_ref());
+                assert!(claims.audit_context().unwrap().stated.is_none());
+            }
+        }
     }
 }
 
@@ -3012,6 +3189,23 @@ mod ingestion_context_tests {
                 .expect("the action context is exact")
                 .caller_issuer(),
             Some(ISSUER)
+        );
+    }
+
+    #[test]
+    fn binding_the_party_basis_changes_only_the_direct_party_run_reference() {
+        let claims = fixture_claims();
+        let party = Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("valid party");
+
+        // Fixed references from the binding that recorded only the actingFor UUID.
+        assert_eq!(
+            ingestion_context_reference("run-database", &claims).expect("plain run reference"),
+            "sha256:47b78de225dce9057545b69e256a893bbd6f6de36e2c61d720272eb726c48a86"
+        );
+        assert_ne!(
+            ingestion_context_reference("run-database", &claims.with_acting_for(Some(party)))
+                .expect("direct party run reference"),
+            "sha256:c03779fa3e5775d5ccea06403ef2393768fb45a8436295c7a1dccc19a5ac4e31"
         );
     }
 

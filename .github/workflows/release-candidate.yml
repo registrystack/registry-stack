@@ -598,7 +598,7 @@ jobs:
                 "${documents_binary} ${{ needs.validate.outputs.version }}"
             done
             "dist/bin/documentsctl-${{ needs.validate.outputs.tag }}-linux-amd64" check \
-              --project products/documents/examples/starter \
+              products/documents/examples/starter \
               --runtime-config products/documents/examples/starter/runtime.example.yaml >/dev/null
             documents_image_in_release="$(python3 release/scripts/release_roster.py \
               documents-image-in-release "${{ needs.validate.outputs.version }}")"

@@ -175,12 +175,55 @@
     "TargetAuthentication": {
       "additionalProperties": false,
       "properties": {
+        "callContext": {
+          "$ref": "#/$defs/TargetCallContext",
+          "description": "Session's call context verifier belongs only to the runtime."
+        },
         "oidc": {
           "$ref": "#/$defs/TargetOidcAuthentication"
         }
       },
       "required": [
         "oidc"
+      ],
+      "type": "object"
+    },
+    "TargetCallContext": {
+      "additionalProperties": false,
+      "properties": {
+        "jwksSource": {
+          "additionalProperties": false,
+          "properties": {
+            "documentRef": {
+              "$ref": "#/$defs/SecretReference",
+              "description": "A `secret:file/` reference to Session's public JWKS under `secretProviders.file.root`.",
+              "pattern": "^secret:file/"
+            },
+            "type": {
+              "enum": [
+                "static"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "documentRef"
+          ],
+          "type": "object"
+        },
+        "trustDomain": {
+          "$ref": "#/$defs/Url",
+          "description": "Session's canonical HTTP or HTTPS origin without a default port or trailing slash.",
+          "not": {
+            "pattern": "^https://.*:443$|^http://.*:80$"
+          },
+          "pattern": "^https?://[^A-Z/?#]+$"
+        }
+      },
+      "required": [
+        "trustDomain",
+        "jwksSource"
       ],
       "type": "object"
     },

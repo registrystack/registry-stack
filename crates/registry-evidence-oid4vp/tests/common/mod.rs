@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-use axum_test::TestServer;
+use axum_test::{TestResponse, TestServer};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
@@ -501,4 +501,81 @@ rateLimits:
 
 pub fn bearer(token: &str) -> String {
     format!("Bearer {token}")
+}
+
+pub const ACTING_FOR_PARTY: &str = "00000000-0000-4000-8000-000000000001";
+pub const ACTING_FOR_CANARY_PARTY: &str = "canary-party-value-7f3a";
+pub const ACTING_FOR_CANARY_ACTOR: &str = "canary-actor-value-9b2c";
+pub const ACTING_FOR_UNSUPPORTED_TYPE: &str =
+    "https://id.registrystack.org/problems/registry-evidence-oid4vp/acting-for/unsupported";
+
+/// Seven header combinations exercising valid, empty, duplicate, actor-only,
+/// and combined acting-for headers.
+pub const ACTING_FOR_HEADER_CASES: &[&[(&str, &str)]] = &[
+    &[("Registry-Acting-For", ACTING_FOR_PARTY)],
+    &[("Registry-Acting-For", "")],
+    &[
+        ("Registry-Acting-For", ACTING_FOR_PARTY),
+        ("Registry-Acting-For", ACTING_FOR_CANARY_PARTY),
+    ],
+    &[("Registry-Acting-For-Actor", ACTING_FOR_CANARY_ACTOR)],
+    &[("Registry-Acting-For-Actor", "")],
+    &[
+        ("Registry-Acting-For-Actor", "actor-1"),
+        ("Registry-Acting-For-Actor", ACTING_FOR_CANARY_ACTOR),
+    ],
+    &[
+        ("Registry-Acting-For", ACTING_FOR_CANARY_PARTY),
+        ("Registry-Acting-For-Actor", ACTING_FOR_CANARY_ACTOR),
+    ],
+];
+
+/// Assert the shared `403 acting-for.unsupported` refusal contract and return
+/// the parsed problem body without printing response bytes on failure.
+pub fn assert_acting_for_unsupported(
+    response: &TestResponse,
+    posture: registry_platform_config::Posture,
+) -> serde_json::Value {
+    response.assert_status(axum::http::StatusCode::FORBIDDEN);
+    assert_eq!(response.header("content-type"), "application/problem+json");
+    assert_eq!(response.header("cache-control"), "no-store");
+    assert!(response.maybe_header("www-authenticate").is_none());
+    assert!(
+        registry_platform_httpsec::response_trace_id(response.headers()).is_ok(),
+        "acting-for refusal must carry a canonical traceparent"
+    );
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["type"], ACTING_FOR_UNSUPPORTED_TYPE);
+    assert_eq!(body["code"], "acting-for.unsupported");
+    assert_eq!(body["title"], "Forbidden");
+    assert_eq!(body["status"], 403);
+    let text = response.text();
+    assert!(
+        !text.contains(ACTING_FOR_PARTY),
+        "party value must not leak into refusal body"
+    );
+    assert!(
+        !text.contains(ACTING_FOR_CANARY_PARTY),
+        "canary party value must not leak into refusal body"
+    );
+    assert!(
+        !text.contains(ACTING_FOR_CANARY_ACTOR),
+        "canary actor value must not leak into refusal body"
+    );
+    match posture {
+        registry_platform_config::Posture::Production => {
+            assert!(
+                body.get("failedCheck").is_none(),
+                "production acting-for refusal must omit failedCheck"
+            );
+        }
+        registry_platform_config::Posture::Development => {
+            assert_eq!(
+                body.get("failedCheck").and_then(serde_json::Value::as_str),
+                Some("operation"),
+                "development acting-for refusal must name operation"
+            );
+        }
+    }
+    body
 }

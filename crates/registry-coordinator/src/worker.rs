@@ -3,15 +3,20 @@
 
 use crate::{
     contracts::CompletionContract,
-    definition::{CompletionKind, Step},
+    definition::{CallAs, CompletionKind, Step, MANDATE_NOT_HELD},
     metrics::StepAttempt,
-    protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation},
-    store::{Detail, FrozenCommand, Job, Store, RETRY_MAXIMUM_DELAY, WAIT_READ_SPACING_SECONDS},
+    protocol::{
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, SubmitFailure,
+    },
+    store::{
+        Detail, FrozenCommand, Job, RunSnapshot, Store, RETRY_MAXIMUM_DELAY,
+        WAIT_READ_SPACING_SECONDS,
+    },
     CoordinatorError, Result,
 };
 use async_trait::async_trait;
 use registry_platform_dispatch::postgres::{
-    DispatchOutcome, DispatchTransport, LeasedJob, LEASE_FINALIZATION_ALLOWANCE,
+    DispatchOutcome, DispatchTransport, Fence, LeasedJob, LEASE_FINALIZATION_ALLOWANCE,
 };
 use registry_platform_dispatch::{
     Backoff, DispatchError, FailureCode, Jitter, JobPolicy, RetrySchedule, SendOutcome, Sent,
@@ -99,6 +104,7 @@ fn advance(next: String, output: Option<Value>) -> Detail {
         observation_pause_seconds: None,
         receipt_expired: false,
         completed_without_effect: false,
+        draft_accepted: false,
         recheck_seconds: None,
         follow: None,
         hold_detail: None,
@@ -118,18 +124,48 @@ fn call_result(
     on_declared_refusal: Option<&str>,
     uncertain: bool,
 ) -> Sent<Detail> {
-    call_result_with_failure(result, next, None, on_declared_refusal, uncertain, false)
+    call_result_with_failure(
+        result,
+        CallAs::Service,
+        next,
+        None,
+        on_declared_refusal,
+        uncertain,
+        false,
+    )
+}
+
+fn preparation_failure(
+    result: CallOutcome,
+    call_as: CallAs,
+    next: &str,
+    on_declared_refusal: Option<&str>,
+    uncertain: bool,
+) -> Sent<Detail> {
+    // A party's mandate can already be refused while reading target conditions.
+    // No other preparation failure takes an authored route.
+    let route = match (call_as, &result) {
+        (CallAs::Party, CallOutcome::DeclaredRefusal(refusal))
+            if refusal.refusal_code() == MANDATE_NOT_HELD =>
+        {
+            on_declared_refusal
+        }
+        _ => None,
+    };
+    call_result_with_failure(result, call_as, next, None, route, uncertain, false)
 }
 
 fn call_result_with_failure(
     result: CallOutcome,
+    call_as: CallAs,
     next: &str,
     on_failure: Option<&str>,
     on_declared_refusal: Option<&str>,
     uncertain: bool,
     exhausted: bool,
 ) -> Sent<Detail> {
-    match result {
+    let draft_accepted = matches!(result, CallOutcome::SubmitFailed(_));
+    let mut sent = match result {
         CallOutcome::Success(value) => accepted(advance(next.to_owned(), Some(value))),
         CallOutcome::Retryable { code, .. } if !uncertain && exhausted && on_failure.is_some() => {
             let Some(category) = availability_failure(&code) else {
@@ -140,11 +176,19 @@ fn call_result_with_failure(
             detail.routed_failure = true;
             accepted(detail)
         }
-        CallOutcome::Retryable { code, retry_after } if !uncertain => Sent {
-            outcome: SendOutcome::Transient { retry_after },
-            detail: Detail::failure(safe_code(&code, "remote-retryable"), false),
-        },
-        CallOutcome::Retryable { code, .. } => failed(safe_code(&code, "remote-retryable"), true),
+        CallOutcome::Retryable { code, retry_after }
+        | CallOutcome::SubmitFailed(SubmitFailure::Retryable { code, retry_after })
+            if !uncertain =>
+        {
+            Sent {
+                outcome: SendOutcome::Transient { retry_after },
+                detail: Detail::failure(safe_code(&code, "remote-retryable"), false),
+            }
+        }
+        CallOutcome::Retryable { code, .. }
+        | CallOutcome::SubmitFailed(SubmitFailure::Retryable { code, .. }) => {
+            failed(safe_code(&code, "remote-retryable"), true)
+        }
         // The retry is automatic, and the attempt stays uncertain so that an
         // expiry before a later attempt settles it holds the run.
         CallOutcome::UncertainRetryable { code, retry_after } => Sent {
@@ -162,26 +206,38 @@ fn call_result_with_failure(
             sent.detail.hold_detail = Some(detail);
             sent
         }
-        CallOutcome::Refused { code } => failed(safe_code(&code, "remote-refused"), uncertain),
-        CallOutcome::DeclaredRefusal(refusal) if !uncertain => {
-            let Some(step) = on_declared_refusal else {
-                return failed("product-refused", false);
-            };
-            let Ok(output) = serde_json::to_value(refusal) else {
-                return failed("invalid-response", false);
-            };
-            let mut detail = advance(step.to_owned(), Some(output));
-            detail.completed_without_effect = true;
-            accepted(detail)
+        CallOutcome::Refused { code }
+        | CallOutcome::SubmitFailed(SubmitFailure::Refused { code }) => {
+            failed(safe_code(&code, "remote-refused"), uncertain)
         }
-        CallOutcome::DeclaredRefusal(_) => failed("product-refused", true),
+        CallOutcome::DeclaredRefusal(refusal)
+        | CallOutcome::SubmitFailed(SubmitFailure::DeclaredRefusal(refusal)) => {
+            if uncertain {
+                failed("product-refused", true)
+            } else if let Some(step) = on_declared_refusal {
+                match serde_json::to_value(refusal) {
+                    Ok(output) => {
+                        let mut detail = advance(step.to_owned(), Some(output));
+                        detail.completed_without_effect = !draft_accepted;
+                        accepted(detail)
+                    }
+                    Err(_) => failed("invalid-response", false),
+                }
+            } else if call_as == CallAs::Party && refusal.refusal_code() == MANDATE_NOT_HELD {
+                failed(MANDATE_NOT_HELD, false)
+            } else {
+                failed("product-refused", false)
+            }
+        }
         CallOutcome::Uncertain { code } => failed(safe_code(&code, "remote-uncertain"), true),
         CallOutcome::ReceiptExpired => {
             let mut sent = failed("receipt-expired", true);
             sent.detail.receipt_expired = true;
             sent
         }
-    }
+    };
+    sent.detail.draft_accepted = draft_accepted;
+    sent
 }
 
 /// Definite, effect-free availability categories that an authored failure
@@ -351,6 +407,24 @@ fn held(code: &'static str) -> Sent<Detail> {
     result
 }
 
+fn attempt_caller<'a>(
+    call_as: CallAs,
+    snapshot: &'a RunSnapshot,
+    lease: Fence<'a>,
+) -> Option<AttemptCaller<'a>> {
+    match (call_as, snapshot) {
+        (CallAs::Service, _) => Some(AttemptCaller::Service),
+        (CallAs::Party, RunSnapshot::Unpaired(_)) => None,
+        (CallAs::Party, RunSnapshot::Paired(_, pair)) => Some(AttemptCaller::Party {
+            party: pair.party,
+            subject: &pair.subject,
+            run_id: lease.id,
+            step: lease.part,
+            number: lease.attempt,
+        }),
+    }
+}
+
 impl Worker {
     /// One step attempt, as Dispatch receives it.
     async fn attempt(
@@ -417,6 +491,16 @@ impl Worker {
                 on_timeout,
                 ..
             } => {
+                let (Some(Step::Call { call, .. }), Some(accepted_value)) = (
+                    definition.workflow.steps.get(&wait_for.step),
+                    payload.outputs.get(&wait_for.step),
+                ) else {
+                    return Ok(held("protected-state-invalid"));
+                };
+                let Some(caller) = attempt_caller(call.call_as, &payload.snapshot, job.fence())
+                else {
+                    return Ok(held("protected-state-invalid"));
+                };
                 if !self
                     .store
                     .before_io(job, false)
@@ -432,12 +516,6 @@ impl Worker {
                 let completion_contract = match definition.completion_contract(wait_for) {
                     Ok(contract) => contract,
                     Err(_) => return Ok(held("protected-state-invalid")),
-                };
-                let (Some(Step::Call { call, .. }), Some(accepted_value)) = (
-                    definition.workflow.steps.get(&wait_for.step),
-                    payload.outputs.get(&wait_for.step),
-                ) else {
-                    return Ok(held("protected-state-invalid"));
                 };
                 let Some(command) = self
                     .store
@@ -506,7 +584,9 @@ impl Worker {
                     if matches!(completion.kind, CompletionKind::BoundedPoll { .. }) {
                         // The only repeated command is the immutable read frozen
                         // before the original accepted call. No mutation is allowed.
-                        if request.operation != crate::protocol::Operation::ExternalGet {
+                        if request.operation != crate::protocol::Operation::ExternalGet
+                            || !matches!(caller, AttemptCaller::Service)
+                        {
                             return CompletionObservation::Hold {
                                 code: "operation-unbound".into(),
                             };
@@ -523,7 +603,7 @@ impl Worker {
                         }
                     } else {
                         self.adapters
-                            .observe_completion(request, accepted_value, completion)
+                            .observe_completion_as(request, accepted_value, completion, caller)
                             .await
                     }
                 })
@@ -580,6 +660,7 @@ impl Worker {
                     observation_pause_seconds: None,
                     receipt_expired: false,
                     completed_without_effect: false,
+                    draft_accepted: false,
                     recheck_seconds: None,
                     follow: None,
                     hold_detail: None,
@@ -602,6 +683,12 @@ impl Worker {
                     };
                     return Ok(failed(code, true));
                 }
+                // Recovery reuses the command, but always takes the caller from
+                // the admitted snapshot and the attempt from this lease.
+                let Some(caller) = attempt_caller(call.call_as, &payload.snapshot, job.fence())
+                else {
+                    return Ok(failed("protected-state-invalid", job.job.uncertain));
+                };
                 let command = if let Some(command) = &payload.command {
                     command.clone()
                 } else {
@@ -649,32 +736,36 @@ impl Worker {
                         else {
                             return Ok(failed("attempt-timeout", job.job.uncertain));
                         };
-                        let value =
-                            match tokio::time::timeout(budget, self.adapters.prepare(&request))
-                                .await
-                            {
-                                Ok(Ok(Some(value))) => Some(value),
-                                Ok(Ok(None)) => {
-                                    return Ok(failed("preparation-invalid", job.job.uncertain))
-                                }
-                                Ok(Err(CallOutcome::Success(_))) => {
-                                    return Ok(failed("preparation-invalid", job.job.uncertain));
-                                }
-                                Ok(Err(outcome)) => {
-                                    return Ok(call_result(outcome, next, None, job.job.uncertain))
-                                }
-                                Err(_) => {
-                                    return Ok(call_result(
-                                        CallOutcome::Retryable {
-                                            code: "attempt-timeout".into(),
-                                            retry_after: None,
-                                        },
-                                        next,
-                                        None,
-                                        job.job.uncertain,
-                                    ))
-                                }
-                            };
+                        let preparation = self.adapters.prepare_as(&request, caller);
+                        let value = match tokio::time::timeout(budget, preparation).await {
+                            Ok(Ok(Some(value))) => Some(value),
+                            Ok(Ok(None)) => {
+                                return Ok(failed("preparation-invalid", job.job.uncertain))
+                            }
+                            Ok(Err(CallOutcome::Success(_))) => {
+                                return Ok(failed("preparation-invalid", job.job.uncertain));
+                            }
+                            Ok(Err(outcome)) => {
+                                return Ok(preparation_failure(
+                                    outcome,
+                                    call.call_as,
+                                    next,
+                                    on_declared_refusal.as_deref(),
+                                    job.job.uncertain,
+                                ))
+                            }
+                            Err(_) => {
+                                return Ok(call_result(
+                                    CallOutcome::Retryable {
+                                        code: "attempt-timeout".into(),
+                                        retry_after: None,
+                                    },
+                                    next,
+                                    None,
+                                    job.job.uncertain,
+                                ))
+                            }
+                        };
                         if value.as_ref().is_some_and(|bytes| {
                             bytes.len() > crate::operations::MAXIMUM_PREPARATION_BYTES
                         }) {
@@ -727,7 +818,12 @@ impl Worker {
                             .await
                     } else {
                         self.adapters
-                            .call_attempt(request, command.preparation(), adapter_final_attempt)
+                            .call_attempt_as(
+                                request,
+                                command.preparation(),
+                                adapter_final_attempt,
+                                caller,
+                            )
                             .await
                     }
                 })
@@ -761,8 +857,11 @@ impl Worker {
                     .map_err(|_| DispatchError::Unavailable)?;
                 let valid = match &result {
                     CallOutcome::Success(value) => contract.check_output(value).is_ok(),
-                    CallOutcome::DeclaredRefusal(refusal) => serde_json::to_value(refusal)
-                        .is_ok_and(|value| contract.check_refusal(&value).is_ok()),
+                    CallOutcome::DeclaredRefusal(refusal)
+                    | CallOutcome::SubmitFailed(SubmitFailure::DeclaredRefusal(refusal)) => {
+                        serde_json::to_value(refusal)
+                            .is_ok_and(|value| contract.check_refusal(&value).is_ok())
+                    }
                     _ => true,
                 };
                 if !valid {
@@ -787,6 +886,7 @@ impl Worker {
                     );
                 Ok(call_result_with_failure(
                     retry_or_hold(result, job),
+                    call.call_as,
                     next,
                     on_failure.as_deref(),
                     on_declared_refusal.as_deref(),
@@ -835,18 +935,71 @@ mod leased_wait_deadline_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        attempt_class, call_result, call_result_with_failure, retry_fits, safe_code, wait_result,
+        attempt_class, call_result, call_result_with_failure, preparation_failure, retry_fits,
+        safe_code, wait_result,
     };
     use crate::{
         contracts::CompletionContract,
+        definition::CallAs,
         metrics::StepAttempt,
-        protocol::{CallOutcome, CompletionObservation, DeclaredRefusal},
+        protocol::{CallOutcome, CompletionObservation, DeclaredRefusal, SubmitFailure},
     };
     use registry_platform_dispatch::{
         Backoff, Jitter, JobPolicy, RetrySchedule, SendOutcome, UncertainOutcome,
     };
     use serde_json::{json, Value};
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn party_attempt_uses_the_admitted_pair_and_each_current_lease() {
+        use crate::{protocol::AttemptCaller, store::RunSnapshot};
+        use registry_platform_dispatch::postgres::Fence;
+        use uuid::Uuid;
+
+        let party = Uuid::from_u128(1);
+        let run_id = Uuid::from_u128(2);
+        let unpaired = RunSnapshot::Unpaired("workflow".into());
+        for basis in ["starter", "context"] {
+            let snapshot: RunSnapshot = serde_json::from_value(json!(["workflow", {
+                "issuer": "https://issuer.example.test",
+                "subject": "verified-subject",
+                "party": party,
+                "basis": basis,
+            }]))
+            .unwrap();
+            // Same-command recovery can start again at attempt one.
+            for (part, generation, attempt) in [
+                ("file-change", 1, 1),
+                ("file-change", 1, 2),
+                ("file-change", 2, 1),
+                ("wait-for-decision", 1, 2),
+                ("wait-for-decision", 2, 1),
+            ] {
+                let lease = Fence {
+                    id: run_id,
+                    part,
+                    generation,
+                    attempt,
+                    lease_token: Uuid::new_v4(),
+                };
+                assert!(matches!(
+                    super::attempt_caller(CallAs::Party, &snapshot, lease),
+                    Some(AttemptCaller::Party {
+                        party: admitted,
+                        subject: "verified-subject",
+                        run_id: id,
+                        step,
+                        number,
+                    }) if admitted == party && id == run_id && step == part && number == attempt
+                ));
+                assert!(matches!(
+                    super::attempt_caller(CallAs::Service, &snapshot, lease),
+                    Some(AttemptCaller::Service)
+                ));
+                assert!(super::attempt_caller(CallAs::Party, &unpaired, lease).is_none());
+            }
+        }
+    }
 
     fn review() -> &'static CompletionContract {
         static CONTRACT: std::sync::OnceLock<CompletionContract> = std::sync::OnceLock::new();
@@ -997,6 +1150,38 @@ mod tests {
     }
 
     #[test]
+    fn not_held_on_an_observation_never_routes_and_never_fails_the_run() {
+        let contract = CompletionContract::new(&crate::breg_proposal::completion_schema(
+            crate::protocol::Operation::SubmitProposal,
+            json!({"type": "object"}),
+        ))
+        .unwrap();
+        for timed_out in [false, true] {
+            let sent = wait_result(
+                &contract,
+                Some(CompletionObservation::Hold {
+                    code: "mandate-not-held".into(),
+                }),
+                "decide",
+                Some("withdraw"),
+                Some("escalate"),
+                timed_out,
+                900,
+            );
+            assert_eq!(permanent(&sent), Some("mandate-not-held"));
+            assert!(sent.detail.recovery_hold);
+            assert!(!sent.detail.uncertain);
+            assert_eq!(sent.detail.next, None);
+            assert_eq!(sent.detail.output, None);
+            assert_eq!(sent.detail.recheck_seconds, None);
+            assert!(
+                sent.detail.follow.is_none(),
+                "keep the last good observation"
+            );
+        }
+    }
+
+    #[test]
     fn a_request_the_producer_no_longer_holds_fails_with_its_own_code() {
         for timed_out in [false, true] {
             assert_eq!(
@@ -1139,6 +1324,7 @@ mod tests {
         ] {
             let routed = call_result_with_failure(
                 retryable(category),
+                CallAs::Service,
                 "success",
                 Some("manual"),
                 None,
@@ -1162,6 +1348,7 @@ mod tests {
         ] {
             let stopped = call_result_with_failure(
                 retryable(code),
+                CallAs::Service,
                 "success",
                 Some("manual"),
                 None,
@@ -1177,6 +1364,7 @@ mod tests {
             CallOutcome::Refused {
                 code: "product-forbidden".into(),
             },
+            CallAs::Service,
             "success",
             Some("manual"),
             None,
@@ -1267,6 +1455,197 @@ mod tests {
             assert_eq!(sent.detail.recheck_seconds, None);
             assert_eq!(sent.detail.output, None);
         }
+    }
+
+    fn mandate_not_held() -> CallOutcome {
+        CallOutcome::DeclaredRefusal(DeclaredRefusal::new("mandate-not-held").unwrap())
+    }
+
+    #[test]
+    fn a_service_refusal_keeps_only_the_effect_of_an_accepted_start() {
+        for accepted_start in [false, true] {
+            let code = "product-forbidden".to_owned();
+            let outcome = if accepted_start {
+                CallOutcome::SubmitFailed(SubmitFailure::Refused { code })
+            } else {
+                CallOutcome::Refused { code }
+            };
+            let sent = call_result(outcome, "success", Some("refused"), false);
+            assert_eq!(permanent(&sent), Some("product-forbidden"));
+            assert_eq!(sent.detail.draft_accepted, accepted_start);
+            assert!(!sent.detail.uncertain);
+            assert_eq!(sent.detail.next, None);
+            assert_eq!(sent.detail.output, None);
+        }
+    }
+
+    #[test]
+    fn a_refused_submit_keeps_the_draft_with_or_without_a_mandate_route() {
+        let submit = |route, uncertain| {
+            call_result_with_failure(
+                CallOutcome::SubmitFailed(SubmitFailure::DeclaredRefusal(
+                    DeclaredRefusal::new("mandate-not-held").unwrap(),
+                )),
+                CallAs::Party,
+                "success",
+                None,
+                route,
+                uncertain,
+                false,
+            )
+        };
+        let routed = submit(Some("refused"), false);
+        assert!(matches!(routed.outcome, SendOutcome::Accepted { .. }));
+        assert_eq!(routed.detail.next.as_deref(), Some("refused"));
+        assert_eq!(
+            routed.detail.output,
+            Some(json!({"refusalCode":"mandate-not-held"}))
+        );
+        assert_eq!(routed.detail.failure_code, None);
+        let unrouted = submit(None, false);
+        assert_eq!(permanent(&unrouted), Some("mandate-not-held"));
+        assert_eq!(unrouted.detail.next, None);
+        assert_eq!(unrouted.detail.output, None);
+        for sent in [routed, unrouted] {
+            assert!(sent.detail.draft_accepted);
+            assert!(!sent.detail.completed_without_effect);
+            assert!(!sent.detail.uncertain);
+        }
+
+        let held = submit(Some("refused"), true);
+        assert_eq!(held.outcome, SendOutcome::MaybeSent);
+        assert!(held.detail.uncertain);
+        assert!(!held.detail.completed_without_effect);
+        assert_eq!(held.detail.next, None);
+        assert_eq!(held.detail.output, None);
+    }
+
+    #[test]
+    fn an_unknown_submit_neither_routes_nor_completes_without_effect() {
+        for outcome in [
+            CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            },
+            CallOutcome::ReceiptExpired,
+        ] {
+            let sent = call_result(outcome, "success", Some("refused"), false);
+            assert_eq!(sent.outcome, SendOutcome::MaybeSent);
+            assert!(sent.detail.uncertain);
+            assert!(!sent.detail.draft_accepted);
+            assert!(!sent.detail.completed_without_effect);
+            assert_eq!(sent.detail.next, None);
+            assert_eq!(sent.detail.output, None);
+        }
+    }
+
+    #[test]
+    fn a_retryable_submit_keeps_the_draft_and_the_retry_schedule() {
+        let retry_after = Some(Duration::from_secs(5));
+        let sent = call_result(
+            CallOutcome::SubmitFailed(SubmitFailure::Retryable {
+                code: "rate-limited".into(),
+                retry_after,
+            }),
+            "success",
+            None,
+            false,
+        );
+        assert_eq!(sent.outcome, SendOutcome::Transient { retry_after });
+        assert_eq!(sent.detail.failure_code, Some("rate-limited"));
+        assert!(sent.detail.draft_accepted);
+        assert!(!sent.detail.completed_without_effect);
+    }
+
+    #[test]
+    fn mandate_not_held_takes_only_the_declared_refusal_route() {
+        let sent = call_result_with_failure(
+            mandate_not_held(),
+            CallAs::Party,
+            "success",
+            Some("unavailable"),
+            Some("refused"),
+            false,
+            true,
+        );
+        assert!(matches!(sent.outcome, SendOutcome::Accepted { .. }));
+        assert_eq!(sent.detail.next.as_deref(), Some("refused"));
+        assert_eq!(
+            sent.detail.output,
+            Some(json!({"refusalCode":"mandate-not-held"}))
+        );
+        assert_eq!(sent.detail.failure_code, None);
+        assert!(sent.detail.completed_without_effect);
+        assert!(!sent.detail.draft_accepted);
+    }
+
+    #[test]
+    fn unrouted_mandate_not_held_fails_the_run_with_that_code() {
+        let sent = call_result_with_failure(
+            mandate_not_held(),
+            CallAs::Party,
+            "success",
+            Some("unavailable"),
+            None,
+            false,
+            true,
+        );
+        assert_eq!(
+            sent.outcome,
+            SendOutcome::Permanent {
+                code: registry_platform_dispatch::FailureCode::new("mandate-not-held").unwrap(),
+            }
+        );
+        assert_eq!(sent.detail.failure_code, Some("mandate-not-held"));
+        assert_eq!(sent.detail.next, None);
+        assert_eq!(sent.detail.output, None);
+        assert!(!sent.detail.uncertain);
+
+        let service = call_result(mandate_not_held(), "success", None, false);
+        assert_eq!(permanent(&service), Some("product-refused"));
+    }
+
+    #[test]
+    fn mandate_not_held_during_preparation_routes_only_for_a_party() {
+        let prepare = |call_as, uncertain| {
+            preparation_failure(
+                mandate_not_held(),
+                call_as,
+                "success",
+                Some("refused"),
+                uncertain,
+            )
+        };
+        let routed = prepare(CallAs::Party, false);
+        assert_eq!(routed.detail.next.as_deref(), Some("refused"));
+        assert_eq!(
+            routed.detail.output,
+            Some(json!({"refusalCode":"mandate-not-held"}))
+        );
+        assert_eq!(
+            permanent(&prepare(CallAs::Service, false)),
+            Some("product-refused")
+        );
+        let held = prepare(CallAs::Party, true);
+        assert_eq!(held.outcome, SendOutcome::MaybeSent);
+        assert_eq!(held.detail.next, None);
+    }
+
+    #[test]
+    fn revocation_after_unknown_outcome_holds_the_run() {
+        let held = call_result_with_failure(
+            mandate_not_held(),
+            CallAs::Party,
+            "success",
+            None,
+            Some("refused"),
+            true,
+            false,
+        );
+        assert_eq!(held.outcome, SendOutcome::MaybeSent);
+        assert!(held.detail.uncertain);
+        assert!(!held.detail.completed_without_effect);
+        assert_eq!(held.detail.next, None);
+        assert_eq!(held.detail.output, None);
     }
 
     #[test]

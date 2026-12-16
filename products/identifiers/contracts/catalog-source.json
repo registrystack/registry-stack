@@ -433,6 +433,12 @@
       "reason": "The changelog records the project schema published for v0.40.0."
     },
     {
+      "path": "docs/site/src/content/docs/operate/documents.mdx",
+      "uri": "https://id.registrystack.org/schemas/documents/project/project.v1alpha1.schema.json",
+      "classification": "historical-documentation",
+      "reason": "The migration guide preserves the v0.59.0 v1alpha1 starter schema line in its Before excerpt."
+    },
+    {
       "glob": "products/casework/CHANGELOG.md",
       "classification": "historical-documentation",
       "reason": "Casework changelog entries retain previously published CLI schema identifiers after those reports leave the active catalog."
@@ -790,7 +796,7 @@
       "sourcePath": "crates/registry-documents/src/schema.rs",
       "owner": "documents",
       "status": "active",
-      "compatibilityLine": "v1alpha1",
+      "compatibilityLine": "v1alpha2",
       "description": "Registry Document Store project JSON Schema."
     },
     {

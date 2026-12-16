@@ -15,13 +15,13 @@ use registry_platform_audit::{
     MAX_AUDIT_RETAIN_DAYS, MIN_AUDIT_ROTATE_BYTES,
 };
 use registry_platform_config::{
-    Admitted, AllowedClients, CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule,
-    ConfigBlockError, ConfigBlockErrorKind, DeclaredPosture, DevelopmentClass, DevelopmentSetting,
-    DevelopmentWitness, FoundExplicitSetting, FoundSetting, Gated, ListenerBind,
-    ListenerNetworkExposure, LoadedRuntimeConfig, MetricsBindError, MetricsListenerConfig,
-    OidcClientsConfig, PackageConfig, Posture, PostureReport, PostureSource, RemovedKey,
-    RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvider, SecretProvidersConfig,
-    SecretReference, SettingOrigin,
+    Admitted, AllowedClients, CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry,
+    CallerIssuers, ClientRule, ConfigBlockError, ConfigBlockErrorKind, DeclaredPosture,
+    DevelopmentClass, DevelopmentSetting, DevelopmentWitness, FoundExplicitSetting, FoundSetting,
+    Gated, ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, MetricsBindError,
+    MetricsListenerConfig, OidcClientsConfig, PackageConfig, Posture, PostureReport, PostureSource,
+    RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvider,
+    SecretProvidersConfig, SecretReference, SettingOrigin,
 };
 use registry_platform_yaml::{
     escape_pointer_segment, shape_union, BoundedU32, BoundedU64, Diagnostic, ExternalId, LocalId,
@@ -356,6 +356,11 @@ pub struct AuthenticationRuntime {
     #[serde(default, deserialize_with = "present_auth_member")]
     #[cfg_attr(feature = "schema", schemars(with = "OidcRuntime"))]
     pub oidc: Option<OidcRuntime>,
+    /// Session's trust domain and public key set for verifying signed call
+    /// contexts. Requires OIDC and `secretProviders.file`. Omit to ignore `Txn-Token`.
+    #[serde(default, deserialize_with = "present_auth_member")]
+    #[cfg_attr(feature = "schema", schemars(with = "CallContextVerifierConfig"))]
+    pub call_context: Option<CallContextVerifierConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1543,6 +1548,19 @@ fn findings(
     }
     match (&runtime.authentication.oidc, &runtime.authentication.api_key_ref) {
         (Some(oidc), None) => {
+            if let Some(context) = &runtime.authentication.call_context {
+                if let Err(error) = runtime.secret_providers.check_reference(
+                    "authentication.callContext.jwksSource.documentRef",
+                    context.document_ref().as_str(),
+                ) {
+                    findings.push(Finding {
+                        action: "Declare secretProviders.file with an absolute root containing \
+                                 Session's public key set."
+                            .to_owned(),
+                        ..block_finding(&error)
+                    });
+                }
+            }
             for (id, entry) in oidc.issuers.iter() {
                 let field = format!("authentication.oidc.issuers.{}", id.as_str());
                 let assertions = OidcClientsConfig {
@@ -1569,6 +1587,17 @@ fn findings(
             }
         }
         (None, Some(_)) => {
+            if runtime.authentication.call_context.is_some() {
+                findings.push(Finding {
+                    code: "render.runtime.call-context-without-oidc",
+                    pointer: "/authentication/callContext".to_owned(),
+                    message: "authentication.callContext needs authentication.oidc. The loopback \
+                              development key has no audience to bind a call context to."
+                        .to_owned(),
+                    action: "Remove authentication.callContext, or use authentication.oidc."
+                        .to_owned(),
+                });
+            }
             if !listener_deferred
                 && runtime.listener.bind_allowed()
                 && !runtime.listener.bind.socket_addr().ip().is_loopback()
@@ -2083,6 +2112,8 @@ fn stand_in_for(pointer: &str) -> &'static str {
         "/listener/bind" => "127.0.0.1:8080",
         "/metricsListener/bind" => "127.0.0.1:9108",
         "/metricsListener/networkExposure" => "private-address",
+        "/authentication/callContext/trustDomain" => "https://stand-in.invalid",
+        "/authentication/callContext/jwksSource/type" => "static",
         "/package/root" => "/",
         "/package/expectedDigest" => {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -2911,6 +2942,150 @@ mod tests {
             &minimal(&home).replace("apiKeyRef: secret:file/api.key", "{}")
         )
         .is_err());
+    }
+
+    const AUTHENTICATION_WITH_CALL_CONTEXT: &str = "authentication:
+  callContext:
+    trustDomain: https://session.example.test
+    jwksSource:
+      type: static
+      documentRef: secret:file/session.json
+";
+
+    #[test]
+    fn call_context_with_the_development_key_is_refused_at_load() {
+        let (_dir, home) = home();
+        let text = minimal(&home).replace("authentication:\n", AUTHENTICATION_WITH_CALL_CONTEXT);
+        let problem = refused(&home, &text, DEVELOPMENT_POSTURE);
+        let diagnostic = first_error(&problem);
+        assert_eq!(diagnostic.code, "render.runtime.call-context-without-oidc");
+        assert_eq!(diagnostic.path, "/authentication/callContext");
+        assert_eq!(
+            diagnostic.message,
+            "authentication.callContext needs authentication.oidc. The loopback development key has no audience to bind a call context to."
+        );
+        assert_eq!(
+            diagnostic.suggested_action,
+            "Remove authentication.callContext, or use authentication.oidc."
+        );
+    }
+
+    #[test]
+    fn oidc_call_context_refuses_explicit_null() {
+        let (_dir, home) = home();
+        let text = minimal(&home).replace(
+            "apiKeyRef: secret:file/api.key",
+            &format!("{OIDC_ONE_ISSUER}\n  callContext: null"),
+        );
+        let (loaded, checked) = refusals_of_load_and_check(&home, &text);
+        let expected = [(
+            "config.null-value".to_owned(),
+            "/authentication/callContext".to_owned(),
+        )];
+        assert_eq!(loaded, expected);
+        assert_eq!(checked, expected);
+    }
+
+    #[test]
+    fn oidc_call_context_requires_a_file_provider_even_with_issuer_discovery() {
+        let (_dir, home) = home();
+        let file = home.join("runtime.yaml");
+        let file_provider = format!(
+            "secretProviders:\n  file:\n    root: {}\n",
+            home.join("secrets").display()
+        );
+        let discovery = minimal(&home)
+            .replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
+            .replace(&file_provider, "");
+        load_text(&home, &discovery, DEFAULT_POSTURE).expect("discovery needs no provider");
+        let offline = check_runtime_only(&file, false, None, DEFAULT_POSTURE);
+        assert!(offline.diagnostics.is_empty(), "{:?}", offline.diagnostics);
+
+        let context = discovery.replace("authentication:\n", AUTHENTICATION_WITH_CALL_CONTEXT);
+        for providers in ["", "secretProviders:\n  environment: {}\n"] {
+            let text = format!("{context}{providers}");
+            let problem = refused(&home, &text, DEFAULT_POSTURE);
+            let offline = check_runtime_only(&file, false, None, DEFAULT_POSTURE);
+            for diagnostics in [&problem.diagnostics, &offline.diagnostics] {
+                let [diagnostic] = diagnostics.as_slice() else {
+                    panic!("expected one provider refusal for {providers:?}: {diagnostics:?}");
+                };
+                assert_eq!(diagnostic.severity, Severity::Error);
+                assert_eq!(diagnostic.code, "render.runtime.undeclared-secret-provider");
+                assert_eq!(
+                    diagnostic.path,
+                    "/authentication/callContext/jwksSource/documentRef"
+                );
+                assert!(diagnostic.message.contains("secretProviders.file"));
+                let action = &diagnostic.suggested_action;
+                assert!(action.contains("secretProviders.file"), "{action}");
+                assert!(
+                    !action.contains("environment") && !action.contains("secret:env"),
+                    "{action}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn oidc_call_context_offline_check_needs_no_mounted_document_or_environment() {
+        let (_dir, home) = home();
+        let file = home.join("runtime.yaml");
+        let text = minimal(&home)
+            .replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
+            .replace("authentication:\n", AUTHENTICATION_WITH_CALL_CONTEXT);
+        load_text(&home, &text, DEFAULT_POSTURE)
+            .expect("a declared file provider admits the reference");
+        let offline = check_runtime_only(&file, false, None, DEFAULT_POSTURE);
+        assert!(offline.diagnostics.is_empty(), "{:?}", offline.diagnostics);
+
+        let deferred = text.replace("https://session.example.test", "${SESSION_ORIGIN}");
+        assert_ne!(deferred, text);
+        std::fs::write(&file, deferred).expect("runtime file");
+        let offline = check_runtime_only(&file, false, None, DEFAULT_POSTURE);
+        assert!(offline.diagnostics.is_empty(), "{:?}", offline.diagnostics);
+        assert!(!offline.unavailable);
+    }
+
+    #[test]
+    fn deferred_call_context_still_checks_the_file_provider() {
+        let (_dir, home) = home();
+        let file = home.join("runtime.yaml");
+        let text = minimal(&home)
+            .replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
+            .replace("authentication:\n", AUTHENTICATION_WITH_CALL_CONTEXT)
+            .replace("https://session.example.test", "${SESSION_ORIGIN}")
+            .replace("type: static", "type: ${SOURCE_TYPE}");
+        assert!(text.contains("${SESSION_ORIGIN}") && text.contains("${SOURCE_TYPE}"));
+        let check = |text: &str| {
+            std::fs::write(&file, text).expect("runtime file");
+            check_runtime_only(&file, false, None, DEFAULT_POSTURE)
+        };
+        let pointer = "/authentication/callContext/jwksSource/documentRef";
+        let disabled = text.replace(
+            &format!("  file:\n    root: {}\n", home.join("secrets").display()),
+            "  environment: {}\n",
+        );
+        let refused = check(&disabled);
+        let [diagnostic] = refused.diagnostics.as_slice() else {
+            panic!("expected one provider refusal: {:?}", refused.diagnostics);
+        };
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert_eq!(diagnostic.code, "render.runtime.undeclared-secret-provider");
+        assert_eq!(diagnostic.path, pointer);
+        assert!(diagnostic.suggested_action.contains("secretProviders.file"));
+
+        let valid = check(&text);
+        assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+
+        let substituted = text.replace("secret:file/session.json", "secret:file/${SESSION_JWKS}");
+        let refused = check(&substituted);
+        let [diagnostic] = refused.diagnostics.as_slice() else {
+            panic!("expected one refusal: {:?}", refused.diagnostics);
+        };
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert_eq!(diagnostic.code, "config.substitution-not-allowed");
+        assert_eq!(diagnostic.path, pointer);
     }
 
     #[test]

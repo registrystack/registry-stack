@@ -134,6 +134,7 @@ impl std::fmt::Debug for Authenticator {
 #[derive(Clone)]
 pub struct AuthenticatedContext {
     issuer_namespace: Option<String>,
+    accepted_resource: Option<String>,
     principal: String,
     source_attribution_permitted: bool,
     grant_principal: Option<String>,
@@ -171,6 +172,12 @@ impl AuthenticatedContext {
 
     pub fn principal(&self) -> &str {
         &self.principal
+    }
+
+    /// The resource the issuer accepted the bearer for, independent of the
+    /// relying party audience that Evidence signs into an assertion.
+    pub(crate) fn accepted_resource(&self) -> Option<&str> {
+        self.accepted_resource.as_deref()
     }
 
     pub(crate) fn source_requester(&self) -> &str {
@@ -254,6 +261,7 @@ impl AuthenticatedContext {
     ) -> Self {
         Self {
             issuer_namespace: None,
+            accepted_resource: None,
             principal: "offline-fixture-principal".to_owned(),
             source_attribution_permitted: true,
             grant_principal: task_grant
@@ -903,13 +911,13 @@ impl Authenticator {
             .ok()
             .and_then(Option::as_ref)
             .map(|grant| caller_key(issuer_namespace.as_deref(), grant.principal()));
+        let accepted_resource = issuer_resource
+            .or_else(|| exactly_matched_resource(verified.claims.aud.as_ref(), &self.resources));
         if let Ok(Some(grant)) = &task_grant {
             if grant_principal.as_deref() != Some(principal.as_str()) {
                 task_grant = Err(TaskGrantError::PrincipalMismatch);
             } else {
-                match issuer_resource.or_else(|| {
-                    exactly_matched_resource(verified.claims.aud.as_ref(), &self.resources)
-                }) {
+                match accepted_resource {
                     Some(resource) => {
                         if let Err(error) =
                             grant.verify_context(&verified, resource, self.peer_policy)
@@ -962,6 +970,7 @@ impl Authenticator {
 
         Ok(AuthenticatedContext {
             issuer_namespace,
+            accepted_resource: accepted_resource.map(str::to_owned),
             principal,
             source_attribution_permitted,
             grant_principal,

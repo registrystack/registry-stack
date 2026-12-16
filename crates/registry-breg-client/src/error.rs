@@ -155,6 +155,8 @@ pub enum BRegProblemCode {
     AttachmentVerificationRejected,
     AttachmentTooLarge,
     AuthenticationRefused,
+    CallContextInvalid,
+    CallContextRequired,
     ExternalViewIncomplete,
     IdempotencyConflict,
     IdempotencyExpired,
@@ -184,6 +186,8 @@ pub enum BRegProblemCode {
     RequestAccessReasonRequired,
     RequestActingForInvalid,
     RequestActingForNotApplicable,
+    RequestActingForStatementNotAccepted,
+    RequestActingForStatementRequired,
     RequestInvalid,
     RequestTimeout,
     ResourceNotFound,
@@ -200,7 +204,7 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 63] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
         Self::ActingForTargetOutsideParty,
@@ -218,6 +222,8 @@ impl BRegProblemCode {
         Self::AttachmentVerificationRejected,
         Self::AttachmentTooLarge,
         Self::AuthenticationRefused,
+        Self::CallContextInvalid,
+        Self::CallContextRequired,
         Self::ExternalViewIncomplete,
         Self::IdempotencyConflict,
         Self::IdempotencyExpired,
@@ -247,6 +253,8 @@ impl BRegProblemCode {
         Self::RequestAccessReasonRequired,
         Self::RequestActingForInvalid,
         Self::RequestActingForNotApplicable,
+        Self::RequestActingForStatementNotAccepted,
+        Self::RequestActingForStatementRequired,
         Self::RequestInvalid,
         Self::RequestTimeout,
         Self::ResourceNotFound,
@@ -282,6 +290,8 @@ impl BRegProblemCode {
             Self::AttachmentVerificationRejected => "attachment.verification-rejected",
             Self::AttachmentTooLarge => "attachment.too-large",
             Self::AuthenticationRefused => "authentication.refused",
+            Self::CallContextInvalid => "call-context.invalid",
+            Self::CallContextRequired => "call-context.required",
             Self::ExternalViewIncomplete => "external-view.incomplete",
             Self::IdempotencyConflict => "idempotency.key-reused",
             Self::IdempotencyExpired => "idempotency.expired",
@@ -311,6 +321,10 @@ impl BRegProblemCode {
             Self::RequestAccessReasonRequired => "request.access-reason-required",
             Self::RequestActingForInvalid => "request.acting-for-invalid",
             Self::RequestActingForNotApplicable => "request.acting-for-not-applicable",
+            Self::RequestActingForStatementNotAccepted => {
+                "request.acting-for-statement-not-accepted"
+            }
+            Self::RequestActingForStatementRequired => "request.acting-for-statement-required",
             Self::RequestInvalid => "request.invalid",
             Self::RequestTimeout => "request.timeout",
             Self::ResourceNotFound => "resource.not-found",
@@ -331,12 +345,16 @@ impl BRegProblemCode {
     pub const fn status(self) -> u16 {
         match self {
             Self::AccessProfileAmbiguous
+            | Self::CallContextInvalid
+            | Self::CallContextRequired
             | Self::QueryCursorInvalid
             | Self::QueryFilterRequired
             | Self::QueryInvalid
             | Self::RequestAccessReasonRequired
             | Self::RequestActingForInvalid
             | Self::RequestActingForNotApplicable
+            | Self::RequestActingForStatementNotAccepted
+            | Self::RequestActingForStatementRequired
             | Self::RequestInvalid => 400,
             Self::ActionEvidenceFailed => 503,
             Self::ActionHandlerFailed => 500,
@@ -463,6 +481,10 @@ impl BRegProblemCode {
             Self::AuthenticationRefused => {
                 "The bearer token or delivery signature was not accepted."
             }
+            Self::CallContextInvalid => "The call context could not be verified for this request.",
+            Self::CallContextRequired => {
+                "The mandate check requires a verified call context naming the party."
+            }
             Self::ExternalViewIncomplete => {
                 "The external view's indexed coverage is incomplete for this request."
             }
@@ -519,10 +541,16 @@ impl BRegProblemCode {
                 "The access profile requires a valid Registry-Access-Reason header."
             }
             Self::RequestActingForInvalid => {
-                "The Registry-Acting-For header must appear once with a canonical lowercase UUID."
+                "Send Registry-Acting-For once with the party's canonical lowercase UUID. If present, Registry-Acting-For-Actor requires Registry-Acting-For and must appear once with 1 to 512 visible ASCII bytes."
             }
             Self::RequestActingForNotApplicable => {
                 "Registry-Acting-For is accepted only on a token that is not delegated, under a grant whose every target is bounded by membership sources keying on one Record type."
+            }
+            Self::RequestActingForStatementNotAccepted => {
+                "This request does not accept a Registry-Acting-For-Actor header."
+            }
+            Self::RequestActingForStatementRequired => {
+                "Send Registry-Acting-For with the party's UUID and Registry-Acting-For-Actor with the actor's subject."
             }
             Self::RequestInvalid => "The request is invalid.",
             Self::RequestTimeout => "The request timed out.",

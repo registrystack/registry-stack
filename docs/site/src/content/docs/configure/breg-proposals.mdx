@@ -1040,7 +1040,7 @@ To stop a submitted Proposal before Apply commits, a caller with current Cancel 
 While review is open, a Casework reviewer can also stop the Proposal by rejecting the review.
 See [Act for a named party](../breg-access/#act-for-a-named-party) for header and scope rules.
 
-{/* Evidence: crates/registry-breg/src/api/proposals.rs authorize_target, external_recovery_actor_allowed, verify_any_proposal_acting_for_held;
+{/* Evidence: crates/registry-breg/src/api/proposals.rs authorize_target, external_recovery_actor_allowed, held_proposal_grants;
     crates/registry-breg/src/mutation/proposal.rs preflight_proposal_apply, lock_apply_memberships, apply_frozen_proposal, proposal_party_mismatch, proposal_change_context, proposal_review_value;
     crates/registry-breg/src/mutation/proposal/context_projection.rs ProposalContextValueSource;
     crates/registry-breg/src/proposal_artifacts.rs review_document_schema;

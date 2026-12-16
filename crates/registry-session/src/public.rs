@@ -5,30 +5,37 @@
 //! HTML answers carry a content security policy that allows only their exact
 //! static style.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, MethodRouter};
+use axum::routing::{get, post, put, MethodRouter};
 use axum::Router;
+use registry_platform_oidc::call_context::ActingForContext;
 use registry_platform_ratelimit::token_bucket::{TokenBucketError, TokenBucketLimiter};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::check::single_header;
-use crate::config::RuntimeConfig;
+use crate::config::{ModuleProduct, RuntimeConfig};
 use crate::cookies::BrowserCookie;
 use crate::grants::{Grants, Redeemer};
 use crate::journal::{Action, Journal, Outcome};
 use crate::pages;
 use crate::signin;
-use crate::store::{SessionKey, Store};
+use crate::store::{Live, SessionKey, Store};
 use crate::wire::{problem, ProblemKind};
 
 /// The one key of the global sign-in limit.
 const GLOBAL_SIGN_IN_KEY: &str = "global";
+
+/// The longest `PUT /session/acting-for` request body, in bytes.
+const MAXIMUM_ACTING_FOR_BODY_BYTES: usize = 4 * 1024;
 
 /// Everything a public handler shares.
 pub(crate) struct App<G> {
@@ -76,11 +83,23 @@ pub(crate) fn rate_limited(retry_after: Duration) -> Response {
 }
 
 /// The router for the public listener.
-pub(crate) fn router<G: Grants + Redeemer>(app: Arc<App<G>>) -> Router {
+pub(crate) fn router<G: Grants + Redeemer>(
+    app: Arc<App<G>>,
+    has_call_context_signer: bool,
+) -> Router {
     Router::new()
         .route("/session/sign-in", guarded(get(signin::start::<G>)))
         .route("/session/callback", guarded(get(signin::callback::<G>)))
         .route("/session/me", guarded(get(me::<G>)))
+        .route(
+            "/session/acting-for",
+            guarded(
+                put(move |state, headers, body| {
+                    set_acting_for::<G>(state, headers, body, has_call_context_signer)
+                })
+                .delete(clear_acting_for::<G>),
+            ),
+        )
         .route("/session/sign-out", guarded(post(sign_out::<G>)))
         .route("/session/signed-out", guarded(get(signed_out)))
         .fallback(not_found)
@@ -148,9 +167,9 @@ async fn me<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>, headers: Heade
         let live = app.store.live(&key)?;
         let claims = app.store.claims(&key)?;
         let person = app.store.person(&key)?;
-        Some((live.kind, claims, person))
+        Some((live.kind, live.acting_for, claims, person))
     });
-    let Some((kind, claims, (issuer, subject))) = found else {
+    let Some((kind, acting_for, claims, (issuer, subject))) = found else {
         return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
     };
     if let Ok(person) = app.journal.person_at(&issuer, &subject) {
@@ -160,14 +179,18 @@ async fn me<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>, headers: Heade
     }
     (
         StatusCode::OK,
-        axum::Json(json!({ "signIn": kind, "claims": Value::Object(claims) })),
+        axum::Json(json!({
+            "signIn": kind,
+            "claims": Value::Object(claims),
+            "actingFor": acting_for,
+        })),
     )
         .into_response()
 }
 
-/// Whether a sign-out request comes from the service's own page: an `Origin`
-/// equal to the public origin, or the page header with no `Origin`, and a
-/// `Sec-Fetch-Site` of `same-origin` when present.
+/// Whether a state-changing request comes from the service's own page: an
+/// `Origin` equal to the public origin, or the page header with no `Origin`,
+/// and a `Sec-Fetch-Site` of `same-origin` when present.
 fn same_origin(headers: &HeaderMap, origin: &str) -> bool {
     let from_origin = match single_header(headers, "origin") {
         Ok(Some(value)) => value == origin,
@@ -177,6 +200,209 @@ fn same_origin(headers: &HeaderMap, origin: &str) -> bool {
     from_origin
         && single_header(headers, "sec-fetch-site")
             .is_ok_and(|value| value.is_none_or(|v| v == "same-origin"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActingForBody {
+    register: String,
+    party: String,
+}
+
+async fn parse_acting_for(body: Body) -> Option<ActingForContext> {
+    let bytes = axum::body::to_bytes(body, MAXIMUM_ACTING_FOR_BODY_BYTES)
+        .await
+        .ok()?;
+    // Require a JSON object explicitly: serde's derived struct deserializer
+    // otherwise accepts a two-element JSON array.
+    let first = bytes
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())?;
+    if first != b'{' {
+        return None;
+    }
+    let parsed: ActingForBody = serde_json::from_slice(&bytes).ok()?;
+    let choice = ActingForContext {
+        register: parsed.register,
+        party: parsed.party,
+    };
+    choice.validate_structure().ok()?;
+    Some(choice)
+}
+
+fn reaches_breg_register(config: &RuntimeConfig, register: &str) -> bool {
+    config.modules.iter().any(|module| {
+        module.product == Some(ModuleProduct::Breg)
+            && config.module_audience(module) == Some(register)
+    })
+}
+
+/// Entry and live-session check shared by `PUT` and `DELETE /session/acting-for`.
+fn acting_for_session<G>(
+    app: &App<G>,
+    headers: &HeaderMap,
+) -> Result<(SessionKey, Live), (ProblemKind, StatusCode)> {
+    if !same_origin(headers, &app.config.origin()) {
+        return Err((ProblemKind::Refused, StatusCode::FORBIDDEN));
+    }
+    let Some(cookie) = BrowserCookie::Session.read(&app.config, headers) else {
+        return Err((ProblemKind::Expired, StatusCode::UNAUTHORIZED));
+    };
+    let key = SessionKey::of_cookie(cookie);
+    let Some(live) = app.store.live(&key) else {
+        return Err((ProblemKind::Expired, StatusCode::UNAUTHORIZED));
+    };
+    Ok((key, live))
+}
+
+/// Wait for the per-session choice lock before spawning so a caller that gives
+/// up while queued never schedules a delayed change. Once the guard is held,
+/// run `work` in a task that owns it so cancellation cannot leave an
+/// incomplete operation or an entry without its store step.
+async fn run_under_choice_lock<F>(
+    choice: Arc<tokio::sync::Mutex<()>>,
+    work: F,
+    failure_message: &'static str,
+) -> Response
+where
+    F: Future<Output = Response> + Send + 'static,
+{
+    let guard = choice.lock_owned().await;
+    let handle = tokio::spawn(async move {
+        let _guard = guard;
+        work.await
+    });
+    match handle.await {
+        Ok(response) => response,
+        Err(_) => {
+            tracing::error!("{failure_message}");
+            problem(ProblemKind::Internal, StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+/// `PUT /session/acting-for`: choose or switch the party this session acts for.
+async fn set_acting_for<G: Grants + Redeemer>(
+    State(app): State<Arc<App<G>>>,
+    headers: HeaderMap,
+    body: Body,
+    has_call_context_signer: bool,
+) -> Response {
+    let (key, live) = match acting_for_session(&app, &headers) {
+        Ok(session) => session,
+        Err((kind, status)) => return problem(kind, status),
+    };
+    if !has_call_context_signer {
+        return problem(ProblemKind::ActingForUnsupported, StatusCode::FORBIDDEN);
+    }
+    let Some(choice) = parse_acting_for(body).await else {
+        return problem(ProblemKind::ActingForInvalid, StatusCode::BAD_REQUEST);
+    };
+    if !reaches_breg_register(&app.config, &choice.register) {
+        return problem(ProblemKind::ActingForInvalid, StatusCode::BAD_REQUEST);
+    }
+    run_under_choice_lock(
+        live.choice,
+        async move { apply_acting_for_set(&app, key, choice).await },
+        "an acting-for change task ended without an answer",
+    )
+    .await
+}
+
+async fn apply_acting_for_set<G>(
+    app: &App<G>,
+    key: SessionKey,
+    choice: ActingForContext,
+) -> Response {
+    let Some(current) = app.store.still_live(&key) else {
+        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    };
+    if current.acting_for.as_ref() == Some(&choice) {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let Some((issuer, subject)) = app.store.person(&key) else {
+        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    };
+    let Ok(person) = app.journal.person_at(&issuer, &subject) else {
+        tracing::error!("a person pseudonym could not be derived");
+        return problem(ProblemKind::Internal, StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let previous = current.acting_for.as_ref();
+    if app
+        .journal
+        .record_acting_for_set(&current.kind, &person, &choice, previous)
+        .await
+        .is_err()
+    {
+        tracing::error!("an acting-for change could not be audited");
+        return problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    if !app.store.set_acting_for(&key, Some(choice.clone())) {
+        if app
+            .journal
+            .record_acting_for_set_refused(
+                &current.kind,
+                &person,
+                &choice,
+                previous,
+                ProblemKind::Expired.suffix(),
+            )
+            .await
+            .is_err()
+        {
+            tracing::error!("a compensating acting-for refusal could not be audited");
+        }
+        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `DELETE /session/acting-for`: clear any party this session acts for.
+async fn clear_acting_for<G: Grants + Redeemer>(
+    State(app): State<Arc<App<G>>>,
+    headers: HeaderMap,
+) -> Response {
+    let (key, live) = match acting_for_session(&app, &headers) {
+        Ok(session) => session,
+        Err((kind, status)) => return problem(kind, status),
+    };
+    run_under_choice_lock(
+        live.choice,
+        async move { apply_acting_for_clear(&app, key).await },
+        "an acting-for clear task ended without an answer",
+    )
+    .await
+}
+
+async fn apply_acting_for_clear<G>(app: &App<G>, key: SessionKey) -> Response {
+    let Some(current) = app.store.still_live(&key) else {
+        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    };
+    let identity = app.store.person(&key);
+    let Some(removed) = app.store.clear_acting_for(&key) else {
+        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    };
+    if let Some(removed) = removed {
+        let person =
+            identity.and_then(|(issuer, subject)| app.journal.person_at(&issuer, &subject).ok());
+        match person {
+            Some(person) => {
+                if app
+                    .journal
+                    .record_acting_for_cleared(&current.kind, &person, &removed)
+                    .await
+                    .is_err()
+                {
+                    tracing::error!("an acting-for clear could not be audited");
+                }
+            }
+            None => {
+                tracing::error!("a person pseudonym could not be derived");
+            }
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 fn redirect(status: StatusCode, location: &str) -> Response {
@@ -275,4 +501,318 @@ async fn signed_out<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>) -> Res
         .or_else(|| signed_pages.next())
         .map(|page| page.prefix.as_str());
     html(StatusCode::OK, pages::signed_out(return_to))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::mpsc;
+    use std::task::Poll;
+    use std::time::Instant;
+
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use serde_json::Map;
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::signin::tests::{production, Fixture};
+    use crate::store::{random_token, Session};
+
+    const BREG_REGISTER: &str = "https://api.example/person";
+    const PARTY_ONE: &str = "00000000-0000-4000-8000-000000000001";
+    const PARTY_TWO: &str = "00000000-0000-4000-8000-000000000002";
+    const BOUNDED_WAIT: Duration = Duration::from_secs(5);
+
+    fn signed_in_fixture(has_call_context_signer: bool) -> (Fixture, String, SessionKey) {
+        let fixture = production(false, has_call_context_signer);
+        let cookie_value = random_token().expect("cookie");
+        let key = SessionKey::of_cookie(&cookie_value);
+        let session = Session::new(
+            "citizen".to_owned(),
+            "https://id.example".to_owned(),
+            "citizen-cancel-canary".to_owned(),
+            Map::new(),
+            Vec::new(),
+            Instant::now() + Duration::from_secs(3600),
+        );
+        let _ = fixture.store.insert(&key, session).expect("room");
+        let cookie = format!("{}={cookie_value}", crate::config::SESSION_COOKIE);
+        (fixture, cookie, key)
+    }
+
+    fn put_acting_for(cookie: &str, register: &str, party: &str) -> Request<Body> {
+        Request::put("/session/acting-for")
+            .header(header::COOKIE, cookie)
+            .header("origin", "https://app.example")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "register": register, "party": party }).to_string(),
+            ))
+            .expect("request")
+    }
+
+    async fn read_me(router: &Router, cookie: &str) -> Value {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get("/session/me")
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .expect("body");
+        serde_json::from_slice(&bytes).expect("json")
+    }
+
+    #[tokio::test]
+    async fn acting_for_set_survives_a_caller_that_gives_up() {
+        let (fixture, cookie, key) = signed_in_fixture(true);
+        let (writing_tx, writing_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        fixture.sink.on_next_write(move || {
+            writing_tx.send(()).map_err(|()| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "test stopped waiting for journal write",
+                )
+            })?;
+            release_rx.recv_timeout(BOUNDED_WAIT).map_err(|error| {
+                let kind = match error {
+                    mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+                    mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
+                };
+                io::Error::new(
+                    kind,
+                    format!("journal write hook did not receive release: {error}"),
+                )
+            })
+        });
+
+        let mut in_flight = Box::pin(fixture.router.clone().oneshot(put_acting_for(
+            &cookie,
+            BREG_REGISTER,
+            PARTY_ONE,
+        )));
+        tokio::select! {
+            response = &mut in_flight => {
+                let status = response.expect("response").status();
+                drop(release_tx);
+                panic!("PUT finished before reaching journal write (status {status})");
+            }
+            ready = tokio::time::timeout(BOUNDED_WAIT, writing_rx) => {
+                ready
+                    .expect("PUT timed out before reaching journal write")
+                    .expect("journal hook dropped before firing");
+            }
+        }
+
+        // Caller gives up while the journal write is in flight.
+        drop(in_flight);
+        release_tx.send(()).expect("release journal write");
+
+        // Waiting for the session choice lock waits for the detached task to
+        // finish both journal halves and the store update.
+        let choice = fixture.store.still_live(&key).expect("session live").choice;
+        let held = tokio::time::timeout(BOUNDED_WAIT, choice.clone().lock_owned())
+            .await
+            .expect("detached task releases choice lock");
+
+        let me = read_me(&fixture.router, &cookie).await;
+        assert_eq!(
+            me["actingFor"],
+            json!({ "register": BREG_REGISTER, "party": PARTY_ONE })
+        );
+
+        let raw = fixture.sink.text();
+        assert!(
+            !raw.contains(PARTY_ONE),
+            "journal must not contain raw UUID"
+        );
+        assert!(
+            !raw.contains("\"unfinished\""),
+            "cancellation must not leave an unfinished operation"
+        );
+        let entries: Vec<Value> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("journal JSON"))
+            .collect();
+        assert_eq!(entries.len(), 2, "expected request and response entries");
+        assert_eq!(entries[0]["phase"], "request");
+        assert_eq!(entries[1]["phase"], "response");
+        assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+        assert_eq!(entries[1]["record"]["action"], "acting-for-set");
+        assert_eq!(entries[1]["record"]["outcome"], "ok");
+        assert_eq!(entries[1]["record"]["actingForRegister"], BREG_REGISTER);
+        assert!(entries[1]["record"]["actingForReference"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty()));
+
+        // A second caller that gives up while waiting on the held choice lock
+        // must not spawn a delayed switch once the lock is released.
+        let mut queued = Box::pin(fixture.router.clone().oneshot(put_acting_for(
+            &cookie,
+            BREG_REGISTER,
+            PARTY_TWO,
+        )));
+        std::future::poll_fn(|cx| match queued.as_mut().poll(cx) {
+            Poll::Ready(response) => panic!(
+                "queued PUT finished while choice lock was held (status {})",
+                response.expect("response").status()
+            ),
+            Poll::Pending => Poll::Ready(()),
+        })
+        .await;
+        drop(queued);
+        // Yield once while `held` is still owned so any erroneously spawned
+        // task would queue on `choice` ahead of the barrier below.
+        tokio::task::yield_now().await;
+        let mut barrier = Box::pin(choice.lock_owned());
+        std::future::poll_fn(|cx| {
+            assert!(
+                barrier.as_mut().poll(cx).is_pending(),
+                "choice lock barrier acquired lock while held"
+            );
+            Poll::Ready(())
+        })
+        .await;
+        drop(held);
+        let after = tokio::time::timeout(BOUNDED_WAIT, barrier)
+            .await
+            .expect("choice lock barrier acquires lock after release");
+        drop(after);
+
+        let me_after = read_me(&fixture.router, &cookie).await;
+        assert_eq!(
+            me_after["actingFor"],
+            json!({ "register": BREG_REGISTER, "party": PARTY_ONE })
+        );
+        assert_eq!(
+            fixture.sink.text().lines().count(),
+            2,
+            "cancelled queued waiter must not write to the journal"
+        );
+    }
+
+    async fn response_code(response: Response) -> (StatusCode, String) {
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .expect("problem body");
+        let body: Value = serde_json::from_slice(&bytes).expect("problem json");
+        (
+            status,
+            body["code"].as_str().expect("problem code").to_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn acting_for_put_preserves_check_precedence_before_body_errors() {
+        let (keyless, cookie, _) = signed_in_fixture(false);
+
+        // 1. Foreign origin wins over missing session, absent key, and malformed body.
+        let foreign = keyless
+            .router
+            .clone()
+            .oneshot(
+                Request::put("/session/acting-for")
+                    .header("origin", "https://evil.example")
+                    .body(Body::from("{not json"))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(
+            response_code(foreign).await,
+            (StatusCode::FORBIDDEN, "session.refused".to_owned())
+        );
+
+        // 2. Missing session wins over absent key and malformed body.
+        let no_session = keyless
+            .router
+            .clone()
+            .oneshot(
+                Request::put("/session/acting-for")
+                    .header("origin", "https://app.example")
+                    .body(Body::from("{not json"))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(
+            response_code(no_session).await,
+            (StatusCode::UNAUTHORIZED, "session.expired".to_owned())
+        );
+
+        // 3. Absent signing key wins over malformed body.
+        let no_key = keyless
+            .router
+            .clone()
+            .oneshot(
+                Request::put("/session/acting-for")
+                    .header(header::COOKIE, &cookie)
+                    .header("origin", "https://app.example")
+                    .body(Body::from("{not json"))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(
+            response_code(no_key).await,
+            (StatusCode::FORBIDDEN, "acting-for.unsupported".to_owned())
+        );
+        assert!(keyless.sink.text().is_empty());
+    }
+
+    #[tokio::test]
+    async fn acting_for_put_rejects_non_object_extra_field_duplicate_and_oversized_bodies() {
+        let (fixture, cookie, _) = signed_in_fixture(true);
+        let oversized = format!(
+            r#"{{"register":"https://api.example/{}","party":"{PARTY_ONE}"}}"#,
+            "a".repeat(MAXIMUM_ACTING_FOR_BODY_BYTES)
+        );
+        let cases = [
+            ("json array", json!([BREG_REGISTER, PARTY_ONE]).to_string()),
+            (
+                "unknown field",
+                json!({ "register": BREG_REGISTER, "party": PARTY_ONE, "extra": true }).to_string(),
+            ),
+            (
+                "duplicate register key",
+                format!(
+                    r#"{{"register":"{BREG_REGISTER}","register":"{BREG_REGISTER}","party":"{PARTY_ONE}"}}"#
+                ),
+            ),
+            ("oversized body", oversized),
+        ];
+        for (label, body) in cases {
+            let response = fixture
+                .router
+                .clone()
+                .oneshot(
+                    Request::put("/session/acting-for")
+                        .header(header::COOKIE, &cookie)
+                        .header("origin", "https://app.example")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(
+                response_code(response).await,
+                (
+                    StatusCode::BAD_REQUEST,
+                    "session.acting-for-invalid".to_owned()
+                ),
+                "{label}"
+            );
+        }
+        assert!(fixture.sink.text().is_empty());
+    }
 }

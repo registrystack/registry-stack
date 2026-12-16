@@ -87,6 +87,10 @@ pub enum PublicAuthorityError {
     BregExternalView(LocalId),
     #[error("BReg profile {0} permits external projection refresh")]
     BregExternalRefresh(LocalId),
+    #[error("BReg profile {0} permits mandate checks")]
+    BregMandateChecks(LocalId),
+    #[error("BReg profile {0} accepts a stated actor")]
+    BregStatedActor(LocalId),
     #[error("the public service role must name exactly Scheduling's availability profile")]
     SchedulingProfile,
     #[error("Scheduling identity facts do not declare a distinct availability-only scope")]
@@ -106,6 +110,7 @@ struct BregAccessExplanation {
     statistical_datasets: Vec<StatisticalDataset>,
     external_views: Vec<ExternalAccess>,
     refresh_external_projections: Vec<ExternalAccess>,
+    mandate_checks: Vec<MandateCheck>,
     claim_contract: Value,
     claim_contract_error: Value,
 }
@@ -116,6 +121,23 @@ struct ExternalAccess {
     profile_id: LocalId,
     #[serde(deserialize_with = "crate::identity_facts::set")]
     resources: Vec<LocalId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MandateCheck {
+    profile_id: LocalId,
+    #[serde(deserialize_with = "crate::identity_facts::set")]
+    resources: Vec<LocalId>,
+    #[serde(flatten)]
+    authorization: GrantAuthorization,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StatedActorGrant {
+    #[serde(rename = "sourceLabel")]
+    _source_label: String,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +153,8 @@ struct RecordProfile {
     id: LocalId,
     #[serde(flatten)]
     authorization: GrantAuthorization,
+    #[serde(default)]
+    acting_for: Option<StatedActorGrant>,
     operations: Vec<String>,
     allow_count: bool,
     allow_data_export: bool,
@@ -292,6 +316,9 @@ pub fn check_breg_profiles(
             if !profile.authorization.admits_service_client(client_id) {
                 return Err(Error::BregClient(profile.id.clone()));
             }
+            if profile.acting_for.is_some() {
+                return Err(Error::BregStatedActor(profile.id.clone()));
+            }
             if profile.operations.is_empty()
                 || profile
                     .operations
@@ -325,6 +352,17 @@ pub fn check_breg_profiles(
                     required_filters: profile.required_filters.clone(),
                 });
             }
+        }
+    }
+    let reaches = |id: &LocalId, authorization: &GrantAuthorization| {
+        selected(id) || authorization.token_could_reach(client_id, &scopes)
+    };
+    for grant in &report.mandate_checks {
+        if grant.resources.is_empty() {
+            return Err(Error::BregReport);
+        }
+        if reaches(&grant.profile_id, &grant.authorization) {
+            return Err(Error::BregMandateChecks(grant.profile_id.clone()));
         }
     }
     for profile in profiles {
@@ -376,9 +414,6 @@ pub fn check_breg_profiles(
         }
     }
 
-    let reaches = |id: &LocalId, authorization: &GrantAuthorization| {
-        selected(id) || authorization.token_could_reach(client_id, &scopes)
-    };
     let action_profile = report
         .actions
         .access
@@ -463,6 +498,13 @@ pub fn check_breg_profiles(
                 .filter(|profile| !selected(&profile.id))
                 .flat_map(|profile| &profile.authorization.required_scopes)
         }))
+        .chain(
+            report
+                .mandate_checks
+                .iter()
+                .filter(|grant| !selected(&grant.profile_id))
+                .flat_map(|grant| &grant.authorization.required_scopes),
+        )
         .map(String::as_str)
         .collect();
     let mut scope_failures = BTreeSet::new();

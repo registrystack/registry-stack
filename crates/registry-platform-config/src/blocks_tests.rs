@@ -336,6 +336,152 @@ fn database_refuses_the_retired_trust_anchor_spelling() {
     assert_eq!(codes(&error), ["config.unknown-key"], "{error}");
 }
 
+const CALL_CONTEXT: &str = "trustDomain: https://service.example.test:8443
+jwksSource:
+  type: static
+  documentRef: secret:file/context-jwks
+";
+
+#[test]
+fn call_context_embeds_as_an_optional_block_and_round_trips_the_static_source() {
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Authentication {
+        call_context: Option<crate::CallContextVerifierConfig>,
+    }
+
+    assert!(read_block::<Authentication>("{}")
+        .unwrap()
+        .call_context
+        .is_none());
+    let report = read_block::<Authentication>("callContext: null").unwrap_err();
+    assert_eq!(codes(&report), ["config.null-value"]);
+    assert_eq!(report.diagnostics()[0].path, "/callContext");
+
+    let block = serde_json::json!({
+        "trustDomain": "https://service.example.test:8443",
+        "jwksSource": {"type": "static", "documentRef": "secret:file/context-jwks"}
+    });
+    let text = serde_json::json!({"callContext": block});
+    let config = read_block::<Authentication>(&text.to_string())
+        .unwrap()
+        .call_context
+        .unwrap();
+    assert_eq!(
+        config.trust_domain.as_str(),
+        "https://service.example.test:8443"
+    );
+    assert_eq!(config.document_ref().as_str(), "secret:file/context-jwks");
+    assert_eq!(
+        format!("{config:?}"),
+        "CallContextVerifierConfig(<configured>)"
+    );
+    assert_eq!(serde_json::to_value(&config).unwrap(), block);
+}
+
+#[test]
+fn call_context_requires_every_member_and_refuses_unknown_keys_at_both_levels() {
+    for (text, member, parent) in [
+        (
+            "jwksSource: {type: static, documentRef: secret:file/keys}",
+            "trustDomain",
+            "",
+        ),
+        ("trustDomain: https://service.example.test", "jwksSource", ""),
+        (
+            "trustDomain: https://service.example.test\njwksSource: {documentRef: secret:file/keys}",
+            "type",
+            "/jwksSource",
+        ),
+        (
+            "trustDomain: https://service.example.test\njwksSource: {type: static}",
+            "documentRef",
+            "/jwksSource",
+        ),
+    ] {
+        let report = read_block::<CallContextVerifierConfig>(text).unwrap_err();
+        assert_eq!(codes(&report), ["config.missing-key"]);
+        assert_eq!(report.diagnostics()[0].path, parent);
+        assert!(report.diagnostics()[0].message.contains(member));
+    }
+    let text = format!("{CALL_CONTEXT}  uri: canary-uri\nfallback: canary-fallback\n");
+    let report = read_block::<CallContextVerifierConfig>(&text).unwrap_err();
+    assert_eq!(codes(&report), ["config.unknown-key", "config.unknown-key"]);
+    for (diagnostic, (path, line, column)) in report
+        .diagnostics()
+        .iter()
+        .zip([("/jwksSource/uri", 5, 3), ("/fallback", 6, 1)])
+    {
+        assert_eq!(diagnostic.path, path);
+        let position = diagnostic.source.as_ref().unwrap();
+        assert_eq!((position.line, position.column), (Some(line), Some(column)));
+    }
+    assert!(!report.to_string().contains("canary"));
+}
+
+#[test]
+fn call_context_refuses_other_key_sources_and_invalid_values_without_echoing_them() {
+    for kind in ["discovery", "uri", "test-issuer", "canary-type"] {
+        let text = CALL_CONTEXT.replace("static", kind);
+        let report = read_block::<CallContextVerifierConfig>(&text).unwrap_err();
+        assert_eq!(codes(&report), ["config.unknown-variant"]);
+        assert_eq!(report.diagnostics()[0].path, "/jwksSource/type");
+        assert!(!report.to_string().contains(kind));
+    }
+    let invalid = |text: String, path: &str| {
+        let report = read_block::<CallContextVerifierConfig>(&text).unwrap_err();
+        assert_eq!(codes(&report), ["config.invalid-value"]);
+        assert_eq!(report.diagnostics()[0].path, path);
+        assert!(!report.to_string().to_lowercase().contains("canary"));
+    };
+    for value in ["canary", "secret:env/CANARY", "secret:file/../canary", "''"] {
+        invalid(
+            CALL_CONTEXT.replace("secret:file/context-jwks", value),
+            "/jwksSource/documentRef",
+        );
+    }
+    for value in [
+        "''",
+        "canary",
+        "https://canary.example.test/path",
+        "https://canary.example.test/",
+        "https://CANARY.example.test",
+        "https://canary.example.test:443",
+        "http://canary.example.test:80",
+    ] {
+        invalid(
+            CALL_CONTEXT.replace("https://service.example.test:8443", value),
+            "/trustDomain",
+        );
+    }
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn call_context_schema_requires_only_the_origin_and_static_file_source() {
+    let schema = serde_json::to_value(schemars::schema_for!(CallContextVerifierConfig)).unwrap();
+    let source = &schema["properties"]["jwksSource"];
+    for (block, keys) in [
+        (&schema, ["trustDomain", "jwksSource"]),
+        (source, ["type", "documentRef"]),
+    ] {
+        assert_eq!(block["additionalProperties"], false);
+        assert_eq!(block["properties"].as_object().unwrap().len(), keys.len());
+        assert_eq!(block["required"], serde_json::json!(keys));
+    }
+    let domain = &schema["properties"]["trustDomain"];
+    assert_eq!(domain["$ref"], "#/$defs/Url");
+    assert_eq!(domain["pattern"], "^https?://[^A-Z/?#]+$");
+    assert_eq!(domain["not"]["pattern"], "^https://.*:443$|^http://.*:80$");
+    assert_eq!(
+        source["properties"]["type"]["enum"],
+        serde_json::json!(["static"])
+    );
+    let reference = &source["properties"]["documentRef"];
+    assert_eq!(reference["$ref"], "#/$defs/SecretReference");
+    assert_eq!(reference["pattern"], "^secret:file/");
+}
+
 #[test]
 fn a_discovery_jwks_source_refuses_the_members_of_the_other_types() {
     for text in [

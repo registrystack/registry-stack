@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use registry_breg_client::{
-    BRegRecordOptions, BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError,
-    TransportKind, MAX_BREG_METADATA_BYTES,
+    BRegActorStatement, BRegRecordOptions, BaseRegistryClient, BaseRegistryClientConfig,
+    BaseRegistryClientError, MAX_BREG_METADATA_BYTES,
 };
 use registry_casework_client::{CaseworkClient, CaseworkClientConfig, CaseworkTaskAssertionSource};
 use registry_messaging_client::{
@@ -34,8 +34,9 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
+    definition::CallAs,
     protocol::{
-        AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation,
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, Operation,
         ReconciliationOutcome,
     },
     CoordinatorError, Result,
@@ -161,6 +162,37 @@ pub(crate) fn breg_metadata_client(
     client: &BaseRegistryClient,
 ) -> std::result::Result<BaseRegistryClient, BaseRegistryClientError> {
     client.with_maximum_response_bytes(MAX_BREG_METADATA_BYTES as u64)
+}
+
+fn stated_breg_client(
+    client: &BaseRegistryClient,
+    caller: AttemptCaller<'_>,
+) -> std::result::Result<BaseRegistryClient, CallOutcome> {
+    let AttemptCaller::Party {
+        party,
+        subject,
+        run_id,
+        step,
+        number,
+    } = caller
+    else {
+        return Err(refused("operation-unbound"));
+    };
+    let attempt = u32::try_from(number).map_err(|_| refused("invalid-command"))?;
+    BRegActorStatement::new(party, subject)
+        .and_then(|statement| statement.with_run(&run_id.to_string(), step, attempt))
+        .and_then(|statement| client.with_actor_statement(statement))
+        .map_err(|error| read_failure(error, CallAs::Party))
+}
+
+fn pinned_breg_mutation(request: &CallRequest) -> bool {
+    matches!(
+        request.operation,
+        Operation::InvokeBregAction
+            | Operation::StartProposal
+            | Operation::SubmitProposal
+            | Operation::CancelProposal
+    ) && request.operation_contract.is_some()
 }
 
 impl HttpAdapters {
@@ -1015,10 +1047,37 @@ impl TaskConnection {
     }
 }
 
+async fn breg_record_read(
+    client: &BaseRegistryClient,
+    options: &BRegRecordOptions,
+    request: &CallRequest,
+    call_as: CallAs,
+) -> CallOutcome {
+    match request.operation {
+        Operation::ReadRecord => {
+            let Ok(input) = serde_json::from_value::<ReadRequest>(request.input.clone()) else {
+                return refused("invalid-command");
+            };
+            if input.grant.is_some() {
+                return refused("invalid-command");
+            }
+            read_record(client, options, &input, call_as).await
+        }
+        Operation::LookupRecord => {
+            crate::record_read::lookup_record(client, options, &request.input, call_as).await
+        }
+        Operation::ReadInForce => {
+            crate::read_in_force::read_in_force(client, options, &request.input, call_as).await
+        }
+        _ => refused("operation-unbound"),
+    }
+}
+
 async fn read_record(
     client: &BaseRegistryClient,
     options: &BRegRecordOptions,
     input: &ReadRequest,
+    call_as: CallAs,
 ) -> CallOutcome {
     match client
         .get_record(&input.collection, &input.record_id, options)
@@ -1028,7 +1087,7 @@ async fn read_record(
             Ok(value) => CallOutcome::Success(value),
             Err(_) => refused("invalid-response"),
         },
-        Err(error) => read_failure(error),
+        Err(error) => read_failure(error, call_as),
     }
 }
 
@@ -1042,37 +1101,14 @@ async fn read_record_v2(
         .await
     {
         Ok(answer) => crate::record_read::with_provenance(answer),
-        Err(error) => read_failure(error),
+        Err(error) => read_failure(error, CallAs::Service),
     }
 }
 
 /// How a failed BReg read reaches a step. A refused or missing read is a
 /// failure; it is never mistaken for an empty answer.
-pub(crate) fn read_failure(error: BaseRegistryClientError) -> CallOutcome {
-    match error {
-        BaseRegistryClientError::Token(error) => token_failure(&error),
-        BaseRegistryClientError::Transport {
-            kind: TransportKind::ResponseTooLarge,
-        } => refused("invalid-response"),
-        BaseRegistryClientError::Transport { .. } => retryable("transport-unavailable"),
-        error if error.status() == Some(429) => retryable("rate-limited"),
-        BaseRegistryClientError::Problem {
-            status: 401 | 403, ..
-        } => refused("product-forbidden"),
-        BaseRegistryClientError::Problem { status: 404, .. } => refused("product-not-found"),
-        error
-            if error
-                .status()
-                .is_some_and(|status| status == 408 || status >= 500) =>
-        {
-            retryable("transport-unavailable")
-        }
-        BaseRegistryClientError::InvalidRequest { .. } => refused("invalid-command"),
-        BaseRegistryClientError::Protocol { .. } | BaseRegistryClientError::DevelopmentPeer => {
-            refused("invalid-response")
-        }
-        _ => refused("product-refused"),
-    }
+pub(crate) fn read_failure(error: BaseRegistryClientError, call_as: CallAs) -> CallOutcome {
+    crate::breg_action::failure(error, false, call_as)
 }
 
 #[async_trait]
@@ -1091,6 +1127,7 @@ impl AdapterSet for HttpAdapters {
         &self,
         request: &CallRequest,
     ) -> std::result::Result<Option<Vec<u8>>, CallOutcome> {
+        let call_as = CallAs::Service;
         if request.operation == Operation::EvaluateDecision {
             return match self.connections.get(&request.connection) {
                 Some(Connection::Decision(connection)) if request.idempotency_key.is_none() => {
@@ -1110,7 +1147,7 @@ impl AdapterSet for HttpAdapters {
                 Some(Connection::Breg {
                     client, profile, ..
                 }) if request.operation == Operation::CancelProposal => {
-                    crate::breg_proposal::prepare_cancel(client, profile, request)
+                    crate::breg_proposal::prepare_cancel(client, profile, request, call_as)
                         .await
                         .map(Some)
                 }
@@ -1125,7 +1162,99 @@ impl AdapterSet for HttpAdapters {
         Ok(None)
     }
 
+    async fn prepare_as(
+        &self,
+        request: &CallRequest,
+        caller: AttemptCaller<'_>,
+    ) -> std::result::Result<Option<Vec<u8>>, CallOutcome> {
+        if matches!(caller, AttemptCaller::Service) {
+            return self.prepare(request).await;
+        }
+        match self.connections.get(&request.connection) {
+            Some(Connection::Breg {
+                client, profile, ..
+            }) if pinned_breg_mutation(request) => {
+                let stated = stated_breg_client(client, caller)?;
+                if request.operation == Operation::CancelProposal {
+                    crate::breg_proposal::prepare_cancel(&stated, profile, request, CallAs::Party)
+                        .await
+                } else {
+                    crate::breg_action::prepare_as(client, profile, request, Some(&stated)).await
+                }
+                .map(Some)
+            }
+            _ => Err(refused("operation-unbound")),
+        }
+    }
+
+    async fn call(&self, request: &CallRequest) -> CallOutcome {
+        self.call_attempt(request, None, false).await
+    }
+
     async fn call_prepared(&self, request: &CallRequest, prepared: Option<&[u8]>) -> CallOutcome {
+        self.call_attempt(request, prepared, false).await
+    }
+
+    async fn call_attempt_as(
+        &self,
+        request: &CallRequest,
+        prepared: Option<&[u8]>,
+        final_attempt: bool,
+        caller: AttemptCaller<'_>,
+    ) -> CallOutcome {
+        if matches!(caller, AttemptCaller::Service) {
+            return self.call_attempt(request, prepared, final_attempt).await;
+        }
+        let Some(Connection::Breg {
+            client,
+            options,
+            profile,
+        }) = self.connections.get(&request.connection)
+        else {
+            return refused("operation-unbound");
+        };
+        match (request.operation, prepared) {
+            (_, Some(bytes)) if pinned_breg_mutation(request) => {
+                let stated = match stated_breg_client(client, caller) {
+                    Ok(stated) => stated,
+                    Err(outcome) => return outcome,
+                };
+                if request.operation == Operation::CancelProposal {
+                    crate::breg_proposal::cancel(&stated, profile, request, bytes, CallAs::Party)
+                        .await
+                } else {
+                    crate::breg_action::execute_as(client, profile, request, bytes, Some(&stated))
+                        .await
+                }
+            }
+            (Operation::ReadProposal, None) if request.operation_contract.is_some() => {
+                match stated_breg_client(client, caller) {
+                    Ok(stated) => {
+                        crate::breg_proposal::read(&stated, profile, request, CallAs::Party).await
+                    }
+                    Err(outcome) => outcome,
+                }
+            }
+            (Operation::ReadRecord | Operation::LookupRecord | Operation::ReadInForce, _) => {
+                if prepared.is_some() {
+                    return refused("invalid-command");
+                }
+                match stated_breg_client(client, caller) {
+                    Ok(stated) => breg_record_read(&stated, options, request, CallAs::Party).await,
+                    Err(outcome) => outcome,
+                }
+            }
+            _ => refused("operation-unbound"),
+        }
+    }
+
+    async fn call_attempt(
+        &self,
+        request: &CallRequest,
+        prepared: Option<&[u8]>,
+        final_attempt: bool,
+    ) -> CallOutcome {
+        let call_as = CallAs::Service;
         if request.operation == Operation::EvaluateDecision {
             return match (self.connections.get(&request.connection), prepared) {
                 (Some(Connection::Decision(connection)), Some(bytes))
@@ -1150,7 +1279,7 @@ impl AdapterSet for HttpAdapters {
                     }),
                     Some(bytes),
                 ) if request.operation == Operation::CancelProposal => {
-                    crate::breg_proposal::cancel(client, profile, request, bytes).await
+                    crate::breg_proposal::cancel(client, profile, request, bytes, call_as).await
                 }
                 (
                     Some(Connection::Breg {
@@ -1164,94 +1293,28 @@ impl AdapterSet for HttpAdapters {
         if prepared.is_some() {
             return refused("invalid-command");
         }
-        self.call(request).await
-    }
-
-    async fn call_attempt(
-        &self,
-        request: &CallRequest,
-        prepared: Option<&[u8]>,
-        final_attempt: bool,
-    ) -> CallOutcome {
-        match (
-            self.connections.get(&request.connection),
-            request.operation,
-            prepared,
-        ) {
-            (Some(Connection::External(connection)), Operation::ExternalGet, None) => {
-                connection.get(&request.input, final_attempt).await
-            }
-            (Some(Connection::External(connection)), Operation::ExternalCommand, None) => {
-                let Some(key) = &request.idempotency_key else {
-                    return refused("invalid-command");
-                };
-                connection.command(&request.input, key, final_attempt).await
-            }
-            (
-                Some(Connection::ServiceFunction(connection)),
-                Operation::InvokeServiceFunction,
-                None,
-            ) => {
-                let Some(key) = &request.idempotency_key else {
-                    return refused("invalid-command");
-                };
-                connection.command(&request.input, key, final_attempt).await
-            }
-            _ => self.call_prepared(request, prepared).await,
-        }
-    }
-
-    async fn call_function_attempt(
-        &self,
-        request: &CallRequest,
-        attempt: &crate::protocol::FunctionAttempt<'_>,
-        final_attempt: bool,
-    ) -> CallOutcome {
-        let (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) =
-            (self.connections.get(&request.connection), request.operation)
-        else {
-            return refused("operation-unbound");
-        };
-        let Some(key) = &request.idempotency_key else {
-            return refused("invalid-command");
-        };
-        connection
-            .function_command(&request.input, key, final_attempt, attempt)
-            .await
-    }
-
-    async fn call(&self, request: &CallRequest) -> CallOutcome {
         match (self.connections.get(&request.connection), request.operation) {
             (Some(Connection::External(connection)), Operation::ExternalGet) => {
-                connection.get(&request.input, false).await
+                connection.get(&request.input, final_attempt).await
             }
             (Some(Connection::External(connection)), Operation::ExternalCommand) => {
                 let Some(key) = &request.idempotency_key else {
                     return refused("invalid-command");
                 };
-                connection.command(&request.input, key, false).await
+                connection.command(&request.input, key, final_attempt).await
             }
             (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) => {
                 let Some(key) = &request.idempotency_key else {
                     return refused("invalid-command");
                 };
-                connection.command(&request.input, key, false).await
+                connection.command(&request.input, key, final_attempt).await
             }
             (
                 Some(Connection::Breg {
                     client, options, ..
                 }),
-                Operation::ReadRecord,
-            ) => {
-                let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
-                    Ok(input) => input,
-                    Err(_) => return refused("invalid-command"),
-                };
-                if input.grant.is_some() {
-                    return refused("invalid-command");
-                }
-                read_record(client, options, &input).await
-            }
+                Operation::ReadRecord | Operation::LookupRecord | Operation::ReadInForce,
+            ) => breg_record_read(client, options, request, call_as).await,
             (
                 Some(Connection::Breg {
                     client, options, ..
@@ -1269,22 +1332,10 @@ impl AdapterSet for HttpAdapters {
             }
             (
                 Some(Connection::Breg {
-                    client, options, ..
-                }),
-                Operation::LookupRecord,
-            ) => crate::record_read::lookup_record(client, options, &request.input).await,
-            (
-                Some(Connection::Breg {
-                    client, options, ..
-                }),
-                Operation::ReadInForce,
-            ) => crate::read_in_force::read_in_force(client, options, &request.input).await,
-            (
-                Some(Connection::Breg {
                     client, profile, ..
                 }),
                 Operation::ReadProposal,
-            ) => crate::breg_proposal::read(client, profile, request).await,
+            ) => crate::breg_proposal::read(client, profile, request, call_as).await,
             (Some(Connection::BregTask(connection)), Operation::ReadRecord) => {
                 let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
                     Ok(input) => input,
@@ -1297,7 +1348,7 @@ impl AdapterSet for HttpAdapters {
                     Ok(client) => client,
                     Err(outcome) => return outcome,
                 };
-                read_record(&client, &connection.options, &input).await
+                read_record(&client, &connection.options, &input, CallAs::Service).await
             }
             (Some(Connection::BregTask(connection)), Operation::ReadRecordV2) => {
                 let input: ReadRequest = match serde_json::from_value(request.input.clone()) {
@@ -1396,35 +1447,84 @@ impl AdapterSet for HttpAdapters {
         }
     }
 
+    async fn call_function_attempt(
+        &self,
+        request: &CallRequest,
+        attempt: &crate::protocol::FunctionAttempt<'_>,
+        final_attempt: bool,
+    ) -> CallOutcome {
+        let (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) =
+            (self.connections.get(&request.connection), request.operation)
+        else {
+            return refused("operation-unbound");
+        };
+        let Some(key) = &request.idempotency_key else {
+            return refused("invalid-command");
+        };
+        connection
+            .function_command(&request.input, key, final_attempt, attempt)
+            .await
+    }
+
     async fn observe_completion(
         &self,
         request: &CallRequest,
         accepted: &serde_json::Value,
         completion: &crate::definition::CompletionDefinition,
     ) -> CompletionObservation {
+        self.observe_completion_as(request, accepted, completion, AttemptCaller::Service)
+            .await
+    }
+
+    async fn observe_completion_as(
+        &self,
+        request: &CallRequest,
+        accepted: &serde_json::Value,
+        completion: &crate::definition::CompletionDefinition,
+        caller: AttemptCaller<'_>,
+    ) -> CompletionObservation {
         use crate::definition::CompletionKind;
-        match (&completion.kind, self.connections.get(&request.connection)) {
-            (CompletionKind::CaseworkResult {}, Some(Connection::Casework(connection)))
-                if request.operation == Operation::SubmitReviewRequest =>
-            {
+        let connection = self.connections.get(&request.connection);
+        match (caller, &completion.kind, connection) {
+            (
+                AttemptCaller::Service,
+                CompletionKind::CaseworkResult {},
+                Some(Connection::Casework(connection)),
+            ) if request.operation == Operation::SubmitReviewRequest => {
                 connection.read_result(accepted).await
             }
             (
+                caller,
                 CompletionKind::BregProposal {},
                 Some(Connection::Breg {
                     client, profile, ..
                 }),
             ) if request.operation.follows_proposal() => {
-                crate::breg_proposal::observe(client, profile, request, accepted).await
+                let stated;
+                let (client, call_as) = match caller {
+                    AttemptCaller::Service => (client.as_ref(), CallAs::Service),
+                    AttemptCaller::Party { .. } => {
+                        stated = match stated_breg_client(client, caller) {
+                            Ok(client) => client,
+                            Err(outcome) => return CompletionObservation::from_failure(outcome),
+                        };
+                        (&stated, CallAs::Party)
+                    }
+                };
+                crate::breg_proposal::observe(client, profile, request, accepted, call_as).await
             }
-            (CompletionKind::PaymentCollection {}, Some(Connection::Payments(connection)))
-                if request.operation.follows_collection() =>
-            {
+            (
+                AttemptCaller::Service,
+                CompletionKind::PaymentCollection {},
+                Some(Connection::Payments(connection)),
+            ) if request.operation.follows_collection() => {
                 payment_observe(connection, request, accepted).await
             }
-            (CompletionKind::PaymentDisbursement {}, Some(Connection::Payments(connection)))
-                if request.operation.follows_disbursement() =>
-            {
+            (
+                AttemptCaller::Service,
+                CompletionKind::PaymentDisbursement {},
+                Some(Connection::Payments(connection)),
+            ) if request.operation.follows_disbursement() => {
                 payment_disbursement_observe(connection, request, accepted).await
             }
             _ => CompletionObservation::Hold {
@@ -2121,11 +2221,252 @@ fn unresolved(code: &str) -> ReconciliationOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::AttemptCaller;
+    use registry_platform_httputil::client::StaticToken;
+    use serde_json::json;
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    fn runtime_config() -> RuntimeConfig {
+        RuntimeConfig::loader()
+            .parse_str::<RuntimeConfig>(
+                include_str!("../../../products/coordinator/examples/single-flow-runtime.yaml"),
+                |_| None,
+            )
+            .unwrap()
+            .config
+    }
+
+    fn breg_adapters(config: RuntimeConfig, client: BaseRegistryClient) -> HttpAdapters {
+        HttpAdapters {
+            config,
+            connections: BTreeMap::from([(
+                "applications".into(),
+                Connection::Breg {
+                    client: Box::new(client),
+                    options: BRegRecordOptions::default(),
+                    profile: "reader".into(),
+                },
+            )]),
+            digest: String::new(),
+            event_keys: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn http_adapter_never_downgrades_a_party_attempt_to_service() {
+        let config = runtime_config();
+        let client = BaseRegistryClient::new(BaseRegistryClientConfig::new(
+            "https://breg.example.org".parse().unwrap(),
+            peer_policy(config.posture()),
+        ))
+        .unwrap();
+        let adapters = breg_adapters(config, client);
+        // A service call reaches input validation, which stops before any I/O.
+        let request = CallRequest {
+            connection: "applications".into(),
+            operation: Operation::InvokeBregAction,
+            input: serde_json::Value::Null,
+            idempotency_key: Some("fixture-key".into()),
+            operation_contract: None,
+        };
+        let party = AttemptCaller::Party {
+            party: Uuid::from_u128(1),
+            subject: "verified-subject",
+            run_id: Uuid::from_u128(2),
+            step: "file-change",
+            number: 1,
+        };
+        for (caller, expected) in [
+            (AttemptCaller::Service, "invalid-command"),
+            (party, "operation-unbound"),
+        ] {
+            assert!(matches!(
+                adapters.prepare_as(&request, caller).await,
+                Err(CallOutcome::Refused { code }) if code == expected
+            ));
+            assert!(matches!(
+                adapters.call_attempt_as(&request, Some(&[]), false, caller).await,
+                CallOutcome::Refused { code } if code == expected
+            ));
+        }
+    }
+
+    const PARTY_HEADERS: [&str; 5] = [
+        "registry-acting-for",
+        "registry-acting-for-actor",
+        "registry-run-id",
+        "registry-run-step",
+        "registry-run-attempt",
+    ];
+
+    fn assert_party_headers(request: &wiremock::Request, expected: Option<[&str; 5]>) {
+        for (index, name) in PARTY_HEADERS.into_iter().enumerate() {
+            let values = request
+                .headers
+                .get_all(name)
+                .iter()
+                .map(|value| value.as_bytes());
+            assert!(
+                values.eq(expected.map(|headers| headers[index].as_bytes())),
+                "unexpected {name} on {}",
+                request.url.path()
+            );
+        }
+    }
+
+    async fn record_attempts(callers: &[AttemptCaller<'_>]) -> Vec<wiremock::Request> {
+        const RECORD: &str = "00000000-0000-4000-8000-0000000000a1";
+        let server = MockServer::start().await;
+        let config = runtime_config();
+        let client = breg_client(
+            server.uri().parse().unwrap(),
+            Arc::new(StaticToken::new("fixture-service").unwrap()),
+            peer_policy(config.posture()),
+        )
+        .unwrap();
+        let adapters = breg_adapters(config, client);
+        // A retryable answer lets the next lease repeat the same command.
+        let unavailable = ResponseTemplate::new(503)
+            .insert_header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+            .insert_header("cache-control", "no-store")
+            .set_body_raw(
+                json!({
+                    "type": "https://id.registrystack.org/problems/registry-breg/service/unavailable",
+                    "title": "Service Unavailable", "status": 503, "code": "service.unavailable",
+                    "detail": registry_breg_client::BRegProblemCode::ServiceUnavailable.detail(),
+                    "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+                }).to_string(),
+                "application/problem+json",
+            );
+        let mut refusals = Vec::new();
+        let reads = [
+            (
+                Operation::ReadRecord,
+                json!({"collection": "applications", "recordId": RECORD}),
+                "GET",
+                format!("/v1/records/applications/{RECORD}"),
+            ),
+            (
+                Operation::LookupRecord,
+                json!({"entity": "applications", "selector": "by-reference", "values": {"reference": "A1"}}),
+                "POST",
+                "/v1/records/applications:lookup".into(),
+            ),
+            (
+                Operation::ReadInForce,
+                json!({"entity": "assignments", "subject": {"district": "north"}, "date": "2026-06-05"}),
+                "GET",
+                "/v1/records/assignments:as-of".into(),
+            ),
+        ];
+        let expected_count = reads.len() * callers.len();
+        for (operation, input, verb, route) in reads {
+            let _route = Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(unavailable.clone())
+                .mount_as_scoped(&server)
+                .await;
+            let request = CallRequest {
+                connection: "applications".into(),
+                operation,
+                input,
+                idempotency_key: None,
+                operation_contract: None,
+            };
+            // Like the worker, dispatch these reads without preparation.
+            for (index, &caller) in callers.iter().enumerate() {
+                match adapters
+                    .call_attempt_as(&request, None, false, caller)
+                    .await
+                {
+                    CallOutcome::Retryable { code, .. } => {
+                        assert_eq!(code, "transport-unavailable")
+                    }
+                    CallOutcome::Refused { code } => {
+                        refusals.push((operation.as_str(), index + 1, code));
+                    }
+                    _ => panic!("expected retryable {operation:?}"),
+                }
+            }
+        }
+        assert!(refusals.is_empty(), "refused record attempts: {refusals:?}");
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), expected_count);
+        received
+    }
+
+    #[tokio::test]
+    async fn every_party_data_request_of_each_operation_carries_all_five_headers() {
+        const PARTY: &str = "feabcdef-1234-4567-89ab-cdef1234abcd";
+        const RUN: &str = "00000000-0000-4000-8000-0000000000b2";
+        let leases = [1, 2].map(|number| AttemptCaller::Party {
+            party: PARTY.parse().unwrap(),
+            subject: "verified-subject",
+            run_id: RUN.parse().unwrap(),
+            step: "check-record",
+            number,
+        });
+        let requests = record_attempts(&leases).await;
+        for attempts in requests.chunks_exact(2) {
+            for (request, number) in attempts.iter().zip(["1", "2"]) {
+                assert_party_headers(
+                    request,
+                    Some([PARTY, "verified-subject", RUN, "check-record", number]),
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_never_carries_a_subset_of_the_five_headers() {
+        for request in record_attempts(&[AttemptCaller::Service]).await {
+            assert_party_headers(&request, None);
+        }
+    }
+
+    #[test]
+    fn only_a_typed_party_read_can_report_a_missing_mandate() {
+        use crate::breg_action::tests::problem;
+        use registry_breg_client::BRegProblemCode::ActingForNotHeld;
+
+        assert!(matches!(
+            read_failure(problem(403, ActingForNotHeld), CallAs::Party),
+            CallOutcome::DeclaredRefusal(refusal)
+                if refusal.refusal_code() == "mandate-not-held"
+        ));
+        for (error, call_as) in [
+            (problem(403, ActingForNotHeld), CallAs::Service),
+            (
+                BaseRegistryClientError::GatewayAnswer { status: 403 },
+                CallAs::Party,
+            ),
+            (
+                BaseRegistryClientError::UnrecognizedProblem {
+                    status: 403,
+                    trace_id: registry_platform_httpsec::TraceId::parse(
+                        "4bf92f3577b34da6a3ce929d0e0e4736",
+                    )
+                    .unwrap(),
+                    code: Some("acting-for.not-held".into()),
+                    problem_type: None,
+                },
+                CallAs::Party,
+            ),
+        ] {
+            assert!(matches!(
+                read_failure(error, call_as),
+                CallOutcome::Refused { code } if code == "product-forbidden"
+            ));
+        }
+    }
 
     #[test]
     fn a_development_breg_peer_is_an_invalid_response() {
         assert!(matches!(
-            read_failure(BaseRegistryClientError::DevelopmentPeer),
+            read_failure(BaseRegistryClientError::DevelopmentPeer, CallAs::Service),
             CallOutcome::Refused { code, .. } if code == "invalid-response"
         ));
     }

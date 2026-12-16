@@ -1198,9 +1198,10 @@ async fn startup_refuses_a_project_hook_whose_destination_is_not_bound() {
         message.contains("documents.runtime.unbound-hook-destination"),
         "{message}"
     );
-    // The refusal is the positioned report `documentsctl check --project`
-    // gives for the same files: one diagnostic at `/destinations/hooks`, on
-    // its line of the runtime document.
+    // The refusal is the positioned report
+    // `documentsctl check PROJECT --runtime-config FILE` gives for the same
+    // files: one diagnostic at `/destinations/hooks`, on its line of the
+    // runtime document.
     let RuntimeError::ConfigurationRefused(report) = &error else {
         panic!("a positioned configuration refusal, not {message}");
     };

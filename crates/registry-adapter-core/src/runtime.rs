@@ -5,7 +5,7 @@
 //! environment bindings of one deployment: endpoint base URLs and TLS, credential
 //! secret references, and the private-CIDR allowlist. The facade's
 //! configuration carries those bindings beside its own members (secret
-//! providers, listener, database, OIDC issuer set, audit,
+//! providers, listener, database, OIDC issuer set, call context, audit,
 //! idempotency, cursor custody); a job's runtime document
 //! (`AdapterJobRuntimeConfig`) carries
 //! the bindings beside its own `sources`, `store`, `destinations`,
@@ -16,8 +16,8 @@
 use crate::auth::{CredentialPlacement, MtlsIdentity, RuntimeCredential};
 use crate::job::MAXIMUM_JOB_RESPONSE_BYTES;
 use registry_platform_config::{
-    CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientList, DatabaseConfig, ListenerConfig,
-    MetricsListenerConfig, RemovedKey, SecretProvidersConfig,
+    CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientList,
+    DatabaseConfig, ListenerConfig, MetricsListenerConfig, RemovedKey, SecretProvidersConfig,
 };
 use registry_platform_yaml::{
     BoundedU64, ExternalId, LocalId, SecretReference, UniqueIdList, UniqueList, Url,
@@ -344,6 +344,15 @@ impl CallerIssuerEntry for AdapterCallerIssuer {
     }
 }
 
+/// Session trust settings separate from the OIDC issuer set.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdapterAuthentication {
+    /// Session's trust domain and mounted public key set for signed call context.
+    pub call_context: CallContextVerifierConfig,
+}
+
 /// The audit journal's retention, bounded by the platform access-log window.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,7 +378,7 @@ pub struct IdempotencyRetention {
 /// states these members beside its own `sources`, `store`,
 /// `destinations`, `secretProviders`, and `hookIngress` members; the
 /// facade's document states them beside the facade-only members
-/// (`secretProviders`, `listener`, `database`, `oidc`,
+/// (`secretProviders`, `listener`, `database`, `oidc`, `authentication`,
 /// `audit`, `idempotency`, and the cursor custody), which
 /// [`AdapterRuntimeConfig::endpoint_bindings`] sets aside.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -435,6 +444,9 @@ pub struct AdapterRuntimeConfig {
     /// The OIDC issuer set that authenticates facade and payment callers.
     /// All entries name the audience the effective contract publishes.
     pub oidc: AdapterOidc,
+    /// Omit this block when no Session call context verifier is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<AdapterAuthentication>,
     /// The journal retention.
     pub audit: AuditRetention,
     /// Exact write-response custody. A read-only deployment may omit this;
@@ -541,6 +553,34 @@ where
 }
 
 impl AdapterRuntimeConfig {
+    /// Check the provider declaration without opening Session's public key set.
+    #[must_use]
+    pub fn check_call_context_provider(
+        &self,
+        file: &registry_platform_config::RuntimeFileCheck<Self>,
+    ) -> Option<registry_platform_yaml::Diagnostic> {
+        let context = &self.authentication.as_ref()?.call_context;
+        let default_providers = SecretProvidersConfig {
+            environment: Some(registry_platform_config::EnvironmentSecretProviderConfig {}),
+            file: None,
+        };
+        let providers = self.secret_providers.as_ref().unwrap_or(&default_providers);
+        let error = providers
+            .check_reference(
+                "authentication.callContext.jwksSource.documentRef",
+                context.document_ref().as_str(),
+            )
+            .err()?;
+        Some(file.error_at(
+            crate::ADAPTER_RUNTIME_KIND,
+            "config.secret-provider-disabled",
+            "/authentication/callContext/jwksSource/documentRef",
+            error.to_string(),
+            "Set secretProviders.file.root to the absolute directory holding Session's public JWKS. \
+             Include environment: {} under secretProviders if you use secret:env/ references.",
+        ))
+    }
+
     /// The endpoint bindings this facade configuration carries, in the
     /// shape the engine consumes and a job's runtime document states
     /// alone. The facade-only members stay outside it.
@@ -835,6 +875,7 @@ mod tests {
             )
             .expect("database"),
             oidc: test_oidc("https://issuer.example.invalid"),
+            authentication: None,
             audit: AuditRetention {
                 retention_days: registry_platform_yaml::BoundedU32::<1, 3_650>::new(90)
                     .expect("retention"),
@@ -888,6 +929,89 @@ mod tests {
         );
         assert_eq!(read.audit, config.audit);
         assert_eq!(read.idempotency, config.idempotency);
+    }
+
+    #[test]
+    fn runtime_call_context_is_optional_and_closed_beside_oidc() {
+        use registry_platform_config::{
+            DeclaredPosture, Posture, PostureSource, RuntimeConfigLoader, RuntimeEnvelope,
+        };
+
+        let loader = RuntimeConfigLoader::new(
+            RuntimeEnvelope {
+                api_version: crate::ADAPTER_RUNTIME_API_VERSION,
+                kind: crate::ADAPTER_RUNTIME_KIND,
+            },
+            DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Default,
+            },
+        )
+        .removed_keys(ADAPTER_FACADE_REMOVED_KEYS);
+        let read = |text: &str| loader.parse_str::<AdapterRuntimeConfig>(text, |_| None);
+        let base =
+            include_str!("../../../products/adapter/examples/breg-govstack/runtime.example.yaml");
+        let omitted = read(base).expect("existing runtime").config;
+        assert!(omitted.authentication.is_none());
+        let configured = format!(
+            "{base}
+authentication:
+  callContext:
+    trustDomain: https://session.example.invalid
+    jwksSource:
+      type: static
+      documentRef: secret:file/context-jwks
+"
+        );
+        let loaded = read(&configured).expect("runtime with call context").config;
+        for config in [&omitted, &loaded] {
+            let (_, issuer) = config.oidc.set.iter().next().expect("top-level issuer");
+            assert_eq!(issuer.core.provider.audience, "registry-adapter-example");
+        }
+        let context = loaded.authentication.expect("authentication").call_context;
+        assert_eq!(
+            context.trust_domain.as_str(),
+            "https://session.example.invalid"
+        );
+        assert_eq!(context.document_ref().as_str(), "secret:file/context-jwks");
+
+        for (invalid, code, path) in [
+            (
+                format!("{base}\nauthentication: {{}}\n"),
+                "config.missing-key",
+                "/authentication",
+            ),
+            (
+                configured.replace("session.example.invalid", "session.example.invalid/path"),
+                "config.invalid-value",
+                "/authentication/callContext/trustDomain",
+            ),
+            (
+                configured.replace("secret:file/context-jwks", "secret:env/CONTEXT_JWKS"),
+                "config.invalid-value",
+                "/authentication/callContext/jwksSource/documentRef",
+            ),
+            (
+                format!("{configured}  oidc: {{}}\n"),
+                "config.unknown-key",
+                "/authentication/oidc",
+            ),
+            (
+                format!("{configured}    extra: true\n"),
+                "config.unknown-key",
+                "/authentication/callContext/extra",
+            ),
+            (
+                format!("{configured}      uri: unused\n"),
+                "config.unknown-key",
+                "/authentication/callContext/jwksSource/uri",
+            ),
+        ] {
+            let error = read(&invalid).expect_err("invalid call context");
+            let diagnostic = error.deciding_diagnostic();
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.path, path);
+        }
     }
 
     #[test]

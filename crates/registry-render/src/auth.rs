@@ -2,7 +2,10 @@
 use crate::problem::{ProblemKind, RenderProblem};
 use crate::runtime::{IssuerRuntime, RenderRuntime};
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::{Admitted, CallerIssuerEntry, ClientRule};
+use registry_platform_config::{
+    Admitted, CallerIssuerEntry, ClientRule, DevelopmentWitness, SecretResolver,
+};
+use registry_platform_oidc::call_context::CallContextVerifier;
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, AccessTokenAlgorithm, CallerRefusal, ClaimNames, DeclaredKinds,
     IssuerEntry, IssuerNetworkPolicy, IssuerSet, IssuerSetError, JwksFetcher, JwksFetcherConfig,
@@ -24,11 +27,25 @@ fn accepted_algorithms() -> Vec<jsonwebtoken::Algorithm> {
         .collect()
 }
 
+// A provider that cannot be built is named as such, as every other
+// reference this runtime resolves names it.
+fn key_resolver(
+    runtime: &RenderRuntime,
+    witness: Option<&DevelopmentWitness>,
+) -> Result<SecretResolver, RenderProblem> {
+    runtime.secret_providers.resolver(witness).map_err(|error| {
+        RenderProblem::new(
+            ProblemKind::RuntimeInvalid,
+            format!("secretProviders: {error}"),
+        )
+    })
+}
+
 /// The verifier of one issuer entry: its keys, token type, scope claim and
 /// clients, with the entry's assertion issuers.
 async fn entry_verifier(
     runtime: &RenderRuntime,
-    witness: Option<&registry_platform_config::DevelopmentWitness>,
+    witness: Option<&DevelopmentWitness>,
     id: &LocalId,
     entry: &IssuerRuntime,
 ) -> Result<TokenVerifier, RenderProblem> {
@@ -71,18 +88,7 @@ async fn entry_verifier(
         }
         registry_platform_config::JwksSource::Static { document_ref }
         | registry_platform_config::JwksSource::TestIssuer { document_ref } => {
-            // A provider that cannot be built is named as such, as every other
-            // reference this runtime resolves names it.
-            let resolver = runtime
-                .secret_providers
-                .resolver(witness)
-                .map_err(|error| {
-                    RenderProblem::new(
-                        ProblemKind::RuntimeInvalid,
-                        format!("secretProviders: {error}"),
-                    )
-                })?;
-            let document = resolver
+            let document = key_resolver(runtime, witness)?
                 .resolve_public_document(document_ref)
                 .map_err(|error| {
                     RenderProblem::new(ProblemKind::RuntimeInvalid, format!("{error}"))
@@ -110,6 +116,7 @@ async fn entry_verifier(
 /// each route requires.
 pub(crate) struct Callers {
     issuers: IssuerSet,
+    pub(crate) call_context: Option<CallContextVerifier>,
     render_scope: String,
     seal_scope: String,
     /// The claim each entry reads its scopes from, by issuer id.
@@ -131,6 +138,7 @@ pub(crate) enum Route {
 impl Callers {
     pub(crate) fn new(
         entries: Vec<IssuerEntry>,
+        call_context: Option<CallContextVerifier>,
         scope_claims: BTreeMap<String, String>,
         client_issuers: BTreeMap<String, String>,
         render_scope: String,
@@ -170,6 +178,7 @@ impl Callers {
         }
         Ok(Self {
             issuers,
+            call_context,
             render_scope,
             seal_scope,
             scope_claims,
@@ -271,11 +280,23 @@ impl Callers {
                 .get(client)
                 .is_none_or(|owner| owner.as_str() == &*caller.issuer_id)
         });
+        // A runtime entry names one audience. The token can list several,
+        // so its claims alone cannot identify the target of a call context.
+        let accepted_audience = match self
+            .issuers
+            .entries()
+            .find(|entry| entry.id == caller.issuer_id)
+            .map(|entry| entry.verifier().config().audiences.as_slice())
+        {
+            Some([audience]) => Some(audience.clone()),
+            _ => None,
+        };
         // Correlate the exact verified credential, as in shared API-key mode.
         // Issuer, subject, and client claims are never written into the audit event.
         Ok(Authenticated {
             caller_fingerprint,
             client_id,
+            accepted_audience,
         })
     }
 }
@@ -284,11 +305,24 @@ impl Callers {
 /// the shared API key.
 pub(crate) async fn callers(
     runtime: &RenderRuntime,
-    witness: Option<&registry_platform_config::DevelopmentWitness>,
+    witness: Option<&DevelopmentWitness>,
     peer_policy: PeerPolicy,
 ) -> Result<Option<Callers>, RenderProblem> {
     let Some(oidc) = &runtime.authentication.oidc else {
         return Ok(None);
+    };
+    let call_context = if let Some(config) = &runtime.authentication.call_context {
+        let resolver = key_resolver(runtime, witness)?;
+        let verifier = CallContextVerifier::from_config(config, &resolver).map_err(|_| {
+            RenderProblem::new(
+                ProblemKind::RuntimeInvalid,
+                "authentication.callContext.jwksSource.documentRef could not be loaded. \
+                 Check the file and its permissions and supply a public ES256 key set.",
+            )
+        })?;
+        Some(verifier)
+    } else {
+        None
     };
     let mut entries = Vec::new();
     let mut scope_claims = BTreeMap::new();
@@ -318,6 +352,7 @@ pub(crate) async fn callers(
     }
     Callers::new(
         entries,
+        call_context,
         scope_claims,
         client_issuers,
         oidc.render_scope().as_str().to_owned(),
@@ -396,6 +431,9 @@ fn verifier_failure(refusal: CallerRefusal, caller_fingerprint: &str) -> Authent
 /// A verified Render resource credential.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Authenticated {
+    /// The verifying issuer's single audience, absent for the shared key
+    /// or when the verifier has no unambiguous target.
+    pub(crate) accepted_audience: Option<String>,
     /// The fingerprint of the exact credential, the only caller value the
     /// audit records.
     pub(crate) caller_fingerprint: String,
@@ -516,6 +554,7 @@ pub(crate) mod tests {
             .collect();
         Callers::new(
             entries,
+            None,
             scope_claims,
             BTreeMap::new(),
             DEFAULT_RENDER_SCOPE.to_owned(),
@@ -794,6 +833,7 @@ pub(crate) mod tests {
         );
         let problem = match Callers::new(
             vec![entry],
+            None,
             BTreeMap::new(),
             BTreeMap::new(),
             DEFAULT_RENDER_SCOPE.to_owned(),

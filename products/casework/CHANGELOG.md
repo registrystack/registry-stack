@@ -60,6 +60,20 @@
   test fixtures or mocks to include it. Casework's stored idempotency receipt
   contract is preserved and replays with boolean `heldByCaller`.
 
+- To attribute function calls to Session callers, configure the optional
+  `authentication.callContext` verifier alongside `authentication.oidc`.
+  The primary bearer still determines access. Casework ignores `Txn-Token`
+  without a verifier. With one, `Txn-Token` remains optional. An invalid or
+  repeated context returns `400 call-context.invalid` before the party check.
+  Either `Registry-Acting-For` or `Registry-Acting-For-Actor` returns
+  `403 acting-for.unsupported` even without a verifier. A verified context
+  naming a party without either header returns `400 call-context.invalid`.
+- Before upgrading, update strict `registry-casework-audit/v1` readers to accept
+  `record.traceId` and optional `record.callContext` on HTTP request entries.
+  The schema name stays the same. Even direct calls without a verifier
+  record the trace ID from the response's `traceparent` when audited.
+  Match responses by `correlation`. Neither field appears on responses.
+
 ## 0.59.0
 
 - BREAKING: `caseworkctl provider pair` and

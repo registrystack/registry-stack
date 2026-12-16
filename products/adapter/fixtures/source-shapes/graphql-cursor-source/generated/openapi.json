@@ -535,6 +535,16 @@
             },
             "description": "The loaded gateway contract and current Adapter readiness."
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The call context is invalid."
+          },
           "401": {
             "content": {
               "application/problem+json": {

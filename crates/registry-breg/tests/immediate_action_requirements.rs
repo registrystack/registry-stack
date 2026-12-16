@@ -183,6 +183,36 @@ fn action_requirements_can_compare_a_target_field_to_a_typed_action_input() {
 }
 
 #[test]
+fn equals_from_input_requires_matching_reference_targets() {
+    let project = |target: &str| {
+        let mut source = support::project();
+        source["recordTypes"]["parent"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "first-child", "type": "reference", "target": "child",
+                "classification": "restricted"
+            }));
+        let action = &mut source["actions"]["register-child"];
+        action["inputs"].as_array_mut().unwrap().push(json!({
+            "id": "expected-child", "type": "reference", "target": target,
+            "required": true, "classification": "restricted"
+        }));
+        action["commitGuards"]["targets"][0] =
+            json!({"input": "parent", "field": "first-child", "equalsFromInput": "expected-child"});
+        source
+    };
+
+    let registry = compile(project("child")).expect("both references target child");
+    let guard = &registry.actions().actions[0].requires[0];
+    assert_eq!(guard.equals_input.as_deref(), Some("expected-child"));
+    refused_with(
+        project("parent"),
+        "breg.action.commit-guards.targets-value-invalid",
+    );
+}
+
+#[test]
 fn current_date_offsets_are_bounded_and_bound_to_current_date() {
     let mut source = ordered_guard_project();
     source["project"]["timezone"] = json!("UTC");

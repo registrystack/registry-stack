@@ -16,8 +16,8 @@ use crate::contract::{
 };
 use crate::model::{
     CompiledAction, CompiledActionInventory, CompiledActionTargetUse,
-    CompiledActionTargetUseSource, CompiledEntity, CompiledLogicalField, CompiledPlanEffect,
-    CompiledPlanMutation, DisclosureWithhold, REFERENCE_INDEX_PREFIX,
+    CompiledActionTargetUseSource, CompiledEntity, CompiledLogicalField, CompiledMandateCheck,
+    CompiledPlanEffect, CompiledPlanMutation, DisclosureWithhold, REFERENCE_INDEX_PREFIX,
 };
 use crate::physical_names::{
     hex_prefix, spatial_candidate_view_name, spatial_geometry_column_name,
@@ -233,10 +233,18 @@ impl DdlInventory {
     }
 }
 
+fn membership_query_body(name: &str, query: &str) -> String {
+    format!(
+        "DECLARE prior_marker text := current_setting('registry.membership_probe', true); BEGIN PERFORM set_config('registry.membership_probe', {}, true); RETURN QUERY {query}; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN; EXCEPTION WHEN OTHERS THEN RAISE; END",
+        quote_literal(name),
+    )
+}
+
 pub(crate) fn generate_ddl_with_actions(
     entities: &BTreeMap<String, CompiledEntity>,
     names: &PhysicalNameInventory,
     actions: &CompiledActionInventory,
+    mandate_checks: &[CompiledMandateCheck],
 ) -> DdlInventory {
     let membership_probes = crate::membership::probes(entities, actions);
     let mut statements = vec![DdlStatement {
@@ -553,13 +561,13 @@ pub(crate) fn generate_ddl_with_actions(
         let boundary = probe.boundary;
         let name = probe.name.clone();
         if probe.locks {
-            let body = format!(
-                "DECLARE prior_marker text := current_setting('registry.membership_probe', true); BEGIN PERFORM set_config('registry.membership_probe', {}, true); RETURN QUERY SELECT membership.record_id, membership.record_revision FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1 ORDER BY membership.record_id FOR SHARE; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN; EXCEPTION WHEN OTHERS THEN RAISE; END",
-                quote_literal(&name),
+            let query = format!(
+                "SELECT membership.record_id, membership.record_revision FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1 ORDER BY membership.record_id FOR SHARE",
                 quote_identifier(&boundary.membership_table),
-                crate::membership::source_predicate(boundary, "membership"),
+                crate::membership::source_predicate(probe, "membership"),
                 quote_identifier(&boundary.membership_key_column),
             );
+            let body = membership_query_body(&name, &query);
             statements.push(DdlStatement {
                 id: format!("registry_context.{name}"),
                 kind: DdlStatementKind::Function,
@@ -573,7 +581,7 @@ pub(crate) fn generate_ddl_with_actions(
             let scan = format!(
                 "1 FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1",
                 quote_identifier(&boundary.membership_table),
-                crate::membership::source_predicate(boundary, "membership"),
+                crate::membership::source_predicate(probe, "membership"),
                 quote_identifier(&boundary.membership_key_column),
             );
             let body = format!(
@@ -599,6 +607,7 @@ pub(crate) fn generate_ddl_with_actions(
             spatial_bbox_execute: false,
         });
     }
+    let mut mandate_policies = BTreeMap::new();
     // Party-listing probes for `GET /v1/acting-for/parties`: one STABLE invoker
     // helper per membership source returning active, in-window parties for the
     // current principal.
@@ -637,11 +646,11 @@ pub(crate) fn generate_ddl_with_actions(
             })
             .unwrap_or_else(|| "NULL::timestamptz".to_owned());
         let name = crate::membership::parties_function_name(&entity.id);
-        let body = format!(
-            "DECLARE prior_marker text := current_setting('registry.membership_probe', true); BEGIN PERFORM set_config('registry.membership_probe', {}, true); RETURN QUERY SELECT membership.{key_col}, {from_expr}, {until_expr} FROM registry_data.{} AS membership WHERE {predicate} ORDER BY membership.{key_col}, membership.record_id; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN; EXCEPTION WHEN OTHERS THEN RAISE; END",
-            quote_literal(&name),
-            quote_identifier(&entity.physical_table),
+        let table = quote_identifier(&entity.physical_table);
+        let query = format!(
+            "SELECT membership.{key_col}, {from_expr}, {until_expr} FROM registry_data.{table} AS membership WHERE {predicate} ORDER BY membership.{key_col}, membership.record_id",
         );
+        let body = membership_query_body(&name, &query);
         statements.push(DdlStatement {
             id: format!("registry_context.{name}"),
             kind: DdlStatementKind::Function,
@@ -656,6 +665,59 @@ pub(crate) fn generate_ddl_with_actions(
             schema: "registry_context".to_owned(),
             name,
             arguments: String::new(),
+            runtime_execute: true,
+            spatial_bbox_execute: false,
+        });
+
+        // A service checks a stated actor under its own grant. Check the
+        // guard in the query too, since another permissive Record policy
+        // could independently admit the row.
+        let profiles = mandate_checks
+            .iter()
+            .filter(|grant| grant.sources.contains(&entity.id))
+            .map(|grant| grant.profile.id.clone())
+            .collect::<crate::contract::UniqueSet<_>>();
+        let Some(profile) = profiles.first() else {
+            continue;
+        };
+        let name = crate::membership::mandate_function_name(&entity.id);
+        let guard = crate::membership::source_profiles_guard(&name, &profiles);
+        let predicate =
+            crate::membership::current_source_predicate(entity, "membership", Some("$1"))
+                .expect("validated membership source");
+        let query = format!(
+            "SELECT membership.record_id, membership.record_revision, {until_expr} FROM registry_data.{table} AS membership WHERE ({guard}) AND {predicate} AND membership.{key_col} = $2 ORDER BY {until_expr} DESC NULLS FIRST, membership.record_id LIMIT 1",
+        );
+        let body = membership_query_body(&name, &query);
+        let arguments = "text, uuid";
+        statements.push(DdlStatement {
+            id: format!("registry_context.{name}"),
+            kind: DdlStatementKind::Function,
+            sql: format!(
+                "CREATE FUNCTION registry_context.{}({arguments}) RETURNS TABLE(record_id uuid, record_revision bigint, valid_until timestamptz) LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER SET search_path = pg_catalog AS {}",
+                quote_identifier(&name),
+                quote_literal(&body),
+            ),
+        });
+        let current = crate::membership::current_source_predicate(entity, &table, None)
+            .expect("validated membership source");
+        mandate_policies.insert(
+            &entity.id,
+            DdlPolicy {
+                permissive: true,
+                name: format!("registry_{name}"),
+                command: PolicyCommand::Select,
+                access_profile: profile.clone(),
+                applies_to: DdlPolicyRole::Runtime,
+                using_expression: Some(format!("({guard}) AND ({current})")),
+                check_expression: None,
+            },
+        );
+        functions.push(DdlFunction {
+            id: format!("registry_context.{name}"),
+            schema: "registry_context".to_owned(),
+            name,
+            arguments: arguments.to_owned(),
             runtime_execute: true,
             spatial_bbox_execute: false,
         });
@@ -707,7 +769,8 @@ pub(crate) fn generate_ddl_with_actions(
                         target.entity_id == entity.id
                             && matches!(target.operation, Operation::Get | Operation::Invoke)
                     }));
-        let policies = policies(entity, entities, actions, &membership_probes);
+        let mut policies = policies(entity, entities, actions, &membership_probes);
+        policies.extend(mandate_policies.remove(&entity.id));
         let table = quote_identifier(&entity.physical_table);
         statements.push(DdlStatement {
             id: format!("entity.{}.rls.enable", entity.id),
@@ -1800,7 +1863,7 @@ fn membership_source_policies(
                 "({}) AND ({})",
                 crate::membership::source_guard(&probe.name, probe.profile),
                 crate::membership::source_predicate(
-                    probe.boundary,
+                    probe,
                     &quote_identifier(&entity.physical_table)
                 )
             )),
@@ -1836,7 +1899,7 @@ fn membership_source_policies(
                     applies_to: DdlPolicyRole::Runtime,
                     using_expression: Some(format!(
                         "({}) AND ({predicate})",
-                        crate::membership::parties_source_guard(&name, &declaration.profiles),
+                        crate::membership::source_profiles_guard(&name, &declaration.profiles),
                     )),
                     check_expression: None,
                 });
@@ -3614,6 +3677,7 @@ mod tests {
             registry.entities(),
             registry.physical_names(),
             &actions,
+            &registry.access().mandate_checks,
         );
         let probe = ddl
             .functions
@@ -3732,6 +3796,7 @@ mod tests {
             registry.entities(),
             registry.physical_names(),
             &actions,
+            &registry.access().mandate_checks,
         );
         let name = crate::membership::lock_function_name("registrar", "membership");
         let mut helper = ddl

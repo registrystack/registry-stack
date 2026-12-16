@@ -390,6 +390,203 @@ fn an_issuer_entry_without_access_token_type_or_scope_claim_loads_as_at_jwt_and_
     );
 }
 
+fn mandate_project() -> String {
+    include_str!("../../../products/breg/examples/guardian-for-child/registry.yaml").replace(
+        "accessProfiles:",
+        r#"accessProfiles:
+  document-store-mandates:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [documents-mandate-check]
+    requiredScopes: [registry:mandates:check]
+    permissions:
+      mandateChecks: [guardianship]"#,
+    )
+}
+
+fn mandate_runtime(fixture: &RuntimeFixture) -> String {
+    valid_runtime(&fixture.secret_root, &fixture.path("mandate-package"))
+        .replace("principal: registry_principal", "principal: sub")
+        .replace("    purpose: registry_purpose\n", "")
+        .replace(
+            "allowedClients: [registry-client]",
+            "allowedClients: [documents-mandate-check]\n        accessProfiles: [document-store-mandates]",
+        )
+}
+
+fn with_call_context(runtime: &str) -> String {
+    runtime.replace(
+        "authentication:",
+        r#"authentication:
+  callContext:
+    trustDomain: https://session.example.test
+    jwksSource:
+      type: static
+      documentRef: secret:file/session-context-jwks"#,
+    )
+}
+
+#[test]
+fn check_refuses_mandate_checks_without_a_call_context_key() {
+    use registry_breg::package::{
+        prepare_package, PackageBuildRequest, PackageMigrationPlanInput, PackageSourceFile,
+    };
+    use registry_breg::startup::{StartupError, StartupInputs};
+
+    let fixture = RuntimeFixture::new();
+    let path = fixture.path("runtime.yaml");
+    let package = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "guardian-for-child-0.1.0".to_owned(),
+        schema_fingerprint: format!("sha256:{}", "01".repeat(32)),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".to_owned(),
+            bytes: mandate_project().into_bytes(),
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".to_owned(),
+            bytes: include_bytes!(
+                "../../../products/breg/examples/guardian-for-child/tests/journeys.yaml"
+            )
+            .to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap();
+    package
+        .publish_to_directory(&fixture.path("mandate-package"))
+        .unwrap();
+    let runtime = mandate_runtime(&fixture);
+    let configured = with_call_context(&runtime);
+    let two = with_partner_entry(
+        &configured,
+        &format!("{PARTNER_ENTRY}        accessProfiles: [registrar]\n"),
+    );
+    for (text, code, pointer, message) in [
+        (
+            &runtime,
+            "breg.runtime.mandate-checks-without-call-context",
+            "/authentication/callContext",
+            "authentication.callContext is required when an access profile grants mandateChecks",
+        ),
+        (
+            &two,
+            "platform.oidc.audiences-differ",
+            "/authentication/oidc/issuers/primary/audience",
+            "mandateChecks",
+        ),
+    ] {
+        fs::write(&path, text).unwrap();
+        let check =
+            check_runtime_config(&path, false, Some(package.registry()), PRODUCTION_POSTURE);
+        let error = match StartupInputs::load(&path, PRODUCTION_POSTURE) {
+            Err(StartupError::RuntimeConfig(error)) => error,
+            Err(error) => panic!("unexpected startup refusal: {error}"),
+            Ok(_) => panic!("startup must refuse {code}"),
+        };
+        for diagnostics in [error.diagnostics(Some(&path)), check.diagnostics] {
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected only {code}: {diagnostics:?}");
+            };
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.path, pointer);
+            assert_eq!(diagnostic.severity, registry_platform_yaml::Severity::Error);
+            assert!(diagnostic.message.contains(message));
+        }
+    }
+    for accepted in [configured, two.replace("api://registry", "urn:breg:test")] {
+        fs::write(&path, accepted).unwrap();
+        let check =
+            check_runtime_config(&path, false, Some(package.registry()), PRODUCTION_POSTURE);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+        StartupInputs::load(&path, PRODUCTION_POSTURE)
+            .expect("a single audience and a context binding");
+    }
+}
+
+#[test]
+fn call_context_loads_the_mounted_session_key_set_only_at_startup() {
+    use registry_platform_oidc::call_context::CallContextSigner;
+    use registry_platform_testing::access_token_test_key;
+
+    let fixture = RuntimeFixture::new();
+    let runtime = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    let config = parse_runtime_config(&runtime, PRODUCTION_POSTURE).unwrap();
+    assert!(config.call_context_verifier().unwrap().is_none());
+    let runtime = with_call_context(&runtime);
+    let config = parse_runtime_config(&runtime, PRODUCTION_POSTURE).unwrap();
+    for invalid in [None, Some(b"invalid-key-set".as_slice())] {
+        if let Some(bytes) = invalid {
+            fixture.write_secret("session-context-jwks", bytes);
+        }
+        let error = config.call_context_verifier().unwrap_err();
+        assert_eq!(
+            path_of(&error),
+            "/authentication/callContext/jwksSource/documentRef"
+        );
+        assert!(!error.render_human(None).contains("invalid-key-set"));
+    }
+
+    let signer = CallContextSigner::from_private_jwk(
+        "https://session.example.test",
+        access_token_test_key(jsonwebtoken::Algorithm::ES256),
+    )
+    .unwrap();
+    fixture.write_secret(
+        "session-context-jwks",
+        static_jwks_document(&[json!(signer.public_jwk())]).as_bytes(),
+    );
+    let verifier = config.call_context_verifier().unwrap().unwrap();
+    assert_eq!(verifier.trust_domain(), signer.trust_domain());
+    assert_eq!(verifier.key_set().len(), 1);
+}
+
+#[test]
+fn call_context_without_mandate_grants_allows_distinct_audiences_and_a_deferred_origin() {
+    let fixture = RuntimeFixture::new();
+    let path = fixture.path("runtime.yaml");
+    let runtime = with_call_context(&with_partner_entry(
+        &valid_runtime(&fixture.secret_root, &fixture.package_root),
+        PARTNER_ENTRY,
+    ));
+    parse_runtime_config(&runtime, PRODUCTION_POSTURE).unwrap();
+    fs::write(
+        &path,
+        runtime.replace("https://session.example.test", "${SESSION_ORIGIN}"),
+    )
+    .unwrap();
+    let check = check_runtime_config(&path, false, None, PRODUCTION_POSTURE);
+    assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+}
+
+#[test]
+fn an_issuer_can_list_a_mandate_checks_profile_without_record_access() {
+    let project =
+        registry_breg::contract::parse_project_yaml(mandate_project().as_bytes()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let fixture = RuntimeFixture::new();
+    let path = fixture.path("runtime.yaml");
+    let runtime = with_call_context(&mandate_runtime(&fixture));
+    let check = |text: &str| {
+        fs::write(&path, text).unwrap();
+        check_runtime_config(&path, true, Some(&registry), PRODUCTION_POSTURE).diagnostics
+    };
+    let accepted = check(&runtime);
+    assert!(accepted.is_empty(), "{accepted:?}");
+
+    let unknown = check(&runtime.replace("document-store-mandates", "unknown"));
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert_eq!(unknown[0].code, "breg.runtime.unknown-access-profile");
+    assert_eq!(
+        unknown[0].path,
+        "/authentication/oidc/issuers/primary/accessProfiles/0"
+    );
+    let unlisted = check(&runtime.replace("documents-mandate-check", "other-client"));
+    assert_eq!(unlisted.len(), 1, "{unlisted:?}");
+    assert_eq!(unlisted[0].code, "breg.runtime.clients-unlisted");
+}
+
 #[test]
 fn each_issuer_entry_keeps_its_own_verification_rules() {
     let fixture = RuntimeFixture::new();

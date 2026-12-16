@@ -4,17 +4,26 @@
 //! request" link. The observation ends with the wait. Isolated synthetic
 //! PostgreSQL proof. Missing database configuration fails.
 #![cfg(feature = "postgres-test")]
+
+mod support;
+
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
+use registry_breg_client::BRegProblemCode;
 use registry_coordinator::{
+    adapters::HttpAdapters,
     authoring,
-    definition::{CompletionDefinition, Definition},
+    definition::{CallAs, CompletionDefinition, Definition},
     protocol::{
         AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation, ProposalObservation,
     },
+    reason::{CoordinatorReason, CoordinatorReasonCode},
     runtime::RuntimeConfig,
-    store::{Actor, ProposalTurn, RunListFilter, Store},
+    store::{
+        Actor, EffectState, ProposalTurn, RetryBlockReason, RunInspection, RunListFilter,
+        RunStatus, StepStatus, Store,
+    },
     worker::Worker,
 };
 use serde_json::{json, Value};
@@ -26,6 +35,11 @@ use std::{
     },
 };
 use uuid::Uuid;
+use wiremock::{
+    http::HeaderValue,
+    matchers::{method, path},
+    Mock, MockServer, Request, ResponseTemplate,
+};
 
 const ACTION: &str = "correct-address";
 const REVISION: &str = "sha256:1e2b7f1e425c009616e0ffd8123583f9a8c3f95ebb8a001679dd96c7521c6120";
@@ -157,6 +171,10 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_for(project()).await
+}
+
+async fn harness_for(workflow: Value) -> Harness {
     let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").expect(
         "COORDINATOR_TEST_DATABASE_URL must name a disposable synthetic PostgreSQL 17+ database",
     );
@@ -168,7 +186,7 @@ async fn harness() -> Harness {
     );
     store.migrate().await.expect("isolated migration");
     let project = tempfile::tempdir().expect("project");
-    std::fs::write(project.path().join("workflow.yaml"), project_text()).expect("workflow");
+    std::fs::write(project.path().join("workflow.yaml"), workflow.to_string()).expect("workflow");
     std::fs::write(
         project.path().join("facilities.json"),
         include_str!("fixtures/breg-contracts/facilities.contract.json"),
@@ -184,8 +202,26 @@ async fn harness() -> Harness {
     }
 }
 
-fn project_text() -> String {
-    project().to_string()
+fn party_project() -> Value {
+    let mut project = project();
+    let flow = &mut project["workflow"];
+    flow["actingFor"] = json!({"type": "starter", "party": {"input": "/partyId"}});
+    flow["input"] = json!({
+        "type": "object", "additionalProperties": false, "required": ["partyId", "proposalId"],
+        "properties": {
+            "partyId": {"type": "string", "format": "uuid"},
+            "proposalId": {"type": "string", "format": "uuid"}
+        }
+    });
+    let call = &mut flow["steps"]["call"];
+    call["input"] = json!({"type": "fields", "fields": {
+        "proposalId": {"type": "input", "path": "/proposalId"}
+    }});
+    call["as"] = json!("party");
+    call["onDeclaredRefusal"] = json!("refused");
+    flow["steps"]["refused"] = json!({"type": "finish", "outcome": "refused"});
+    flow["outcomes"]["refused"] = json!({"type": "null"});
+    project
 }
 
 fn operator() -> Actor {
@@ -325,6 +361,1248 @@ impl Harness {
     }
 }
 
+const PROFILE: &str = "follow-up-reader";
+const METADATA: &str = "/v1/registry";
+const START: &str = "/v1/actions/correct-address/proposals";
+const CITY: &str = "Synthetic city";
+
+fn starter() -> Actor {
+    Actor {
+        issuer: "urn:example:starter-issuer".into(),
+        subject: "verified-starter".into(),
+        client_id: "starter-client".into(),
+        operator: false,
+    }
+}
+
+fn response(status: u16, value: Value) -> ResponseTemplate {
+    ResponseTemplate::new(status)
+        .insert_header("traceparent", support::TRACE)
+        .insert_header("cache-control", "no-store")
+        .insert_header("vary", "authorization, accept")
+        .set_body_json(value)
+}
+
+fn metadata() -> ResponseTemplate {
+    response(200, registry_metadata())
+}
+
+fn registry_metadata() -> Value {
+    json!({
+        "id": "facilities", "version": "1", "revision": REVISION,
+        "metadataVersion": "2", "recordTypes": [], "operations": [],
+        "proposals": {
+            "method": "GET", "path": "/v1/proposals", "accessProfiles": [],
+            "get": {"method": "GET", "path": "/v1/proposals/{proposal_id}", "accessProfiles": [PROFILE]},
+            "actions": [{"actionId": ACTION, "accessProfile": PROFILE,
+                "operations": ["get"], "readableInputs": ["city"]}]
+        }
+    })
+}
+
+fn submit_metadata() -> ResponseTemplate {
+    let text = |id: &str, name: &str, max: u32| {
+        json!({"id": id, "apiName": name, "required": true, "nullable": false,
+            "classification": "internal", "schema": {"type": "string", "minLength": 1, "maxLength": max},
+            "fieldType": {"type": "string", "minimumLength": 1, "maximumLength": max}})
+    };
+    let mut registry = registry_metadata();
+    registry["proposals"]["actions"][0]["operations"] = json!(["get", "submit"]);
+    registry["actions"] = json!([{
+        "id": ACTION, "apiName": "correctAddress", "revision": REVISION, "display": {},
+        "route": START, "execution": {"mode": "proposal"}, "inputMode": "fixed",
+        "inputs": [
+            {"id": "facility", "apiName": "facilityId", "required": true, "nullable": false,
+                "classification": "internal", "schema": {"type": "string", "format": "uuid"},
+                "fieldType": {"type": "reference", "target": "facility", "onDelete": "restrict"}},
+            text("address-line", "addressLine", 240), text("city", "city", 120),
+            text("postal-code", "postalCode", 24)
+        ],
+        "referenceInputs": [{"input": "facility", "apiName": "facilityId", "targetRecordType": "facility"}],
+        "requiredConditionKeys": [],
+        "resultEffects": [{"effect": "facility-address", "recordType": "facility", "operation": "patch"}],
+        "access": {"selectedProfile": PROFILE},
+        "routes": {"start": {"method": "POST", "path": START, "operationId": "actions.correct-address.start",
+            "requiresIdempotencyKey": true, "inputSchema": "action-correct-address-invoke-input",
+            "responseSchema": "action-correct-address-invoke-response"}},
+        "bounds": {"maximumTargets": 16, "maximumFieldMutations": 128, "maximumSnapshotBytes": 2097152}
+    }]);
+    response(200, registry)
+}
+
+fn draft() -> ResponseTemplate {
+    let proposal = json!({
+        "id": PROPOSAL, "actionId": ACTION, "actionRevision": REVISION,
+        "input": {"city": CITY}, "submissionVersion": 1, "revision": 1,
+        "state": "draft", "turn": "party",
+        "links": {
+            "self": {"method": "GET", "path": format!("/v1/proposals/{PROPOSAL}"),
+                "accessProfile": PROFILE, "operation": "get"},
+            "submit": {"method": "POST", "path": format!("/v1/proposals/{PROPOSAL}/submit"),
+                "accessProfile": PROFILE, "operation": "submit", "ifMatch": "\"proposal-revision-1\""}
+        }
+    });
+    response(201, proposal)
+}
+
+fn submitted_proposal() -> Value {
+    json!({
+        "id": PROPOSAL, "actionId": ACTION, "actionRevision": REVISION,
+        "input": {"city": CITY}, "submissionVersion": 1, "revision": 2,
+        "state": "submitted", "turn": "official",
+        "effectDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "links": {"self": {"method": "GET", "path": format!("/v1/proposals/{PROPOSAL}"),
+            "accessProfile": PROFILE, "operation": "get"}}
+    })
+}
+
+fn submitted() -> ResponseTemplate {
+    response(200, submitted_proposal())
+}
+
+fn applied_response() -> ResponseTemplate {
+    let mut proposal = submitted_proposal();
+    proposal["state"] = json!("applied");
+    proposal["turn"] = json!("nobody");
+    proposal["revision"] = json!(4);
+    proposal["application"] = json!({
+        "applicationId": Uuid::new_v4(), "submissionVersion": 1,
+        "effectDigest": proposal["effectDigest"], "resultLinks": []
+    });
+    response(200, proposal)
+}
+
+fn problem(code: BRegProblemCode) -> ResponseTemplate {
+    ResponseTemplate::new(code.status())
+        .insert_header("traceparent", support::TRACE)
+        .insert_header("cache-control", "no-store")
+        .set_body_raw(
+            json!({"type": format!("https://id.registrystack.org/problems/registry-breg/{}",
+                code.code().replace('.', "/")),
+                "title": "Refused", "status": code.status(), "code": code.code(),
+                "detail": code.detail(), "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"})
+            .to_string(),
+            "application/problem+json",
+        )
+}
+
+fn rate_limited() -> ResponseTemplate {
+    ResponseTemplate::new(429)
+        .insert_header("traceparent", support::TRACE)
+        .insert_header("cache-control", "no-store")
+        .set_body_raw(
+            json!({
+                "type": "https://id.registrystack.org/problems/registry-breg/edge/rate-limited",
+                "title": "Too many requests",
+                "status": 429,
+                "code": "edge.rate-limited",
+                "detail": "Try again later.",
+                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+            })
+            .to_string(),
+            "application/problem+json",
+        )
+}
+
+/// Compare the wait and its accepted outputs without opening the sealed data.
+#[derive(PartialEq)]
+struct WaitRecord {
+    identity: (String, DateTime<Utc>),
+    sealed_outputs: Value,
+}
+
+/// Only BReg and the issuer are stubs. The worker recovers its caller from
+/// the admitted run and claims each wait independently of the accepted call.
+struct ProposalRun {
+    h: Harness,
+    id: Uuid,
+    party: Option<Uuid>,
+    runtime: RuntimeConfig,
+    worker: Worker,
+    issuer: registry_platform_testing::TestAuthorizationServer,
+    server: MockServer,
+}
+
+impl ProposalRun {
+    async fn first_observation(call_as: CallAs) -> Self {
+        let mut input = json!({"proposalId": PROPOSAL});
+        let (workflow, party) = match call_as {
+            CallAs::Service => (project(), None),
+            CallAs::Party => {
+                let party = Uuid::new_v4();
+                input["partyId"] = json!(party);
+                (party_project(), Some(party))
+            }
+        };
+        let run = Self::admit(workflow, input, party).await;
+        let accepted = run.read("call", 1, metadata(), Some(submitted())).await;
+        assert_eq!(accepted.run.step, "await");
+        assert_eq!(accepted.waits[0].observations, 0);
+        assert!(accepted.waits[0].last_observation.is_none());
+        let first = run.observe(submitted(), 1).await;
+        let wait = &first.waits[0];
+        assert_eq!(wait.observations, 1);
+        let last = wait.last_observation.as_ref().expect("first observation");
+        assert!(last.proposal == seen("submitted", "official", None));
+        assert!(wait.next_observation_at.unwrap() > wait.not_before);
+        run
+    }
+
+    async fn admit(workflow: Value, input: Value, party: Option<Uuid>) -> Self {
+        let h = harness_for(workflow).await;
+        let issuer = support::issuer().await;
+        let server = MockServer::start().await;
+        let runtime = support::config(h.project.path(), &issuer, &server.uri(), &server.uri());
+        let adapters = Arc::new(HttpAdapters::new(&runtime).unwrap());
+        let binding = runtime.binding_digest_for(&h.definition.workflow).unwrap();
+        let id = h
+            .store
+            .admit_owned(
+                &h.definition,
+                input,
+                &starter(),
+                "follow-proposal",
+                &binding,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("owned admission failed: {}", error.code));
+        let worker = Worker::new(h.store.clone(), adapters);
+        Self {
+            h,
+            id,
+            party,
+            runtime,
+            worker,
+            issuer,
+            server,
+        }
+    }
+
+    async fn inspect(&self) -> RunInspection {
+        self.h
+            .store
+            .inspect_runtime_owned(self.id, &self.runtime, &operator())
+            .await
+            .unwrap()
+    }
+
+    async fn observe(&self, proposal: ResponseTemplate, attempt: i16) -> RunInspection {
+        self.read("await", attempt, metadata(), Some(proposal))
+            .await
+    }
+
+    async fn read(
+        &self,
+        step: &str,
+        attempt: i16,
+        registry: ResponseTemplate,
+        proposal: Option<ResponseTemplate>,
+    ) -> RunInspection {
+        let before = self.inspect().await;
+        let pending = job_at(&before, step);
+        assert_eq!(pending.state, "pending");
+        assert_eq!(pending.attempt + 1, attempt);
+        Mock::given(method("GET"))
+            .and(path(METADATA))
+            .respond_with(registry)
+            .mount(&self.server)
+            .await;
+        let proposal_path = format!("/v1/proposals/{PROPOSAL}");
+        let expect_proposal = proposal.is_some();
+        if let Some(answer) = proposal {
+            Mock::given(method("GET"))
+                .and(path(proposal_path.clone()))
+                .respond_with(answer)
+                .mount(&self.server)
+                .await;
+        }
+        assert!(self.worker.tick().await.expect("leased read"));
+        let requests = self.server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), if expect_proposal { 2 } else { 1 });
+        self.assert_get(&requests[0], METADATA, None);
+        if expect_proposal {
+            self.assert_get(
+                &requests[1],
+                &proposal_path,
+                self.party.map(|party| {
+                    [
+                        party.to_string(),
+                        starter().subject,
+                        self.id.to_string(),
+                        step.to_owned(),
+                        attempt.to_string(),
+                    ]
+                }),
+            );
+        }
+        self.server.reset().await;
+
+        let after = self.inspect().await;
+        let job = job_at(&after, step);
+        if job.state == "pending" {
+            assert_eq!(job.generation, pending.generation + 1);
+            assert_eq!(job.attempt, 0);
+        } else {
+            assert_eq!(job.attempt, attempt);
+        }
+        after
+    }
+
+    async fn wait_record(&self) -> WaitRecord {
+        let row = self
+            .h
+            .client()
+            .await
+            .query_one(
+                &format!(
+                    "SELECT w.wait_key,w.started_at,r.outputs FROM {0}.completion_waits w
+                     JOIN {0}.runs r USING (run_id) WHERE w.run_id=$1",
+                    self.h.namespace
+                ),
+                &[&self.id],
+            )
+            .await
+            .unwrap();
+        WaitRecord {
+            identity: (row.get(0), row.get(1)),
+            sealed_outputs: row.get(2),
+        }
+    }
+
+    async fn refused_observation(&self) -> RunInspection {
+        let before = self.inspect().await;
+        let record = self.wait_record().await;
+        self.h.make_due(self.id).await;
+        let held = self
+            .observe(problem(BRegProblemCode::ActingForNotHeld), 1)
+            .await;
+        self.assert_wait_held(&before, &held, record, "mandate-not-held")
+            .await;
+        assert!(held.recovery.retry_allowed && held.recovery.reason.is_none());
+        let mut expected = before.waits[0].clone();
+        expected.observations += 1;
+        expected.not_before = held.waits[0].not_before;
+        expected.next_observation_at = None;
+        assert!(json!(held.waits[0]) == json!(expected));
+        held
+    }
+
+    async fn assert_wait_held(
+        &self,
+        before: &RunInspection,
+        held: &RunInspection,
+        record: WaitRecord,
+        code: &str,
+    ) {
+        assert_eq!(held.run.state, "attention");
+        assert_eq!(held.run.step, "await");
+        assert_eq!(held.run.failure_code.as_deref(), Some(code));
+        assert!(!held.run.uncertain && held.run.next_due_at.is_none());
+        assert!(held.run.outcome.is_none() && held.run.output.is_none());
+        assert!(self.wait_record().await == record, "no completion output");
+
+        // No refusal, completion or timeout route creates a downstream job.
+        assert_eq!(held.steps.len(), 2);
+        assert_eq!(job_at(held, "call").state, "delivered");
+        assert!(json!(job_at(held, "call")) == json!(job_at(before, "call")));
+        let job = job_at(held, "await");
+        assert_eq!(job.state, "dead-lettered");
+        assert_eq!(job.failure_code.as_deref(), Some(code));
+        assert!(!job.uncertain && job.next_due_at.is_none());
+        assert_eq!(held.waits.len(), 1);
+    }
+
+    async fn assert_idle(&self, held: &RunInspection) {
+        assert!(self.h.due_in(self.id).await.is_none());
+        assert!(!self.worker.tick().await.unwrap());
+        assert!(json!(self.inspect().await) == json!(held));
+        assert!(self.server.received_requests().await.unwrap().is_empty());
+    }
+
+    async fn retry_same_owned(&self, held: &RunInspection) {
+        let operator = operator();
+        let definition = self
+            .h
+            .store
+            .definition_owned(self.id, &operator)
+            .await
+            .unwrap();
+        let binding = self
+            .runtime
+            .binding_digest_for(&definition.workflow)
+            .unwrap();
+        assert!(binding == held.run.binding_digest);
+        let reason = CoordinatorReason {
+            reason_code: CoordinatorReasonCode::ReceiverRecovered,
+            operator_reference: None,
+        };
+        self.h
+            .store
+            .retry_same_owned(self.id, &binding, &operator, &reason)
+            .await
+            .expect("operator retries the held step");
+    }
+
+    async fn retry_same(&self, held: &RunInspection) {
+        let record = self.wait_record().await;
+        self.retry_same_owned(held).await;
+        let replay = self.inspect().await;
+        assert!(self.wait_record().await == record);
+        let pending = job_at(&replay, "await");
+        assert_eq!(pending.state, "pending");
+        assert_eq!(pending.generation, job_at(held, "await").generation + 1);
+        assert_eq!(pending.attempt, 0);
+        assert!(json!(job_at(&replay, "call")) == json!(job_at(held, "call")));
+        let mut expected = held.waits[0].clone();
+        expected.next_observation_at = pending.next_due_at;
+        assert!(json!(replay.waits[0]) == json!(expected));
+
+        // Replay may enqueue immediately. The floor still gates the next read.
+        self.h.drain(&self.worker).await;
+        let paused = self.inspect().await;
+        let next = paused.waits[0].next_observation_at.unwrap();
+        assert!(next >= expected.not_before);
+        expected.next_observation_at = Some(next);
+        assert!(json!(paused.waits[0]) == json!(expected));
+        assert!(self.server.received_requests().await.unwrap().is_empty());
+    }
+
+    fn assert_get(&self, request: &Request, path: &str, statement: Option<[String; 5]>) {
+        assert!(request.method == "GET" && request.url.path() == path);
+        assert!(request.url.query() == Some(format!("accessProfile={PROFILE}").as_str()));
+        let headers = &request.headers;
+        assert!(!headers.contains_key("txn-token"));
+        let operator = operator();
+        let starter = starter();
+        for value in headers.values() {
+            let value = value.to_str().expect("ASCII headers");
+            assert!(!value.contains(&operator.subject) && !value.contains(&operator.client_id));
+            assert!(!value.contains(&operator.issuer) && !value.contains(&starter.issuer));
+        }
+        assert_eq!(headers.get_all("authorization").iter().count(), 1);
+        let token = headers["authorization"]
+            .to_str()
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        let payload = URL_SAFE_NO_PAD
+            .decode(token.split('.').nth(1).unwrap())
+            .unwrap_or_else(|_| panic!("invalid service token encoding"));
+        let claims: Value =
+            serde_json::from_slice(&payload).unwrap_or_else(|_| panic!("invalid service claims"));
+        assert!(claims["iss"] == self.issuer.issuer());
+        assert!(claims["sub"] == "coordinator-reader");
+        assert!(claims["client_id"] == "application-reader");
+        for (index, name) in [
+            "registry-acting-for",
+            "registry-acting-for-actor",
+            "registry-run-id",
+            "registry-run-step",
+            "registry-run-attempt",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected = statement.as_ref().map(|values| values[index].as_bytes());
+            assert!(
+                headers
+                    .get_all(name)
+                    .iter()
+                    .map(|value| value.as_bytes())
+                    .eq(expected),
+                "unexpected {name} on BReg read"
+            );
+        }
+    }
+}
+
+fn job_at<'a>(inspection: &'a RunInspection, step: &str) -> &'a StepStatus {
+    inspection
+        .steps
+        .iter()
+        .find(|job| job.step == step)
+        .unwrap()
+}
+
+async fn submit_run(mut workflow: Value, party: Option<Uuid>) -> ProposalRun {
+    workflow["operations"]["follow"]["uses"] = json!("breg.submit-proposal/v1");
+    let flow = &mut workflow["workflow"];
+    flow["steps"]["decide"]["cases"]["returned"] = json!("returned");
+    flow["steps"]["returned"] = json!({"type": "finish", "outcome": "returned"});
+    flow["outcomes"]["returned"] = json!({"type": "null"});
+    let mut input = json!({"input": {"facilityId": Uuid::new_v4(), "addressLine": "Synthetic street",
+        "city": CITY, "postalCode": "12345"}});
+    if let Some(party) = party {
+        flow["input"] = json!({
+            "type": "object", "additionalProperties": false, "required": ["partyId", "submission"],
+            "properties": {
+                "partyId": {"type": "string", "format": "uuid"},
+                "submission": {"operationInput": "follow"}
+            }
+        });
+        flow["steps"]["call"]["input"] = json!({"type": "input", "path": "/submission"});
+        input = json!({"partyId": party, "submission": input});
+    }
+    ProposalRun::admit(workflow, input, party).await
+}
+
+impl ProposalRun {
+    async fn refuse_write(&self, accepted_start: bool, refusal: impl wiremock::Respond + 'static) {
+        Mock::given(method("GET"))
+            .and(path(METADATA))
+            .respond_with(submit_metadata())
+            .mount(&self.server)
+            .await;
+        let target = if accepted_start {
+            Mock::given(method("POST"))
+                .and(path(START))
+                .respond_with(draft())
+                .mount(&self.server)
+                .await;
+            format!("/v1/proposals/{PROPOSAL}/submit")
+        } else {
+            START.to_owned()
+        };
+        Mock::given(method("POST"))
+            .and(path(target))
+            .respond_with(refusal)
+            .mount(&self.server)
+            .await;
+    }
+
+    async fn assert_submit_writes(&self, accepted_start: bool) -> Vec<HeaderValue> {
+        let requests = self.server.received_requests().await.unwrap();
+        let mut writes = requests.iter().filter(|request| request.method != "GET");
+        let start = writes.next().expect("start request");
+        assert!(start.method == "POST" && start.url.path() == START);
+        if accepted_start {
+            let transition = writes.next().expect("submit request");
+            let submit = format!("/v1/proposals/{PROPOSAL}/submit");
+            assert!(transition.method == "POST" && transition.url.path() == submit);
+        }
+        assert!(writes.next().is_none(), "no cleanup or fallback write");
+        let mut keys = Vec::new();
+        for request in &requests {
+            if request.method == "GET" {
+                assert!(request.url.path() == METADATA);
+                continue;
+            }
+            if let Some(party) = self.party {
+                assert!(request.headers["registry-acting-for"] == party.to_string());
+                assert!(request.headers["registry-acting-for-actor"] == starter().subject);
+            }
+            let mut values = request.headers.get_all("idempotency-key").iter();
+            keys.push(values.next().expect("keyed write").clone());
+            assert!(values.next().is_none(), "one key per write");
+        }
+        keys
+    }
+
+    // Failed and cancelled runs expose no terminal output. Check exactly what
+    // the worker checkpointed for the call without printing any stored data.
+    async fn assert_step_outputs(&self, expected: Value) {
+        use registry_platform_crypto::sealed_value::{open, Context};
+
+        let sealed: Value = self
+            .h
+            .client()
+            .await
+            .query_one(
+                &format!(
+                    "SELECT outputs FROM {}.runs WHERE run_id=$1",
+                    self.h.namespace
+                ),
+                &[&self.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let envelope = base64::engine::general_purpose::STANDARD
+            .decode(sealed["sealedCoordinatorV1"].as_str().unwrap())
+            .unwrap();
+        let bytes = open(
+            &[0x11; 32],
+            &Context {
+                domain: "registry-coordinator/state/v1",
+                scope: &[&self.h.namespace, &self.id.to_string(), "outputs", ""],
+                key_version: 1,
+            },
+            &envelope,
+        )
+        .unwrap();
+        assert!(serde_json::from_slice::<Value>(&bytes).unwrap() == expected);
+    }
+
+    async fn cancel_status(&self) -> RunStatus {
+        let reason = CoordinatorReason {
+            reason_code: CoordinatorReasonCode::RequestWithdrawn,
+            operator_reference: None,
+        };
+        self.h
+            .store
+            .cancel_owned(self.id, &operator(), &reason)
+            .await
+            .unwrap()
+    }
+
+    async fn cancel(&self) -> String {
+        let status = self.cancel_status().await;
+        assert!(status.cancel_requested);
+        status.state
+    }
+
+    async fn inspect_after_restart(self) -> RunInspection {
+        self.issuer.stop().await;
+        drop(self.worker);
+        drop(self.h.store);
+        Store::connect(&self.h.url, &self.h.namespace)
+            .await
+            .unwrap()
+            .inspect_runtime_owned(self.id, &self.runtime, &operator())
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_service_submit_refusal_preserves_the_accepted_draft_effect_after_restart() {
+    for accepted_start in [false, true] {
+        let run = submit_run(project(), None).await;
+        run.refuse_write(
+            accepted_start,
+            problem(BRegProblemCode::ProfileNotAuthorized),
+        )
+        .await;
+
+        let client = run.h.client().await;
+        let schema = run.h.namespace.clone();
+        let empty_outputs: Value = client
+            .query_one(
+                &format!("SELECT outputs FROM {schema}.runs WHERE run_id=$1"),
+                &[&run.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        run.h.drain(&run.worker).await;
+        run.assert_submit_writes(accepted_start).await;
+        let id = run.id;
+        let inspected = run.inspect_after_restart().await;
+        assert_eq!(inspected.run.state, "failed");
+        assert_eq!(
+            inspected.run.failure_code.as_deref(),
+            Some("product-forbidden")
+        );
+        // The sealed outputs remain empty and neither row carries the draft identifier.
+        let no_draft_id: bool = client
+            .query_one(
+                &format!(
+                    "SELECT r.outputs=$2 AND r.terminal_output IS NULL
+                       AND strpos(jsonb_build_array(r,j)::text,$3)=0
+                     FROM {schema}.runs r JOIN {schema}.jobs j USING (run_id) WHERE r.run_id=$1"
+                ),
+                &[&id, &empty_outputs, &PROPOSAL],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(no_draft_id, "the failed call retained draft data");
+        assert_draft_effect(&inspected, accepted_start);
+    }
+}
+
+#[tokio::test]
+async fn retry_keeps_an_accepted_draft_but_uncertainty_takes_precedence() {
+    let run = submit_run(project(), None).await;
+    for (accepted_start, refusal) in [
+        (true, BRegProblemCode::ProfileNotAuthorized),
+        (false, BRegProblemCode::ProfileNotAuthorized),
+        (false, BRegProblemCode::IdempotencyExpired),
+    ] {
+        if !accepted_start {
+            let failed = run.inspect().await;
+            assert_eq!(failed.run.state, "failed");
+            assert_draft_effect(&failed, true);
+            run.h
+                .store
+                .retry_same(run.id, &failed.run.binding_digest)
+                .await
+                .unwrap();
+            assert_draft_effect(&run.inspect().await, true);
+        }
+        run.refuse_write(accepted_start, problem(refusal)).await;
+        run.h.drain(&run.worker).await;
+        run.assert_submit_writes(accepted_start).await;
+        run.server.reset().await;
+    }
+    let held = run.inspect_after_restart().await;
+    assert_unknown_submit(&held, "receipt-expired");
+}
+
+fn assert_unknown_submit(held: &RunInspection, code: &str) {
+    assert_eq!(held.run.state, "attention");
+    assert_eq!(held.run.step, "call");
+    assert_eq!(held.run.failure_code.as_deref(), Some(code));
+    assert!(held.run.uncertain && held.run.next_due_at.is_none());
+    assert!(held.run.outcome.is_none() && held.run.output.is_none());
+    assert_eq!(held.steps.len(), 1, "no successor on either route");
+    assert!(held.waits.is_empty());
+    let [effect] = held.effects.as_slice() else {
+        panic!("one uncertain submit");
+    };
+    assert_eq!(effect.step, "call");
+    assert!(matches!(effect.state, EffectState::Unknown));
+}
+
+fn assert_draft_effect(inspected: &RunInspection, accepted_start: bool) {
+    assert!(!inspected.run.uncertain);
+    assert!(!json!(inspected).to_string().contains(PROPOSAL));
+    if accepted_start {
+        let [effect] = inspected.effects.as_slice() else {
+            panic!("the accepted draft must survive a refused submit and restart");
+        };
+        assert_eq!(effect.step, "call");
+        assert!(matches!(effect.state, EffectState::Accepted));
+    } else {
+        assert!(
+            inspected.effects.is_empty(),
+            "a refused start has no effect"
+        );
+    }
+}
+
+async fn routed_party_submit() -> ProposalRun {
+    let mut project = party_project();
+    let flow = &mut project["workflow"];
+    // Return the entire step output so an additional member cannot go unnoticed.
+    flow["steps"]["refused"]["output"] = json!({"type": "step", "step": "call"});
+    flow["outcomes"]["refused"] = json!({"type": "object"});
+    submit_run(project, Some(Uuid::new_v4())).await
+}
+
+async fn assert_routed_refusal(accepted_start: bool) {
+    let run = routed_party_submit().await;
+    run.refuse_write(accepted_start, problem(BRegProblemCode::ActingForNotHeld))
+        .await;
+    run.h.drain(&run.worker).await;
+    run.assert_submit_writes(accepted_start).await;
+    for inspected in [run.inspect().await, run.inspect_after_restart().await] {
+        assert_eq!(inspected.run.state, "finished");
+        assert_eq!(inspected.run.outcome.as_deref(), Some("refused"));
+        assert!(inspected.run.failure_code.is_none());
+        assert!(inspected.run.output == Some(json!({"refusalCode": "mandate-not-held"})));
+        assert_draft_effect(&inspected, accepted_start);
+    }
+}
+
+#[tokio::test]
+async fn a_submit_refused_after_an_accepted_start_follows_the_route_and_keeps_its_effect() {
+    assert_routed_refusal(true).await;
+}
+
+#[tokio::test]
+async fn an_unrouted_submit_refusal_after_an_accepted_start_fails_the_run_and_keeps_its_effect() {
+    assert_unrouted_refusal(true).await;
+}
+
+#[tokio::test]
+async fn unrouted_mandate_not_held_fails_the_run_with_that_code() {
+    assert_unrouted_refusal(false).await;
+}
+
+async fn assert_unrouted_refusal(accepted_start: bool) {
+    let mut project = party_project();
+    let flow = &mut project["workflow"];
+    flow["steps"]["call"]
+        .as_object_mut()
+        .unwrap()
+        .remove("onDeclaredRefusal");
+    flow["steps"].as_object_mut().unwrap().remove("refused");
+    flow["outcomes"].as_object_mut().unwrap().remove("refused");
+    let run = submit_run(project, Some(Uuid::new_v4())).await;
+    run.refuse_write(accepted_start, problem(BRegProblemCode::ActingForNotHeld))
+        .await;
+    run.h.drain(&run.worker).await;
+    run.assert_submit_writes(accepted_start).await;
+    run.assert_step_outputs(json!({})).await;
+    let party = run.party.unwrap();
+    for inspected in [run.inspect().await, run.inspect_after_restart().await] {
+        assert_eq!(inspected.run.state, "failed");
+        assert_eq!(inspected.run.step, "call");
+        assert_eq!(
+            inspected.run.failure_code.as_deref(),
+            Some("mandate-not-held")
+        );
+        assert!(inspected.run.outcome.is_none() && inspected.run.output.is_none());
+        assert_draft_effect(&inspected, accepted_start);
+        assert_private_data_absent(&inspected, party);
+    }
+}
+
+#[tokio::test]
+async fn mandate_refusal_on_owned_retry_keeps_an_unknown_submit_held() {
+    let run = routed_party_submit().await;
+    // The draft was accepted, but the submit receipt cannot be decoded.
+    run.refuse_write(true, response(200, json!({}))).await;
+    run.h.drain(&run.worker).await;
+    let keys = run.assert_submit_writes(true).await;
+    let held = run.inspect().await;
+    assert_unknown_submit(&held, "transport-uncertain");
+    assert!(held.recovery.retry_allowed);
+    run.server.reset().await;
+
+    run.retry_same_owned(&held).await;
+    run.refuse_write(true, problem(BRegProblemCode::ActingForNotHeld))
+        .await;
+    run.h.drain(&run.worker).await;
+    let replay_keys = run.assert_submit_writes(true).await;
+    assert!(replay_keys == keys, "replay both original keys");
+    run.assert_step_outputs(json!({})).await;
+    let party = run.party.unwrap();
+    for inspected in [run.inspect().await, run.inspect_after_restart().await] {
+        assert_unknown_submit(&inspected, "product-refused");
+        assert_private_data_absent(&inspected, party);
+    }
+}
+
+#[tokio::test]
+async fn cancellation_after_a_service_submit_refusal_counts_an_accepted_draft() {
+    for (accepted_start, expected) in [(false, "cancelled"), (true, "cancelled-after-effect")] {
+        let run = submit_run(project(), None).await;
+        run.refuse_write(
+            accepted_start,
+            problem(BRegProblemCode::ProfileNotAuthorized),
+        )
+        .await;
+        run.h.drain(&run.worker).await;
+        let failed = run.inspect().await;
+        assert_eq!(failed.run.state, "failed");
+        assert_eq!(
+            failed.run.failure_code.as_deref(),
+            Some("product-forbidden")
+        );
+        assert_draft_effect(&failed, accepted_start);
+
+        assert_eq!(run.cancel().await, expected);
+        run.assert_submit_writes(accepted_start).await;
+        run.assert_step_outputs(json!({})).await;
+        let inspected = run.inspect_after_restart().await;
+        assert_eq!(inspected.run.state, expected);
+        assert_draft_effect(&inspected, accepted_start);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_the_pending_refusal_route_counts_the_earlier_accepted_draft() {
+    let run = routed_party_submit().await;
+    run.refuse_write(true, problem(BRegProblemCode::ActingForNotHeld))
+        .await;
+    assert!(run.worker.tick().await.unwrap());
+    let pending = run.inspect().await;
+    assert_eq!(pending.run.step, "refused");
+    assert_eq!(job_at(&pending, "refused").state, "pending");
+    assert_draft_effect(&pending, true);
+
+    assert_eq!(run.cancel().await, "cancelled-after-effect");
+    assert!(!run.worker.tick().await.unwrap());
+    run.assert_submit_writes(true).await;
+    run.assert_step_outputs(json!({"call": {"refusalCode": "mandate-not-held"}}))
+        .await;
+    let inspected = run.inspect_after_restart().await;
+    assert_eq!(inspected.run.state, "cancelled-after-effect");
+    assert_draft_effect(&inspected, true);
+}
+
+async fn cancel_during_write(
+    run: &ProposalRun,
+    accepted_start: bool,
+    response: ResponseTemplate,
+) -> RunStatus {
+    use std::{sync::mpsc, time::Duration};
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let received = entered.clone();
+    let (release, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    // Wiremock serves on its own thread. Hold only the refused response until
+    // the operator's cancellation commits while the call is still leased.
+    run.refuse_write(accepted_start, move |_: &Request| {
+        received.notify_one();
+        wait.lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cancellation releases the refusal");
+        response.clone()
+    })
+    .await;
+    let cancel = async {
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("the worker reaches the refused write");
+        let pending = run.cancel_status().await;
+        release.send(()).unwrap();
+        pending
+    };
+    let (tick, pending) = tokio::join!(run.worker.tick(), cancel);
+    assert!(tick.expect("the leased call completes"));
+    pending
+}
+
+async fn cancel_during_refusal(run: ProposalRun, accepted_start: bool) -> RunInspection {
+    let refusal = if run.party.is_some() {
+        BRegProblemCode::ActingForNotHeld
+    } else {
+        BRegProblemCode::ProfileNotAuthorized
+    };
+    let pending = cancel_during_write(&run, accepted_start, problem(refusal)).await;
+    assert!(pending.cancel_requested);
+    assert_eq!(pending.state, "attention");
+    assert!(!run.worker.tick().await.unwrap(), "no refusal successor");
+    run.assert_submit_writes(accepted_start).await;
+    if run.party.is_some() {
+        run.assert_step_outputs(json!({"call": {"refusalCode": "mandate-not-held"}}))
+            .await;
+    } else {
+        run.assert_step_outputs(json!({})).await;
+    }
+    let inspected = run.inspect_after_restart().await;
+    assert_eq!(inspected.run.step, "call");
+    assert!(inspected.run.outcome.is_none() && inspected.run.output.is_none());
+    inspected
+}
+
+#[tokio::test]
+async fn cancellation_racing_a_service_submit_refusal_counts_an_accepted_draft() {
+    for (accepted_start, expected) in [(false, "cancelled"), (true, "cancelled-after-effect")] {
+        let inspected =
+            cancel_during_refusal(submit_run(project(), None).await, accepted_start).await;
+        assert_eq!(inspected.run.state, expected);
+        assert_draft_effect(&inspected, accepted_start);
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_racing_a_submit_refused_after_an_accepted_start_is_cancelled_after_effect() {
+    let inspected = cancel_during_refusal(routed_party_submit().await, true).await;
+    assert_eq!(inspected.run.state, "cancelled-after-effect");
+    assert_draft_effect(&inspected, true);
+}
+
+#[tokio::test]
+async fn a_refused_start_still_completes_without_effect() {
+    assert_routed_refusal(false).await;
+    let inspected = cancel_during_refusal(routed_party_submit().await, false).await;
+    assert_eq!(inspected.run.state, "cancelled");
+    assert_draft_effect(&inspected, false);
+}
+
+#[tokio::test]
+async fn cancellation_racing_a_retryable_submit_failure_cancels_the_pending_retry() {
+    for on_cancel in [false, true] {
+        let mut workflow = project();
+        if on_cancel {
+            workflow["workflow"]["steps"]["await"]["onCancel"] = json!("cancelled");
+        }
+        let run = submit_run(workflow, None).await;
+        let pending = cancel_during_write(&run, true, rate_limited()).await;
+        if on_cancel {
+            assert_eq!(pending.state, "running");
+            assert!(!pending.cancel_requested && pending.authored_cancel_requested);
+        } else {
+            assert_eq!(pending.state, "attention");
+            assert!(pending.cancel_requested && !pending.authored_cancel_requested);
+        }
+        assert!(!run.worker.tick().await.unwrap(), "no retry or successor");
+        run.assert_submit_writes(true).await;
+        run.assert_step_outputs(json!({})).await;
+        let binding = run.inspect().await.run.binding_digest;
+        let retry_err = run
+            .h
+            .store
+            .retry_same(run.id, &binding)
+            .await
+            .expect_err("cancelled-after-effect run cannot be replayed");
+        assert_eq!(retry_err.code, "retry-refused");
+        let inspected = run.inspect_after_restart().await;
+        assert_eq!(inspected.run.state, "cancelled-after-effect");
+        assert_eq!(inspected.run.step, "call");
+        assert_eq!(inspected.run.failure_code.as_deref(), Some("rate-limited"));
+        assert!(inspected.run.cancel_requested && !inspected.run.authored_cancel_requested);
+        assert!(inspected.run.next_due_at.is_none());
+        assert!(inspected.run.outcome.is_none() && inspected.run.output.is_none());
+        assert_eq!(inspected.steps.len(), 1);
+        let call = job_at(&inspected, "call");
+        assert_eq!(call.state, "cancelled");
+        assert!(call.next_due_at.is_none());
+        assert!(!call.uncertain);
+        assert!(inspected.waits.is_empty());
+        assert!(!inspected.recovery.retry_allowed);
+        assert_eq!(inspected.recovery.reason, Some(RetryBlockReason::Cancelled));
+        assert_draft_effect(&inspected, true);
+    }
+}
+
+#[tokio::test]
+async fn scheduled_party_proposal_reads_use_the_current_wait_lease() {
+    let run = ProposalRun::first_observation(CallAs::Party).await;
+    // Simulate a previous claim of this generation. The accepted call and
+    // the first observation both used attempt one.
+    run.h
+        .sql(
+            "UPDATE {schema}.jobs SET attempt=1 WHERE run_id=$1 AND step='await' AND state='pending'",
+            run.id,
+        )
+        .await;
+    for attempt in [2, 1] {
+        run.h.make_due(run.id).await;
+        let next = run.observe(submitted(), attempt).await;
+        assert_eq!(next.run.state, "running");
+        assert!(next.waits[0].next_observation_at.is_some());
+    }
+    run.issuer.stop().await;
+}
+
+#[tokio::test]
+async fn scheduled_service_proposal_reads_carry_no_statement() {
+    let run = ProposalRun::first_observation(CallAs::Service).await;
+    run.h.make_due(run.id).await;
+    let next = run.observe(submitted(), 1).await;
+    assert_eq!(next.waits[0].observations, 2);
+    run.issuer.stop().await;
+}
+
+#[tokio::test]
+async fn check_now_reads_the_proposal_with_the_sealed_pair_after_the_floor() {
+    let run = ProposalRun::first_observation(CallAs::Party).await;
+    let before = run.inspect().await;
+    let wait = &before.waits[0];
+    let answer = run
+        .h
+        .store
+        .check_now_owned(run.id, "await", &operator())
+        .await
+        .unwrap();
+    let advanced = run.inspect().await;
+    let early = &advanced.waits[0];
+    assert_eq!(answer.observations, wait.observations);
+    assert_eq!(answer.observation_limit, wait.observation_limit);
+    let mut expected = wait.clone();
+    expected.next_observation_at = answer.next_observation_at;
+    assert!(json!(early) == json!(expected), "only the schedule changes");
+    assert!(early.next_observation_at < wait.next_observation_at);
+    let (floor, next, at_floor_or_now) = run.h.schedule_against_last_read(run.id).await;
+    assert!(next >= floor && at_floor_or_now);
+    assert!(!run.worker.tick().await.unwrap());
+    assert!(run.server.received_requests().await.unwrap().is_empty());
+
+    run.h.make_due(run.id).await;
+    let after = run.observe(submitted(), 1).await;
+    let read = &after.waits[0];
+    assert_eq!(read.observations, wait.observations + 1);
+    assert_eq!(read.observation_limit, wait.observation_limit);
+    assert!(read.timeout_at == wait.timeout_at);
+    assert!(read.next_observation_at.unwrap() > read.not_before);
+    run.issuer.stop().await;
+}
+
+#[tokio::test]
+async fn a_register_fault_on_a_party_observation_keeps_the_wait_pending() {
+    let run = ProposalRun::first_observation(CallAs::Party).await;
+    let before = run.inspect().await;
+    run.h.make_due(run.id).await;
+    let after = run
+        .observe(problem(BRegProblemCode::ServiceUnavailable), 1)
+        .await;
+    assert_eq!(after.run.state, "running");
+    assert_eq!(after.run.step, "await");
+    assert_eq!(after.waits[0].observations, 2);
+    assert!(after.waits[0].next_observation_at.is_some());
+    assert!(json!(after.waits[0].last_observation) == json!(before.waits[0].last_observation));
+    run.issuer.stop().await;
+}
+
+#[tokio::test]
+async fn other_forbidden_answers_on_a_party_observation_stay_proposal_unreadable() {
+    for (registry, proposal) in [
+        (
+            metadata(),
+            Some(problem(BRegProblemCode::AuthenticationRefused)),
+        ),
+        (
+            metadata(),
+            Some(problem(BRegProblemCode::ProposalSubjectNotCaller)),
+        ),
+        (metadata(), Some(problem(BRegProblemCode::ResourceNotFound))),
+        // Even a mandate refusal on metadata is not an answer about the Proposal.
+        (problem(BRegProblemCode::ActingForNotHeld), None),
+    ] {
+        let run = ProposalRun::first_observation(CallAs::Party).await;
+        run.h.make_due(run.id).await;
+        let held = run.read("await", 1, registry, proposal).await;
+        assert_eq!(held.run.state, "attention");
+        assert_eq!(held.run.step, "await");
+        assert_eq!(
+            held.run.failure_code.as_deref(),
+            Some("proposal-unreadable")
+        );
+        assert!(held.waits[0].next_observation_at.is_none());
+        run.issuer.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_missing_pair_holds_the_party_wait_before_any_breg_request() {
+    use registry_platform_crypto::sealed_value::{seal, Context};
+
+    let run = ProposalRun::first_observation(CallAs::Party).await;
+    run.h.make_due(run.id).await;
+    let before = run.inspect().await;
+    let record = run.wait_record().await;
+
+    // A readable unpaired snapshot seals the same definition text by itself.
+    let id = run.id.to_string();
+    let snapshot = run.h.definition.snapshot().unwrap();
+    let envelope = seal(
+        &[0x11; 32],
+        &Context {
+            domain: "registry-coordinator/state/v1",
+            scope: &[&run.h.namespace, &id, "snapshot", ""],
+            key_version: 1,
+        },
+        &serde_json::to_vec(&snapshot).unwrap(),
+    )
+    .unwrap();
+    let sealed =
+        json!({"sealedCoordinatorV1": base64::engine::general_purpose::STANDARD.encode(envelope)});
+    let changed = run
+        .h
+        .client()
+        .await
+        .execute(
+            &format!(
+                "UPDATE {}.runs SET snapshot=$2 WHERE run_id=$1",
+                run.h.namespace
+            ),
+            &[&run.id, &sealed],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+
+    assert!(run.worker.tick().await.expect("eligible wait"));
+    assert!(run.server.received_requests().await.unwrap().is_empty());
+    let held = run.inspect().await;
+    run.assert_wait_held(&before, &held, record, "protected-state-invalid")
+        .await;
+    let mut expected = before.waits[0].clone();
+    expected.next_observation_at = None;
+    assert!(json!(held.waits[0]) == json!(expected));
+    run.assert_idle(&held).await;
+    run.issuer.stop().await;
+}
+
+#[tokio::test]
+async fn inspect_of_a_held_party_wait_shows_the_code_and_the_last_observation_only() {
+    let run = ProposalRun::first_observation(CallAs::Party).await;
+    let before = run.inspect().await;
+    let held = run.refused_observation().await;
+    let wait = &held.waits[0];
+    let first = before.waits[0].last_observation.as_ref().unwrap();
+    assert!(
+        json!(wait.last_observation)
+            == json!({
+                "state": "submitted", "turn": "official", "submissionVersion": 1,
+                "observedAt": first.observed_at, "stateSince": first.state_since
+            }),
+        "only the last answered observation belongs on the wait"
+    );
+    assert!(wait.request_link.is_none());
+    assert_private_data_absent(&held, run.party.unwrap());
+
+    let Err(error) = run
+        .h
+        .store
+        .check_now_owned(run.id, "await", &operator())
+        .await
+    else {
+        panic!("check-now cannot resume a held wait");
+    };
+    assert_eq!(error.code, "check-not-waiting");
+    run.assert_idle(&held).await;
+    run.issuer.stop().await;
+}
+
+fn assert_private_data_absent(inspected: &RunInspection, party: Uuid) {
+    let inspection = serde_json::to_string(inspected).unwrap();
+    let actor = starter();
+    let party = party.to_string();
+    let refusal = BRegProblemCode::ActingForNotHeld;
+    for private in [
+        actor.subject.as_str(),
+        actor.issuer.as_str(),
+        actor.client_id.as_str(),
+        party.as_str(),
+        PROPOSAL,
+        CITY,
+        refusal.code(),
+        refusal.detail(),
+    ] {
+        assert!(
+            !inspection.contains(private),
+            "inspection disclosed private data"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_restored_mandate_resumes_a_held_wait_after_retry_same() {
+    let mut run = ProposalRun::first_observation(CallAs::Party).await;
+    let identity = run.wait_record().await.identity;
+    let held = run.refused_observation().await;
+
+    // Rebuild both the store and HTTP adapters without the starter's context.
+    drop(run.worker);
+    drop(run.h.store);
+    run.h.store = Arc::new(Store::connect(&run.h.url, &run.h.namespace).await.unwrap());
+    run.worker = Worker::new(
+        run.h.store.clone(),
+        Arc::new(HttpAdapters::new(&run.runtime).unwrap()),
+    );
+    run.assert_idle(&held).await;
+    run.retry_same(&held).await;
+    let again = run.refused_observation().await;
+    run.assert_idle(&again).await;
+
+    run.retry_same(&again).await;
+    run.h.make_due(run.id).await;
+    let resumed = run.observe(submitted(), 1).await;
+    assert_eq!(resumed.run.state, "running");
+    assert_eq!(resumed.run.step, "await");
+    assert!(resumed.run.failure_code.is_none());
+    assert!(run.wait_record().await.identity == identity);
+    let wait = &resumed.waits[0];
+    assert_eq!(wait.observations, again.waits[0].observations + 1);
+    assert!(wait.timeout_at == held.waits[0].timeout_at);
+    assert!(wait.next_observation_at.unwrap() > wait.not_before);
+    let last = wait.last_observation.as_ref().unwrap();
+    let first = held.waits[0].last_observation.as_ref().unwrap();
+    assert!(last.observed_at > first.observed_at && last.state_since == first.state_since);
+
+    run.h.make_due(run.id).await;
+    let settled = run.observe(applied_response(), 1).await;
+    assert_eq!(settled.run.step, "decide");
+    assert!(settled.waits.is_empty());
+    run.h.drain(&run.worker).await;
+    let done = run.inspect().await;
+    assert_eq!(done.run.state, "finished");
+    assert_eq!(done.run.outcome.as_deref(), Some("applied"));
+    assert!(done.run.failure_code.is_none());
+    assert!(run.h.kept(run.id).await.is_none());
+    assert!(run.server.received_requests().await.unwrap().is_empty());
+    run.issuer.stop().await;
+}
+
 #[tokio::test]
 async fn each_read_keeps_the_latest_observation_and_when_its_state_and_turn_began() {
     let h = harness().await;
@@ -429,6 +1707,71 @@ async fn a_held_read_keeps_the_observation_that_explains_it() {
             "handoffRefusal": "review.refused"})
         )
     );
+}
+
+#[tokio::test]
+async fn mandate_not_held_keeps_the_last_proposal_observation_until_retry_same() {
+    let h = harness().await;
+    // Script the observation result at the wait boundary, without a party call.
+    let fake = Fake::new(vec![
+        waiting("official"),
+        CompletionObservation::Hold {
+            code: "mandate-not-held".into(),
+        },
+        applied(),
+    ]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    let before = h.wait_view(run).await;
+    assert_eq!(fake.reads(), 1);
+
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    let held = h
+        .store
+        .inspect_owned(run, fake.binding_digest(), &operator())
+        .await
+        .expect("inspect the held wait");
+    assert_eq!(held.run.state, "attention");
+    assert_eq!(held.run.step, "await");
+    assert_eq!(held.run.failure_code.as_deref(), Some("mandate-not-held"));
+    assert!(held.run.outcome.is_none());
+    assert_eq!(held.waits.len(), 1);
+    let wait = &held.waits[0];
+    assert_eq!(wait.step, "await");
+    assert!(wait.next_observation_at.is_none());
+    let last = wait.last_observation.as_ref().expect("last answered read");
+    assert_eq!(last.proposal, seen("submitted", "official", None));
+    assert_eq!(json!(last), before["lastObservation"]);
+
+    let error = h
+        .store
+        .check_now_owned(run, "await", &operator())
+        .await
+        .expect_err("Check now cannot resume a held wait");
+    assert_eq!(error.code, "check-not-waiting");
+    h.drain(&worker).await;
+    assert_eq!(fake.reads(), 2, "no automatic read after the hold");
+    assert!(h.due_in(run).await.is_none());
+
+    h.store
+        .retry_same(run, fake.binding_digest())
+        .await
+        .unwrap();
+    let resumed = h.wait_view(run).await;
+    assert_eq!(resumed["observations"], 2);
+    assert_eq!(resumed["notBefore"], json!(wait.not_before));
+    assert_eq!(resumed["timeoutAt"], before["timeoutAt"]);
+    assert_eq!(h.listed(following(PROPOSAL)).await, [run]);
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    assert_eq!(fake.reads(), 3);
+    assert_eq!(
+        h.status(run).await,
+        ("finished".into(), Some("applied".into()), None)
+    );
+    assert!(h.kept(run).await.is_none());
 }
 
 #[tokio::test]

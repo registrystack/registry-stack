@@ -3,8 +3,9 @@
 
 use crate::{
     definition::{
-        self, Call, CompletionDefinition, CompletionKind, CompletionReference, FunctionDefinition,
-        FunctionLimits, Mapping, Presentation, ResolvedOperation, Step, Workflow,
+        self, ActingFor, Call, CallAs, CompletionDefinition, CompletionKind, CompletionReference,
+        FunctionDefinition, FunctionLimits, Mapping, Presentation, ResolvedOperation, Step,
+        Workflow,
     },
     functions::{
         MAXIMUM_FUNCTION_ARRAY_ITEMS, MAXIMUM_FUNCTION_CALL_LEVELS,
@@ -310,6 +311,9 @@ impl NarrowedLimits {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct AuthoredWorkflow {
+    /// Where the verified actor and party come from. Omit for service calls only.
+    #[serde(default)]
+    acting_for: Option<AuthoredActingFor>,
     /// Optional reviewed monthly starts keyed by stable trigger ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     calendar_triggers: BTreeMap<LocalId, AuthoredCalendarTrigger>,
@@ -332,6 +336,29 @@ struct AuthoredWorkflow {
     steps: BTreeMap<LocalId, AuthoredStep>,
     /// Named terminal result schemas used by finish Steps.
     outcomes: BTreeMap<LocalId, Schema>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(remote = "Self", rename_all = "kebab-case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
+enum AuthoredActingFor {
+    /// The verified starter acts for the party named in the input.
+    Starter {
+        /// Set `party.input` to a JSON Pointer to the party's canonical, non-nil UUID in the Workflow input.
+        party: PartyInput,
+    },
+    /// The verified Session context supplies both the actor and the party.
+    Context {},
+}
+registry_platform_yaml::tagged_union!(AuthoredActingFor);
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct PartyInput {
+    /// JSON Pointer to the party's canonical UUID in the Workflow input.
+    input: JsonPointer,
 }
 
 #[derive(Debug, Deserialize)]
@@ -587,6 +614,9 @@ enum AuthoredStep {
     Call {
         /// One local Operation alias declared under operations.
         operation: LocalId,
+        /// Call as the service by default. A party call requires workflow.actingFor.
+        #[serde(rename = "as", default)]
+        call_as: CallAs,
         /// The typed Workflow start input, or a mapping supplying the called Operation input.
         input: AuthoredMapping,
         /// The next Step on the successful completion route.
@@ -596,8 +626,8 @@ enum AuthoredStep {
         /// output; the bounded category remains run status.
         #[serde(default)]
         on_failure: Option<LocalId>,
-        /// A separate Step taken only for a validated package-declared business refusal.
-        /// Omit it to fail the run with `product-refused` on a declared refusal too.
+        /// A separate Step for a declared business refusal or a party call's mandate-not-held.
+        /// Without it the run fails with product-refused or mandate-not-held, respectively.
         #[serde(default)]
         on_declared_refusal: Option<LocalId>,
         /// An optional human label; it changes neither stable identity nor behavior revision.
@@ -889,7 +919,24 @@ pub fn parse_project(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(Workflow, 
         .with_hook(&mut expressions)
         .read(bytes.as_ref(), &Expect::one(&FORMAT))
         .map_err(CoordinatorError::from_report)?;
-    let project: CoordinatorProject = document.decode().map_err(CoordinatorError::from_report)?;
+    let project: CoordinatorProject = document.decode().map_err(|mut report| {
+        for finding in report.diagnostics_mut() {
+            match (finding.path.as_str(), finding.code.as_str()) {
+                ("/workflow/actingFor/type", "config.unknown-variant") => {
+                    finding.code = "coordinator.acting-for.unverified-source".into();
+                    finding.message = "Only the verified starter or a signed Session context can supply the actor.".into();
+                    finding.suggested_action = "Set type to starter with party.input, or to context.".into();
+                }
+                ("/workflow/actingFor/actor", "config.unknown-key") => {
+                    finding.code = "coordinator.acting-for.unverified-source".into();
+                    finding.message = "The actor cannot come from Workflow input.".into();
+                    finding.suggested_action = "Remove actor. The verified starter or Session context supplies it.".into();
+                }
+                _ => {}
+            }
+        }
+        CoordinatorError::from_report(report)
+    })?;
     let mut diagnostics = project_integrity_diagnostics(&project, &mut document);
     let mut workflow = match compile(project, path) {
         Ok(workflow) => {
@@ -1677,6 +1724,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             ),
             AuthoredStep::Call {
                 operation,
+                call_as,
                 input,
                 next,
                 on_failure,
@@ -1693,6 +1741,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
                     Step::Call {
                         call: Call {
                             alias: operation.into_string(),
+                            call_as,
                             operation: resolved.uses,
                             connection: resolved.connection.clone(),
                         },
@@ -1776,6 +1825,14 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
         kind: "Workflow".into(),
         id: project.project.id.into_string(),
         version: project.project.version,
+        acting_for: project.workflow.acting_for.map(|source| match source {
+            AuthoredActingFor::Starter { party } => ActingFor::Starter {
+                party: definition::PartyInput {
+                    input: party.input.0,
+                },
+            },
+            AuthoredActingFor::Context {} => ActingFor::Context {},
+        }),
         input,
         connections,
         functions,
@@ -2508,6 +2565,14 @@ pub fn project_schema() -> std::result::Result<String, serde_json::Error> {
         json!("An optional human label; it changes neither stable identity nor behavior revision.");
     schema["$defs"]["ProjectIdentity"]["properties"]["description"]["description"] =
         json!("An optional explanation for readers; it has no execution or authorization effect.");
+    if let Some(variants) = schema
+        .pointer_mut("/$defs/AuthoredActingFor/oneOf")
+        .and_then(Value::as_array_mut)
+    {
+        for variant in variants {
+            variant["properties"]["type"]["description"] = variant["description"].clone();
+        }
+    }
     fn maps(value: &mut Value) {
         match value {
             Value::Object(object) => {

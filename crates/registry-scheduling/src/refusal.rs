@@ -14,7 +14,9 @@ use registry_scheduling_core::ProblemCode;
 /// code, so the operator's counter and log line can name the check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RefusalCode {
+    ActingForUnsupported,
     AuthenticationRefused,
+    CallContextInvalid,
     DevelopmentAssertion,
     GrantLifetimeTooLong,
     OperationNotAuthorized,
@@ -26,7 +28,9 @@ impl RefusalCode {
     #[must_use]
     pub const fn problem(self) -> ProblemCode {
         match self {
+            Self::ActingForUnsupported => ProblemCode::ActingForUnsupported,
             Self::AuthenticationRefused => ProblemCode::AuthenticationRefused,
+            Self::CallContextInvalid => ProblemCode::CallContextInvalid,
             Self::DevelopmentAssertion => ProblemCode::PlatformTaskGrantDevelopmentAssertion,
             Self::GrantLifetimeTooLong => ProblemCode::GrantLifetimeTooLong,
             Self::OperationNotAuthorized => ProblemCode::OperationNotAuthorized,
@@ -41,7 +45,9 @@ impl RefusalCode {
     #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn of(problem: ProblemCode) -> Option<Self> {
         match problem {
+            ProblemCode::ActingForUnsupported => Some(Self::ActingForUnsupported),
             ProblemCode::AuthenticationRefused => Some(Self::AuthenticationRefused),
+            ProblemCode::CallContextInvalid => Some(Self::CallContextInvalid),
             ProblemCode::PlatformTaskGrantDevelopmentAssertion => Some(Self::DevelopmentAssertion),
             ProblemCode::GrantLifetimeTooLong => Some(Self::GrantLifetimeTooLong),
             ProblemCode::OperationNotAuthorized => Some(Self::OperationNotAuthorized),

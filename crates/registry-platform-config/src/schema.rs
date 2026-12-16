@@ -3,10 +3,11 @@
 use serde_json::{Map, Value};
 
 use crate::blocks::{
-    AttachmentVerifierConfig, AuditKeyConfig, DatabaseConfig, JwksSource, ListenerConfig,
-    MetricsListenerConfig, ObjectStorageConfig, OidcClientsConfig, OidcIssuerConfig,
-    OidcPackageClientsConfig, PackageConfig, PrivateListenerConfig, SecretProvidersConfig,
-    StrictSecretProvidersConfig, TaskGrantStatusConfig, UrlHookDestinationConfig,
+    AttachmentVerifierConfig, AuditKeyConfig, CallContextVerifierConfig, DatabaseConfig,
+    JwksSource, ListenerConfig, MandateCheckConfig, MetricsListenerConfig, ObjectStorageConfig,
+    OidcClientsConfig, OidcIssuerConfig, OidcPackageClientsConfig, PackageConfig,
+    PrivateListenerConfig, SecretProvidersConfig, StrictSecretProvidersConfig,
+    TaskGrantStatusConfig, UrlHookDestinationConfig,
 };
 use crate::caller_issuers::{
     AccessProfileClients, AllowedClients, CallerIssuerCore, CallerIssuers, ClientList,
@@ -25,6 +26,7 @@ struct SharedBlocks {
     strict_secret_providers: StrictSecretProvidersConfig,
     database: DatabaseConfig,
     jwks_source: JwksSource,
+    call_context: CallContextVerifierConfig,
     package: PackageConfig,
     listener: ListenerConfig,
     metrics_listener: MetricsListenerConfig,
@@ -34,6 +36,7 @@ struct SharedBlocks {
     oidc_clients: OidcClientsConfig,
     oidc_package_clients: OidcPackageClientsConfig,
     task_grant_status: TaskGrantStatusConfig,
+    mandate_check: MandateCheckConfig,
     object_storage: ObjectStorageConfig,
     attachment_verifier: AttachmentVerifierConfig,
     url_hook_destination: UrlHookDestinationConfig,
@@ -66,19 +69,28 @@ pub fn shared_blocks_document() -> Result<String, serde_json::Error> {
 /// Root `allOf` members stating that a static JWKS document at
 /// `authentication.oidc.issuers.<id>.jwksSource.documentRef` names a secret
 /// provider by its prefix, so a configuration where any issuer entry carries
-/// one must enable that provider.
+/// one must enable that provider. The optional `authentication.callContext`
+/// always uses a mounted JWKS document and needs the file provider.
 pub fn jwks_document_provider_requirements() -> Value {
+    let call_context = serde_json::json!({
+        "properties": {"authentication": {"required": ["callContext"]}},
+        "required": ["authentication"]
+    });
     serde_json::json!([
         secret_provider_requirement(
-            "^secret:env/",
+            issuer_names_provider("^secret:env/"),
             "environment",
             "EnvironmentSecretProviderConfig"
         ),
-        secret_provider_requirement("^secret:file/", "file", "FileSecretProviderConfig"),
+        secret_provider_requirement(
+            serde_json::json!({"anyOf": [issuer_names_provider("^secret:file/"), call_context]}),
+            "file",
+            "FileSecretProviderConfig"
+        ),
     ])
 }
 
-fn secret_provider_requirement(reference_pattern: &str, provider: &str, definition: &str) -> Value {
+fn issuer_names_provider(reference_pattern: &str) -> Value {
     let entry_names_the_provider = serde_json::json!({
         "properties": {
             "jwksSource": {
@@ -89,26 +101,30 @@ fn secret_provider_requirement(reference_pattern: &str, provider: &str, definiti
         "required": ["jwksSource"]
     });
     serde_json::json!({
-        "if": {
-            "properties": {
-                "authentication": {
-                    "properties": {
-                        "oidc": {
-                            "properties": {
-                                // Some entry names the provider: not every
-                                // entry fails to.
-                                "issuers": {
-                                    "not": {"additionalProperties": {"not": entry_names_the_provider}}
-                                }
-                            },
-                            "required": ["issuers"]
-                        }
-                    },
-                    "required": ["oidc"]
-                }
-            },
-            "required": ["authentication"]
+        "properties": {
+            "authentication": {
+                "properties": {
+                    "oidc": {
+                        "properties": {
+                            // Some entry names the provider: not every
+                            // entry fails to.
+                            "issuers": {
+                                "not": {"additionalProperties": {"not": entry_names_the_provider}}
+                            }
+                        },
+                        "required": ["issuers"]
+                    }
+                },
+                "required": ["oidc"]
+            }
         },
+        "required": ["authentication"]
+    })
+}
+
+fn secret_provider_requirement(condition: Value, provider: &str, definition: &str) -> Value {
+    serde_json::json!({
+        "if": condition,
         "then": {
             "properties": {
                 "secretProviders": {
@@ -187,6 +203,59 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_document_includes_the_closed_call_context_verifier_block() {
+        let document: Value = serde_json::from_str(&shared_blocks_document().unwrap()).unwrap();
+        let context = document["$defs"]
+            .get("CallContextVerifierConfig")
+            .expect("shared CallContextVerifierConfig definition");
+        let source = &context["properties"]["jwksSource"];
+        for (block, keys) in [
+            (context, ["trustDomain", "jwksSource"]),
+            (source, ["type", "documentRef"]),
+        ] {
+            assert_eq!(block["additionalProperties"], false);
+            assert_eq!(block["required"], serde_json::json!(keys));
+            assert_eq!(block["properties"].as_object().unwrap().len(), keys.len());
+        }
+    }
+
+    #[test]
+    fn the_shared_document_includes_the_closed_mandate_check_block() {
+        let document: Value = serde_json::from_str(&shared_blocks_document().unwrap()).unwrap();
+        let binding = document["$defs"]
+            .get("MandateCheckConfig")
+            .expect("shared MandateCheckConfig definition");
+        assert_eq!(binding["additionalProperties"], false);
+        assert_eq!(
+            binding["required"],
+            serde_json::json!([
+                "audience",
+                "baseUrl",
+                "tokenEndpoint",
+                "clientAssertionAudience",
+                "clientId",
+                "privateKeyRef"
+            ])
+        );
+        let properties = &binding["properties"];
+        assert_eq!(properties.as_object().unwrap().len(), 8);
+        for (field, definition) in [
+            ("audience", "ExternalId"),
+            ("baseUrl", "Url"),
+            ("tokenEndpoint", "Url"),
+            ("clientAssertionAudience", "ExternalId"),
+            ("clientId", "ExternalId"),
+            ("privateKeyRef", "SecretReference"),
+            ("scope", "ExternalId"),
+            ("caBundleRef", "SecretReference"),
+        ] {
+            assert_eq!(properties[field]["$ref"], format!("#/$defs/{definition}"));
+        }
+        assert_eq!(properties["scope"]["default"], "registry:mandates:check");
+        assert!(properties["caBundleRef"].get("default").is_none());
+    }
+
+    #[test]
     fn the_issuer_set_schema_requires_one_issuer_as_the_reader_does() {
         let document: Value = serde_json::from_str(&shared_blocks_document().unwrap()).unwrap();
         let issuers = &document["$defs"]["CallerIssuers_CallerIssuerCore_OidcAllowedClients"]
@@ -250,6 +319,7 @@ mod tests {
                 }
             })
         };
+        let file = requirement("^secret:file/", "file", "FileSecretProviderConfig");
         assert_eq!(
             jwks_document_provider_requirements(),
             serde_json::json!([
@@ -258,7 +328,18 @@ mod tests {
                     "environment",
                     "EnvironmentSecretProviderConfig"
                 ),
-                requirement("^secret:file/", "file", "FileSecretProviderConfig"),
+                {
+                    "if": {
+                        "anyOf": [
+                            file["if"],
+                            {
+                                "properties": {"authentication": {"required": ["callContext"]}},
+                                "required": ["authentication"]
+                            }
+                        ]
+                    },
+                    "then": file["then"]
+                },
             ])
         );
     }

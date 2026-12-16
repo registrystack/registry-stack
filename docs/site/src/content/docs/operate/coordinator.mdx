@@ -1387,6 +1387,67 @@ Ordinary cancellation never implicitly reverses an accepted effect and leaves do
     (simulated Casework adapter in PostgreSQL tests, not a live Casework service);
     crates/registry-coordinator/src/store/recovery.rs reconciliation-unavailable. */}
 
+### Recover a draft after a refused Submit
+
+`breg.submit-proposal/v1` starts a draft before it submits the Proposal.
+On an `as: party` call, a missing mandate at either write gives the same `mandate-not-held` refusal.
+Whether `onDeclaredRefusal` handles it or the run fails, [inspect the run](#list-and-inspect-runs) and check `effects` for that step.
+
+- If BReg refused Start without ever accepting it, the step created no draft and has no effect.
+  With no other accepted effect, a cancellation racing the refusal reports `cancelled`.
+- If BReg accepted Start and refused Submit, the step shows `accepted` even after a restart.
+  Cancelling during the refusal or while its route is pending gives `cancelled-after-effect`.
+  Cancelling the run leaves the draft in BReg.
+- If Submit is uncertain, the effect remains `unknown`.
+  A later mandate refusal leaves the run held without taking `onDeclaredRefusal`.
+
+{/* Evidence: crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
+    assert_draft_effect, a_refused_start_still_completes_without_effect,
+    a_submit_refused_after_an_accepted_start_follows_the_route_and_keeps_its_effect,
+    an_unrouted_submit_refusal_after_an_accepted_start_fails_the_run_and_keeps_its_effect,
+    a_cancel_racing_a_submit_refused_after_an_accepted_start_is_cancelled_after_effect,
+    cancelling_the_pending_refusal_route_counts_the_earlier_accepted_draft,
+    retry_keeps_an_accepted_draft_but_uncertainty_takes_precedence,
+    mandate_refusal_on_owned_retry_keeps_an_unknown_submit_held. */}
+
+After a refused Submit, Coordinator records that BReg accepted Start but omits the draft's Proposal ID.
+The run ID does not identify the draft in BReg.
+Coordinator has no lookup from the run ID to BReg's keyed `runReference`.
+Coordinator's own audit `runRef` cannot substitute for it.
+
+To identify the Proposal, you need permission to see the draft and BReg's audit journal.
+If you lack access, ask a registry operator who has it.
+
+1. Look for terminal records for `proposals.<action>.start` with outcome `committed` or `replayed`.
+2. Match the accepted Start against a keyed reference you already hold independently.
+   For a party call, match BReg's `runReference` and check `runStep` and `runAttempt`.
+   Calls with `as: service` omit all three fields.
+   If you lack the reference, cannot confirm the match, or more than one record matches, stop.
+   Never cancel a draft based on a guess from time, step, or attempt.
+3. Read the accepted Start's `applicationReference` in the form `proposal:<UUID>:<revision>`.
+   Use the UUID to check the [current Proposal state](../../reference/breg-api/#proposals) in BReg before acting.
+
+{/* Evidence: crates/registry-coordinator/src/breg_proposal.rs start(), submit_failure;
+    crates/registry-coordinator/src/store.rs PreparedCommand, draft_accepted, inspect_bound, EffectStatus, dispatch_audit;
+    crates/registry-coordinator/src/store/recovery.rs reference();
+    crates/registry-coordinator/tests/breg_proposal_adapter.rs assert_lease_headers,
+    party_submit_proposal_replays_start_and_submit_with_the_current_lease,
+    service_proposal_retries_carry_no_statement_or_run_headers;
+    crates/registry-breg/src/mutation/proposal.rs proposal_terminal, proposal_operation_name, workflow_revision;
+    crates/registry-breg/src/audit.rs terminal_record, action_terminal_record,
+    action_commit_and_replay_audits_retain_application_without_response_or_record_data. */}
+
+Only a caller with `cancel` on that Action can cancel the draft.
+While the mandate holds, the original caller can do this for the same party and actor.
+Otherwise, ask a staff member whose own profile grants `cancel` without `party` or a membership boundary.
+Coordinator does not cancel the draft as the party or as the service.
+Drafts do not expire and cannot be rejected.
+If the Proposal is already submitted, authorised staff can apply or reject it.
+
+{/* Evidence: crates/registry-coordinator/src/adapters.rs stated_breg_client, http_adapter_never_downgrades_a_party_attempt_to_service;
+    crates/registry-breg/src/mutation/proposal.rs proposal_party_mismatch;
+    crates/registry-breg/src/proposal_workflow.rs ProposalState, cancel, reject. */}
+
 ### Payment recovery
 
 An uncertain `payments.request-collection/v1` recovers through the Adapter's read-only original-request lookup, with the saved bill identity, version, and key under the current connection authorisation.
@@ -1426,6 +1487,13 @@ These observations are read-only and spend no mutation attempt.
 
 Transient outages leave observations pending within the original deadline.
 Invalid, refused, blocked, or mismatched evidence holds the wait for investigation; it cannot route as a negative business outcome.
+
+If BReg reports a missing mandate during a Proposal wait, the run enters `attention` with `mandate-not-held`.
+The wait stops polling and never takes the call's `onDeclaredRefusal` route.
+`lastObservation` shows the last successful read, if any.
+After the mandate is restored, use `retry-same` to read again as the run's sealed actor and party, never as the operator.
+If BReg refuses again, the wait holds again.
+
 `retry-same` retains the same completion identity, floor, and timeout, and an ended wait cannot be restarted.
 A timeout can take `onTimeout`, or report `wait-timed-out`, and does not cancel work in the owning product.
 
@@ -1448,6 +1516,9 @@ On the directly preceding call, cancellation depends on whether dispatch intent 
 
 Repeating cancellation preserves authored cleanup intent.
 Without an adjacent `onCancel` wait, or after the wait advances, ordinary cancellation stops future calls where possible and never implicitly reverses an accepted product effect.
+You can cancel the run while the mandate is absent.
+Even an `onCancel` step cannot use the missing mandate to cancel the Proposal.
+Follow the [BReg recovery steps](#recover-a-draft-after-a-refused-submit) for a draft or submitted Proposal.
 
 Scheduling connections with `authorization.taskAuthority` require `observationAuthorization` with ordinary receipt-read scopes and no `taskAuthority`.
 Configure the same token endpoint, registered client, and resource as the mutation authorisation.
@@ -1471,7 +1542,10 @@ Observation credentials never authorise Coordinator dispatch.
     a_decision_that_wins_the_race_takes_the_authored_late_route,
     reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup
     (PostgreSQL tests use simulated Casework and payment stubs, not live services);
-    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
+    inspect_of_a_held_party_wait_shows_the_code_and_the_last_observation_only,
+    a_restored_mandate_resumes_a_held_wait_after_retry_same;
+    crates/registry-coordinator/src/worker.rs not_held_on_an_observation_never_routes_and_never_fails_the_run;
     crates/registry-coordinator/tests/external_wait_postgres.rs. */}
 
 ### Failures that need a corrected workflow

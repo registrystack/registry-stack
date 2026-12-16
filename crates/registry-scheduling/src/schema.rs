@@ -176,14 +176,21 @@ mod tests {
         BusyImportProfileConfig, MAX_BUSY_IMPORT_FRESHNESS_MINUTES, MAX_BUSY_IMPORT_SPAN_DAYS,
     };
 
+    fn runtime_example() -> Value {
+        let text = include_str!(
+            "../../../products/scheduling/examples/standalone-exact-time/runtime.example.yaml"
+        );
+        RuntimeConfig::loader(crate::config::DEFAULT_POSTURE)
+            .parse_str::<Value>(text, |_| None)
+            .unwrap()
+            .config
+    }
+
     #[test]
     fn runtime_hooks_map_admits_explicit_private_plaintext() {
         let documents = runtime_documents().unwrap();
         let schema: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
-        let mut runtime: Value = serde_norway::from_str(include_str!(
-            "../../../products/scheduling/examples/standalone-exact-time/runtime.example.yaml"
-        ))
-        .unwrap();
+        let mut runtime = runtime_example();
         let validator = jsonschema::JSONSchema::options()
             .with_draft(jsonschema::Draft::Draft202012)
             .compile(&schema)
@@ -499,6 +506,48 @@ mod tests {
         ] {
             assert!(!validator.is_valid(&refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn optional_call_context_uses_the_shared_verifier_and_requires_the_file_provider() {
+        let documents = runtime_documents().unwrap();
+        let document: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
+        let shared: Value = serde_json::from_str(
+            &registry_platform_config::schema::shared_blocks_document().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            document["$defs"]["AuthenticationConfig"]["properties"]["callContext"]["$ref"],
+            "#/$defs/CallContextVerifierConfig"
+        );
+        assert_eq!(
+            document["$defs"]["CallContextVerifierConfig"],
+            shared["$defs"]["CallContextVerifierConfig"]
+        );
+
+        let validator = jsonschema::JSONSchema::compile(&document).unwrap();
+        let mut runtime = runtime_example();
+        // The issuer uses discovery. Only the call context needs a mounted key set.
+        runtime["secretProviders"] = serde_json::json!({"environment": {}});
+        runtime["database"]["runtimeUrlRef"] = "secret:env/RUNTIME_URL".into();
+        runtime["database"]["migrationUrlRef"] = "secret:env/MIGRATION_URL".into();
+        runtime["audit"]["hashKeyRef"] = "secret:env/AUDIT_KEY".into();
+        assert!(validator.is_valid(&runtime));
+
+        runtime["authentication"]["callContext"] = serde_json::json!({
+            "trustDomain": "https://session.example.test",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/session.json"}
+        });
+        let errors = validator
+            .validate(&runtime)
+            .expect_err("callContext requires secretProviders.file");
+        let paths: Vec<_> = errors
+            .map(|error| error.instance_path.to_string())
+            .collect();
+        assert_eq!(paths, ["/secretProviders"]);
+
+        runtime["secretProviders"]["file"] = serde_json::json!({"root": "/run/secrets"});
+        assert!(validator.is_valid(&runtime));
     }
 
     #[test]

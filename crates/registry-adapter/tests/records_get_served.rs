@@ -12,6 +12,12 @@
 #[path = "support/served/mod.rs"]
 mod served_harness;
 
+use registry_adapter::engine::effective_contract::WELL_KNOWN_PATH;
+use registry_platform_oidc::call_context::{
+    access_token_hash, ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+    CallContextSigner, CallContextSigningInput, ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER,
+    TXN_TOKEN_HEADER,
+};
 use serde_json::json;
 use served_harness::upstream::{Response, UpstreamDouble};
 use served_harness::{
@@ -65,6 +71,355 @@ async fn a_found_record_comes_back_shaped_through_the_served_binary() {
         kinds.iter().any(|kind| kind == "exchangeCompleted"),
         "{kinds:?}"
     );
+}
+
+const LOOKUP_PATH: &str = "/v1/records/person/EeBJ3Sn9uLg";
+const PAGE_SUBJECT: &str = "synthetic-page-user";
+const SIGN_IN_ISSUER: &str = "https://signin.example.test";
+const LOOKUP_DECLARATION: &[u8] = b"synthetic lookup declaration";
+const PARTY: &str = "00000000-0000-4000-8000-000000000001";
+const PARTY_HEADERS: [(&str, &str); 2] = [
+    (ACTING_FOR_HEADER, PARTY),
+    (ACTING_FOR_ACTOR_HEADER, "synthetic-actor"),
+];
+const INVALID_CONTEXT: (&str, &str) = (TXN_TOKEN_HEADER, "invalid-context");
+
+async fn start_lookup(
+    upstream: &UpstreamDouble,
+) -> (Served, CallContextSigner, CallContextSigningInput) {
+    let (status, body) = capture("get-found");
+    upstream.respond_with(vec![Response::json(status, &body); 2]);
+    let (served, signer) = Served::start_with_call_context(&upstream.url(""), None).await;
+    (served, signer, lookup_input(None))
+}
+
+fn lookup_input(acting_for: Option<ActingForContext>) -> CallContextSigningInput {
+    CallContextSigningInput {
+        call_id: uuid::Uuid::new_v4().simple().to_string(),
+        audience: served_harness::AUDIENCE.to_owned(),
+        call: CallContextCall::PersonFunction {
+            person: CallContextPerson {
+                sign_in_issuer: SIGN_IN_ISSUER.to_owned(),
+                subject: PAGE_SUBJECT.to_owned(),
+                sign_in: "staff".to_owned(),
+            },
+            function: CallContextFunction {
+                service: "portal".to_owned(),
+                function: "lookup".to_owned(),
+                declaration_digest: digest_of(LOOKUP_DECLARATION),
+            },
+            service_role: Some("reader".to_owned()),
+            acting_for,
+        },
+    }
+}
+
+fn assert_lookup_refusal(
+    served: &Served,
+    bearer: &str,
+    headers: &[(&str, &str)],
+    expected_status: u16,
+    failed_check: Option<&str>,
+) {
+    let (status, head, body) = served.request("GET", LOOKUP_PATH, Some(bearer), headers, b"");
+    assert_eq!(status, expected_status);
+    assert!(!head.to_ascii_lowercase().contains("\nwww-authenticate:"));
+    let mut expected = json!({
+        "code": "source.facade",
+        "status": expected_status,
+        "title": "the facade request was not valid"
+    });
+    if let Some(check) = failed_check {
+        expected["failedCheck"] = json!(check);
+    }
+    assert!(
+        body == expected,
+        "unexpected profile problem or refusal detail"
+    );
+}
+
+#[tokio::test]
+async fn adapter_bearer_refusal_precedes_context_and_party_checks() {
+    let upstream = UpstreamDouble::start();
+    let (served, _) = Served::start_with_call_context(&upstream.url(""), None).await;
+    let forged = Served::forged_token();
+    for header in PARTY_HEADERS {
+        let (status, head, _) = served.request(
+            "GET",
+            LOOKUP_PATH,
+            Some(&forged),
+            &[INVALID_CONTEXT, header],
+            b"",
+        );
+        assert_eq!(status, 401);
+        assert!(head
+            .to_ascii_lowercase()
+            .contains("\nwww-authenticate: bearer"));
+    }
+    assert_eq!(upstream.request_count(), 0);
+    assert!(served.journal_kinds().await.is_empty());
+}
+
+#[tokio::test]
+async fn adapter_invalid_context_precedes_party_refusal() {
+    let upstream = UpstreamDouble::start();
+    for posture in [None, Some("development")] {
+        let (served, _) = Served::start_with_call_context(&upstream.url(""), posture).await;
+        let bearer = served.token("records.read");
+        for header in PARTY_HEADERS {
+            assert_lookup_refusal(&served, &bearer, &[INVALID_CONTEXT, header], 400, None);
+        }
+        assert_eq!(upstream.request_count(), 0);
+        assert!(served.journal_kinds().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn adapter_signed_party_without_header_is_invalid() {
+    let upstream = UpstreamDouble::start();
+    let input = lookup_input(Some(ActingForContext {
+        register: "synthetic-register".to_owned(),
+        party: PARTY.to_owned(),
+    }));
+    for (posture, check) in [(None, None), (Some("development"), Some("operation"))] {
+        let (served, signer) = Served::start_with_call_context(&upstream.url(""), posture).await;
+        let bearer = served.token("records.read");
+        let signed = signer
+            .sign(&input, &bearer, 60)
+            .await
+            .expect("sign context");
+        let context = (TXN_TOKEN_HEADER, signed.as_str());
+        assert_lookup_refusal(&served, &bearer, &[context], 400, None);
+
+        // The same signature must verify before either header can trigger the 403.
+        for header in PARTY_HEADERS {
+            assert_lookup_refusal(&served, &bearer, &[context, header], 403, check);
+        }
+        assert_eq!(upstream.request_count(), 0);
+        assert!(served.journal_kinds().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn unsupported_product_refuses_party_header_with_and_without_context_key() {
+    let upstream = UpstreamDouble::start();
+    let (with_key, _) = Served::start_with_call_context(&upstream.url(""), None).await;
+    let without_key = Served::start(&upstream.url("")).await;
+    for served in [&with_key, &without_key] {
+        let bearer = served.token("records.read");
+        for header in PARTY_HEADERS {
+            assert_lookup_refusal(served, &bearer, &[header], 403, None);
+        }
+        assert!(served.journal_kinds().await.is_empty());
+    }
+    let bearer = without_key.token("records.read");
+    for header in PARTY_HEADERS {
+        assert_lookup_refusal(&without_key, &bearer, &[INVALID_CONTEXT, header], 403, None);
+    }
+    assert_eq!(upstream.request_count(), 0);
+    assert!(without_key.journal_kinds().await.is_empty());
+
+    let (status, body) = capture("get-found");
+    upstream.respond_with(vec![Response::json(status, &body)]);
+    let (status, _, _) =
+        without_key.request("GET", LOOKUP_PATH, Some(&bearer), &[INVALID_CONTEXT], b"");
+    assert_eq!(status, 200);
+    assert_eq!(upstream.request_count(), 1);
+    let created = without_key.journal_details("exchangeCreated").await;
+    assert_eq!(created.len(), 1);
+    assert!(created[0].get("callContext").is_none());
+}
+
+#[tokio::test]
+async fn a_call_context_bound_to_another_valid_bearer_is_refused_before_exchange_creation() {
+    let upstream = UpstreamDouble::start();
+    let (served, signer, input) = start_lookup(&upstream).await;
+    // Same subject, client, audience and scope, with a distinct token ID on each bearer.
+    let bound = served.token("records.read");
+    let presented = served.token("records.read");
+    assert!(bound != presented, "the fixture needs distinct bearers");
+    let signed = signer.sign(&input, &bound, 60).await.expect("sign context");
+    let (status, head, body) = served.request(
+        "GET",
+        LOOKUP_PATH,
+        Some(&presented),
+        &[(TXN_TOKEN_HEADER, signed.as_str())],
+        b"",
+    );
+    assert_eq!(status, 400);
+    assert_eq!(upstream.request_count(), 0);
+    assert!(served.journal_details("exchangeCreated").await.is_empty());
+
+    let details = served.journal_text().await;
+    assert!(!details.contains("\"callContext\""));
+    let body = body.to_string();
+    for fact in [
+        input.call_id.as_str(),
+        signer.trust_domain(),
+        served_harness::AUDIENCE,
+        PAGE_SUBJECT,
+        SIGN_IN_ISSUER,
+        &digest_of(PAGE_SUBJECT.as_bytes()),
+        &digest_of(LOOKUP_DECLARATION),
+        "\"person\"",
+        "\"page\"",
+        "staff",
+        "portal",
+        "lookup",
+        "reader",
+        &access_token_hash(&bound),
+        &bound,
+        &presented,
+        signed.as_str(),
+    ] {
+        assert!(
+            !head.contains(fact) && !body.contains(fact),
+            "context in refusal response"
+        );
+        assert!(!details.contains(fact), "context in refusal journal");
+    }
+
+    // Both bearers independently authorize the same GET without a context.
+    for bearer in [&bound, &presented] {
+        assert_eq!(served.get(LOOKUP_PATH, Some(bearer)).0, 200);
+    }
+}
+
+#[tokio::test]
+async fn adapter_journal_records_call_context_without_keyed_members() {
+    let upstream = UpstreamDouble::start();
+    let (served, signer, input) = start_lookup(&upstream).await;
+    let bearer = served.token("records.read");
+    let signed = signer
+        .sign(&input, &bearer, 60)
+        .await
+        .expect("sign context");
+    let (status, head, body) = served.request(
+        "GET",
+        LOOKUP_PATH,
+        Some(&bearer),
+        &[(TXN_TOKEN_HEADER, signed.as_str())],
+        b"",
+    );
+    assert_eq!(status, 200);
+    assert!(!head.contains(&input.call_id));
+    let (status, _, without_context) = served.get(LOOKUP_PATH, Some(&bearer));
+    assert_eq!(status, 200);
+    assert!(body == without_context);
+
+    let expected = json!({
+        "callId": input.call_id,
+        "callerKind": "person",
+        "via": "page",
+        "signIn": "staff",
+        "function": "lookup",
+        "declarationDigest": digest_of(LOOKUP_DECLARATION),
+        "serviceRole": "reader"
+    });
+    let created = served.journal_details("exchangeCreated").await;
+    assert_eq!(created.len(), 2);
+    assert!(
+        created[0].get("callContext") == Some(&expected),
+        "the signed request must record exactly the keyless function facts"
+    );
+    assert!(created[1].get("callContext").is_none());
+
+    // Scan every event's detail, separately from the bearer's single-issuer caller_ref.
+    let details = served.journal_text().await;
+    assert_eq!(details.matches("\"callContext\"").count(), 1);
+    assert_eq!(details.matches(input.call_id.as_str()).count(), 1);
+    for private in [
+        PAGE_SUBJECT,
+        SIGN_IN_ISSUER,
+        &digest_of(PAGE_SUBJECT.as_bytes()),
+        served_harness::SUBJECT,
+        "synthetic-client",
+        &bearer,
+        signed.as_str(),
+    ] {
+        assert!(!details.contains(private), "private data in journal detail");
+    }
+}
+
+#[tokio::test]
+async fn invalid_request_records_call_context_only_on_exchange_created() {
+    let upstream = UpstreamDouble::start();
+    let (served, signer, input) = start_lookup(&upstream).await;
+    let bearer = served.token("records.read");
+    let signed = signer
+        .sign(&input, &bearer, 60)
+        .await
+        .expect("sign context");
+    let (status, head, body) = served.request(
+        "GET",
+        &format!("{LOOKUP_PATH}?undeclared=value"),
+        Some(&bearer),
+        &[(TXN_TOKEN_HEADER, signed.as_str())],
+        b"",
+    );
+    assert_eq!(status, 400);
+    assert!(!head.contains(&input.call_id) && !body.to_string().contains(&input.call_id));
+    assert_eq!(upstream.request_count(), 0);
+    assert_eq!(
+        served.journal_kinds().await,
+        ["exchangeCreated", "exchangeFailed"]
+    );
+    let created = served.journal_details("exchangeCreated").await;
+    assert!(created[0]["callContext"]["callId"] == input.call_id);
+    assert_eq!(
+        served.journal_text().await.matches(&input.call_id).count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn call_refused_rows_never_carry_call_context() {
+    let upstream = UpstreamDouble::start();
+    let (served, signer, input) = start_lookup(&upstream).await;
+    // The signed reader role cannot grant the bearer a missing read scope.
+    let bearer = served.token("records.write");
+    let signed = signer
+        .sign(&input, &bearer, 60)
+        .await
+        .expect("sign context");
+    assert_lookup_refusal(
+        &served,
+        &bearer,
+        &[(TXN_TOKEN_HEADER, signed.as_str())],
+        403,
+        None,
+    );
+    assert_eq!(upstream.request_count(), 0);
+    assert_eq!(served.journal_kinds().await, ["callRefused"]);
+    assert!(
+        served.journal_details("callRefused").await
+            == [json!({"class": "facade.forbidden", "status": 403})]
+    );
+}
+
+#[tokio::test]
+async fn effective_contract_route_writes_no_row_with_or_without_context() {
+    let upstream = UpstreamDouble::start();
+    let (served, signer, input) = start_lookup(&upstream).await;
+    let bearer = served.token("records.read");
+    let signed = signer
+        .sign(&input, &bearer, 60)
+        .await
+        .expect("sign context");
+    let (status, head, body) = served.request(
+        "GET",
+        WELL_KNOWN_PATH,
+        Some(&bearer),
+        &[(TXN_TOKEN_HEADER, signed.as_str())],
+        b"",
+    );
+    assert_eq!(status, 200);
+    assert!(!head.contains(&input.call_id));
+    let (status, _, without_context) = served.get(WELL_KNOWN_PATH, Some(&bearer));
+    assert_eq!(status, 200);
+    assert!(body == without_context);
+    assert_eq!(upstream.request_count(), 0);
+    assert!(served.journal_kinds().await.is_empty());
 }
 
 #[tokio::test]

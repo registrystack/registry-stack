@@ -31,6 +31,12 @@ const machineFunctionPrefix = '/api/machine/functions'
 export const isApiPath = path => ['/api', '/registry', '/_rstack'].some(prefix => path === prefix || path.startsWith(prefix + '/'))
 const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
+function shouldPinAccessProfile(kind, path) {
+  if (kind === 'scheduling') return schedulingProfilePaths.has(path)
+  // BReg's parties list accepts only limit and cursor.
+  return kind !== 'breg' || path !== '/v1/acting-for/parties'
+}
+
 function holdsPrefix(prefix, path) {
   return path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/')
 }
@@ -321,6 +327,19 @@ async function sendFetchResponse(response, answer, publicCall = false) {
 }
 
 const sourceHeaders = ['registry-source-authorization', 'registry-source-profile']
+const callContextHeaders = ['registry-acting-for', 'registry-acting-for-actor', 'txn-token']
+const hasCallContextHeader = headers => callContextHeaders.some(name => Object.hasOwn(headers, name))
+const sessionCallContextHeaders = ['txn-token', 'registry-acting-for']
+
+function sessionCallContext(headers) {
+  if (!(headers instanceof Headers)) return []
+  const context = []
+  for (const name of sessionCallContextHeaders) {
+    const value = headers.get(name)
+    if (value !== null && value.length > 0) context.push([name, value])
+  }
+  return context
+}
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
 const functionOutcomeHeader = 'registry-function-outcome'
 // The common Session problem for each status.
@@ -409,7 +428,7 @@ const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === f
 const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
   'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
   'x-registry-preview-function', 'x-registry-preview-origin', previewCallerHeader, previewGenerationHeader, previewMachineHeader,
-  ...sourceHeaders, ...coordinatorHeaders])
+  ...sourceHeaders, ...coordinatorHeaders, ...callContextHeaders])
 // A function's answer passes on its own headers and cookies, except the
 // connection's own headers, the encoding the relay already undid, the session
 // service's answer marker and the call headers, which only the gateway may
@@ -606,7 +625,7 @@ export function createSessionPassForwarder({ session, productId, breg, products,
       sendSessionProblem(response, 403, ['refused', 'Forbidden'])
       return
     }
-    if (selected.profile !== null && (product.kind !== 'scheduling' || schedulingProfilePaths.has(path))) {
+    if (selected.profile !== null && shouldPinAccessProfile(product.kind, path)) {
       url.searchParams.set('accessProfile', selected.profile)
     }
     const headers = new Headers()
@@ -618,6 +637,7 @@ export function createSessionPassForwarder({ session, productId, breg, products,
       const value = decision.headers.get(name)
       if (value !== null) headers.set(name, value)
     }
+    for (const [name, value] of sessionCallContext(decision.headers)) headers.set(name, value)
     const body = carriesBody ? request.iterator({ destroyOnReturn: false }) : undefined
     let upstream
     let answer
@@ -786,7 +806,7 @@ export async function startPreviewGateway({
   }
 
   async function relay(request, response, target, authorization, {
-    streamUpload = false, timeoutMs = timeout, traceparent,
+    streamUpload = false, timeoutMs = timeout, traceparent, contextHeaders = [],
   } = {}) {
     const credential = typeof authorization === 'function' ? await authorization() : authorization
     if (typeof credential !== 'string' || credential.length === 0) {
@@ -797,6 +817,7 @@ export async function startPreviewGateway({
       const value = request.headers[name]
       if (typeof value === 'string') headers.set(name, value)
     }
+    for (const [name, value] of contextHeaders) headers.set(name, value)
     if (traceparent !== undefined) headers.set('traceparent', traceparent)
     let body
     if (streamUpload) {
@@ -1047,7 +1068,7 @@ export async function startPreviewGateway({
           refuse()
           return
         }
-        if (product.kind !== 'scheduling' || schedulingProfilePaths.has(path)) {
+        if (shouldPinAccessProfile(product.kind, path)) {
           url.searchParams.set('accessProfile', product.profile)
         }
       }
@@ -1243,7 +1264,8 @@ export async function startPreviewGateway({
         sendSessionProblem(response, 404, ['not-found', 'Not found'])
         return
       }
-      if (!readablePageRequest
+      if (hasCallContextHeader(headers)
+        || !readablePageRequest
         || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== browserOrigin())) {
         response.setHeader(functionCallHeaders.id, newCallId())
         sendSessionProblem(response, 403)
@@ -1340,6 +1362,7 @@ export async function startPreviewGateway({
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), browserOrigin())
     if (machineRoute) {
       const refuse = () => sendSessionProblem(response, 401, ['refused', 'Forbidden'], { 'www-authenticate': 'Bearer' })
+      if (hasCallContextHeader(headers)) return refuse()
       // Authenticate before disclosing whether the function has a machine route.
       const identity = verifyMachineToken?.(request.headersDistinct.authorization)
       if (!identity) return refuse()
@@ -1484,6 +1507,7 @@ export async function startPreviewGateway({
       let allows = product.allows
       let selectedProfile = product.profile
       let authorization = product.authorization
+      let contextHeaders
       if (session !== undefined) {
         authorization = checkedHeaders?.get('authorization')
         if (authoredModule === undefined && typeof authorization !== 'string') {
@@ -1497,6 +1521,7 @@ export async function startPreviewGateway({
         }
         allows = policy.actors.get(selected.actor)?.[product.kind] ?? (() => false)
         selectedProfile = selected.profile
+        contextHeaders = sessionCallContext(checkedHeaders)
       }
       if (allows(method, productPath)) {
         if (session === undefined && (selectedProfile === null || selectedProfile === undefined)) {
@@ -1507,18 +1532,18 @@ export async function startPreviewGateway({
           if (requestedProfiles.length > 1 || requestedProfiles.some(value => value !== selectedProfile)) {
             throw new RequestError(403, 'The request selects another access profile')
           }
-          if (product.kind !== 'scheduling' || schedulingProfilePaths.has(productPath)) {
+          if (shouldPinAccessProfile(product.kind, productPath)) {
             url.searchParams.set('accessProfile', selectedProfile)
           }
         }
         if (authoredModule === undefined) {
-          await relay(request, response, product.origin + productPath + url.search, authorization)
+          await relay(request, response, product.origin + productPath + url.search, authorization, { contextHeaders })
         } else {
           // Keep the authority fixed before assigning a checked local route.
           const target = new URL(product.origin)
           target.pathname = productPath
           target.search = url.search
-          const status = await relay(request, response, target, authorization)
+          const status = await relay(request, response, target, authorization, { contextHeaders })
           if (status === 401 || status === 403) log('eSignet preview refused at product call.')
         }
         return

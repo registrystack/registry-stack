@@ -226,6 +226,17 @@ class GeneratedContractTests(unittest.TestCase):
             self.assertEqual(responses[status]["content"]["application/json"]["schema"],GEN.ref("ReviewRequestAccepted"))
         self.assertNotIn("Registry-Review-Producer",responses["400"]["headers"])
 
+    def test_traceparent_is_optional_on_requests_and_required_on_responses(self):
+        header = self.document["components"]["headers"]["TraceparentHeader"]
+        self.assertIs(header.get("required"), True)
+        for endpoint in GEN.ENDPOINTS:
+            operation = self.operation(endpoint.path, endpoint.method.lower())
+            request = next(p for p in operation["parameters"] if p["name"] == "traceparent")
+            self.assertFalse(request["required"], endpoint.path)
+            for response in operation["responses"].values():
+                self.assertEqual(response["headers"]["traceparent"],
+                                 {"$ref": "#/components/headers/TraceparentHeader"}, endpoint.path)
+
     def test_paired_validation_headers_use_closed_rust_reason_enum(self):
         headers=self.operation("/v1/review-requests","post")["responses"]["400"]["headers"]
         self.assertIn("Registry-Review-Validation-Path",headers)

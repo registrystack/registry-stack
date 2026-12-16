@@ -380,7 +380,9 @@ async fn check_http_refusal(
                     let token = super::bearer_token(&headers).expect("syntactic corpus bearer");
                     match authenticator.authenticate(token).await {
                         Ok(_) => axum::http::StatusCode::OK.into_response(),
-                        Err(error) => super::refusal_response(super::authentication_refusal(error)),
+                        Err(error) => {
+                            super::refusal_response(super::authentication_refusal(error).into())
+                        }
                     }
                 }
             }),

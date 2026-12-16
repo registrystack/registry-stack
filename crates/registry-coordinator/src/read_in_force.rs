@@ -18,7 +18,7 @@ use serde_json::{Number, Value};
 
 use crate::{
     adapters::{read_failure, refused},
-    definition::{Mapping, Member, Reference, Step, Workflow},
+    definition::{CallAs, Mapping, Member, Reference, Step, Workflow},
     protocol::{CallOutcome, DeclaredRefusal, HoldDetail, Operation},
 };
 
@@ -124,6 +124,7 @@ pub(crate) async fn read_in_force(
     client: &BaseRegistryClient,
     options: &BRegRecordOptions,
     input: &Value,
+    call_as: CallAs,
 ) -> CallOutcome {
     let Ok(input) = serde_json::from_value::<InForceRequest>(input.clone()) else {
         return refused("invalid-command");
@@ -143,7 +144,7 @@ pub(crate) async fn read_in_force(
     };
     let answer = match client.list_records_as_of(&input.entity, &request).await {
         Ok(answer) => answer,
-        Err(error) => return read_failure(error),
+        Err(error) => return read_failure(error, call_as),
     };
     let observed_at = crate::record_read::observed_at_now();
     let mut items = answer.value.value.items;

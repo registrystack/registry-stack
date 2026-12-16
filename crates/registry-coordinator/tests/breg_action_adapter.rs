@@ -15,8 +15,11 @@ use registry_coordinator::{
     adapters::HttpAdapters,
     breg_action::{execute, prepare, ActionContract},
     contracts::contract,
-    protocol::{AdapterSet, CallOutcome, CallRequest, Operation, ReconciliationOutcome},
+    protocol::{
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, Operation, ReconciliationOutcome,
+    },
 };
+use registry_platform_testing::TestAuthorizationServer;
 use serde_json::{json, Value};
 use wiremock::{
     matchers::{method, path, query_param},
@@ -525,16 +528,7 @@ async fn expired_receipt_and_known_rollbacks_remain_distinct_from_unknown_effect
     }
 }
 
-#[tokio::test]
-async fn configured_adapter_requires_preparation_and_never_reconciles_by_sending_a_mutation() {
-    let server = MockServer::start().await;
-    authority(&server).await;
-    Mock::given(method("POST"))
-        .and(path("/tenant/base/v1/actions/update-item"))
-        .respond_with(response(receipt()))
-        .expect(1)
-        .mount(&server)
-        .await;
+async fn action_adapters(server: &MockServer) -> (HttpAdapters, TestAuthorizationServer) {
     let issuer = support::issuer().await;
     let root = tempfile::tempdir().unwrap();
     let mut config = support::config(root.path(), &issuer, &server.uri(), &server.uri());
@@ -546,7 +540,203 @@ async fn configured_adapter_requires_preparation_and_never_reconciles_by_sending
     connection.base_url = format!("{}/tenant/base/", server.uri()).parse().unwrap();
     connection.profile = "writer".into();
     connection.authorization.scopes = vec!["applications:act".into()];
-    let adapters = HttpAdapters::new(&config).unwrap();
+    (HttpAdapters::new(&config).unwrap(), issuer)
+}
+
+const PARTY: &str = "feabcdef-1234-4567-89ab-cdef1234abcd";
+const RUN: &str = "00000000-0000-4000-8000-0000000000b2";
+
+fn party_lease(number: i16) -> AttemptCaller<'static> {
+    AttemptCaller::Party {
+        party: PARTY.parse().unwrap(),
+        subject: "verified-subject",
+        run_id: RUN.parse().unwrap(),
+        step: "apply-change",
+        number,
+    }
+}
+
+fn assert_party_headers(request: &wiremock::Request, attempt: Option<&str>) {
+    for (name, expected) in [
+        ("registry-acting-for", attempt.map(|_| PARTY)),
+        (
+            "registry-acting-for-actor",
+            attempt.map(|_| "verified-subject"),
+        ),
+        ("registry-run-id", attempt.map(|_| RUN)),
+        ("registry-run-step", attempt.map(|_| "apply-change")),
+        ("registry-run-attempt", attempt),
+    ] {
+        let values = request
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.as_bytes());
+        assert!(
+            values.eq(expected.map(str::as_bytes)),
+            "unexpected {name} on {}",
+            request.url.path()
+        );
+    }
+}
+
+async fn prepare_party_action(
+    adapters: &HttpAdapters,
+    command: &CallRequest,
+    number: i16,
+) -> Vec<u8> {
+    match adapters.prepare_as(command, party_lease(number)).await {
+        Ok(Some(prepared)) => prepared,
+        Err(CallOutcome::Refused { code }) => panic!("party action preparation refused: {code}"),
+        _ => panic!("expected prepared party action"),
+    }
+}
+
+#[tokio::test]
+async fn preparation_reports_the_step_and_attempt_of_its_lease() {
+    let server = MockServer::start().await;
+    authority(&server).await;
+    let (adapters, issuer) = action_adapters(&server).await;
+    // Preparation can be retried before the command is frozen.
+    prepare_party_action(&adapters, &request(), 3).await;
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_party_headers(&requests[0], None);
+    let conditions = &requests[1];
+    assert_eq!(
+        conditions.url.path(),
+        "/tenant/base/v1/actions/update-item/target-conditions"
+    );
+    assert!(!conditions.headers.contains_key("idempotency-key"));
+    assert_party_headers(conditions, Some("3"));
+    issuer.stop().await;
+}
+
+#[tokio::test]
+async fn metadata_reads_of_a_party_step_carry_no_statement_and_no_run_header() {
+    let server = MockServer::start().await;
+    authority(&server).await;
+    // An unreadable receipt leaves the frozen command for another lease.
+    Mock::given(method("POST"))
+        .and(path("/tenant/base/v1/actions/update-item"))
+        .respond_with(response(json!({})))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/tenant/base/v1/actions/update-item"))
+        .respond_with(response(receipt()))
+        .mount(&server)
+        .await;
+    let (adapters, issuer) = action_adapters(&server).await;
+    let command = request();
+    let prepared = prepare_party_action(&adapters, &command, 1).await;
+    match adapters
+        .call_attempt_as(&command, Some(&prepared), false, party_lease(1))
+        .await
+    {
+        CallOutcome::Uncertain { code } => assert_eq!(code, "transport-uncertain"),
+        CallOutcome::Refused { code } => panic!("party invocation refused: {code}"),
+        _ => panic!("expected uncertainty after the unreadable receipt"),
+    }
+    match adapters
+        .call_attempt_as(&command, Some(&prepared), true, party_lease(2))
+        .await
+    {
+        CallOutcome::Success(value) => assert_eq!(value, receipt()),
+        CallOutcome::Refused { code } => panic!("party retry refused: {code}"),
+        _ => panic!("expected the original receipt on retry"),
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 6);
+    for metadata in requests.iter().step_by(2) {
+        assert_eq!(metadata.url.path(), "/tenant/base/v1/registry");
+        assert_party_headers(metadata, None);
+    }
+    assert_party_headers(&requests[1], Some("1"));
+    for (invoke, attempt) in [(&requests[3], "1"), (&requests[5], "2")] {
+        assert_eq!(invoke.url.path(), "/tenant/base/v1/actions/update-item");
+        assert_eq!(invoke.headers["idempotency-key"], "durable-action-key");
+        assert_party_headers(invoke, Some(attempt));
+    }
+    assert_eq!(requests[3].body, requests[5].body);
+    issuer.stop().await;
+}
+
+fn forbidden_problem(code: &str, detail: &str) -> ResponseTemplate {
+    ResponseTemplate::new(403)
+        .insert_header("traceparent", TRACE)
+        .insert_header("cache-control", "no-store")
+        .set_body_raw(
+            json!({
+                "type":format!("https://id.registrystack.org/problems/registry-breg/{}", code.replace('.', "/")),
+                "title":"Forbidden", "status":403, "code":code,
+                "detail":detail, "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"
+            }).to_string(),
+            "application/problem+json",
+        )
+}
+
+async fn assert_forbidden_action_metadata(answer: ResponseTemplate) {
+    let server = MockServer::start().await;
+    authority(&server).await;
+    let (adapters, issuer) = action_adapters(&server).await;
+    let command = request();
+    let prepared = prepare_party_action(&adapters, &command, 1).await;
+    Mock::given(method("GET"))
+        .and(path("/tenant/base/v1/registry"))
+        .respond_with(answer)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let preparation = adapters.prepare_as(&command, party_lease(2)).await;
+    let execution = adapters
+        .call_attempt_as(&command, Some(&prepared), true, party_lease(2))
+        .await;
+    let requests = server.received_requests().await.unwrap();
+    issuer.stop().await;
+    assert_eq!(requests.len(), 4);
+    for metadata in &requests[2..] {
+        assert_eq!(metadata.method, "GET");
+        assert_eq!(metadata.url.path(), "/tenant/base/v1/registry");
+        assert_party_headers(metadata, None);
+    }
+    match preparation {
+        Err(outcome) => refusal(outcome, "product-forbidden"),
+        Ok(_) => panic!("forbidden metadata cannot prepare an action"),
+    }
+    refusal(execution, "product-forbidden");
+}
+
+#[tokio::test]
+async fn a_forbidden_metadata_read_on_a_party_step_is_product_forbidden() {
+    // Even this typed refusal concerns the service when it reads metadata.
+    let code = BRegProblemCode::ActingForNotHeld;
+    assert_forbidden_action_metadata(forbidden_problem(code.code(), code.detail())).await;
+}
+
+#[tokio::test]
+async fn bare_metadata_403_on_a_party_action_is_product_forbidden() {
+    assert_forbidden_action_metadata(ResponseTemplate::new(403)).await;
+}
+
+#[tokio::test]
+async fn unrecognized_metadata_problem_403_on_a_party_action_is_product_forbidden() {
+    assert_forbidden_action_metadata(forbidden_problem("future.refused", "Future refusal")).await;
+}
+
+#[tokio::test]
+async fn configured_adapter_requires_preparation_and_never_reconciles_by_sending_a_mutation() {
+    let server = MockServer::start().await;
+    authority(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/tenant/base/v1/actions/update-item"))
+        .respond_with(response(receipt()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (adapters, issuer) = action_adapters(&server).await;
     let command = request();
     assert!(matches!(
         adapters.call(&command).await,
@@ -562,7 +752,11 @@ async fn configured_adapter_requires_preparation_and_never_reconciles_by_sending
         CallOutcome::Success(value) => assert_eq!(value, receipt()),
         _ => panic!("prepared action must reach its canonical client"),
     }
-    let count = server.received_requests().await.unwrap().len();
+    let requests = server.received_requests().await.unwrap();
+    for request in &requests {
+        assert_party_headers(request, None);
+    }
+    let count = requests.len();
     assert!(matches!(
         adapters.reconcile(&command, Some(&receipt())).await,
         ReconciliationOutcome::Unresolved { .. }

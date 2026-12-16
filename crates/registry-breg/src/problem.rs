@@ -66,6 +66,8 @@ pub enum ProblemCode {
     AttachmentVerificationPending,
     AttachmentVerificationRejected,
     AuthenticationRefused,
+    CallContextInvalid,
+    CallContextRequired,
     ExternalViewIncomplete,
     IdempotencyConflict,
     IdempotencyExpired,
@@ -93,6 +95,8 @@ pub enum ProblemCode {
     RequestAccessReasonRequired,
     RequestActingForInvalid,
     RequestActingForNotApplicable,
+    RequestActingForStatementNotAccepted,
+    RequestActingForStatementRequired,
     RequestInvalid,
     RequestTimeout,
     ResourceNotFound,
@@ -128,6 +132,8 @@ impl ProblemCode {
         Self::AttachmentVerificationPending,
         Self::AttachmentVerificationRejected,
         Self::AuthenticationRefused,
+        Self::CallContextInvalid,
+        Self::CallContextRequired,
         Self::ExternalViewIncomplete,
         Self::IdempotencyExpired,
         Self::IdempotencyConflict,
@@ -157,6 +163,8 @@ impl ProblemCode {
         Self::RequestAccessReasonRequired,
         Self::RequestActingForInvalid,
         Self::RequestActingForNotApplicable,
+        Self::RequestActingForStatementNotAccepted,
+        Self::RequestActingForStatementRequired,
         Self::RequestInvalid,
         Self::RequestTimeout,
         Self::ResourceNotFound,
@@ -195,6 +203,8 @@ impl ProblemCode {
         Self::AttachmentVerificationPending,
         Self::AttachmentVerificationRejected,
         Self::AuthenticationRefused,
+        Self::CallContextInvalid,
+        Self::CallContextRequired,
         Self::IdempotencyExpired,
         Self::IdempotencyConflict,
         Self::IngestionChunkMismatch,
@@ -222,6 +232,8 @@ impl ProblemCode {
         Self::RequestAccessReasonRequired,
         Self::RequestActingForInvalid,
         Self::RequestActingForNotApplicable,
+        Self::RequestActingForStatementNotAccepted,
+        Self::RequestActingForStatementRequired,
         Self::RequestInvalid,
         Self::RequestTimeout,
         Self::ResourceNotFound,
@@ -259,6 +271,8 @@ impl ProblemCode {
             Self::AttachmentSlotWriteOnce => "attachment.slot-write-once",
             Self::AttachmentTooLarge => "attachment.too-large",
             Self::AuthenticationRefused => "authentication.refused",
+            Self::CallContextInvalid => "call-context.invalid",
+            Self::CallContextRequired => "call-context.required",
             Self::ExternalViewIncomplete => "external-view.incomplete",
             Self::IdempotencyConflict => "idempotency.key-reused",
             Self::IdempotencyExpired => "idempotency.expired",
@@ -286,6 +300,10 @@ impl ProblemCode {
             Self::RequestAccessReasonRequired => "request.access-reason-required",
             Self::RequestActingForInvalid => "request.acting-for-invalid",
             Self::RequestActingForNotApplicable => "request.acting-for-not-applicable",
+            Self::RequestActingForStatementNotAccepted => {
+                "request.acting-for-statement-not-accepted"
+            }
+            Self::RequestActingForStatementRequired => "request.acting-for-statement-required",
             Self::RequestInvalid => "request.invalid",
             Self::RequestTimeout => "request.timeout",
             Self::ResourceNotFound => "resource.not-found",
@@ -307,12 +325,16 @@ impl ProblemCode {
     pub const fn status(self) -> u16 {
         match self {
             Self::AccessProfileAmbiguous
+            | Self::CallContextInvalid
+            | Self::CallContextRequired
             | Self::QueryCursorInvalid
             | Self::QueryFilterRequired
             | Self::QueryInvalid
             | Self::RequestAccessReasonRequired
             | Self::RequestActingForInvalid
             | Self::RequestActingForNotApplicable
+            | Self::RequestActingForStatementNotAccepted
+            | Self::RequestActingForStatementRequired
             | Self::RequestInvalid => 400,
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
             Self::ActingForNotHeld
@@ -422,6 +444,8 @@ impl ProblemCode {
             Self::AttachmentVerificationPending => "The attachment is awaiting verification. Refresh the Proposal before submitting.",
             Self::AttachmentVerificationRejected => "The attachment was rejected by verification. Replace or remove the file before submitting.",
             Self::AuthenticationRefused => "The bearer token or delivery signature was not accepted.",
+            Self::CallContextInvalid => "The call context could not be verified for this request.",
+            Self::CallContextRequired => "The mandate check requires a verified call context naming the party.",
             Self::ExternalViewIncomplete => {
                 "The external view's indexed coverage is incomplete for this request."
             }
@@ -466,10 +490,16 @@ impl ProblemCode {
                 "The access profile requires a valid Registry-Access-Reason header."
             }
             Self::RequestActingForInvalid => {
-                "The Registry-Acting-For header must appear once with a canonical lowercase UUID."
+                "Send Registry-Acting-For once with the party's canonical lowercase UUID. If present, Registry-Acting-For-Actor requires Registry-Acting-For and must appear once with 1 to 512 visible ASCII bytes."
             }
             Self::RequestActingForNotApplicable => {
                 "Registry-Acting-For is accepted only on a token that is not delegated, under a grant whose every target is bounded by membership sources keying on one Record type."
+            }
+            Self::RequestActingForStatementNotAccepted => {
+                "This request does not accept a Registry-Acting-For-Actor header."
+            }
+            Self::RequestActingForStatementRequired => {
+                "Send Registry-Acting-For with the party's UUID and Registry-Acting-For-Actor with the actor's subject."
             }
             Self::RequestInvalid => "The request is invalid.",
             Self::RequestTimeout => "The request timed out.",
@@ -544,6 +574,16 @@ mod tests {
             assert_eq!(problem.title(), title);
             assert_eq!(problem.code(), code);
         }
+    }
+
+    #[test]
+    fn invalid_acting_for_explains_the_party_and_optional_actor_headers() {
+        let problem = ProblemCode::RequestActingForInvalid;
+        assert_eq!(problem.status(), 400);
+        assert_eq!(
+            problem.description(),
+            "Send Registry-Acting-For once with the party's canonical lowercase UUID. If present, Registry-Acting-For-Actor requires Registry-Acting-For and must appear once with 1 to 512 visible ASCII bytes."
+        );
     }
 
     #[test]

@@ -183,6 +183,22 @@ pub(super) fn function_findings(
 ) {
     let any = !config.functions().is_empty();
     if let Some(block) = &config.functions {
+        if block.service_id.is_none() {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-service-id-missing",
+                "/functions/serviceId",
+                "the functions block requires serviceId",
+                "Declare the service identifier under functions.serviceId.",
+            ));
+        }
+        if requires_call_context_signing_key(config) && config.call_context.is_none() {
+            findings.push(Finding::new(
+                "platform.session-runtime.call-context-key-missing",
+                "/callContext/signingKeyRef",
+                "functions admitting non-public callers require callContext.signingKeyRef",
+                "Configure callContext.signingKeyRef with a secret:file/ reference to a dedicated private signing JWK.",
+            ));
+        }
         service_identities_findings(config, block, defers, findings);
         machine_findings(config, defers, findings);
     } else if config.machine_check_listener.is_some()
@@ -228,7 +244,7 @@ pub(super) fn function_findings(
     let mut routed: Vec<&ProductModule> = Vec::new();
     for function in config.functions() {
         let base = entry_pointer(function.id.as_str());
-        one_function(config, function, &base, findings);
+        one_function(config, function, &base, defers, findings);
         for (authority, products) in [
             ("asCaller", Some(&function.as_caller)),
             (
@@ -390,10 +406,30 @@ fn entry_pointer(id: &str) -> String {
     format!("/functions/entries/{id}")
 }
 
+fn function_product_not_callable(pointer: &str, product: ModuleProduct) -> Finding {
+    Finding::new(
+        "platform.session-runtime.function-product-not-callable",
+        pointer,
+        &format!(
+            "a function cannot call a module declaring product {}",
+            product.as_str()
+        ),
+        "Remove this product from the function, or reach that module from a page instead.",
+    )
+}
+
+fn requires_call_context_signing_key(config: &RuntimeConfig) -> bool {
+    config
+        .functions()
+        .iter()
+        .any(|function| function.callers.page.is_some() || function.has_machine_caller())
+}
+
 fn one_function(
     config: &RuntimeConfig,
     function: &SessionFunction,
     base: &str,
+    defers: &dyn Fn(&str) -> bool,
     findings: &mut Vec<Finding>,
 ) {
     if function.is_public() {
@@ -462,7 +498,11 @@ fn one_function(
         .machine
         .iter()
         .any(|entry| entry.role.is_some());
+    let service_id_deferred = defers("/functions/serviceId");
     for (index, entry) in function.callers.machine.iter().enumerate() {
+        if service_id_deferred || defers(&format!("{base}/callers/machine/{index}/clientId")) {
+            continue;
+        }
         let default = config.is_default_machine_client(entry.client_id.as_str());
         let action = match (default, named_machine_roles, entry.role.is_some()) {
             (true, true, _) => "For a function with named roles, remove the default client.",
@@ -496,11 +536,12 @@ fn one_function(
         }
         let mut names = std::collections::HashSet::new();
         for (index, pair) in service.products.iter().enumerate() {
+            let module = config
+                .modules
+                .iter()
+                .find(|module| module.id == pair.module);
             let valid = names.insert(pair.product.as_str())
-                && config
-                    .modules
-                    .iter()
-                    .any(|module| module.id == pair.module && module.product.is_some());
+                && module.is_some_and(|module| module.product.is_some());
             if !valid {
                 findings.push(Finding::new(
                     "platform.session-runtime.function-service-product",
@@ -508,6 +549,16 @@ fn one_function(
                     "asService products must be distinct and resolve to declared product modules",
                     "Name each product once and choose its declared module.",
                 ));
+            } else if !function.is_public() {
+                if let Some(product) = module
+                    .and_then(|module| module.product)
+                    .filter(|product| product.callable_product_kind().is_none())
+                {
+                    findings.push(function_product_not_callable(
+                        &format!("{base}/asService/products/{index}/module"),
+                        product,
+                    ));
+                }
             }
         }
     }
@@ -539,13 +590,17 @@ fn one_function(
             ));
             continue;
         };
-        if module.product.is_none() {
+        let Some(product) = module.product else {
             findings.push(Finding::new(
                 "platform.session-runtime.function-module-without-product",
                 &pointer,
                 "the function names a module that declares no product",
                 "Name a module that declares its product.",
             ));
+            continue;
+        };
+        if !function.is_public() && product.callable_product_kind().is_none() {
+            findings.push(function_product_not_callable(&pointer, product));
             continue;
         }
         // The check keeps, at each call, only the products whose module
@@ -694,11 +749,15 @@ fn service_identities_findings(
     findings: &mut Vec<Finding>,
 ) {
     let mut roles = std::collections::HashSet::new();
+    let service_id_deferred = defers("/functions/serviceId");
     for (index, identity) in block.service_identities.iter().enumerate() {
-        let client_id_matches = block.service_id.as_ref().is_some_and(|service| {
-            identity.client_id.as_str()
-                == format!("{}-functions-{}", service.as_str(), identity.role.as_str())
-        });
+        let client_id_deferred = service_id_deferred
+            || defers(&format!("/functions/serviceIdentities/{index}/clientId"));
+        let client_id_matches = client_id_deferred
+            || block.service_id.as_ref().is_some_and(|service| {
+                identity.client_id.as_str()
+                    == format!("{}-functions-{}", service.as_str(), identity.role.as_str())
+            });
         if !roles.insert(identity.role.as_str()) || !client_id_matches {
             findings.push(Finding::new(
                 "platform.session-runtime.function-service-identity", &format!("/functions/serviceIdentities/{index}"),
@@ -1130,7 +1189,7 @@ pub(crate) mod tests {
             .replace(
                 "  entries:\n",
                 &format!(
-                    "  serviceId: permits\n  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n      requiredScopes: {map}\n  entries:\n"
+                    "  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n      requiredScopes: {map}\n  entries:\n"
                 ),
             )
             .replace(
@@ -1433,23 +1492,26 @@ pub(crate) mod tests {
             )
             .replace(
                 "pages:\n",
-                "functions:\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
+                "functions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
                  asCaller: [{product: permits, module: breg}, {product: documents, \
                  module: documents}]\n      callers:\n        page:\n          \
                  signIns: [citizen]\npages:\n",
             )
+            + crate::config::tests::CALL_CONTEXT_BLOCK
     }
 
     pub(crate) fn with_public_function() -> String {
-        with_service_scope_map("{permits: [records:lookup]}")
-            .replace(
-                "      asCaller: [{product: permits, module: breg}, {product: documents, module: documents}]\n",
-                "",
-            )
-            .replace(
-                "      callers:\n        page:\n          signIns: [citizen]\n",
-                "      callers: {public: {}}\n",
-            )
+        crate::config::tests::without_call_context(
+            &with_service_scope_map("{permits: [records:lookup]}")
+                .replace(
+                    "      asCaller: [{product: permits, module: breg}, {product: documents, module: documents}]\n",
+                    "",
+                )
+                .replace(
+                    "      callers:\n        page:\n          signIns: [citizen]\n",
+                    "      callers: {public: {}}\n",
+                ),
+        )
     }
 
     #[test]
@@ -1548,7 +1610,7 @@ pub(crate) mod tests {
         assert_eq!(passes.total.get(), 1024);
         let config = load(&with_function().replace(
             "  entries:\n",
-            "  serviceId: permits\n  passes:\n    perSession: 4\n    perFunction: 8\n    \
+            "  passes:\n    perSession: 4\n    perFunction: 8\n    \
              total: 32\n  entries:\n",
         ))
         .expect("loads");
@@ -2154,5 +2216,513 @@ pub(crate) mod tests {
                 "    prefix: /api/documents/\n    audience: person\n    signIns: [staff]\n",
             );
         assert_eq!(findings_of(&text), Vec::<(String, String)>::new());
+    }
+
+    fn with_verifier_module(base: &str, module_id: &str, sign_ins: &str, upstream: bool) -> String {
+        let extra = if upstream {
+            "    upstream:\n      cluster: verifier\n      prefixRewrite: /\n"
+        } else {
+            ""
+        };
+        base.replace(
+            "functions:\n",
+            &format!(
+                "  - id: {module_id}\n    product: evidence-oid4vp\n    prefix: /api/verifier/\n    audience: urn:example:verifier\n    signIns: {sign_ins}\n{extra}functions:\n"
+            ),
+        )
+    }
+
+    fn assert_single_not_callable(text: &str, expected_path: &str) {
+        let (_dir, path) = super::super::tests::written(text);
+        let report =
+            super::super::check_runtime(&path, true, super::super::tests::TEST_DEVELOPMENT);
+        let [diagnostic] = report.diagnostics.as_slice() else {
+            panic!(
+                "expected single refusal at {expected_path}, got {:?}",
+                report.diagnostics
+            );
+        };
+        assert_eq!(diagnostic.code, code("function-product-not-callable"));
+        assert_eq!(diagnostic.path, expected_path);
+        assert!(
+            diagnostic.message.contains("evidence-oid4vp"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(!diagnostic.suggested_action.is_empty());
+        assert!(load(text).is_err());
+    }
+
+    #[test]
+    fn session_refuses_function_reaching_evidence_oid4vp_module() {
+        // A page-only evidence-oid4vp module on a dedicated audience still loads.
+        let page_only = with_verifier_module(&with_function(), "wallet-check", "[citizen]", false);
+        assert_eq!(findings_of(&page_only), Vec::<(String, String)>::new());
+        assert!(load(&page_only).is_ok());
+
+        let base_caller =
+            "[{product: permits, module: breg}, {product: documents, module: documents}]";
+        let cases = [
+            // Direct module id under non-public asCaller.
+            (
+                with_verifier_module(&with_function(), "verifier", "[citizen]", false).replace(
+                    base_caller,
+                    "[{product: permits, module: breg}, {product: documents, module: documents}, {product: verifier, module: verifier}]",
+                ),
+                "/functions/entries/renew/asCaller/2/module",
+            ),
+            // Module alias under non-public asCaller.
+            (
+                page_only.replace(
+                    base_caller,
+                    "[{product: permits, module: breg}, {product: wallet, module: wallet-check}]",
+                ),
+                "/functions/entries/renew/asCaller/1/module",
+            ),
+            // Unadmitted page kind reports non-callable alone (no misleading admission error).
+            (
+                page_only
+                    .replace(base_caller, "[{product: wallet, module: wallet-check}]")
+                    .replace("signIns: [citizen]\npages:", "signIns: [staff]\npages:"),
+                "/functions/entries/renew/asCaller/0/module",
+            ),
+            // Module alias under non-public asService.products.
+            (
+                with_verifier_module(
+                    &with_service_scope_map("{permits: [records:lookup], wallet: [oid4vp:session]}"),
+                    "wallet-check",
+                    "[citizen]",
+                    false,
+                )
+                .replace(
+                    "products: [{product: permits, module: breg}]",
+                    "products: [{product: permits, module: breg}, {product: wallet, module: wallet-check}]",
+                ),
+                "/functions/entries/renew/asService/products/1/module",
+            ),
+            // Machine-caller non-public function targeting an evidence-oid4vp alias under asService.
+            (
+                with_verifier_module(
+                    include_str!("../../tests/gateway/runtime-machine.yaml"),
+                    "wallet-check",
+                    "[citizen]",
+                    true,
+                )
+                .replace(
+                    "  entries:\n",
+                    "  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n  entries:\n",
+                )
+                .replace(
+                    "    preview:\n      prefix: /api/functions/preview\n      callers:\n",
+                    "    preview:\n      prefix: /api/functions/preview\n      asService:\n        role: lookup\n        products: [{product: wallet, module: wallet-check}]\n      callers:\n",
+                ),
+                "/functions/entries/preview/asService/products/0/module",
+            ),
+        ];
+        for (text, expected_path) in cases {
+            assert_single_not_callable(&text, expected_path);
+        }
+
+        // Public asService.products keeps its specialized function-public-product refusal alone.
+        let public_service =
+            with_verifier_module(&with_public_function(), "wallet-check", "[]", false)
+                .replace("{permits: [records:lookup]}", "{wallet: [oid4vp:session]}")
+                .replace(
+                    "[{product: permits, module: breg}]",
+                    "[{product: wallet, module: wallet-check}]",
+                );
+        assert_eq!(
+            findings_of(&public_service),
+            [(
+                code("function-public-product"),
+                "/functions/entries/renew/asService/products/0".to_owned(),
+            )]
+        );
+
+        // Public asCaller keeps its specialized function-public-caller refusal (not non-callable).
+        let public_caller =
+            with_verifier_module(&with_public_function(), "wallet-check", "[citizen]", false)
+                .replace(
+                    "      callers:",
+                    "      asCaller: [{product: wallet, module: wallet-check}]\n      callers:",
+                );
+        let public_caller_findings = findings_of(&public_caller);
+        assert!(
+            public_caller_findings.contains(&(
+                code("function-public-caller"),
+                "/functions/entries/renew/asCaller".to_owned(),
+            )),
+            "{public_caller_findings:?}"
+        );
+        assert!(
+            !public_caller_findings
+                .iter()
+                .any(|(found_code, _)| found_code == &code("function-product-not-callable")),
+            "{public_caller_findings:?}"
+        );
+    }
+
+    #[test]
+    fn service_compiler_and_session_agree_on_callable_products() {
+        use std::collections::BTreeSet;
+        use std::fs;
+
+        use registry_platform_config::service_compiler::{plan, Options};
+
+        use crate::config::ModuleProduct;
+
+        // Compact case list: (product kind, project dir, manifest file, function reference).
+        const CALLABLE: [(&str, &str, &str, &str); 9] = [
+            ("adapter", "adapter", "project.yaml", "adapter"),
+            ("breg", "registry", "registry.yaml", "permits"),
+            ("casework", "casework", "casework.yaml", "casework"),
+            ("coordinator", "coordinator", "workflow.yaml", "coordinator"),
+            ("documents", "documents", "documents.yaml", "documents"),
+            ("evidence", "evidence", "evidence.yaml", "evidence"),
+            ("messaging", "messaging", "messaging.yaml", "messaging"),
+            ("render", "render", "render.yaml", "render"),
+            ("scheduling", "scheduling", "scheduling.yaml", "scheduling"),
+        ];
+
+        // 1. Real service compiler validator accepts all nine callable products under
+        //    both asCaller and asService.products, and refuses evidence-oid4vp.
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = directory.path().canonicalize().expect("canonicalize");
+        for (_, dir, manifest, _) in CALLABLE {
+            fs::create_dir_all(root.join(dir)).expect("mkdir");
+            fs::write(root.join(dir).join(manifest), "").expect("write");
+        }
+        for (dir, file) in [
+            ("verifier", "runtime.yaml"),
+            ("functions/call-all", "index.ts"),
+            (".", "manifest.yaml"),
+        ] {
+            fs::create_dir_all(root.join(dir)).expect("mkdir");
+            fs::write(root.join(dir).join(file), "").expect("write");
+        }
+
+        let access_profiles: String = CALLABLE
+            .iter()
+            .map(|(kind, ..)| format!("      {kind}: [caller]\n"))
+            .collect();
+        let service_base = format!(
+            "\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: permits
+products:
+  adapter: {{path: adapter}}
+  breg:
+    projects:
+      permits: {{path: registry}}
+  casework: {{path: casework}}
+  coordinator:
+    projects:
+      flows: {{path: coordinator}}
+  documents: {{path: documents}}
+  evidence:
+    projects:
+      checks: {{path: evidence}}
+  messaging: {{path: messaging}}
+  render: {{path: render}}
+  scheduling: {{path: scheduling}}
+roles:
+  worker:
+    actorKind: service
+    accessProfiles:
+{access_profiles}"
+        );
+        let all_refs = CALLABLE
+            .iter()
+            .map(|(_, _, _, reference)| *reference)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let service_path = root.join("service.yaml");
+        fs::write(
+            &service_path,
+            format!(
+                "{service_base}functions:\n  call-all:\n    asCaller: [{all_refs}]\n    asService: {{role: worker, products: [{all_refs}]}}\n    callers: {{page: {{}}}}\n"
+            ),
+        )
+        .expect("write service.yaml");
+
+        let compiled = plan(&service_path, Options::default())
+            .expect("service compiler must accept all nine callable products");
+        let function = &compiled.compiled_functions[0];
+        let compiler_as_caller: BTreeSet<&str> = function
+            .as_caller
+            .iter()
+            .map(|product| product.kind.as_str())
+            .collect();
+        let compiler_as_service: BTreeSet<&str> = function
+            .as_service
+            .as_ref()
+            .expect("asService compiled")
+            .products
+            .iter()
+            .map(|product| product.kind.as_str())
+            .collect();
+        assert_eq!(compiler_as_caller.len(), 9);
+        assert_eq!(compiler_as_service, compiler_as_caller);
+
+        // Compiler refuses evidence-oid4vp both under products: and in function authority lists.
+        let with_verifier_product = service_base
+            .replace("roles:\n", "  evidence-oid4vp: {path: verifier}\nroles:\n")
+            + "functions:\n  call-all:\n    asCaller: [permits]\n";
+        fs::write(&service_path, with_verifier_product).expect("write verifier product");
+        let product_err = plan(&service_path, Options::default())
+            .err()
+            .expect("compiler must refuse evidence-oid4vp under products");
+        assert!(
+            product_err
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "config.unknown-key" && d.path == "/products/evidence-oid4vp"),
+            "{:?}",
+            product_err.diagnostics()
+        );
+
+        fs::write(
+            &service_path,
+            format!(
+                "{service_base}functions:\n  call-all:\n    asCaller: [evidence-oid4vp]\n    asService: {{role: worker, products: [evidence-oid4vp]}}\n    callers: {{page: {{}}}}\n"
+            ),
+        )
+        .expect("write verifier function");
+        let fn_err = plan(&service_path, Options::default())
+            .err()
+            .expect("compiler must refuse evidence-oid4vp in function lists");
+        for path in [
+            "/functions/call-all/asCaller/0",
+            "/functions/call-all/asService/products/0",
+        ] {
+            assert!(
+                fn_err
+                    .diagnostics()
+                    .iter()
+                    .any(|d| d.code == "rstack.service.function-unknown-product" && d.path == path),
+                "missing refusal at {path}: {:?}",
+                fn_err.diagnostics()
+            );
+        }
+
+        // 2. Real Session validator agrees on all nine callable products and refuses evidence-oid4vp
+        //    across both asCaller and asService.products, consistent with callable_product_kind().
+        let mut session_as_caller = BTreeSet::new();
+        let mut session_as_service = BTreeSet::new();
+        let base_caller =
+            "[{product: permits, module: breg}, {product: documents, module: documents}]";
+        for name in CALLABLE
+            .iter()
+            .map(|(kind, ..)| *kind)
+            .chain(["evidence-oid4vp"])
+        {
+            let module_id = format!("mod-{name}");
+            let alias = format!("prod-{name}");
+            let audience = match name {
+                "breg" | "documents" => "person".to_owned(),
+                _ => format!("urn:example:{name}"),
+            };
+            let module_yaml = format!(
+                "  - id: {module_id}\n    product: {name}\n    prefix: /api/test-{name}/\n    audience: {audience}\n    signIns: [citizen]\n"
+            );
+            let caller_doc = with_function()
+                .replace("functions:\n", &format!("{module_yaml}functions:\n"))
+                .replace(
+                    base_caller,
+                    &format!("[{{product: {alias}, module: {module_id}}}]"),
+                );
+            let service_doc = with_service_scope_map(&format!("{{{alias}: [scope:read]}}"))
+                .replace("functions:\n", &format!("{module_yaml}functions:\n"))
+                .replace(
+                    "products: [{product: permits, module: breg}]",
+                    &format!("products: [{{product: {alias}, module: {module_id}}}]"),
+                );
+
+            if compiler_as_caller.contains(name) {
+                assert_eq!(findings_of(&caller_doc), Vec::<(String, String)>::new());
+                let loaded_caller = load(&caller_doc).expect("callable asCaller loads");
+                let product = loaded_caller
+                    .modules
+                    .iter()
+                    .find(|module| module.id.as_str() == module_id)
+                    .and_then(|module| module.product)
+                    .expect("declared product");
+                assert_eq!(
+                    product.callable_product_kind().map(|kind| kind.as_str()),
+                    Some(name)
+                );
+                session_as_caller.insert(name);
+
+                assert_eq!(findings_of(&service_doc), Vec::<(String, String)>::new());
+                assert!(load(&service_doc).is_ok());
+                session_as_service.insert(name);
+            } else {
+                assert_eq!(ModuleProduct::EvidenceOid4vp.callable_product_kind(), None);
+                assert_single_not_callable(
+                    &caller_doc,
+                    "/functions/entries/renew/asCaller/0/module",
+                );
+                assert_single_not_callable(
+                    &service_doc,
+                    "/functions/entries/renew/asService/products/0/module",
+                );
+            }
+        }
+
+        assert_eq!(session_as_caller, compiler_as_caller);
+        assert_eq!(session_as_service, compiler_as_service);
+    }
+
+    fn with_call_context_key(text: &str) -> String {
+        format!("{text}{}", crate::config::tests::CALL_CONTEXT_BLOCK)
+    }
+
+    fn with_machine_door_entries(entries_yaml: &str) -> String {
+        let machine = include_str!("../../tests/gateway/runtime-machine.yaml");
+        let entries_start = machine.find("  entries:\n").expect("entries");
+        let pages_start = machine.find("pages:\n").expect("pages");
+        format!(
+            "{}  entries:\n{entries_yaml}{}",
+            &machine[..entries_start],
+            &machine[pages_start..]
+        )
+    }
+
+    #[test]
+    fn signing_key_required_when_a_function_admits_a_non_public_caller() {
+        use crate::config::tests::{
+            assert_production_accepted, assert_production_refused, without_call_context,
+        };
+
+        let public_only = with_public_function();
+        assert_production_accepted("public-only", &public_only);
+        assert_production_accepted(
+            "public-only with callContext",
+            &with_call_context_key(&public_only),
+        );
+
+        let page_only = without_call_context(&with_function());
+        let machine_only = without_call_context(&with_machine_door_entries(
+            "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n",
+        ));
+        let coordinator_only = without_call_context(&with_machine_door_entries(
+            "    step:\n      prefix: /api/functions/step\n      callers:\n        coordinator:\n          - {clientId: coordinator-client}\n",
+        ));
+        let mixed_public_and_page = public_only.replace(
+            "pages:\n",
+            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n",
+        );
+        let mixed_public_and_machine = without_call_context(
+            &with_machine_door_entries(
+                "    browse:\n      prefix: /api/functions/browse\n      asService:\n        role: lookup\n        products: [{product: permits, module: registry}]\n      callers: {public: {}}\n    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n",
+            )
+            .replace(
+                "  entries:\n",
+                "  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n  entries:\n",
+            ),
+        );
+        let mixed_service_callers =
+            without_call_context(include_str!("../../tests/gateway/runtime-machine.yaml"));
+
+        let expected = code("call-context-key-missing");
+        for (label, text) in [
+            ("page", page_only.as_str()),
+            ("machine", machine_only.as_str()),
+            ("coordinator", coordinator_only.as_str()),
+            ("mixed-public-and-page", mixed_public_and_page.as_str()),
+            (
+                "mixed-public-and-machine",
+                mixed_public_and_machine.as_str(),
+            ),
+            ("mixed-service-callers", mixed_service_callers.as_str()),
+        ] {
+            assert_production_refused(label, text, &expected, "/callContext/signingKeyRef");
+            assert_production_accepted(label, &with_call_context_key(text));
+        }
+    }
+
+    #[test]
+    fn service_id_required_with_a_functions_block() {
+        use crate::config::{
+            tests::{
+                assert_production_accepted, assert_production_refused, offline_findings_of,
+                written, TEST_PRODUCTION,
+            },
+            RuntimeConfig,
+        };
+
+        let public_with_id = with_public_function();
+        assert_production_accepted("public with serviceId", &public_with_id);
+
+        let expected = code("function-service-id-missing");
+
+        // Removing serviceId from a public-only functions block must report function-service-id-missing.
+        let public_without_id = public_with_id.replace("  serviceId: permits\n", "");
+        assert_ne!(public_without_id, public_with_id);
+        found(&public_without_id, &expected, "/functions/serviceId");
+        assert!(
+            offline_findings_of(&public_without_id)
+                .contains(&(expected.clone(), "/functions/serviceId".to_owned())),
+            "offline check must report function-service-id-missing for a public functions block"
+        );
+        let (_dir, public_missing_path) = written(&public_without_id);
+        assert!(RuntimeConfig::load(&public_missing_path, TEST_PRODUCTION).is_err());
+
+        // With callContext.signingKeyRef configured and no serviceIdentities, omitting
+        // functions.serviceId isolates function-service-id-missing as the sole finding.
+        let page_with_id = with_function();
+        let page_without_id = page_with_id.replace("  serviceId: permits\n", "");
+        assert_ne!(page_without_id, page_with_id);
+        assert_production_refused(
+            "page without serviceId",
+            &page_without_id,
+            &expected,
+            "/functions/serviceId",
+        );
+
+        assert_production_accepted("page with serviceId", &page_with_id);
+
+        // A deferred serviceId expression stays accepted offline and fails closed when loaded.
+        for (label, text) in [
+            (
+                "deferred public serviceId",
+                public_with_id.replace(
+                    "  serviceId: permits\n",
+                    "  serviceId: ${SESSION_TEST_UNSET_SERVICE_ID}\n",
+                ),
+            ),
+            (
+                "deferred page serviceId",
+                page_with_id.replace(
+                    "  serviceId: permits\n",
+                    "  serviceId: ${SESSION_TEST_UNSET_SERVICE_ID}\n",
+                ),
+            ),
+            (
+                "deferred machine serviceId",
+                include_str!("../../tests/gateway/runtime-machine.yaml").replace(
+                    "  serviceId: permits\n",
+                    "  serviceId: ${SESSION_TEST_UNSET_SERVICE_ID}\n",
+                ),
+            ),
+        ] {
+            assert_eq!(
+                offline_findings_of(&text),
+                Vec::<(String, String)>::new(),
+                "{label}: offline findings"
+            );
+            let (_dir, path) = written(&text);
+            assert!(
+                RuntimeConfig::load_without_substitution(&path, TEST_PRODUCTION).is_ok(),
+                "{label}: load without substitution"
+            );
+            assert!(
+                RuntimeConfig::load(&path, TEST_PRODUCTION).is_err(),
+                "{label}: startup load refuses unresolved env var"
+            );
+        }
     }
 }

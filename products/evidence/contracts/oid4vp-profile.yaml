@@ -47,7 +47,10 @@ endpoints:
       Starts one presentation exchange under a named policy for the
       authenticated applicant. A verified token whose sub claim is missing or
       empty is refused with 403 forbidden under the token-subject check and
-      creates no session. The body is one JSON object with one member,
+      creates no session. After authentication succeeds, a request carrying
+      Registry-Acting-For or Registry-Acting-For-Actor is refused with 403
+      acting-for.unsupported before rate limiting, body parsing, session
+      creation, or audit. The body is one JSON object with one member,
       policy. It returns reference, requestUri, walletInvocation and
       expiresAt. The audit entry is written before the session is released; a
       session the journal did not accept is discarded. A full store is refused
@@ -59,8 +62,10 @@ endpoints:
       returns failureCategory, from the closed set access_denied,
       invalid_request, invalid_client, vp_formats_not_supported,
       wallet_unavailable, other, only when the wallet reported an error. It
-      never returns presented content. An unknown, expired, or foreign
-      reference reads identically as 404.
+      never returns presented content. After authentication succeeds, a request
+      carrying Registry-Acting-For or Registry-Acting-For-Actor is refused with
+      403 acting-for.unsupported before session lookup. An unknown, expired, or
+      foreign reference reads identically as 404.
   - path: GET /v1/requests/{request_id}
     authorization: none; the request identifier is the capability
     rule: >-
@@ -78,10 +83,13 @@ endpoints:
     authorization: Evidence service credential, a bearer token distinct from the applicant's
     rule: >-
       Releases the presentation and the session context to Evidence, on behalf
-      of the principal who created the session. The read is audited before
-      anything is released. A pending session answers 409; a wallet error
-      answers 422 with the closed category. The first successful read of a
-      terminal result (200, or 422) consumes it and releases its held bytes;
+      of the principal who created the session. After authentication succeeds,
+      a request carrying Registry-Acting-For or Registry-Acting-For-Actor is
+      refused with 403 acting-for.unsupported before rate limiting, body
+      parsing, audit, or consumption, consuming nothing. The read is audited
+      before anything is released. A pending session answers 409; a wallet
+      error answers 422 with the closed category. The first successful read of
+      a terminal result (200, or 422) consumes it and releases its held bytes;
       every later read of that reference answers the 404 an unknown reference
       gets. A read that does not succeed consumes nothing. A read is not
       retried safely after delivery. The audit record states the outcome
@@ -181,7 +189,11 @@ evidence_read_contract:
     presented credentials, as received) and context (nonce, clientId,
     responseUri, responseKeyThumbprint, policyId, createdBy, receivedAt).
     Evidence verifies the presentation against this context.
-  refusals: 404 for an unknown, expired, or foreign session; 409 not yet presented; 422 wallet error with a closed category
+  refusals: >-
+    403 acting-for.unsupported when Registry-Acting-For or
+    Registry-Acting-For-Actor is present; 404 for an unknown, expired, or
+    foreign session; 409 not yet presented; 422 wallet error with a closed
+    category
 inji_notes:
   - The Inji-shaped request uses dc+sd-jwt, no trusted_authorities, and an A256GCM-only policy.
   - client_metadata carries an encryption key with alg ECDH-ES and a kid.

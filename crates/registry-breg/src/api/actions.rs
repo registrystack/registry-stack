@@ -10,11 +10,14 @@ mod tests;
 
 use super::*;
 use crate::data::{validate_field_value, FieldValue};
-use crate::model::{ActionRouteKind, CompiledAction, CompiledActionRoute};
+use crate::model::{
+    ActionRouteKind, CompiledAction, CompiledActionPermission, CompiledActionRoute,
+};
 
 pub(super) struct AuthorizedActionSurface<'a> {
     pub route: &'a CompiledActionRoute,
     pub action: &'a CompiledAction,
+    pub grant: &'a CompiledActionPermission,
     pub context: AuthorizedActionContext,
     pub admitted_profiles: Vec<String>,
 }
@@ -35,7 +38,31 @@ pub(super) fn visible_actions<'a>(
         .actions()
         .routes
         .iter()
-        .filter_map(|route| authorize_action_mode(service, route, claims, options, true).ok())
+        .filter_map(|route| {
+            let check_grant = if route.kind == ActionRouteKind::Availability {
+                ordinary_action_grant
+            } else {
+                valid_action_grant
+            };
+            authorize_action_mode(service, route, claims, options, true, check_grant).ok()
+        })
+        .collect()
+}
+
+fn discover_actions<'a>(
+    service: &'a HttpService,
+    claims: &VerifiedRequestClaims,
+    options: &QueryOptions,
+    check_grant: fn(&CompiledActionPermission) -> bool,
+) -> Vec<AuthorizedActionSurface<'a>> {
+    service
+        .registry
+        .actions()
+        .routes
+        .iter()
+        .filter_map(|route| {
+            authorize_action_mode(service, route, claims, options, true, check_grant).ok()
+        })
         .collect()
 }
 
@@ -48,6 +75,10 @@ pub(super) fn append_openapi(
     use crate::artifacts::*;
     for surface in surfaces {
         let action = surface.action;
+        let access_profiles = OpenApiAccessProfiles::for_caller(
+            surface.context.selected_profile(),
+            &surface.admitted_profiles,
+        );
         let methods = paths
             .entry(surface.route.path.clone())
             .or_insert_with(|| json!({}))
@@ -55,12 +86,7 @@ pub(super) fn append_openapi(
             .expect("compiled OpenAPI paths are objects");
         methods.insert(
             "post".to_owned(),
-            openapi_action_operation(
-                surface.route,
-                action,
-                entities,
-                OpenApiAccessProfiles::Selected(surface.context.selected_profile()),
-            ),
+            openapi_action_operation(surface.route, action, entities, access_profiles),
         );
         match surface.route.kind {
             ActionRouteKind::Invoke => {
@@ -68,9 +94,26 @@ pub(super) fn append_openapi(
                     openapi_action_input_schema_id(&action.id),
                     openapi_action_input_schema(action),
                 );
+                let response_schema = if surface.admitted_profiles.len() <= 1 {
+                    openapi_action_response_schema(action, Some(surface.context.result_effects()))
+                } else {
+                    let results = action
+                        .permissions
+                        .iter()
+                        .filter(|grant| {
+                            grant.operations.contains(&surface.route.operation)
+                                && surface
+                                    .admitted_profiles
+                                    .iter()
+                                    .any(|profile| profile == &grant.profile_id)
+                        })
+                        .flat_map(|grant| grant.results.iter().cloned())
+                        .collect::<BTreeSet<_>>();
+                    openapi_action_response_schema(action, Some(&results))
+                };
                 schemas.insert(
                     openapi_action_response_schema_id(&action.id),
-                    openapi_action_response_schema(action, Some(surface.context.result_effects())),
+                    response_schema,
                 );
             }
             ActionRouteKind::Availability => {
@@ -97,26 +140,38 @@ pub(super) fn append_openapi(
     }
 }
 
-pub(super) fn metadata(surfaces: &[AuthorizedActionSurface<'_>]) -> Value {
-    Value::Array(
-        surfaces
-            .iter()
-            .filter(|surface| surface.route.kind == ActionRouteKind::Invoke)
-            .map(|surface| {
-                let mut entry = crate::artifacts::public_action_metadata_entry(
-                    surface.action,
-                    Some(surface.context.selected_profile()),
+pub(super) fn metadata(
+    service: &HttpService,
+    claims: &VerifiedRequestClaims,
+    options: &QueryOptions,
+) -> Vec<Value> {
+    discover_actions(service, claims, options, valid_action_grant)
+        .into_iter()
+        .filter(|surface| surface.route.kind == ActionRouteKind::Invoke)
+        .map(|surface| {
+            let mut entry = crate::artifacts::public_action_metadata_entry(
+                surface.action,
+                Some(surface.context.selected_profile()),
+            );
+            if let Some(object) = entry.as_object_mut() {
+                object.insert(
+                    "accessProfiles".to_owned(),
+                    json!(surface.admitted_profiles),
                 );
-                if let Some(object) = entry.as_object_mut() {
-                    object.insert(
-                        "accessProfiles".to_owned(),
-                        json!(surface.admitted_profiles),
-                    );
-                }
-                entry
-            })
-            .collect(),
-    )
+            }
+            entry
+        })
+        .collect()
+}
+
+fn ordinary_action_grant(grant: &CompiledActionPermission) -> bool {
+    grant.acting_for.is_none()
+}
+
+pub(super) fn valid_action_grant(grant: &CompiledActionPermission) -> bool {
+    grant.acting_for.is_none()
+        || (grant.actor_kind == Some(crate::contract::ActorKindSource::Service)
+            && !grant.requester_clients.is_empty())
 }
 
 #[cfg(test)]
@@ -138,7 +193,14 @@ fn authorize_action_checked<'a>(
     claims: &VerifiedRequestClaims,
     options: &QueryOptions,
 ) -> Result<AuthorizedActionSurface<'a>, ActionAdmissionError> {
-    authorize_action_mode(service, route, claims, options, false)
+    authorize_action_mode(
+        service,
+        route,
+        claims,
+        options,
+        false,
+        ordinary_action_grant,
+    )
 }
 
 fn authorize_action_mode<'a>(
@@ -147,6 +209,7 @@ fn authorize_action_mode<'a>(
     claims: &VerifiedRequestClaims,
     options: &QueryOptions,
     discovery: bool,
+    check_grant: fn(&CompiledActionPermission) -> bool,
 ) -> Result<AuthorizedActionSurface<'a>, ActionAdmissionError> {
     if service.mutations.is_none() {
         return Err(ActionAdmissionError::Refused(FailedCheck::Visibility));
@@ -184,19 +247,13 @@ fn authorize_action_mode<'a>(
 
     let try_profile = |selected: &str| -> Result<AuthorizedActionSurface<'a>, FailedCheck> {
         if route.operation == Operation::Start {
-            proposals::authorize_checked(
+            proposals::check_candidate(
                 &service.registry,
                 action,
                 claims,
-                Some(selected),
+                selected,
                 crate::postgres::ProposalAuthorityOperation::Start,
-                None,
-                proposals::PartySelection::Any,
-            )
-            .map_err(|err| match err {
-                proposals::ProposalAdmissionError::Refused(check) => check,
-                proposals::ProposalAdmissionError::Ambiguous(_) => FailedCheck::AccessProfile,
-            })?;
+            )?;
         } else if claims.grant().is_none()
             && (claims.actor_subject().is_some()
                 || claims.actor_kind() == Some(registry_platform_oidc::ActorKind::Agent))
@@ -208,6 +265,9 @@ fn authorize_action_mode<'a>(
             .iter()
             .find(|grant| grant.profile_id == selected)
             .ok_or(FailedCheck::AccessProfile)?;
+        if !check_grant(grant) {
+            return Err(FailedCheck::AccessProfile);
+        }
         if !grant.operations.contains(&route.operation) {
             return Err(FailedCheck::Operation);
         }
@@ -288,6 +348,7 @@ fn authorize_action_mode<'a>(
         Ok(AuthorizedActionSurface {
             route,
             action,
+            grant,
             context: AuthorizedActionContext::new(
                 action.id.clone(),
                 principal.to_owned(),
@@ -436,58 +497,90 @@ pub(super) async fn dispatch(
         Ok(options) => (options, true),
         Err(_) => (QueryOptions::default(), false),
     };
-    let refusal = |acting_for, response| {
-        action_refusal(
-            mutations,
+    let refusal = async |fitted: Option<&AuthorizedActionContext>, acting_for, response| {
+        let (selected_access_profile, context) = match fitted {
+            Some(context) => (
+                Some(context.selected_profile()),
+                context.audit_context().cloned(),
+            ),
+            None => (
+                requested_action_profile(&route, &options),
+                crate::audit::RequestAuditContext::from_claims(&claims),
+            ),
+        };
+        match mutations
+            .record_action_refusal(
+                &route.action_id,
+                crate::audit::HttpRefusalAudit {
+                    refusal_reason: None,
+                    context,
+                    method: route.method.into(),
+                    operation_id: &route.id,
+                    target_record: None,
+                    action_id: None,
+                    principal: claims.principal(),
+                    caller_issuer: claims.caller_issuer(),
+                    selected_access_profile,
+                    purpose_present: claims.purpose().is_some(),
+                    acting_for,
+                    correlation: &correlation,
+                },
+            )
+            .await
+        {
+            Ok(()) => response,
+            Err(_) => mutation_problem(MutationError::Unavailable),
+        }
+    };
+    if !valid_options {
+        return refusal(None, None, concealed(FailedCheck::Visibility)).await;
+    }
+    let admission = match route.kind {
+        ActionRouteKind::Availability => {
+            authorize_action_checked(&service, &route, &claims, &options)
+        }
+        ActionRouteKind::Invoke | ActionRouteKind::TargetConditions => authorize_action_mode(
+            &service,
             &route,
             &claims,
             &options,
-            acting_for,
-            &correlation,
-            response,
-        )
+            false,
+            valid_action_grant,
+        ),
     };
-    if !valid_options {
-        return refusal(None, concealed(FailedCheck::Visibility)).await;
-    }
-    let mut surface = match authorize_action_checked(&service, &route, &claims, &options) {
+    let mut surface = match admission {
         Ok(surface) => surface,
         Err(ActionAdmissionError::Ambiguous(profiles)) => {
             return crate::correlation::ambiguous_access_profile_response(profiles);
         }
         Err(ActionAdmissionError::Refused(check)) => {
-            return refusal(None, profile_not_authorized(check)).await;
+            return refusal(None, None, profile_not_authorized(check)).await;
         }
     };
-    let acting_for = match super::acting_for::bind_target_acting_for(&headers, |party| {
-        let targets = surface.context.target_authority().keys().map(|id| {
-            let memberships = surface.context.target_memberships().get(id);
-            (id.as_str(), memberships.map_or(&[][..], Vec::as_slice))
-        });
-        crate::acting_for::check_acting_for_applicable(
-            &service.registry,
-            targets,
-            claims.actor_subject().is_some(),
-        )?;
-        surface.context = surface.context.clone().with_acting_for(Some(party));
-        Ok(())
-    }) {
-        Ok(party) => party,
-        Err(error) => {
-            return refusal(
-                super::acting_for::acting_for_binding_party(&error),
-                super::acting_for::acting_for_binding_problem(&error),
-            )
-            .await;
-        }
+    if let Err(error) =
+        acting_for::bind_action_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        return refusal(
+            Some(&surface.context),
+            acting_for::acting_for_binding_party(&error),
+            acting_for::acting_for_binding_problem(&error),
+        )
+        .await;
+    }
+    let refusal = |response| {
+        refusal(
+            Some(&surface.context),
+            surface.context.acting_for(),
+            response,
+        )
     };
     if !single_content_type(&headers, "application/json") {
-        return refusal(acting_for, unsupported_media_type()).await;
+        return refusal(unsupported_media_type()).await;
     }
     let idempotency_key = if route.kind == ActionRouteKind::Invoke {
         match single_header(&headers, "idempotency-key").filter(|key| valid_idempotency_key(key)) {
             Some(key) => Some(key),
-            None => return refusal(acting_for, missing_idempotency_key()).await,
+            None => return refusal(missing_idempotency_key()).await,
         }
     } else {
         None
@@ -497,13 +590,13 @@ pub(super) async fn dispatch(
             Ok(body) => body,
             // Files are what make a body on a route that takes them this large.
             Err(ActionBodyError::TooLarge) if takes_files(surface.action, route.kind) => {
-                return refusal(acting_for, fixed_problem(ProblemCode::AttachmentTooLarge)).await;
+                return refusal(fixed_problem(ProblemCode::AttachmentTooLarge)).await;
             }
-            Err(_) => return refusal(acting_for, invalid_request()).await,
+            Err(_) => return refusal(invalid_request()).await,
         };
     let parsed = match parse_body(&service.registry, surface.action, route.kind, &body) {
         Ok(parsed) => parsed,
-        Err(error) => return refusal(acting_for, invalid_action_request(error)).await,
+        Err(error) => return refusal(invalid_action_request(error)).await,
     };
     let body_bytes = body.len();
     drop(body);
@@ -530,14 +623,14 @@ pub(super) async fn dispatch(
                         Err(_) => unavailable(),
                     }
                 }
-                Err(response) => refusal(acting_for, response).await,
+                Err(response) => refusal(response).await,
             }
         }
         ActionRouteKind::Invoke => {
             if let Err(error) =
                 crate::mutation::validate_action_attachments(surface.action, &parsed.attachments)
             {
-                return refusal(acting_for, mutation_problem(error)).await;
+                return refusal(mutation_problem(error)).await;
             }
             // Retain the bounded validated inputs for a disclosure-safe re-read
             // only after a field guard has refused and the transaction rolled back.
@@ -637,47 +730,19 @@ pub(super) async fn dispatch(
     }
 }
 
-async fn action_refusal(
-    mutations: &crate::postgres::PostgresRecordMutationService,
-    route: &CompiledActionRoute,
-    claims: &VerifiedRequestClaims,
-    options: &QueryOptions,
-    acting_for: Option<uuid::Uuid>,
-    correlation: &RequestCorrelation,
-    response: Response,
-) -> Response {
+fn requested_action_profile<'a>(
+    route: &'a CompiledActionRoute,
+    options: &'a QueryOptions,
+) -> Option<&'a str> {
     // Only a profile the compiled action route grants may reach the journal, so
     // an unknown caller-supplied value is recorded as absent.
-    let selected_access_profile = match options.access_profile() {
+    match options.access_profile() {
         Some(profile) => route
             .access_profiles
             .iter()
             .any(|candidate| candidate == profile)
             .then_some(profile.as_str()),
         None => route.default_access_profile.as_deref(),
-    };
-    match mutations
-        .record_action_refusal(
-            &route.action_id,
-            crate::audit::HttpRefusalAudit {
-                refusal_reason: None,
-                context: crate::audit::RequestAuditContext::from_claims(claims),
-                method: route.method.into(),
-                operation_id: &route.id,
-                target_record: None,
-                action_id: None,
-                principal: claims.principal(),
-                caller_issuer: claims.caller_issuer(),
-                selected_access_profile,
-                purpose_present: claims.purpose().is_some(),
-                acting_for,
-                correlation,
-            },
-        )
-        .await
-    {
-        Ok(()) => response,
-        Err(_) => mutation_problem(MutationError::Unavailable),
     }
 }
 

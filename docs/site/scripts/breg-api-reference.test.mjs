@@ -62,6 +62,27 @@ test('routes include governed access-log, native Proposal attachment, and GIS su
   }
 });
 
+test('the mandate check documents the service permission and both answers for one actor and party', () => {
+  const row = table('routes').rows.find(([route]) => route === '`POST /v1/mandate-checks`');
+  assert.ok(row, 'POST /v1/mandate-checks is missing from the routes table');
+  assert.equal(row[1], '`mandate-checks.check`');
+  assert.match(row[2], /service token/i);
+  assert.match(row[2], /`mandateSource`.*`permissions\.mandateChecks`/);
+  assert.match(row[3], /`200`.*`outcome: allowed`.*`mandate`/);
+  assert.match(row[3], /actor and party/);
+  assert.match(row[3], /`outcome: refused` alone.*`service-stated`/);
+});
+
+test('the acting-for header is inapplicable to mandate checks', () => {
+  const row = table('problem-codes').rows.find(([code]) => code === '`request.acting-for-not-applicable`');
+  assert.match(row[2], /`POST \/v1\/mandate-checks`/);
+});
+
+test('a database or audit failure can make a mandate check unavailable', () => {
+  const row = table('problem-codes').rows.find(([code]) => code === '`service.unavailable`');
+  assert.match(row[2], /database or audit failure.*mandate check/i);
+});
+
 test('breg-api.json is the generated output of breg-api.yaml', () => {
   assert.deepEqual(JSON.parse(read('../src/data/generated/breg-api.json')), tables);
 });

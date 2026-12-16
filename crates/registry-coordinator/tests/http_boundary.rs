@@ -5,7 +5,7 @@ use registry_breg_client::{
     BRegRecordOptions, BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError,
 };
 use registry_coordinator::{
-    adapters::HttpAdapters,
+    adapters::{AuthorizationConfig, HttpAdapters, RuntimeConfig, TaskAuthorityConfig},
     contracts::contract,
     protocol::{AdapterSet, CallOutcome, CallRequest, Operation},
 };
@@ -18,7 +18,6 @@ use wiremock::{
 
 #[tokio::test]
 async fn runtime_breg_client_follows_the_declared_peer_policy() {
-    use registry_coordinator::runtime::RuntimeConfig;
     use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 
     let issuer = issuer().await;
@@ -208,18 +207,21 @@ async fn breg_malformed_success_and_product_refusals_remain_permanent() {
     issuer.stop().await;
 }
 
-#[tokio::test]
-async fn maintained_clients_acquire_credentials_and_decode_product_responses() {
-    let issuer = issuer().await;
-    let breg = MockServer::start().await;
-    let messaging = MockServer::start().await;
+fn record_read_mock() -> Mock {
     Mock::given(method("GET")).and(path(format!("/v1/records/applications/{RECORD}")))
         .and(query_param("accessProfile", "follow-up-reader"))
         .respond_with(ResponseTemplate::new(200).insert_header("traceparent", TRACE)
             .insert_header("etag", "\"breg-record-000000000001\"")
             .insert_header("link", "<https://id.registrystack.org/profiles/registry-record/v1>; rel=\"profile\", </v1/schemas/application>; rel=\"describedby\"")
             .set_body_json(record(true, "person@example.invalid")))
-        .expect(1).mount(&breg).await;
+}
+
+#[tokio::test]
+async fn maintained_clients_acquire_credentials_and_decode_product_responses() {
+    let issuer = issuer().await;
+    let breg = MockServer::start().await;
+    let messaging = MockServer::start().await;
+    record_read_mock().expect(1).mount(&breg).await;
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .respond_with(
@@ -469,9 +471,38 @@ async fn workflow_connections_are_checked_without_product_calls() {
     issuer.stop().await;
 }
 
+fn task_authorization<'a>(
+    config: &'a mut RuntimeConfig,
+    authority: &MockServer,
+) -> &'a mut AuthorizationConfig {
+    let auth = config
+        .connections
+        .get_mut("applications")
+        .unwrap()
+        .authorization_mut()
+        .unwrap();
+    auth.task_authority = Some(TaskAuthorityConfig {
+        base_url: authority.uri().parse().unwrap(),
+        issuer: "https://casework.example".into(),
+        subject: "coordinator-reader".into(),
+        exchange_audience: auth.client_assertion_audience.clone(),
+        bootstrap_resource: "urn:example:applications".into(),
+    });
+    auth
+}
+
+fn task_read(grant: uuid::Uuid, expiry: i64) -> CallRequest {
+    CallRequest {
+        operation_contract: None,
+        connection: "applications".into(),
+        operation: Operation::ReadRecord,
+        input: json!({"collection":"applications","recordId":RECORD,"grant":{"id":grant,"expiresAt":expiry}}),
+        idempotency_key: None,
+    }
+}
+
 #[tokio::test]
 async fn task_binding_requires_an_unexpired_approval_and_never_uses_standing_authority() {
-    use registry_coordinator::runtime::TaskAuthorityConfig;
     let issuer = issuer().await;
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();
@@ -488,19 +519,7 @@ async fn task_binding_requires_an_unexpired_approval_and_never_uses_standing_aut
     assert!(
         matches!(standing.call(&request).await, CallOutcome::Refused{code} if code == "invalid-command")
     );
-    config
-        .connections
-        .get_mut("applications")
-        .unwrap()
-        .authorization_mut()
-        .unwrap()
-        .task_authority = Some(TaskAuthorityConfig {
-        base_url: server.uri().parse().unwrap(),
-        issuer: "https://casework.example".into(),
-        subject: "coordinator-reader".into(),
-        exchange_audience: issuer.issuer(),
-        bootstrap_resource: "urn:example:applications".into(),
-    });
+    task_authorization(&mut config, &server);
     let task = HttpAdapters::new(&config).unwrap();
     request.input["grant"]["expiresAt"] = json!(chrono::Utc::now().timestamp() - 1);
     assert!(
@@ -520,7 +539,6 @@ async fn task_binding_requires_an_unexpired_approval_and_never_uses_standing_aut
 
 #[tokio::test]
 async fn a_provenance_read_follows_the_same_authority_rules_as_a_plain_read() {
-    use registry_coordinator::runtime::TaskAuthorityConfig;
     let issuer = issuer().await;
     let authority = MockServer::start().await;
     let breg = MockServer::start().await;
@@ -541,19 +559,7 @@ async fn a_provenance_read_follows_the_same_authority_rules_as_a_plain_read() {
     assert!(
         matches!(standing.call(&request).await, CallOutcome::Refused{code} if code == "invalid-command")
     );
-    config
-        .connections
-        .get_mut("applications")
-        .unwrap()
-        .authorization_mut()
-        .unwrap()
-        .task_authority = Some(TaskAuthorityConfig {
-        base_url: authority.uri().parse().unwrap(),
-        issuer: "https://casework.example".into(),
-        subject: "coordinator-reader".into(),
-        exchange_audience: issuer.issuer(),
-        bootstrap_resource: "urn:example:applications".into(),
-    });
+    task_authorization(&mut config, &authority);
     let task = HttpAdapters::new(&config).unwrap();
     // A task connection needs a grant, and never falls back to the standing identity.
     let mut without = request.clone();
@@ -591,35 +597,91 @@ async fn a_provenance_read_follows_the_same_authority_rules_as_a_plain_read() {
 }
 
 #[tokio::test]
-async fn authority_deadline_mismatch_and_revocation_never_reach_breg() {
-    use registry_coordinator::runtime::TaskAuthorityConfig;
+async fn task_grant_calls_never_carry_a_statement() {
+    use registry_platform_testing::{fixtures, sign_ed25519_compact_jwt};
+    use wiremock::matchers::body_string_contains;
+
     let issuer = issuer().await;
     let authority = MockServer::start().await;
     let breg = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();
     let mut config = config(root.path(), &issuer, &breg.uri(), &breg.uri());
-    config
-        .connections
-        .get_mut("applications")
-        .unwrap()
-        .authorization_mut()
-        .unwrap()
-        .task_authority = Some(TaskAuthorityConfig {
-        base_url: authority.uri().parse().unwrap(),
-        issuer: "https://casework.example".into(),
-        subject: "coordinator-reader".into(),
-        exchange_audience: issuer.issuer(),
-        bootstrap_resource: "urn:example:applications".into(),
-    });
+    let auth = task_authorization(&mut config, &authority);
+    auth.token_endpoint = format!("{}/token", authority.uri()).parse().unwrap();
+    let task = auth.task_authority.as_ref().unwrap();
+    let grant = uuid::Uuid::new_v4();
+    let now = chrono::Utc::now().timestamp();
+    let expiry = now + 120;
+    let assertion = sign_ed25519_compact_jwt(
+        fixtures::ED25519_PRIVATE_JWK,
+        "JWT",
+        "task-authority",
+        json!({
+            "iss": task.issuer, "sub": task.subject, "aud": task.exchange_audience,
+            "iat": now, "exp": now + 50, "jti": uuid::Uuid::new_v4(),
+            "scope": auth.scopes.join(" "), "registry_actor_kind": "agent",
+            "registry_grant_id": grant, "registry_grant_client": auth.client_id,
+            "registry_grant_resource": auth.resource, "registry_grant_exp": expiry,
+        }),
+    );
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/task-grants/{grant}/assertion")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("traceparent", TRACE)
+                .set_body_json(json!({
+                    "assertion": assertion, "expiresAt": now + 50, "grantExpiresAt": expiry,
+                })),
+        )
+        .mount(&authority)
+        .await;
+    for (parameter, token) in [
+        ("grant_type=client_credentials".to_owned(), "bootstrap"),
+        (format!("subject_token={assertion}"), "task"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains(parameter))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": token, "token_type": "Bearer", "expires_in": 40,
+                "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+            })))
+            .mount(&authority)
+            .await;
+    }
+    record_read_mock().mount(&breg).await;
+    let adapters = HttpAdapters::new(&config).unwrap();
+    let outcome = adapters.call(&task_read(grant, expiry)).await;
+    assert!(matches!(outcome, CallOutcome::Success(_)));
+    let received = breg.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1);
+    let headers = &received[0].headers;
+    assert!(headers
+        .get("authorization")
+        .is_some_and(|v| v == "Bearer task"));
+    for name in [
+        "registry-acting-for",
+        "registry-acting-for-actor",
+        "registry-run-id",
+        "registry-run-step",
+        "registry-run-attempt",
+    ] {
+        assert!(!headers.contains_key(name));
+    }
+    issuer.stop().await;
+}
+
+#[tokio::test]
+async fn authority_deadline_mismatch_and_revocation_never_reach_breg() {
+    let issuer = issuer().await;
+    let authority = MockServer::start().await;
+    let breg = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config(root.path(), &issuer, &breg.uri(), &breg.uri());
+    task_authorization(&mut config, &authority);
     let grant = uuid::Uuid::new_v4();
     let expiry = chrono::Utc::now().timestamp() + 120;
-    let request = CallRequest {
-        operation_contract: None,
-        connection: "applications".into(),
-        operation: Operation::ReadRecord,
-        input: json!({"collection":"applications","recordId":RECORD,"grant":{"id":grant,"expiresAt":expiry}}),
-        idempotency_key: None,
-    };
+    let request = task_read(grant, expiry);
     Mock::given(method("POST"))
         .and(path(format!("/v1/task-grants/{grant}/assertion")))
         .respond_with(

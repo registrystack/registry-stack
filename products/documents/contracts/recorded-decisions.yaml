@@ -144,23 +144,28 @@ decisions:
   - id: DOCUMENTS-DEC-10
     subject: A caller learns a document exists only when it already holds standing on it
     decision: >-
-      Read, download, and every grant route answer 404 resource.not-found for a
-      document the caller holds no standing on, the same as an unknown
-      identifier. A caller who sees the document but lacks the authority an
-      action needs gets 403 profile.not-authorized. Download releases bytes
-      only to the custodian and an active grant holder. The system that
-      reserved the document for another custodian sees it, so its download
-      answers 403 profile.not-authorized; every caller without standing gets
-      404.
+      Without a party selection, read, download, and every grant route answer
+      404 resource.not-found for a document the caller holds no standing on,
+      the same as an unknown identifier. A caller who sees the document but
+      lacks authority for the action gets 403 profile.not-authorized. Only the
+      custodian or an active grant holder under an eligible recipient profile
+      may download the exact, verified version this way.
     alsoTrue: >-
-      Under citizen delivery the citizen holds and shares the document; the
-      reserving system keeps metadata and status visibility only, with no
-      grant authority and no bytes, so custody, not reservation, decides who
-      reads content and who shares.
+      Under citizen delivery the citizen holds and shares the document. The
+      reserving system sees metadata and status but cannot grant or download.
+      With a party selection, a representative may only list, read and
+      download within the mandate and the document policy. Neither personal
+      custody nor a grant supplies access on that request. If all applicable
+      sources refuse, the list answers 403 mandate.refused and read and
+      download answer 404 resource.not-found.
     evidence:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: grant_authority_and_unknown_ids_answer_without_disclosing_a_document}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: an_uploaded_document_is_released_only_after_it_is_verified}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: the_owning_system_that_is_not_the_custodian_is_refused_the_content_as_unauthorized}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_lists_reads_and_downloads_a_partys_documents}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_cannot_reserve_upload_grant_revoke_or_erase}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: party_request_never_serves_the_persons_own_documents}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: refused_mandate_is_403_on_list_and_concealed_404_on_read_and_download}
   - id: DOCUMENTS-DEC-11
     subject: A transfer admitted before a revocation completes
     decision: >-
@@ -187,12 +192,17 @@ decisions:
       issuer, subject, and actor kind, unrevoked and unexpired, under a policy
       whose recipient profiles include the caller's, on a version releasable
       under the current verifier binding; its pages are full while more remain.
-      The documents list selects by the caller's identity and kind in the
-      query and then filters each row by the policy's standing rules, so its
-      page may hold fewer items than the limit while a next cursor remains.
+      The personal documents list selects by the caller's identity and kind
+      in the query and then filters each row by the policy's standing rules,
+      so a page may be short while a next cursor remains. For a selected
+      party the query filters by register audience, party and policies
+      covered by an allowed source before pagination. The same filters
+      apply to the row that determines whether there is a next page.
     evidence:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: grant_and_document_lists_page_in_a_stable_order}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_recipient_s_grant_list_pages_only_grants_it_may_redeem}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_lists_reads_and_downloads_a_partys_documents}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: policy_without_representation_hides_its_documents_from_a_representative}
   - id: DOCUMENTS-DEC-14
     subject: A request that finds the budget spent is refused, not queued
     decision: >-
@@ -213,11 +223,10 @@ decisions:
     decision: >-
       A document policy carries a required custodian rule. Under institution, a
       service that reserves a document naming a person keeps custody itself
-      and records the person only as the represented principal, who has no
-      standing until granted. Under represented-principal, the named person
-      becomes the custodian. The starter project uses institution for
-      institutional-custody and represented-principal for citizen-delivery and
-      named-share.
+      and records the named person on the document with no standing until
+      granted. Under person, the named person becomes the custodian. The
+      starter project uses institution for institutional-custody and person
+      for citizen-delivery and named-share.
     evidence:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: under_institutional_custody_the_named_person_has_no_standing_without_a_grant}
       - {path: crates/registry-documents-core/src/access.rs, name: under_institutional_custody_the_reserving_system_stays_the_custodian}
@@ -537,11 +546,13 @@ decisions:
     subject: Operator reads write no audit entry
     decision: >-
       Listing or reading a verification job, an erasure job, or a hook
-      delivery under /v1/operator changes nothing and writes no audit entry,
-      like every other metadata read. The journal records content releases and
-      changes.
+      delivery under /v1/operator changes nothing and writes no audit entry.
+      The journal records content releases and changes. Document lists and
+      metadata reads are audited only for representative requests.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: every_operator_view_carries_exactly_its_closed_field_set}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: call_context_on_request_phase_only}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: representative_list_read_and_download_audit_the_mandate_and_the_outcome}
   - id: DOCUMENTS-DEC-39
     subject: A dead-lettered job's failureClass is read from its attempts, not a stored code
     decision: >-

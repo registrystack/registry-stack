@@ -52,6 +52,7 @@ fn session() -> Value {
         "machineCheckListener": "127.0.0.1:8125",
         "gateway": {"service": {"machineCheckPort": 8125, "checkPort": 8121}},
         "secretProviders": {"file": {"root": "/run/secrets/session"}},
+        "callContext": {"signingKeyRef": "secret:file/call-context-key"},
         "modules": [{"id": "registry", "product": "breg", "prefix": "/api/registry",
                      "audience": "person", "signIns": ["clerk"]}],
         "signIns": {"clerk": {"clientId": "clerk-web"}, "staff": {"clientId": "staff-web"}}
@@ -1139,6 +1140,141 @@ fn external_sign_in_kinds_validate_against_session_exchange_clients_and_map_page
 }
 
 #[test]
+fn unroled_page_functions_admit_an_external_sign_in_with_no_exchange_roles() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for file in [
+        "manifest.yaml",
+        "register/registry.yaml",
+        "functions/issue-invitation/index.ts",
+        "functions/redeem-invitation/index.ts",
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+    fs::write(
+        root.join("service.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products: {breg: {projects: {permits: {path: register}}}}
+roles:
+  redeemer: {actorKind: service, accessProfiles: {breg: [redeem]}}
+functions:
+  issue-invitation:
+    callers: {page: {}}
+    asCaller: [permits]
+  redeem-invitation:
+    callers: {page: {}}
+    asService: {role: redeemer, products: [permits]}
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("deployment.yaml"),
+        "apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit: {handle: registry, name: Registry}
+sessionExchangeClients:
+  - id: citizen-exchange
+    identityProvider: https://external.example
+    products: [breg]
+    roles: []
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("facts.yaml"),
+        "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: breg
+issuer: https://id.example
+audience: urn:breg:permits
+allowedClients: [citizen-exchange, permits-functions-redeemer]
+claims: {registry_actor_kind: string}
+accessProfiles:
+  - {id: redeem, scopes: [permits:redeem], actorKind: service}
+",
+    )
+    .unwrap();
+    let mut runtime = without_machine_wiring(session());
+    runtime["issuer"] = json!({"id": "https://id.example"});
+    runtime["modules"][0]["signIns"] = json!(["citizen"]);
+    runtime["signIns"] = json!({"citizen": {
+        "clientId": "citizen-external",
+        "identityProvider": {"id": "https://external.example", "jwks": "https://external.example/keys"},
+        "productTokens": {
+            "clientId": "citizen-exchange",
+            "signingKeyRef": "secret:file/exchange.jwk",
+            "scopes": []
+        }
+    }});
+    fs::write(
+        root.join("session.yaml"),
+        serde_norway::to_string(&runtime).unwrap(),
+    )
+    .unwrap();
+
+    // The developer-tools CI shard builds the identity key host beside rstack.
+    let rstack = std::path::Path::new(env!("CARGO_BIN_EXE_rstack"));
+    let generated = Command::new(rstack.with_file_name("bregctl"))
+        .current_dir(root)
+        .args(["rstack-dev", "hosted-function-identity"])
+        .args(["--deployment", "deployment.yaml"])
+        .args(["--facts", "facts.yaml"])
+        .args(["--session-runtime-config", "session.yaml"])
+        .args(["--output", "identity"])
+        .output()
+        .expect("build bregctl beside rstack");
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let path = root.join("identity/identity-receipt.json");
+    let original = fs::read(&path).unwrap();
+    let identity: Value = serde_json::from_slice(&original).unwrap();
+    let exchange = &identity["sessionExchangeClients"]["citizen-exchange"];
+    assert_eq!(exchange["roles"], json!([]));
+    assert_eq!(exchange["products"]["breg"]["scopes"], json!([]));
+
+    let output = Command::new(rstack)
+        .current_dir(root)
+        .args(["service", "session-functions"])
+        .args(["--service", "service.yaml"])
+        .args(["--session", "session.yaml"])
+        .arg("--identity")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        fs::read(path).unwrap() == original,
+        "identity receipt changed"
+    );
+    let functions = assert_emits_only_functions(&output);
+    let issue = &functions["entries"]["issue-invitation"];
+    let redeem = &functions["entries"]["redeem-invitation"];
+    let products = json!([{"product": "permits", "module": "registry"}]);
+    assert_eq!(issue["callers"]["page"]["signIns"], json!(["citizen"]));
+    assert_eq!(issue["asCaller"], products);
+    assert!(issue.get("asService").is_none());
+    assert_eq!(redeem["callers"]["page"]["signIns"], json!(["citizen"]));
+    assert_eq!(redeem["asCaller"], json!([]));
+    assert_eq!(
+        redeem["asService"],
+        json!({"role": "redeemer", "products": products})
+    );
+    let service = &functions["serviceIdentities"][0];
+    assert_eq!(service["role"], "redeemer");
+    assert_eq!(service["clientId"], "permits-functions-redeemer");
+    assert!(
+        service["signingKeyRef"]
+            == identity["clients"]["permits-functions-redeemer"]["signingKeyRef"]
+    );
+}
+
+#[test]
 fn session_functions_refuses_unclean_prefixes_release_path_page_modes_and_route_name_collisions() {
     let identity = receipt(SERVICE);
     let mut base = session();
@@ -1177,5 +1313,441 @@ fn session_functions_refuses_unclean_prefixes_release_path_page_modes_and_route_
         run(SERVICE, &collision, &identity, true),
         "route-name-collision",
         "/pages/1/prefix",
+    );
+}
+
+fn without_machine_wiring(mut runtime: Value) -> Value {
+    runtime
+        .as_object_mut()
+        .unwrap()
+        .remove("machineCheckListener");
+    runtime["gateway"]["service"]
+        .as_object_mut()
+        .unwrap()
+        .remove("machineCheckPort");
+    runtime
+}
+
+fn without_call_context(mut runtime: Value) -> Value {
+    runtime.as_object_mut().unwrap().remove("callContext");
+    runtime
+}
+
+fn receipt_without_service_roles(service: &str, machine: bool) -> Value {
+    let mut value = receipt(service);
+    let bindings = value["functionBindings"].as_object_mut().unwrap();
+    bindings.remove("serviceRoles");
+    if !machine {
+        bindings.remove("machineAudience");
+    }
+    value
+}
+
+fn public_receipt(service: &str, machine: bool) -> Value {
+    let mut value = receipt(service);
+    if !machine {
+        value["functionBindings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("machineAudience");
+    }
+    value.pointer_mut(PRODUCT_BINDING).unwrap()["accessProfiles"] = json!(["read"]);
+    value.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] = json!(["permits:read"]);
+    value
+}
+
+fn assert_emits_only_functions(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let document = Reader::new("functions.yaml")
+        .scan(&output.stdout)
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let keys: Vec<&str> = document
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["functions"]);
+    assert_eq!(document["functions"]["serviceId"], json!("permits"));
+    document["functions"].clone()
+}
+
+#[test]
+fn call_context_signing_key_is_required_for_non_public_callers_and_optional_for_public_only() {
+    let page_only = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: register}
+roles:
+  clerk:
+    actorKind: human
+    accessProfiles: {breg: [read]}
+functions:
+  visit:
+    callers:
+      page: {roles: [clerk]}
+    asCaller: [permits]
+";
+    let machine_only = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: register}
+roles:
+  clerk:
+    actorKind: human
+    accessProfiles: {breg: [read]}
+functions:
+  daily:
+    callers: {machine: {}}
+";
+    let coordinator_only = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: register}
+  coordinator:
+    projects:
+      notices: {path: workflow}
+roles:
+  clerk:
+    actorKind: human
+    accessProfiles: {breg: [read]}
+functions:
+  renewal:
+    callers: {coordinator: {}}
+";
+    let public_only = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: register}
+roles:
+  clerk:
+    actorKind: human
+    accessProfiles: {breg: [read]}
+  reader:
+    actorKind: service
+    accessProfiles: {breg: [read]}
+functions:
+  renewal:
+    callers: {public: {}}
+    asService: {role: reader, products: [permits]}
+";
+    let mixed_public_and_page = format!(
+        "{public_only}  visit:\n    callers:\n      page: {{roles: [clerk]}}\n    asCaller: [permits]\n"
+    );
+    let mixed_public_and_machine =
+        format!("{public_only}  daily:\n    callers: {{machine: {{}}}}\n");
+
+    let non_public_cases = [
+        (
+            "page-only",
+            page_only,
+            without_machine_wiring(session()),
+            receipt_without_service_roles(page_only, false),
+        ),
+        (
+            "machine-only",
+            machine_only,
+            session(),
+            receipt_without_service_roles(machine_only, true),
+        ),
+        (
+            "coordinator-only",
+            coordinator_only,
+            session(),
+            receipt_without_service_roles(coordinator_only, true),
+        ),
+        (
+            "mixed-public-and-page",
+            mixed_public_and_page.as_str(),
+            without_machine_wiring(session()),
+            public_receipt(&mixed_public_and_page, false),
+        ),
+        (
+            "mixed-public-and-machine",
+            mixed_public_and_machine.as_str(),
+            session(),
+            public_receipt(&mixed_public_and_machine, true),
+        ),
+        ("mixed-all", SERVICE, session(), receipt(SERVICE)),
+    ];
+
+    for (label, service, runtime_with_key, identity) in non_public_cases {
+        let generated = run(service, &runtime_with_key, &identity, false);
+        let functions = assert_emits_only_functions(&generated);
+
+        let mut checked_with_key = runtime_with_key.clone();
+        checked_with_key["functions"] = functions.clone();
+        let checked = run(service, &checked_with_key, &identity, true);
+        assert!(
+            checked.status.success(),
+            "{label} check with key: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+
+        let missing = without_call_context(runtime_with_key);
+        let mut missing_for_check = missing.clone();
+        missing_for_check["functions"] = functions;
+        for (mode, input, check) in [
+            ("generate", &missing, false),
+            ("check", &missing_for_check, true),
+        ] {
+            let refused = run(service, input, &identity, check);
+            let error = String::from_utf8(refused.stderr.clone()).unwrap();
+            assert_refusal(
+                refused,
+                "rstack.service.function-call-context-key-missing",
+                "/callContext/signingKeyRef",
+            );
+            assert!(
+                error.contains("callContext.signingKeyRef") && error.contains("secret:file/"),
+                "{label} {mode} remedy: {error}"
+            );
+        }
+
+        let missing_json = run_with_inputs(
+            service,
+            &missing,
+            &identity,
+            false,
+            None,
+            &["--format", "json"],
+        );
+        assert_eq!(missing_json.status.code(), Some(1), "{label} missing json");
+        let report: Value = serde_json::from_slice(&missing_json.stdout).unwrap();
+        assert_eq!(
+            report["diagnostics"][0]["code"],
+            json!("rstack.service.function-call-context-key-missing")
+        );
+        assert_eq!(
+            report["diagnostics"][0]["path"],
+            json!("/callContext/signingKeyRef")
+        );
+    }
+
+    // Public-only functions make callContext.signingKeyRef optional, accepting both omitted and valid.
+    let public_identity = public_receipt(public_only, false);
+    let public_without_key = without_call_context(without_machine_wiring(session()));
+    let public_with_key = without_machine_wiring(session());
+    let emitted_without = assert_emits_only_functions(&run(
+        public_only,
+        &public_without_key,
+        &public_identity,
+        false,
+    ));
+    let emitted_with =
+        assert_emits_only_functions(&run(public_only, &public_with_key, &public_identity, false));
+    assert_eq!(emitted_without, emitted_with);
+
+    for (label, mut runtime) in [
+        ("public-without-key", public_without_key),
+        ("public-with-key", public_with_key),
+    ] {
+        runtime["functions"] = emitted_without.clone();
+        let checked = run(public_only, &runtime, &public_identity, true);
+        assert!(
+            checked.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+    }
+}
+
+#[test]
+fn call_context_validation_is_value_free_and_aligned_with_session_contract() {
+    let identity = receipt(SERVICE);
+    let mut base = session();
+    base["functions"] = generated_functions(SERVICE, &base, &identity);
+
+    let structural_cases = [
+        (
+            "null object",
+            json!(null),
+            "config.null-value",
+            "/callContext",
+            None,
+        ),
+        (
+            "non-object",
+            json!("not-a-map-canary"),
+            "config.invalid-type",
+            "/callContext",
+            Some("not-a-map-canary"),
+        ),
+        (
+            "empty object",
+            json!({}),
+            "config.missing-key",
+            "/callContext",
+            None,
+        ),
+        (
+            "unknown member",
+            json!({"signingKeyRef": "secret:file/call-context-key", "extraMember": true}),
+            "config.unknown-key",
+            "/callContext/extraMember",
+            None,
+        ),
+        (
+            "null signingKeyRef",
+            json!({"signingKeyRef": null}),
+            "config.null-value",
+            "/callContext/signingKeyRef",
+            None,
+        ),
+        (
+            "env substitution",
+            json!({"signingKeyRef": "${CALL_CONTEXT_SUBSTITUTION_CANARY}"}),
+            "config.substitution-not-allowed",
+            "/callContext/signingKeyRef",
+            Some("CALL_CONTEXT_SUBSTITUTION_CANARY"),
+        ),
+        (
+            "inline secret",
+            json!({"signingKeyRef": "inline-call-context-canary"}),
+            "config.invalid-value",
+            "/callContext/signingKeyRef",
+            Some("inline-call-context-canary"),
+        ),
+        (
+            "env secret ref",
+            json!({"signingKeyRef": "secret:env/CALL_CONTEXT_ENV_CANARY"}),
+            "rstack.service.function-call-context-key-file-required",
+            "/callContext/signingKeyRef",
+            Some("CALL_CONTEXT_ENV_CANARY"),
+        ),
+        (
+            "reused service identity key",
+            json!({"signingKeyRef": "secret:file/reader-key"}),
+            "rstack.service.function-call-context-key-reused",
+            "/callContext/signingKeyRef",
+            Some("reader-key"),
+        ),
+    ];
+
+    for (label, call_context, code, pointer, canary) in structural_cases {
+        let mut runtime = base.clone();
+        runtime["callContext"] = call_context;
+        for check in [false, true] {
+            let output = run(SERVICE, &runtime, &identity, check);
+            let error = String::from_utf8(output.stderr.clone()).unwrap();
+            assert_refusal(output, code, pointer);
+            if let Some(secret) = canary {
+                assert!(
+                    !error.contains(secret),
+                    "{label} (check={check}) leaked value: {error}"
+                );
+            }
+
+            let json_output = run_with_inputs(
+                SERVICE,
+                &runtime,
+                &identity,
+                check,
+                None,
+                &["--format", "json"],
+            );
+            assert_eq!(json_output.status.code(), Some(1), "{label} json");
+            let stdout = String::from_utf8(json_output.stdout).unwrap();
+            let stderr = String::from_utf8(json_output.stderr).unwrap();
+            if let Some(secret) = canary {
+                assert!(
+                    !stdout.contains(secret) && !stderr.contains(secret),
+                    "{label} json leaked value: stdout={stdout} stderr={stderr}"
+                );
+            }
+        }
+    }
+
+    // Without asService, omitting secretProviders.file still refuses callContext.signingKeyRef value-free.
+    let page_only = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: register}
+roles:
+  clerk:
+    actorKind: human
+    accessProfiles: {breg: [read]}
+functions:
+  visit:
+    callers:
+      page: {roles: [clerk]}
+    asCaller: [permits]
+";
+    let page_identity = receipt_without_service_roles(page_only, false);
+    let mut no_provider = without_machine_wiring(session());
+    no_provider
+        .as_object_mut()
+        .unwrap()
+        .remove("secretProviders");
+    no_provider["callContext"] = json!({"signingKeyRef": "secret:file/provider-canary-key"});
+    for check in [false, true] {
+        let output = run(page_only, &no_provider, &page_identity, check);
+        let error = String::from_utf8(output.stderr.clone()).unwrap();
+        assert_refusal(
+            output,
+            "rstack.service.function-call-context-key-provider",
+            "/callContext/signingKeyRef",
+        );
+        assert!(error.contains("secretProviders.file"), "{error}");
+        assert!(
+            !error.contains("provider-canary-key"),
+            "leaked secret reference: {error}"
+        );
+    }
+
+    // Even for public-only functions, an invalid optional callContext block is refused value-free.
+    let public_only = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: register}
+roles:
+  clerk:
+    actorKind: human
+    accessProfiles: {breg: [read]}
+  reader:
+    actorKind: service
+    accessProfiles: {breg: [read]}
+functions:
+  renewal:
+    callers: {public: {}}
+    asService: {role: reader, products: [permits]}
+";
+    let public_identity = public_receipt(public_only, false);
+    let mut public_bad = without_machine_wiring(session());
+    public_bad["callContext"] = json!({"signingKeyRef": "secret:env/PUBLIC_OPT_CANARY"});
+    let output = run(public_only, &public_bad, &public_identity, false);
+    let error = String::from_utf8(output.stderr.clone()).unwrap();
+    assert_refusal(
+        output,
+        "rstack.service.function-call-context-key-file-required",
+        "/callContext/signingKeyRef",
+    );
+    assert!(
+        !error.contains("PUBLIC_OPT_CANARY"),
+        "leaked secret reference: {error}"
     );
 }

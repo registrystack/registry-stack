@@ -7,6 +7,9 @@ use registry_casework_core::{
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_httputil::PeerPolicy;
+use registry_platform_oidc::call_context::{
+    CallContextVerificationError, CallContextVerifier, VerifiedCallContext, TXN_TOKEN_HEADER,
+};
 use registry_platform_oidc::{
     caller_kind, refuse_identity_only, refuses_development_assertion, ActorKind, Audience,
     CallerKind, CallerKindError, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
@@ -25,6 +28,8 @@ pub struct CaseworkAuthenticator {
     issuers: IssuerSet,
     /// What each entry configures beyond its verifier, by issuer id.
     entries: BTreeMap<Arc<str>, IssuerFacts>,
+    /// Session's verifier binds to the primary bearer and its verifying entry.
+    call_context: Option<CallContextVerifier>,
     /// The verifier of a human source token, by context provider and then by
     /// the issuer id of the entry that verified the Casework token.
     source_verifiers: BTreeMap<String, BTreeMap<Arc<str>, TokenVerifier>>,
@@ -63,7 +68,7 @@ pub enum RequesterFit {
 
 /// One issuer entry's settings that the authenticator reads after the set
 /// verified a token.
-struct IssuerFacts {
+pub(crate) struct IssuerFacts {
     /// The one audience every token from this entry carries.
     audience: String,
     /// The claim this entry's tokens carry scopes in. A scope refusal names
@@ -181,6 +186,7 @@ impl CaseworkAuthenticator {
             issuers: IssuerSet::new(issuer_entries, ClaimNames::default())?
                 .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer),
             entries,
+            call_context: None,
             source_verifiers: BTreeMap::new(),
             profiles: project
                 .access_profiles
@@ -204,6 +210,15 @@ impl CaseworkAuthenticator {
                 .collect(),
             delegated_staff_readers: BTreeMap::new(),
         })
+    }
+
+    #[must_use]
+    pub(crate) fn with_call_context_verifier(
+        mut self,
+        verifier: Option<CallContextVerifier>,
+    ) -> Self {
+        self.call_context = verifier;
+        self
     }
 
     #[must_use]
@@ -265,7 +280,7 @@ impl CaseworkAuthenticator {
     /// Verify `token` with the entry whose issuer it names, settle the
     /// caller's kind, and refuse an identity-only token. A refusal keeps the
     /// setting it names for the operator's log line.
-    async fn verify_caller(
+    pub(crate) async fn verify_caller(
         &self,
         token: &str,
     ) -> Result<(VerifiedCaller, &IssuerFacts), AuthenticationError> {
@@ -273,14 +288,33 @@ impl CaseworkAuthenticator {
     }
 
     /// [`Self::verify_caller`] for the delegated staff reader path, admitting
-    /// a delegated token only when `binding` exists and its bound client and
+    /// a delegated token only when the policy exists and its bound client and
     /// actor match the verified token's `act` claim.
-    async fn verify_delegated_caller(
+    pub(crate) async fn verify_delegated_caller(
         &self,
         token: &str,
-        binding: Option<&crate::DelegatedStaffReaderConfig>,
+        policy_id: &str,
     ) -> Result<(VerifiedCaller, &IssuerFacts), AuthenticationError> {
+        let binding = self.delegated_staff_readers.get(policy_id);
         self.verify_caller_with(token, Some(binding)).await
+    }
+
+    pub(crate) fn verify_call_context(
+        &self,
+        headers: &axum::http::HeaderMap,
+        token: &str,
+        facts: &IssuerFacts,
+    ) -> Result<Option<VerifiedCallContext>, CallContextVerificationError> {
+        let Some(verifier) = &self.call_context else {
+            return Ok(None);
+        };
+        // Runtime entries have one audience. A manually assembled verifier
+        // with several cannot identify the binding by their order.
+        match facts.source_config.audiences.as_slice() {
+            [audience] => verifier.verify_optional_header(headers, audience, token),
+            _ if !headers.contains_key(TXN_TOKEN_HEADER) => Ok(None),
+            _ => Err(CallContextVerificationError::TargetAudienceMismatch),
+        }
     }
 
     async fn verify_caller_with(
@@ -457,13 +491,21 @@ impl CaseworkAuthenticator {
         self
     }
 
-    pub(crate) async fn authenticate_task_client(
+    #[cfg(test)]
+    async fn authenticate_task_client(
         &self,
         token: &str,
         scope: &str,
         kind: ActorKind,
     ) -> Result<registry_platform_oidc::VerifiedToken, AuthenticationError> {
-        let (caller, facts) = self.verify_caller(token).await?;
+        Self::authorize_task_client(self.verify_caller(token).await?, scope, kind)
+    }
+
+    pub(crate) fn authorize_task_client(
+        (caller, facts): (VerifiedCaller, &IssuerFacts),
+        scope: &str,
+        kind: ActorKind,
+    ) -> Result<VerifiedToken, AuthenticationError> {
         let verified = caller.token;
         if !has_one_audience(verified.claims.aud.as_ref()) {
             return Err(AuthenticationError::Refused(FailedCheck::TokenAudience));
@@ -535,10 +577,20 @@ impl CaseworkAuthenticator {
         admitted_roles: &[CaseworkActsAs],
         requester_fit: RequesterFit,
     ) -> Result<ActorContext, RouteAuthError> {
-        let (caller, facts) = self
+        let primary = self
             .verify_caller(token)
             .await
             .map_err(RouteAuthError::Auth)?;
+        self.authorize_for_roles(primary, selected_profile, admitted_roles, requester_fit)
+    }
+
+    pub(crate) fn authorize_for_roles(
+        &self,
+        (caller, facts): (VerifiedCaller, &IssuerFacts),
+        selected_profile: Option<&str>,
+        admitted_roles: &[CaseworkActsAs],
+        requester_fit: RequesterFit,
+    ) -> Result<ActorContext, RouteAuthError> {
         let verified = &caller.token;
         let matched_client = verified.matched_client_id().map_err(|_| {
             RouteAuthError::Auth(AuthenticationError::Refused(FailedCheck::TokenClient))
@@ -797,7 +849,7 @@ impl AuthenticationError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
@@ -980,6 +1032,28 @@ mod tests {
         header.kid = Some(kid.to_owned());
         header.typ = Some("at+jwt".to_owned());
         jsonwebtoken::encode(&header, &claims, &EncodingKey::from_secret(SECRET)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn call_context_verifier_is_available_with_the_verifying_issuer_facts() {
+        use registry_platform_testing::{access_token_test_key, jwks_from_private_jwk};
+
+        let document = jwks_from_private_jwk(&access_token_test_key(Algorithm::ES256));
+        let verifier = CallContextVerifier::from_jwks_bytes(
+            "https://session.example.test",
+            document.to_string().as_bytes(),
+        )
+        .unwrap();
+        let auth = authenticator(BTreeMap::new());
+        assert!(auth.call_context.is_none());
+        let auth = auth.with_call_context_verifier(Some(verifier));
+        let primary = token(json!({
+            "sub": "reviewer", "azp": CLIENT, "registry_actor_kind": "human",
+            "scope": "casework:review", "aud": ["urn:test:other", AUDIENCE]
+        }));
+        let (_, facts) = auth.verify_caller(&primary).await.unwrap();
+        assert_eq!(facts.source_config.audiences.as_slice(), [AUDIENCE]);
+        assert_eq!(auth.call_context.as_ref().unwrap().key_set().len(), 1);
     }
 
     #[tokio::test]
@@ -1567,7 +1641,6 @@ mod tests {
     }
 
     fn delegated_authenticator() -> CaseworkAuthenticator {
-        let assertion_issuer = "https://people.example.test";
         let mut project = project();
         project.access_profiles.push(AccessProfile {
             id: "staff".into(),
@@ -1587,7 +1660,14 @@ mod tests {
             acts_as: CaseworkActsAs::Requester,
             default: false,
         });
-        let verifier = TokenVerifierConfig::access_token_profile(
+        build(&project, delegated_verifier(), keys())
+            .with_delegated_staff_readers(delegated_readers())
+    }
+
+    const ASSERTION_ISSUER: &str = "https://people.example.test";
+
+    fn delegated_verifier() -> TokenVerifierConfig {
+        TokenVerifierConfig::access_token_profile(
             ISSUER,
             vec![AUDIENCE.to_owned()],
             vec![Algorithm::HS256],
@@ -1597,16 +1677,19 @@ mod tests {
         .with_allowed_clients(vec![CLIENT.to_owned()])
         .with_assertion_issuers(BTreeMap::from([(
             CLIENT.to_owned(),
-            vec![assertion_issuer.to_owned()],
-        )]));
-        build(&project, verifier, keys()).with_delegated_staff_readers(BTreeMap::from([
+            vec![ASSERTION_ISSUER.to_owned()],
+        )]))
+    }
+
+    fn delegated_readers() -> BTreeMap<String, crate::DelegatedStaffReaderConfig> {
+        BTreeMap::from([
             (
                 "staff-mcp".to_owned(),
                 crate::DelegatedStaffReaderConfig {
                     profile: "staff".to_owned(),
                     client: CLIENT.to_owned(),
                     actor_subject: "registry-mcp".to_owned(),
-                    assertion_issuer: assertion_issuer.to_owned(),
+                    assertion_issuer: ASSERTION_ISSUER.to_owned(),
                     required_scope: "casework:staff:delegated-read".to_owned(),
                     maximum_token_lifetime_seconds: 300,
                     source_profiles: vec!["review-agent".to_owned()],
@@ -1619,14 +1702,14 @@ mod tests {
                     profile: "staff".to_owned(),
                     client: CLIENT.to_owned(),
                     actor_subject: "registry-mcp".to_owned(),
-                    assertion_issuer: assertion_issuer.to_owned(),
+                    assertion_issuer: ASSERTION_ISSUER.to_owned(),
                     required_scope: "casework:other-delegated-read".to_owned(),
                     maximum_token_lifetime_seconds: 300,
                     source_profiles: vec!["review-agent".to_owned()],
                     represented_human: represented_human(),
                 },
             ),
-        ]))
+        ])
     }
 
     /// The claim the issuer carries through the exchange about the person a
@@ -1654,13 +1737,863 @@ mod tests {
             .or_insert(json!("human"));
         object
             .entry("registry_assertion_issuer")
-            .or_insert(json!("https://people.example.test"));
+            .or_insert(json!(ASSERTION_ISSUER));
         object.entry("act").or_insert(json!({
             "iss": ISSUER,
             "sub": "registry-mcp"
         }));
         object.retain(|_, value| !value.is_null());
         token(claims)
+    }
+
+    pub(crate) mod call_context {
+        use super::*;
+        use axum::body::{to_bytes, Body};
+        use axum::http::{Request, StatusCode};
+        use registry_platform_authcommon::RefusalRecorder;
+        use registry_platform_config::{
+            DeclaredPosture, Posture, PostureReport, PostureSource, SecretProvider, SecretResolver,
+        };
+        use registry_platform_oidc::call_context::{
+            ActingForContext, CallContextCall, CallContextFunction, CallContextPerson,
+            CallContextSigner, CallContextSigningInput, ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER,
+            TXN_TOKEN_HEADER,
+        };
+        use registry_platform_testing::{access_token_test_key, jwks_from_private_jwk};
+        use tower::ServiceExt as _;
+
+        const PRODUCER_ISSUER: &str = "https://identity.standalone.example.test";
+        const PRODUCER_AUDIENCE: &str = "urn:casework:producer";
+        const POLICIES: &str = "/v1/review-policies?accessProfile=requester";
+        const DELEGATED: &str = "/v1/delegated-staff/review-tasks?limit=0";
+        const STATUS: &str = "/v1/task-grants/01234567-89ab-4cde-89ab-0123456789ab/status";
+
+        pub(crate) fn session() -> (CallContextSigner, CallContextVerifier) {
+            let key = access_token_test_key(Algorithm::ES256);
+            let document = jwks_from_private_jwk(&key);
+            let signer =
+                CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap();
+            let verifier = CallContextVerifier::from_jwks_bytes(
+                signer.trust_domain(),
+                document.to_string().as_bytes(),
+            )
+            .unwrap();
+            (signer, verifier)
+        }
+
+        // As in caller_contract, the pool stays unopened. The policy list only
+        // reads the project. Delegated reads check the limit after authentication
+        // and grant status checks for a task authority before querying the store.
+        fn unconnected_store() -> crate::PostgresStore {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().canonicalize().unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let url = path.join("database-url");
+            std::fs::write(
+                &url,
+                format!(
+                    "postgresql://casework@{}:9/casework",
+                    std::net::Ipv4Addr::LOCALHOST
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&url, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let secrets = SecretResolver::new([SecretProvider::File], &path).unwrap();
+            crate::PostgresStore::connect_runtime(
+                &crate::DatabaseConfig {
+                    runtime_url_ref: "secret:file/database-url".into(),
+                    migration_url_ref: "secret:file/database-url".into(),
+                    ca_bundle_ref: None,
+                    transport: None,
+                },
+                &secrets,
+                None,
+            )
+            .unwrap()
+        }
+
+        fn app(verifier: Option<CallContextVerifier>) -> axum::Router {
+            app_for(standalone(), verifier, unconnected_store())
+        }
+
+        fn standalone() -> CaseworkProject {
+            CaseworkProject::from_slice(include_bytes!(
+                "../../../products/casework/examples/standalone-decision/casework.yaml"
+            ))
+            .unwrap()
+        }
+
+        fn app_for(
+            project: CaseworkProject,
+            verifier: Option<CallContextVerifier>,
+            store: crate::PostgresStore,
+        ) -> axum::Router {
+            app_with_recorder(
+                project,
+                verifier,
+                store,
+                Posture::Production,
+                Arc::new(RefusalRecorder::new("casework").unwrap()),
+            )
+        }
+
+        fn app_with_recorder(
+            project: CaseworkProject,
+            verifier: Option<CallContextVerifier>,
+            store: crate::PostgresStore,
+            posture: Posture,
+            recorder: Arc<RefusalRecorder>,
+        ) -> axum::Router {
+            let entry = |id: &str, verifier| CaseworkIssuerVerifier {
+                id: id.into(),
+                verifier,
+                keys: keys(),
+                declared: DeclaredKinds::None,
+                access_profiles: None,
+            };
+            let producer = TokenVerifierConfig::access_token_profile(
+                PRODUCER_ISSUER,
+                vec![PRODUCER_AUDIENCE.into()],
+                vec![Algorithm::HS256],
+                vec!["at+jwt".into()],
+            )
+            .with_allowed_clients(vec![CLIENT.into()]);
+            let auth = CaseworkAuthenticator::new(
+                &project,
+                vec![
+                    entry("main", delegated_verifier()),
+                    entry("producer", producer),
+                ],
+            )
+            .unwrap()
+            .with_delegated_staff_readers(delegated_readers())
+            .with_call_context_verifier(verifier);
+            crate::router_with_recorder(
+                crate::HttpState {
+                    posture: PostureReport::new(DeclaredPosture {
+                        posture,
+                        source: PostureSource::Flag,
+                    }),
+                    service: crate::CaseworkService::new(store, project.clone(), []).unwrap(),
+                    project: Arc::new(project),
+                    authenticator: Arc::new(auth),
+                },
+                recorder,
+            )
+        }
+
+        fn producer(id: &str) -> String {
+            token(json!({
+                "iss": PRODUCER_ISSUER, "aud": [AUDIENCE, PRODUCER_AUDIENCE],
+                "sub": "requester", "client_id": CLIENT, "registry_actor_kind": "service",
+                "scope": "casework:request casework:staff", "jti": id,
+            }))
+        }
+
+        pub(crate) fn input(audience: &str) -> CallContextSigningInput {
+            CallContextSigningInput {
+                call_id: "0123456789abcdef0123456789abcdef".into(),
+                audience: audience.into(),
+                call: CallContextCall::PersonFunction {
+                    person: CallContextPerson {
+                        sign_in_issuer: ASSERTION_ISSUER.into(),
+                        sign_in: "staff".into(),
+                        subject: "signed-in-person".into(),
+                    },
+                    function: CallContextFunction {
+                        function: "list-policies".into(),
+                        service: "reviews".into(),
+                        declaration_digest: format!("sha256:{}", "a".repeat(64)),
+                    },
+                    service_role: Some("requester".into()),
+                    acting_for: None,
+                },
+            }
+        }
+
+        async fn get(
+            app: &axum::Router,
+            path: &str,
+            bearer: &str,
+            headers: &[(&str, &str)],
+        ) -> (StatusCode, Value) {
+            let mut request =
+                Request::get(path).header("authorization", format!("Bearer {bearer}"));
+            if path == DELEGATED {
+                request = request.header("registry-casework-delegated-reader", "staff-mcp");
+            }
+            for &(name, value) in headers {
+                request = request.header(name, value);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap();
+            (status, body)
+        }
+
+        // Compare only the public status and problem code. A successful policy
+        // response has no code, so it cannot pass a refusal assertion.
+        async fn outcome(
+            app: &axum::Router,
+            path: &str,
+            bearer: &str,
+            headers: &[(&str, &str)],
+        ) -> (u16, Value) {
+            let (status, body) = get(app, path, bearer, headers).await;
+            assert!(body.get("failedCheck").is_none());
+            (
+                status.as_u16(),
+                body.get("code").cloned().unwrap_or(Value::Null),
+            )
+        }
+
+        fn txn(value: &str) -> (&'static str, &str) {
+            (TXN_TOKEN_HEADER, value)
+        }
+
+        mod request_audit {
+            use super::*;
+            use registry_platform_audit::{
+                derive_client_pseudonym, derive_principal_pseudonym, AuditKeyHasher,
+            };
+            use registry_platform_oidc::call_context::{
+                access_token_hash, CallContextService, RunCorrelation,
+            };
+
+            const REQUEST_ID: &str = "01234567-89ab-4cde-89ab-0123456789ab";
+            const TRACE: &str = "fedcba9876543210fedcba9876543210";
+
+            fn audited_app(
+                verifier: CallContextVerifier,
+            ) -> (axum::Router, crate::AuditCapture, AuditKeyHasher) {
+                let (audit, capture) = crate::audit::tests::keyed_capture();
+                let keys = audit.identifiers();
+                let store = unconnected_store().with_audit(audit);
+                (app_for(standalone(), Some(verifier), store), capture, keys)
+            }
+
+            async fn post_blank_note(
+                app: &axum::Router,
+                bearer: &str,
+                headers: &[(&str, &str)],
+            ) -> axum::response::Response {
+                let mut request = Request::post(format!(
+                    "/v1/review-requests/{REQUEST_ID}/notes?accessProfile=requester"
+                ))
+                .header("authorization", format!("Bearer {bearer}"))
+                .header("content-type", "application/json")
+                .header("idempotency-key", "note-canary");
+                for &(name, value) in headers {
+                    request = request.header(name, value);
+                }
+                let body = Body::from(r#"{"audience":"requester","note":" "}"#);
+                app.clone()
+                    .oneshot(request.body(body).unwrap())
+                    .await
+                    .unwrap()
+            }
+
+            // A producer's blank note fails after request audit but before the
+            // first database access, leaving the real unfinished response.
+            async fn blank_note(
+                app: &axum::Router,
+                bearer: &str,
+                headers: &[(&str, &str)],
+            ) -> String {
+                let response = post_blank_note(app, bearer, headers).await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                let trace =
+                    registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
+                let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                let problem: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(problem["code"], "request.invalid");
+                assert_eq!(problem["traceId"], trace.as_str());
+                trace.to_string()
+            }
+
+            fn note_record(keys: &AuditKeyHasher) -> Value {
+                let principal = serde_json::to_string(&(PRODUCER_ISSUER, "requester")).unwrap();
+                json!({
+                    "event": "casework.review-note-added",
+                    "profileId": "requester",
+                    "principalPseudonym": keys.audit_reference_hash("casework-principal-v1", "", &principal).unwrap(),
+                    "reviewRequestPseudonym": keys.audit_reference_hash("casework-reference-v1", "reviewRequestId", REQUEST_ID).unwrap(),
+                })
+            }
+
+            fn refusal_app(
+                posture: Posture,
+            ) -> (axum::Router, crate::AuditCapture, Arc<RefusalRecorder>) {
+                let (_, verifier) = session();
+                let (audit, capture) = crate::audit::tests::keyed_capture();
+                let recorder = Arc::new(RefusalRecorder::new("casework").unwrap());
+                let app = app_with_recorder(
+                    standalone(),
+                    Some(verifier),
+                    unconnected_store().with_audit(audit),
+                    posture,
+                    Arc::clone(&recorder),
+                );
+                (app, capture, recorder)
+            }
+
+            #[tokio::test]
+            async fn invalid_call_context_is_operator_only_in_both_postures() {
+                use crate::problem::{type_uri, ProblemCode};
+                use registry_platform_testing::CapturedDiagnosticLogs;
+                use tracing::instrument::WithSubscriber;
+
+                let primary = producer("private-producer");
+                let parent = format!("00-{TRACE}-1234567890abcdef-01");
+                let headers = [
+                    txn("private-context"),
+                    txn("private-context"),
+                    ("traceparent", parent.as_str()),
+                ];
+                for posture in [Posture::Development, Posture::Production] {
+                    let (app, capture, recorder) = refusal_app(posture);
+                    let logs = CapturedDiagnosticLogs::default();
+                    let response = post_blank_note(&app, &primary, &headers)
+                        .with_subscriber(logs.subscriber())
+                        .await;
+                    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                    assert!(!response.headers().contains_key("www-authenticate"));
+                    for header in response.headers().values() {
+                        let value = header.to_str().unwrap();
+                        assert!(!value.contains("duplicate-header"));
+                        assert!(!value.contains("private-") && !value.contains(&primary));
+                    }
+                    let bytes = to_bytes(response.into_body(), 16_384).await.unwrap();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert!(body.get("failedCheck").is_none(), "{posture:?}");
+                    let problem = ProblemCode::CallContextInvalid;
+                    let expected = json!({
+                        "type": type_uri("call-context.invalid"),
+                        "title": problem.title(),
+                        "status": 400,
+                        "detail": problem.detail(),
+                        "code": "call-context.invalid",
+                        "traceId": TRACE,
+                    });
+                    assert!(
+                        body == expected,
+                        "unexpected {posture:?} call context problem"
+                    );
+                    assert!(capture.entries().is_empty());
+                    assert_eq!(recorder.counter().get(&["credential-malformed"]), Some(1));
+                    let total: u64 = FailedCheck::ALL
+                        .iter()
+                        .map(|check| recorder.counter().get(&[check.as_str()]).unwrap_or(0))
+                        .sum();
+                    assert_eq!(total, 1);
+                    let logged = logs.text();
+                    for private in [primary.as_str(), "private-", REQUEST_ID, "note-canary"] {
+                        assert!(!logged.contains(private));
+                    }
+                    let line: Value = serde_json::from_str(&logged).expect("one refusal log line");
+                    assert_eq!(line["fields"]["decision"], "refused");
+                    assert_eq!(line["fields"]["failed_check"], "credential-malformed");
+                    assert_eq!(line["fields"]["trace_id"], TRACE);
+                    assert_eq!(line["fields"]["remedy"], "duplicate-header");
+                }
+            }
+
+            #[tokio::test]
+            async fn malformed_bearer_and_unsupported_party_keep_development_detail() {
+                use tracing::instrument::WithSubscriber;
+
+                let primary = producer("private-producer");
+                for posture in [Posture::Development, Posture::Production] {
+                    let (app, capture, _) = refusal_app(posture);
+                    let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+                    // A malformed bearer shares the invalid context's check.
+                    // It still gets a challenge and development detail.
+                    for (bearer, status, code, check) in [
+                        (
+                            "private-bearer value",
+                            401,
+                            "authentication.refused",
+                            "credential-malformed",
+                        ),
+                        (primary.as_str(), 403, "acting-for.unsupported", "operation"),
+                    ] {
+                        let response =
+                            post_blank_note(&app, bearer, &[(ACTING_FOR_HEADER, "private-party")])
+                                .with_subscriber(logs.subscriber())
+                                .await;
+                        assert_eq!(response.status().as_u16(), status);
+                        if status == 401 {
+                            assert_eq!(response.headers()["www-authenticate"], "Bearer");
+                        } else {
+                            assert!(!response.headers().contains_key("www-authenticate"));
+                        }
+                        let bytes = to_bytes(response.into_body(), 16_384).await.unwrap();
+                        let body: Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(body["code"], code);
+                        if posture == Posture::Development {
+                            assert_eq!(body["failedCheck"], check);
+                        } else {
+                            assert!(body.get("failedCheck").is_none());
+                        }
+                        let rendered = body.to_string();
+                        assert!(!rendered.contains("private-") && !rendered.contains(&primary));
+                    }
+                    assert!(capture.entries().is_empty());
+                    let logged = logs.text();
+                    assert_eq!(logged.lines().count(), 2);
+                    assert!(!logged.contains("private-") && !logged.contains(&primary));
+                }
+            }
+
+            #[tokio::test]
+            async fn allowlist_keeps_call_context() {
+                let (signer, verifier) = session();
+                let (app, capture, keys) = audited_app(verifier);
+                let primary = producer("note-producer");
+                let person = input(PRODUCER_AUDIENCE);
+                let service = CallContextSigningInput {
+                    call_id: "abcdef0123456789abcdef0123456789".into(),
+                    audience: PRODUCER_AUDIENCE.into(),
+                    call: CallContextCall::ServiceFunction {
+                        service: CallContextService::QueuedWebhook {
+                            client: "webhook-client".into(),
+                            caller_role: Some("runner".into()),
+                            run: RunCorrelation {
+                                id: "run-1".into(),
+                                step: "annotate".into(),
+                                attempt: 2,
+                            },
+                            event_id: "event-1".into(),
+                        },
+                        function: CallContextFunction {
+                            function: "add-note".into(),
+                            service: "reviews".into(),
+                            declaration_digest: format!("sha256:{}", "b".repeat(64)),
+                        },
+                        service_role: Some("requester".into()),
+                    },
+                };
+                let parent = format!("00-{TRACE}-1234567890abcdef-01");
+                let signed = signer.sign(&person, &primary, 60).await.unwrap();
+                let queued = signer.sign(&service, &primary, 60).await.unwrap();
+                let person_headers = [txn(signed.as_str()), ("traceparent", parent.as_str())];
+                let service_headers = [txn(queued.as_str()), ("traceparent", "malformed")];
+                let (page_trace, hook_trace) = tokio::join!(
+                    blank_note(&app, &primary, &person_headers),
+                    blank_note(&app, &primary, &service_headers),
+                );
+                assert_eq!(page_trace, TRACE);
+                assert_ne!(hook_trace, TRACE);
+                let entries = capture.entries();
+                assert_eq!(entries.len(), 4);
+                let written = serde_json::to_string(&entries).unwrap();
+                for private in [
+                    ASSERTION_ISSUER,
+                    "signed-in-person",
+                    "webhook-client",
+                    CLIENT,
+                    PRODUCER_ISSUER,
+                    REQUEST_ID,
+                    "note-canary",
+                    &primary,
+                    signed.as_str(),
+                    queued.as_str(),
+                    &access_token_hash(&primary),
+                ] {
+                    assert!(!written.contains(private));
+                }
+                assert_eq!(
+                    entries
+                        .iter()
+                        .filter(|entry| entry["phase"] == "request"
+                            && entry["record"]["callContext"].is_object())
+                        .count(),
+                    2,
+                    "both verified requests must publish callContext"
+                );
+                for (trace, context) in [
+                    (
+                        page_trace,
+                        json!({
+                            "callerKind": "person", "via": "page", "callId": person.call_id,
+                            "function": "list-policies", "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+                            "signIn": "staff", "serviceRole": "requester",
+                            "principalPseudonym": derive_principal_pseudonym(&keys, ASSERTION_ISSUER, "signed-in-person").unwrap(),
+                        }),
+                    ),
+                    (
+                        hook_trace,
+                        json!({
+                            "callerKind": "service", "via": "webhook", "callId": service.call_id,
+                            "function": "add-note", "declarationDigest": format!("sha256:{}", "b".repeat(64)),
+                            "callerRole": "runner", "serviceRole": "requester",
+                            "runId": "run-1", "runStep": "annotate", "runAttempt": 2, "webhookEventId": "event-1",
+                            "clientPseudonym": derive_client_pseudonym(&keys, "webhook-client").unwrap(),
+                        }),
+                    ),
+                ] {
+                    let mut expected = note_record(&keys);
+                    expected["traceId"] = json!(trace);
+                    expected["callContext"] = context;
+                    assert!(
+                        entries.iter().any(|entry| entry["phase"] == "request" && entry["record"] == expected),
+                        "wrong audit facts for {trace}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn response_and_unfinished_omit_call_context() {
+                let (signer, verifier) = session();
+                let (app, capture, _) = audited_app(verifier);
+                let primary = producer("note-producer");
+                let signed = signer
+                    .sign(&input(PRODUCER_AUDIENCE), &primary, 60)
+                    .await
+                    .unwrap();
+                blank_note(&app, &primary, &[txn(signed.as_str())]).await;
+                let entries = capture.entries();
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0]["phase"], "request");
+                assert_eq!(entries[1]["phase"], "response");
+                assert!(entries
+                    .iter()
+                    .all(|entry| entry["schema"] == "registry-casework-audit/v1"));
+                assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
+                assert!(
+                    entries[1]["record"]
+                        == json!({
+                            "event": "casework.review-note-added", "outcome": "unfinished"
+                        })
+                );
+            }
+
+            #[tokio::test]
+            async fn absent_context_record_unchanged() {
+                let (signer, verifier) = session();
+                let (app, capture, keys) = audited_app(verifier);
+                let primary = producer("note-producer");
+                let signed = signer
+                    .sign(&input(PRODUCER_AUDIENCE), &primary, 60)
+                    .await
+                    .unwrap();
+                let first = blank_note(&app, &primary, &[txn(signed.as_str())]).await;
+                let next = blank_note(&app, &primary, &[]).await;
+                assert_ne!(first, next);
+                let entries = capture.entries();
+                assert_eq!(entries.len(), 4);
+                assert_eq!(entries[2]["phase"], "request");
+                let mut record = entries[2]["record"].clone();
+                let trace = record.as_object_mut().unwrap().remove("traceId");
+                assert!(
+                    record == note_record(&keys),
+                    "only the producer and request attribution remain"
+                );
+                assert!(
+                    trace == Some(json!(next)),
+                    "missing effective traceId without context"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn collection_probe_reports_each_context_refusal_once_before_the_page_limit() {
+            use registry_platform_testing::CapturedDiagnosticLogs;
+            use tracing::instrument::WithSubscriber;
+
+            let (_, verifier) = session();
+            let app = app(Some(verifier));
+            let primary = token(json!({
+                "sub": "private-reviewer", "client_id": CLIENT, "registry_actor_kind": "human",
+                "scope": "casework:staff",
+            }));
+            let path = "/v1/review-tasks?limit=0";
+            let logs = CapturedDiagnosticLogs::default();
+            for (header, status, code, check) in [
+                (
+                    txn("private-context"),
+                    400,
+                    "call-context.invalid",
+                    "credential-malformed",
+                ),
+                (
+                    (ACTING_FOR_ACTOR_HEADER, "private-actor"),
+                    403,
+                    "acting-for.unsupported",
+                    "operation",
+                ),
+            ] {
+                let (actual, body) = get(&app, path, &primary, &[header])
+                    .with_subscriber(logs.subscriber())
+                    .await;
+                assert_eq!(actual.as_u16(), status);
+                assert_eq!(body["code"], code);
+                assert!(body.get("failedCheck").is_none());
+                assert!(!body.to_string().contains("private-"));
+                let lines = logs.text();
+                assert!(!lines.contains("private-") && !lines.contains(&primary));
+                let line: Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+                assert_eq!(line["fields"]["failed_check"], check);
+                assert_eq!(line["fields"]["trace_id"], body["traceId"]);
+            }
+            assert_eq!(logs.text().lines().count(), 2);
+        }
+
+        #[tokio::test]
+        async fn source_admission_binds_only_the_primary_and_preserves_the_head_challenge() {
+            use registry_casework_core::{SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER};
+
+            let project = CaseworkProject::load(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../products/casework/examples/canonical-review/casework.yaml"
+            ))
+            .unwrap();
+            let (signer, verifier) = session();
+            let app = app_for(project, Some(verifier), unconnected_store());
+            let primary = token(json!({
+                "sub": "reviewer", "registry_principal": "reviewer", "client_id": CLIENT,
+                "registry_actor_kind": "human", "scope": "casework:staff",
+            }));
+            let source = token(json!({"aud": "urn:breg:source", "sub": "reviewer"}));
+            let valid = signer.sign(&input(AUDIENCE), &primary, 60).await.unwrap();
+            let wrong = signer.sign(&input(AUDIENCE), &source, 60).await.unwrap();
+            let path = "/v1/review-tasks?accessProfile=staff";
+            let profile = (SOURCE_PROFILE_HEADER, "reviewer");
+            let credential = format!("Bearer {source}");
+            let pair = (SOURCE_AUTHORIZATION_HEADER, credential.as_str());
+            // Both the collection probe and the handler authenticate here.
+            // The next request must start with an empty context.
+            let own = "/v1/review-tasks/own-decisions?limit=0";
+            assert_eq!(
+                outcome(&app, own, &primary, &[txn(valid.as_str())]).await,
+                (400, json!("request.limit-out-of-range"))
+            );
+            assert_eq!(
+                outcome(&app, own, &primary, &[txn(wrong.as_str())]).await,
+                (400, json!("call-context.invalid"))
+            );
+            assert_eq!(
+                outcome(&app, path, &primary, &[profile, txn(valid.as_str())]).await,
+                (401, json!("source-authorization.required"))
+            );
+            // No provider is registered. Only a context bound to the primary
+            // may get as far as the provider lookup.
+            assert_eq!(
+                outcome(&app, path, &primary, &[profile, pair, txn(valid.as_str())]).await,
+                (401, json!("authentication.refused"))
+            );
+            assert_eq!(
+                outcome(&app, path, &primary, &[profile, pair, txn(wrong.as_str())]).await,
+                (400, json!("call-context.invalid"))
+            );
+            for (context, status) in [(valid.as_str(), 401), (wrong.as_str(), 400)] {
+                let request = Request::head(path)
+                    .header("authorization", format!("Bearer {primary}"))
+                    .header(profile.0, profile.1)
+                    .header(TXN_TOKEN_HEADER, context)
+                    .body(Body::empty())
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status().as_u16(), status);
+                assert_eq!(
+                    response.headers().contains_key("www-authenticate"),
+                    status == 401
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn optional_context_preserves_the_bearer_identity_and_authority() {
+            let (signer, verifier) = session();
+            let primary = producer("first");
+            let signed = signer
+                .sign(&input(PRODUCER_AUDIENCE), &primary, 60)
+                .await
+                .unwrap();
+            let context = [txn(signed.as_str())];
+            let unconfigured = app(None);
+            let configured = app(Some(verifier));
+            let baseline = get(&unconfigured, POLICIES, &primary, &[]).await;
+            assert_eq!(baseline.0, StatusCode::OK);
+            // Only the trusted producer's issuer and subject can list this policy.
+            assert_eq!(baseline.1[0]["identity"]["id"], "decision");
+            let ignored = get(&unconfigured, POLICIES, &primary, &[txn("malformed")]).await;
+            assert_eq!(ignored, baseline);
+            assert_eq!(get(&configured, POLICIES, &primary, &[]).await, baseline);
+            assert_eq!(
+                get(&configured, POLICIES, &primary, &context).await,
+                baseline
+            );
+            // The service bearer has the staff scope but is not a person.
+            let staff = "/v1/casework?accessProfile=staff";
+            assert_eq!(
+                outcome(&configured, staff, &primary, &context).await,
+                (403, json!("profile.not-human"))
+            );
+        }
+
+        #[tokio::test]
+        async fn context_binds_to_the_audience_of_the_verifying_issuer_entry() {
+            let (signer, verifier) = session();
+            let app = app(Some(verifier));
+            let primary = producer("first");
+            // The first JWT audience belongs to the first issuer. The producer
+            // entry verified this token against the second audience.
+            let wrong = signer.sign(&input(AUDIENCE), &primary, 60).await.unwrap();
+            assert_eq!(
+                outcome(&app, POLICIES, &primary, &[txn(wrong.as_str())]).await,
+                (400, json!("call-context.invalid"))
+            );
+        }
+
+        #[tokio::test]
+        async fn context_binds_to_the_exact_primary_bearer_even_for_the_same_producer() {
+            let (signer, verifier) = session();
+            let app = app(Some(verifier));
+            let signed = signer
+                .sign(&input(PRODUCER_AUDIENCE), &producer("first"), 60)
+                .await
+                .unwrap();
+            let other = producer("second");
+            assert_eq!(
+                outcome(&app, POLICIES, &other, &[txn(signed.as_str())]).await,
+                (400, json!("call-context.invalid"))
+            );
+        }
+
+        #[tokio::test]
+        async fn duplicate_valid_context_headers_are_invalid() {
+            let (signer, verifier) = session();
+            let app = app(Some(verifier));
+            let primary = producer("first");
+            let signed = signer
+                .sign(&input(PRODUCER_AUDIENCE), &primary, 60)
+                .await
+                .unwrap();
+            let duplicate = [txn(signed.as_str()); 2];
+            assert_eq!(
+                outcome(&app, POLICIES, &primary, &duplicate).await,
+                (400, json!("call-context.invalid"))
+            );
+        }
+
+        #[tokio::test]
+        async fn invalid_context_precedes_the_party_refusal() {
+            let (_, verifier) = session();
+            let app = app(Some(verifier));
+            let headers = [txn("malformed"), (ACTING_FOR_HEADER, "party")];
+            assert_eq!(
+                outcome(&app, POLICIES, &producer("first"), &headers).await,
+                (400, json!("call-context.invalid"))
+            );
+        }
+
+        #[tokio::test]
+        async fn unsupported_product_refuses_party_header_with_and_without_context_key() {
+            let (_, verifier) = session();
+            let primary = producer("first");
+            let mut observed = Vec::new();
+            for app in [app(None), app(Some(verifier))] {
+                for name in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+                    for headers in [&[(name, "party")][..], &[(name, ""); 2]] {
+                        observed.push(outcome(&app, POLICIES, &primary, headers).await);
+                    }
+                }
+            }
+            assert_eq!(observed, vec![(403, json!("acting-for.unsupported")); 8]);
+        }
+
+        #[tokio::test]
+        async fn signed_party_without_a_party_header_is_invalid() {
+            let (signer, verifier) = session();
+            let app = app(Some(verifier));
+            let primary = token(json!({
+                "sub": "signed-in-person", "client_id": CLIENT, "registry_actor_kind": "human",
+                "scope": "casework:staff",
+            }));
+            let call = CallContextSigningInput {
+                call: CallContextCall::DirectPageParty {
+                    person: CallContextPerson {
+                        sign_in_issuer: ISSUER.into(),
+                        sign_in: "staff".into(),
+                        subject: "signed-in-person".into(),
+                    },
+                    acting_for: ActingForContext {
+                        register: "urn:example:register".into(),
+                        party: "01234567-89ab-4cde-89ab-0123456789ab".into(),
+                    },
+                },
+                ..input(AUDIENCE)
+            };
+            let signed = signer.sign(&call, &primary, 60).await.unwrap();
+            let headers = [txn(signed.as_str())];
+            assert_eq!(
+                outcome(&app, "/v1/casework", &primary, &headers).await,
+                (400, json!("call-context.invalid"))
+            );
+        }
+
+        #[tokio::test]
+        async fn all_three_paths_verify_the_bearer_before_context_and_party() {
+            let (_, verifier) = session();
+            let app = app(Some(verifier));
+            let untrusted = token(json!({"iss": "https://unknown.example.test", "sub": "unknown"}));
+            let headers = [txn("malformed"), (ACTING_FOR_HEADER, "")];
+            for path in [POLICIES, DELEGATED, STATUS] {
+                assert_eq!(
+                    outcome(&app, path, &untrusted, &headers).await,
+                    (401, json!("authentication.refused")),
+                    "{path}"
+                );
+            }
+        }
+
+        async fn service_refusals(path: &str, primary: &str, after_auth: (u16, Value)) {
+            let (signer, verifier) = session();
+            let app = app(Some(verifier));
+            let signed = signer.sign(&input(AUDIENCE), primary, 60).await.unwrap();
+            let valid = [txn(signed.as_str())];
+            let invalid = [txn("malformed")];
+            let party = [(ACTING_FOR_HEADER, "party")];
+            assert_eq!(
+                [
+                    outcome(&app, path, primary, &valid).await,
+                    outcome(&app, path, primary, &invalid).await,
+                    outcome(&app, path, primary, &party).await,
+                ],
+                [
+                    after_auth,
+                    (400, json!("call-context.invalid")),
+                    (403, json!("acting-for.unsupported")),
+                ],
+                "{path}"
+            );
+        }
+
+        #[tokio::test]
+        async fn delegated_staff_checks_context_before_the_page_limit() {
+            let primary = delegated_token(json!({"registry_actor_kind":"service"}));
+            service_refusals(
+                DELEGATED,
+                &primary,
+                (400, json!("request.limit-out-of-range")),
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn task_client_checks_context_before_task_authority() {
+            let primary = token(json!({
+                "client_id": CLIENT, "scope": "casework:grants:status", "registry_actor_kind": "service",
+            }));
+            service_refusals(STATUS, &primary, (403, json!("operation.not-authorized"))).await;
+        }
     }
 
     async fn access_token_results(

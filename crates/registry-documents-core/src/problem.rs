@@ -23,7 +23,10 @@
 
 use crate::naming::DOCUMENTS_PROBLEM_TYPE_BASE;
 
+pub const ACTING_FOR_UNSUPPORTED_PROBLEM: &str = "acting-for.unsupported";
 pub const AUTHENTICATION_REFUSED_PROBLEM: &str = "authentication.refused";
+pub const CALL_CONTEXT_INVALID_PROBLEM: &str = "call-context.invalid";
+pub const CALL_CONTEXT_REQUIRED_PROBLEM: &str = "call-context.required";
 pub const CUSTODY_NOT_PERMITTED_PROBLEM: &str = "custody.not-permitted";
 pub const CUSTODY_QUOTA_EXCEEDED_PROBLEM: &str = "custody.quota-exceeded";
 pub const DOCUMENT_GRANT_EXPIRY_OUT_OF_RANGE_PROBLEM: &str = "document-grant.expiry-out-of-range";
@@ -33,6 +36,8 @@ pub const DOCUMENT_CONTENT_TYPE_NOT_ALLOWED_PROBLEM: &str = "document.content-ty
 pub const DOCUMENT_TOO_LARGE_PROBLEM: &str = "document.too-large";
 pub const IDEMPOTENCY_EXPIRED_PROBLEM: &str = "idempotency.expired";
 pub const IDEMPOTENCY_KEY_REUSED_PROBLEM: &str = "idempotency.key-reused";
+pub const MANDATE_REFUSED_PROBLEM: &str = "mandate.refused";
+pub const MANDATE_UNAVAILABLE_PROBLEM: &str = "mandate.unavailable";
 pub const OPERATOR_ERASURE_DISCARD_REFUSED_PROBLEM: &str = "operator.erasure-discard-refused";
 pub const OPERATOR_GENERATION_MISMATCH_PROBLEM: &str = "operator.generation-mismatch";
 pub const OPERATOR_NOT_DEAD_LETTERED_PROBLEM: &str = "operator.not-dead-lettered";
@@ -55,7 +60,10 @@ pub const UPLOAD_LENGTH_MISMATCH_PROBLEM: &str = "upload.length-mismatch";
 /// Every problem code the Document Store can return, in code-string order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProblemCode {
+    ActingForUnsupported,
     AuthenticationRefused,
+    CallContextInvalid,
+    CallContextRequired,
     CustodyNotPermitted,
     CustodyQuotaExceeded,
     DocumentGrantExpiryOutOfRange,
@@ -65,6 +73,8 @@ pub enum ProblemCode {
     DocumentTooLarge,
     IdempotencyExpired,
     IdempotencyKeyReused,
+    MandateRefused,
+    MandateUnavailable,
     OperatorErasureDiscardRefused,
     OperatorGenerationMismatch,
     OperatorNotDeadLettered,
@@ -88,7 +98,10 @@ pub enum ProblemCode {
 impl ProblemCode {
     /// The complete closed vocabulary, in code-string order.
     pub const ALL: &'static [Self] = &[
+        Self::ActingForUnsupported,
         Self::AuthenticationRefused,
+        Self::CallContextInvalid,
+        Self::CallContextRequired,
         Self::CustodyNotPermitted,
         Self::CustodyQuotaExceeded,
         Self::DocumentGrantExpiryOutOfRange,
@@ -98,6 +111,8 @@ impl ProblemCode {
         Self::DocumentTooLarge,
         Self::IdempotencyExpired,
         Self::IdempotencyKeyReused,
+        Self::MandateRefused,
+        Self::MandateUnavailable,
         Self::OperatorErasureDiscardRefused,
         Self::OperatorGenerationMismatch,
         Self::OperatorNotDeadLettered,
@@ -121,7 +136,10 @@ impl ProblemCode {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_PROBLEM,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
+            Self::CallContextInvalid => CALL_CONTEXT_INVALID_PROBLEM,
+            Self::CallContextRequired => CALL_CONTEXT_REQUIRED_PROBLEM,
             Self::CustodyNotPermitted => CUSTODY_NOT_PERMITTED_PROBLEM,
             Self::CustodyQuotaExceeded => CUSTODY_QUOTA_EXCEEDED_PROBLEM,
             Self::DocumentGrantExpiryOutOfRange => DOCUMENT_GRANT_EXPIRY_OUT_OF_RANGE_PROBLEM,
@@ -131,6 +149,8 @@ impl ProblemCode {
             Self::DocumentTooLarge => DOCUMENT_TOO_LARGE_PROBLEM,
             Self::IdempotencyExpired => IDEMPOTENCY_EXPIRED_PROBLEM,
             Self::IdempotencyKeyReused => IDEMPOTENCY_KEY_REUSED_PROBLEM,
+            Self::MandateRefused => MANDATE_REFUSED_PROBLEM,
+            Self::MandateUnavailable => MANDATE_UNAVAILABLE_PROBLEM,
             Self::OperatorErasureDiscardRefused => OPERATOR_ERASURE_DISCARD_REFUSED_PROBLEM,
             Self::OperatorGenerationMismatch => OPERATOR_GENERATION_MISMATCH_PROBLEM,
             Self::OperatorNotDeadLettered => OPERATOR_NOT_DEAD_LETTERED_PROBLEM,
@@ -164,7 +184,10 @@ impl ProblemCode {
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
+            Self::ActingForUnsupported => 403,
             Self::AuthenticationRefused => 401,
+            Self::CallContextInvalid => 400,
+            Self::CallContextRequired => 400,
             Self::CustodyNotPermitted => 403,
             Self::CustodyQuotaExceeded => 422,
             Self::DocumentGrantExpiryOutOfRange => 422,
@@ -174,6 +197,8 @@ impl ProblemCode {
             Self::DocumentTooLarge => 422,
             Self::IdempotencyExpired => 410,
             Self::IdempotencyKeyReused => 409,
+            Self::MandateRefused => 403,
+            Self::MandateUnavailable => 503,
             Self::OperatorErasureDiscardRefused => 409,
             Self::OperatorGenerationMismatch => 409,
             Self::OperatorNotDeadLettered => 409,
@@ -199,7 +224,10 @@ impl ProblemCode {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => "Acting for a party is unsupported",
             Self::AuthenticationRefused => "Authentication refused",
+            Self::CallContextInvalid => "Invalid call context",
+            Self::CallContextRequired => "Call context required",
             Self::CustodyNotPermitted => "Custody not permitted",
             Self::CustodyQuotaExceeded => "Custody quota exceeded",
             Self::DocumentGrantExpiryOutOfRange => "Document grant expiry out of range",
@@ -209,6 +237,8 @@ impl ProblemCode {
             Self::DocumentTooLarge => "Document too large",
             Self::IdempotencyExpired => "Idempotency window expired",
             Self::IdempotencyKeyReused => "Idempotency key reused",
+            Self::MandateRefused => "Mandate refused",
+            Self::MandateUnavailable => "Mandate check unavailable",
             Self::OperatorErasureDiscardRefused => "Erasure discard refused",
             Self::OperatorGenerationMismatch => "Generation mismatch",
             Self::OperatorNotDeadLettered => "Not dead-lettered",
@@ -234,9 +264,12 @@ impl ProblemCode {
     #[must_use]
     pub const fn detail(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => "This operation does not support acting for a party.",
             Self::AuthenticationRefused => {
                 "The bearer credential is missing, invalid, or expired. Sign in again."
             }
+            Self::CallContextInvalid => "The call context could not be verified for this request.",
+            Self::CallContextRequired => "Acting for a party requires a verified call context naming that party.",
             Self::CustodyNotPermitted => "The caller's access profile may not place a document in this custody, or the request names an issuing institution other than the profile's.",
             Self::CustodyQuotaExceeded => "The upload would exceed the bytes this custodian may hold under the policy.",
             Self::DocumentGrantExpiryOutOfRange => "The requested grant expiry is outside the document policy bounds. Choose at least one hour and no more than the policy maximum.",
@@ -250,6 +283,8 @@ impl ProblemCode {
             Self::IdempotencyKeyReused => {
                 "This idempotency key was used for a different request."
             }
+            Self::MandateRefused => "The caller has no active mandate for this operation. Check the mandate with the register.",
+            Self::MandateUnavailable => "The mandate could not be checked. Try again after the interval in Retry-After.",
             Self::OperatorErasureDiscardRefused => "An owed erasure is never abandoned, so an erasure job cannot be discarded. Replay the job once the storage answers, or pause erasure while it does not.",
             Self::OperatorGenerationMismatch => "The item is no longer at the generation the request names. Read the item, then act on its currentGeneration if it still needs it.",
             Self::OperatorNotDeadLettered => "Only a dead-lettered item can be replayed or discarded. Read the item for its state.",
@@ -286,13 +321,43 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 28);
+        assert_eq!(ProblemCode::ALL.len(), 33);
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }
         assert_eq!(ProblemCode::from_code("authorization.refused"), None);
         assert_eq!(ProblemCode::from_code("request.unknown"), None);
         assert_eq!(ProblemCode::from_code(""), None);
+    }
+
+    #[test]
+    fn call_context_and_party_refusals_pin_their_codes_and_statuses() {
+        for (code, status) in [
+            ("acting-for.unsupported", 403),
+            ("call-context.invalid", 400),
+            ("call-context.required", 400),
+        ] {
+            assert_eq!(
+                ProblemCode::from_code(code).map(ProblemCode::http_status),
+                Some(status),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn mandate_refusals_pin_their_codes_and_statuses() {
+        for (code, status, path) in [
+            ("mandate.refused", 403, "mandate/refused"),
+            ("mandate.unavailable", 503, "mandate/unavailable"),
+        ] {
+            let problem = ProblemCode::from_code(code).expect(code);
+            assert_eq!(problem.http_status(), status, "{code}");
+            assert_eq!(
+                type_uri(problem.code()),
+                format!("{DOCUMENTS_PROBLEM_TYPE_BASE}{path}")
+            );
+        }
     }
 
     #[test]

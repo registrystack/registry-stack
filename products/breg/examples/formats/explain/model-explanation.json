@@ -2537,7 +2537,7 @@
       "protocol": "id.registrystack.org/protocols/review/v1"
     }
   ],
-  "revision": "sha256:307adeb698412fa984a3014e602cc3a5a26223d8a9aa7a9b7a49b5a1df0215f9",
+  "revision": "sha256:f41e092201f99950ff049f246a35d38d33811d2b20294a0c9822ab94151eb54c",
   "statisticalDatasets": [],
   "version": "0.1.0"
 }

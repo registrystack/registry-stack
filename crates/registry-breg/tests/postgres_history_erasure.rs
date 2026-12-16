@@ -2,15 +2,6 @@
 
 #![cfg(feature = "postgres-test")]
 
-mod audit {
-    pub use registry_breg::audit::{acting_for_reference, principal_pseudonym};
-}
-mod compiler {
-    pub use registry_breg::compiler::*;
-}
-mod contract {
-    pub use registry_breg::contract::*;
-}
 #[path = "../src/history_context.rs"]
 mod history_context;
 #[path = "../src/history_reference.rs"]
@@ -21,85 +12,11 @@ mod history_schema {
 mod model {
     pub use registry_breg::model::*;
 }
-mod mutation {
-    pub use registry_breg::mutation::MutationError;
-}
-mod plan {
-    pub use registry_breg::plan::MAX_PLAN_FIELD_MUTATIONS;
-}
-mod problem_location {
-    pub use registry_breg::problem_location::RequestLocation;
-}
 #[path = "../src/history_store.rs"]
 #[allow(dead_code)]
 mod history_store;
-#[allow(dead_code)]
 mod postgres {
-    pub use registry_breg::postgres::{
-        ClaimContext, RowBoundaryContext, RuntimeRevoke, SqlIdentifier,
-    };
-
-    #[derive(Clone)]
-    pub(crate) struct ActionClaimContext {
-        action_id: String,
-        principal: String,
-        access_profile: String,
-        purpose: Option<String>,
-        caller_issuer: Option<String>,
-    }
-
-    impl ActionClaimContext {
-        pub(crate) fn new(
-            action_id: String,
-            principal: String,
-            access_profile: String,
-            purpose: Option<String>,
-            _scopes: std::collections::BTreeSet<String>,
-        ) -> Result<Self, &'static str> {
-            Ok(Self {
-                action_id,
-                principal,
-                access_profile,
-                purpose,
-                caller_issuer: None,
-            })
-        }
-
-        pub(crate) fn with_caller_issuer(
-            mut self,
-            issuer: impl Into<String>,
-        ) -> Result<Self, &'static str> {
-            self.caller_issuer = Some(issuer.into());
-            Ok(self)
-        }
-
-        pub(crate) fn task_grant(&self) -> Option<&registry_breg::task_grant::TaskGrantBinding> {
-            None
-        }
-        pub(crate) fn action_id(&self) -> &str {
-            &self.action_id
-        }
-
-        pub(crate) fn principal(&self) -> &str {
-            &self.principal
-        }
-
-        pub(crate) fn access_profile(&self) -> &str {
-            &self.access_profile
-        }
-
-        pub(crate) fn purpose(&self) -> Option<&str> {
-            self.purpose.as_deref()
-        }
-
-        pub(crate) fn caller_issuer(&self) -> Option<&str> {
-            self.caller_issuer.as_deref()
-        }
-
-        pub(crate) fn acting_for(&self) -> Option<uuid::Uuid> {
-            None
-        }
-    }
+    pub use registry_breg::postgres::{RuntimeRevoke, SqlIdentifier};
 }
 #[path = "support/client_http.rs"]
 #[allow(dead_code)]
@@ -107,20 +24,11 @@ mod client_http;
 #[path = "../src/history_commit.rs"]
 #[allow(dead_code)]
 mod history_commit;
-#[path = "../src/idempotency.rs"]
-#[allow(dead_code)]
-mod idempotency;
 #[path = "support/maintenance_cli.rs"]
 mod maintenance_cli;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
-#[path = "../src/proposal_messages.rs"]
-#[allow(dead_code)]
-mod proposal_messages;
-#[path = "../src/stored_bytes.rs"]
-#[allow(dead_code)]
-mod stored_bytes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -152,6 +60,7 @@ use registry_breg::history_erasure::{
     HistoryErasureRequest, HistoryErasureTimeouts, RecordHistoryErasureTarget,
     HISTORY_ERASURE_AUDIT_SCHEMA,
 };
+use registry_breg::idempotency;
 use registry_breg::mutation::install_mutation_schema;
 use registry_breg::postgres::{
     install_compiled_schema, managed_schema_fingerprint, test_package_digest,
@@ -462,23 +371,11 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
     resolve_snapshot_reference(&transaction, SnapshotReference::for_uuid(baseline_uuid))
         .await
         .expect("baseline remains available");
-    let replay = idempotency::lock_and_load(
+    let replay = idempotency::lock_and_load_record_for_test(
         &transaction,
-        &idempotency::ResolvedIdempotencyBinding {
-            key_reference: "record-key".to_owned(),
-            binding_reference: "record-binding".to_owned(),
-            request_reference: "record-request".to_owned(),
-            principal_reference: "principal".to_owned(),
-            record_reference: format!("{ENTITY}:{record_id}"),
-            handler_answer_digest: None,
-            caller: idempotency::SpentKeyCaller {
-                issuer: "urn:test:issuer".to_owned(),
-                subject: "test-subject".to_owned(),
-                scope: "mutation",
-                key: "record-key".to_owned(),
-                receipt_retention_days: 7,
-            },
-        },
+        "record-key",
+        "record-binding",
+        format!("{ENTITY}:{record_id}"),
     )
     .await;
     assert!(
@@ -489,9 +386,7 @@ async fn audited_erasure_deletes_targeted_history_and_makes_bookmark_unavailable
     // 409 idempotency.key-reused rather than an outage clients retry forever.
     assert!(
         matches!(
-            registry_breg::mutation::MutationError::from(
-                registry_breg::idempotency::IdempotencyError::Conflict
-            ),
+            registry_breg::mutation::MutationError::from(idempotency::IdempotencyError::Conflict),
             registry_breg::mutation::MutationError::IdempotencyConflict
         ),
         "a consumed erased key answers with a terminal conflict"

@@ -139,6 +139,7 @@ pub(super) fn validate_access_reason_operations(
         ("proposals", !permissions.proposals.is_empty()),
         ("datasets", !permissions.datasets.is_empty()),
         ("externalViews", !permissions.external_views.is_empty()),
+        ("mandateChecks", !permissions.mandate_checks.is_empty()),
         (
             "refreshExternalProjections",
             !permissions.refresh_external_projections.is_empty(),

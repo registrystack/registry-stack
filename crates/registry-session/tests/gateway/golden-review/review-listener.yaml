@@ -260,6 +260,9 @@ filter_chains:
                 allowed_headers:
                   patterns:
                     - exact: "authorization"
+                    - exact: "registry-acting-for"
+                    - exact: "registry-acting-for-actor"
+                    - exact: "txn-token"
             - name: "envoy.filters.http.router"
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router

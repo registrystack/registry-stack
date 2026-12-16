@@ -27,7 +27,7 @@
     },
     "AdapterEndpointBindings": {
       "additionalProperties": false,
-      "description": "The endpoint bindings of one deployment: the runtime members every\nmode shares.\nThe ingestion job's runtime document (`AdapterJobRuntimeConfig`)\nstates these members beside its own `sources`, `store`,\n`destinations`, `secretProviders`, and `hookIngress` members; the\nfacade's document states them beside the facade-only members\n(`secretProviders`, `listener`, `database`, `oidc`,\n`audit`, `idempotency`, and the cursor custody), which\n[`AdapterRuntimeConfig::endpoint_bindings`] sets aside.",
+      "description": "The endpoint bindings of one deployment: the runtime members every\nmode shares.\nThe ingestion job's runtime document (`AdapterJobRuntimeConfig`)\nstates these members beside its own `sources`, `store`,\n`destinations`, `secretProviders`, and `hookIngress` members; the\nfacade's document states them beside the facade-only members\n(`secretProviders`, `listener`, `database`, `oidc`, `authentication`,\n`audit`, `idempotency`, and the cursor custody), which\n[`AdapterRuntimeConfig::endpoint_bindings`] sets aside.",
       "properties": {
         "allowedPrivateCidrs": {
           "default": [],
@@ -94,6 +94,47 @@
           "type": "string"
         }
       ]
+    },
+    "CallContextVerifierConfig": {
+      "additionalProperties": false,
+      "description": "A product's `authentication.callContext` block for verifying Session's\nsigned call context independently of the access token issuer.",
+      "properties": {
+        "jwksSource": {
+          "additionalProperties": false,
+          "description": "The mounted public key set for Session's call context signatures.",
+          "properties": {
+            "documentRef": {
+              "$ref": "#/$defs/SecretReference",
+              "description": "A `secret:file/` reference to the mounted public JWKS document.",
+              "pattern": "^secret:file/"
+            },
+            "type": {
+              "enum": [
+                "static"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "documentRef"
+          ],
+          "type": "object"
+        },
+        "trustDomain": {
+          "$ref": "#/$defs/Url",
+          "description": "Session's public origin exactly as signed in `aud`. Use the canonical\nHTTP or HTTPS origin with no path, trailing slash or default port.",
+          "not": {
+            "pattern": "^https://.*:443$|^http://.*:80$"
+          },
+          "pattern": "^https?://[^A-Z/?#]+$"
+        }
+      },
+      "required": [
+        "trustDomain",
+        "jwksSource"
+      ],
+      "type": "object"
     },
     "Cidr": {
       "description": "A private network range in `addr/prefix` form, for example 10.0.0.0/8.",
@@ -1118,6 +1159,10 @@
       "properties": {
         "authorityClaims": {
           "$ref": "#/$defs/RawAuthorityClaimsConfig"
+        },
+        "callContext": {
+          "$ref": "#/$defs/CallContextVerifierConfig",
+          "description": "Session's trust domain and public keys. Required for mandateChecks.\nIf omitted, no call context is trusted. Access tokens remain required."
         },
         "oidc": {
           "$ref": "#/$defs/RawOidcConfig"
@@ -2469,6 +2514,150 @@
   "$id": "https://id.registrystack.org/schemas/breg/runtime/runtime.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "authentication": {
+            "properties": {
+              "oidc": {
+                "properties": {
+                  "issuers": {
+                    "not": {
+                      "additionalProperties": {
+                        "not": {
+                          "properties": {
+                            "jwksSource": {
+                              "properties": {
+                                "documentRef": {
+                                  "pattern": "^secret:env/"
+                                }
+                              },
+                              "required": [
+                                "documentRef"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "jwksSource"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "issuers"
+                ]
+              }
+            },
+            "required": [
+              "oidc"
+            ]
+          }
+        },
+        "required": [
+          "authentication"
+        ]
+      },
+      "then": {
+        "properties": {
+          "secretProviders": {
+            "properties": {
+              "environment": {
+                "$ref": "#/$defs/EnvironmentSecretProviderConfig"
+              }
+            },
+            "required": [
+              "environment"
+            ]
+          }
+        },
+        "required": [
+          "secretProviders"
+        ]
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "authentication": {
+                "properties": {
+                  "oidc": {
+                    "properties": {
+                      "issuers": {
+                        "not": {
+                          "additionalProperties": {
+                            "not": {
+                              "properties": {
+                                "jwksSource": {
+                                  "properties": {
+                                    "documentRef": {
+                                      "pattern": "^secret:file/"
+                                    }
+                                  },
+                                  "required": [
+                                    "documentRef"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "jwksSource"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "issuers"
+                    ]
+                  }
+                },
+                "required": [
+                  "oidc"
+                ]
+              }
+            },
+            "required": [
+              "authentication"
+            ]
+          },
+          {
+            "properties": {
+              "authentication": {
+                "required": [
+                  "callContext"
+                ]
+              }
+            },
+            "required": [
+              "authentication"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "secretProviders": {
+            "properties": {
+              "file": {
+                "$ref": "#/$defs/FileSecretProviderConfig"
+              }
+            },
+            "required": [
+              "file"
+            ]
+          }
+        },
+        "required": [
+          "secretProviders"
+        ]
+      }
+    }
+  ],
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/breg/runtime/v1",

@@ -50,7 +50,7 @@ policy that uses it. The check also refuses:
   `generate identity-facts` accept the same spellings;
 - a hook whose `handler.destinationId` the runtime configuration does not bind under
   `destinations.hooks` (`documents.runtime.unbound-hook-destination`, at `/destinations/hooks`),
-  when the check is given both `--project` and `--runtime-config`. The runtime refuses to start
+  when the check is given both a positional `PROJECT` and `--runtime-config`. The runtime refuses to start
   with the same diagnostic at the same position, before it connects to the database, and
   `documentsctl verification replay`, which activates the same hooks, refuses with it too.
 
@@ -134,7 +134,7 @@ A loopback HTTP issuer needs no exception. `allowInsecureHttp: true` and
 ## Runtime keys
 
 The runtime reads and checks every key in the schema.
-It acts on `identity`, `package`, `listener`, `secretProviders`, `database`, `authentication`, `audit`, `storage`, `contentVerification`, `transfers`, `cleanup`, `metricsListener`, and `retention.receiptRetentionDays`.
+It acts on `identity`, `package`, `listener`, `secretProviders`, `database`, `authentication`, `mandateChecks`, `audit`, `storage`, `contentVerification`, `transfers`, `cleanup`, `metricsListener`, and `retention.receiptRetentionDays`.
 The other blocks are checked, so a deployment written now keeps its meaning when the behaviour behind them arrives.
 
 - `identity.databaseId` is the logical identity of the one database this deployment owns, independent of the connection URL.
@@ -176,6 +176,11 @@ The other blocks are checked, so a deployment written now keeps its meaning when
   Each client named under `assertionIssuers` must be one of the admitted clients, or the runtime refuses to start with `documents.runtime.assertion-issuer-client-not-allowed`.
   `jwksSource` defaults to the key set that the issuer's discovery document names.
   [Access tokens](../../operate/documents/#access-tokens) states what a token must carry and describes the other key sources.
+- `authentication.callContext` verifies Session's `Txn-Token`.
+  You need it if any document policy declares `representation`.
+  See [Session verification keys](#session-verification-keys).
+- `mandateChecks` binds each register named by a policy to its address and service credential.
+  See [Representative access](#representative-access).
 - `audit` takes `destination` (`file`, the default, or `stdout`), `path` for a file journal, and `hashKeyRef`.
   A file journal seals its active file at `rotateBytes` (1048576 to 4294967295, default 104857600, which is 100 MiB) and deletes sealed files older than `retentionDays` (1 to 36500, default 90).
   The operator commands' companion journal rotates and is kept the same way.
@@ -230,14 +235,154 @@ Set the retention of backups, archived WAL, and bucket replicas to the longest p
     products/documents/generated/runtime/runtime.schema.json. */}
 {/* TODO[evidence]: the transfer deadline bounds, the 128-destination cap, the destination attempt bounds and the erasure-pause semantics need cited constants or tests. */}
 
+### Session verification keys
+
+Add this block under `authentication` alongside the required `oidc` block.
+All fields shown are required when you configure `callContext`.
+
+```yaml
+callContext:
+  trustDomain: https://session.example.test
+  jwksSource:
+    type: static
+    documentRef: secret:file/session-context-jwks
+```
+
+Set `trustDomain` to Session's canonical HTTP or HTTPS `publicOrigin` without a path, trailing slash, or default port.
+This matches the context's `aud` claim, independently of the access token audience.
+Only `static` is supported.
+`documentRef` must use `secret:file/` and name a public JSON Web Key Set (JWKS) under `secretProviders.file.root`.
+See [Verify Session call contexts](../../operate/documents/#verify-session-call-contexts) for setup and rotation.
+
+{/* Evidence: products/documents/generated/runtime/runtime.schema.json, CallContextVerifierConfig;
+    crates/registry-documents/src/config.rs, call_context_runtime, call_context_checks_the_source_offline_without_reading_the_key_set;
+    crates/registry-session/src/config.rs, origin;
+    crates/registry-platform-oidc/src/call_context/verification.rs, verify_token_at. */}
+
+## Representative access
+
+Use `representation` when a signed-in person may list, read, or download documents for a party
+they represent. For example, a guardian can read a certificate reserved for a child.
+If you still use `v1alpha1`, follow the
+[side-by-side project migration](../../operate/documents/#migrate-a-v1alpha1-project-to-v1alpha2) first.
+Renaming the person profile alone grants no representative access.
+
+### Document policy
+
+Add `representation` to the starter's `citizen-delivery` policy in `documents.yaml`.
+Keep the other policy members.
+
+```yaml
+documentPolicies:
+  citizen-delivery:
+    representation:
+      register: civil-register
+      mandateSources: [guardianship]
+      representativeProfiles: [citizen]
+```
+
+`register` is a local ID that selects an entry in the runtime's `mandateChecks` map.
+List one to eight distinct membership Record type IDs from that register in `mandateSources`.
+One allowed source is enough for this policy, but an
+[unavailable check](../mandate-checks/#how-document-store-uses-the-answer) stops the whole request.
+In `representativeProfiles`, list the Document Store profiles a representative may use.
+An unknown profile gives `documents.project.unknown-profile`.
+A profile without `actsAs: person` gives `documents.project.profile-role-mismatch`.
+The starter's `citizen` profile already has this role.
+The guardian's [access token](../../operate/documents/#access-tokens) still needs the profile's `documents:own` scope.
+
+Only a service authorised to reserve under this policy can set `party` on `POST /v1/documents`.
+Supply the child's Record ID as a canonical lower-case UUID alongside the usual custody details.
+The store fixes the party and register audience at reservation.
+Changing the audience later leaves earlier reservations out of reach under the new audience.
+Existing documents without a party stay unassigned.
+An unchanged `v1alpha2` policy without `representation` keeps its digest and gives representatives no access.
+
+{/* Evidence: products/documents/examples/starter/documents.yaml,
+    products/breg/examples/guardian-for-child/registry.yaml,
+    crates/registry-documents-core/src/project.rs, Representation, mandate_sources,
+    project_refuses_representation_with_an_unknown_or_non_person_profile_or_nine_sources and policy_without_representation_keeps_its_digest,
+    crates/registry-documents/src/http.rs, check_mandates,
+    crates/registry-documents/src/service.rs, reserve_inner,
+    crates/registry-documents/tests/postgres_documents.rs, only_a_service_sets_a_party_at_reservation_and_only_under_a_policy_with_representation,
+    representative_lists_reads_and_downloads_a_partys_documents, document_reserved_under_another_register_stays_concealed
+    and the_party_migration_leaves_existing_custody_unassigned. */}
+
+### Register binding
+
+Configure the same Session trust domain and public keys on the register and the Document Store.
+In the store's `runtime.yaml`, add the [Session verification keys](#session-verification-keys) alongside `authentication.oidc`.
+Add `mandateChecks` at the top level of the same file.
+
+```yaml
+mandateChecks:
+  civil-register:
+    audience: https://register.example.test
+    baseUrl: https://register.example.test
+    tokenEndpoint: https://identity.example.test/oauth2/token
+    clientAssertionAudience: https://identity.example.test
+    clientId: documents-mandate-check
+    privateKeyRef: secret:file/documents-mandate-check-private-jwk
+```
+
+Set `audience` to the register audience in Session's signed party selection.
+The store requests that audience as the service token's `resource`.
+`baseUrl` is the network address. The store appends the fixed path for
+[`POST /v1/mandate-checks`](../mandate-checks/).
+
+Register the Document Store's service client and public key with the token issuer for `private_key_jwt`.
+Set `clientId` to that client's ID and `privateKeyRef` to the matching private JSON Web Key reference.
+The key needs a `kid`.
+Use the issuer's token URL for `tokenEndpoint` and the audience it expects on client assertions for `clientAssertionAudience`.
+The store sends its own token to the register. The person's bearer stays in the store.
+
+The register owner must authorise this client to check each source.
+In Base Registry Engine, the service profile needs `permissions.mandateChecks: [guardianship]` for this example.
+Every profile in the source's `membership.profiles` must use `principalClaim: sub`.
+The requested `scope` defaults to `registry:mandates:check`. Set it only if the register requires a different scope.
+For a private certificate authority, `caBundleRef` names a PEM bundle for both endpoints.
+
+{/* Evidence: crates/registry-documentsctl/tests/check_runtime.rs, representation_runtime and check_representation,
+    crates/registry-platform-config/src/blocks.rs, MandateCheckConfig and default_mandate_check_scope,
+    crates/registry-platform-httputil/src/client/private_key_jwt.rs, PrivateKeyJwtConfig,
+    crates/registry-platform-oidc/src/mandate/config.rs, MandateCheckRegistry, by_audience and register_url,
+    activation_names_the_private_key_when_the_client_requires_a_key_id,
+    crates/registry-platform-oidc/src/mandate.rs, MANDATE_CHECK_PATH and observe(),
+    crates/registry-platform-oidc/src/mandate/tests.rs, mandate_check_posts_once_to_the_fixed_route_with_the_service_credential,
+    crates/registry-breg/src/access.rs, validate_mandate_access,
+    crates/registry-breg/src/api/mandate_checks.rs, admit_profile and verify_forwarded_token_at. */}
+
+### Check the policy and runtime together
+
+`documentsctl check PROJECT --runtime-config FILE` and startup report these configuration errors.
+
+- `documents.runtime.unbound-mandate-register` at `/mandateChecks`. Add an entry for each local register ID the policies name.
+- `documents.runtime.representation-without-call-context` at `/authentication/callContext`. Configure Session's trust domain and public key set.
+- `documents.runtime.invalid-mandate-checks` at `/mandateChecks`. Use at most 32 entries with distinct absolute audience URIs.
+  Check both URLs, the non-blank client ID and assertion audience, and the single scope token.
+  Use HTTPS for both endpoints. HTTP is accepted only on loopback.
+
+The offline check reads no keys and contacts neither endpoint.
+If startup names `privateKeyRef` or `caBundleRef`, check access to the named file and its contents.
+For failures during a request, see [Diagnose mandate checks](../../operate/documents/#diagnose-mandate-checks).
+
+{/* Evidence: crates/registry-documents/src/config.rs, project_findings and validate_configuration,
+    crates/registry-documentsctl/tests/check_runtime.rs, check_refuses_a_mandate_register_the_runtime_does_not_bind
+    and check_refuses_representation_without_a_call_context_key,
+    crates/registry-platform-oidc/src/mandate/tests.rs, mandate_checks_configuration_refuses_33_entries_duplicate_audiences_and_unsafe_urls,
+    crates/registry-documents/tests/postgres_startup.rs, mandate_startup_refuses_invalid_scope_before_resolving_the_missing_key,
+    mandate_startup_names_the_unusable_private_key_reference and mandate_startup_names_the_missing_ca_bundle_reference. */}
+
 ## Startup
 
 `serve` reads and checks the whole document and stops, naming every finding, before it opens a connection or binds a socket.
 It then does these steps in order:
 
-1. It reads the package at `package.root`, verifies it, and refuses a digest other than `package.expectedDigest` when one is pinned.
-2. It checks the runtime file against the package's project and refuses it with the report that `documentsctl check --project` gives for the same files.
+1. It loads the configured Session public keys, then reads and verifies the package at `package.root`.
+   It refuses a digest other than `package.expectedDigest` when one is pinned.
+2. It checks the runtime file against the package's project and refuses it with the report that `documentsctl check PROJECT --runtime-config FILE` gives for the same files.
    A hook whose destination `destinations.hooks` does not bind is `documents.runtime.unbound-hook-destination` at `/destinations/hooks`, on its line of the file.
+   It then loads the keys and any CA bundles for the configured mandate checks.
 3. It connects with the runtime credential and refuses a runtime role that cannot use the schema or read the activation ledger, and says to restore its grants with `documentsctl apply`.
    It then reads the activation ledger and refuses a database with no active package, one recorded for another `identity.databaseId`, and one whose active package is not the verified package.
    It then refuses a database that does not carry exactly this release's schema, or a runtime role that lost its grants or gained authority over the schema.

@@ -18,6 +18,45 @@
       ],
       "type": "object"
     },
+    "AuthoredActingFor": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The verified starter acts for the party named in the input.",
+          "properties": {
+            "party": {
+              "$ref": "#/$defs/PartyInput",
+              "description": "Set `party.input` to a JSON Pointer to the party's canonical, non-nil UUID in the Workflow input."
+            },
+            "type": {
+              "const": "starter",
+              "description": "The verified starter acts for the party named in the input.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "party"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The verified Session context supplies both the actor and the party.",
+          "properties": {
+            "type": {
+              "const": "context",
+              "description": "The verified Session context supplies both the actor and the party.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AuthoredCalendarTrigger": {
       "additionalProperties": false,
       "properties": {
@@ -466,6 +505,11 @@
           "additionalProperties": false,
           "description": "Calls one resolved Operation alias under the current connection authority.",
           "properties": {
+            "as": {
+              "$ref": "#/$defs/CallAs",
+              "default": "service",
+              "description": "Call as the service by default. A party call requires workflow.actingFor."
+            },
             "description": {
               "$ref": "#/$defs/DisplayText",
               "description": "An optional explanation for readers; it has no execution or authorization effect."
@@ -484,7 +528,7 @@
             },
             "onDeclaredRefusal": {
               "$ref": "#/$defs/LocalId",
-              "description": "A separate Step taken only for a validated package-declared business refusal.\nOmit it to fail the run with `product-refused` on a declared refusal too."
+              "description": "A separate Step for a declared business refusal or a party call's mandate-not-held.\nWithout it the run fails with product-refused or mandate-not-held, respectively."
             },
             "onFailure": {
               "$ref": "#/$defs/LocalId",
@@ -637,6 +681,10 @@
     "AuthoredWorkflow": {
       "additionalProperties": false,
       "properties": {
+        "actingFor": {
+          "$ref": "#/$defs/AuthoredActingFor",
+          "description": "Where the verified actor and party come from. Omit for service calls only."
+        },
         "calendarTriggers": {
           "additionalProperties": {
             "$ref": "#/$defs/AuthoredCalendarTrigger"
@@ -720,6 +768,13 @@
         "outcomes"
       ],
       "type": "object"
+    },
+    "CallAs": {
+      "enum": [
+        "service",
+        "party"
+      ],
+      "type": "string"
     },
     "ContractProduct": {
       "enum": [
@@ -969,6 +1024,19 @@
         "service.invoke-function/v1"
       ],
       "type": "string"
+    },
+    "PartyInput": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/JsonPointer",
+          "description": "JSON Pointer to the party's canonical UUID in the Workflow input."
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
     },
     "ProjectIdentity": {
       "additionalProperties": false,

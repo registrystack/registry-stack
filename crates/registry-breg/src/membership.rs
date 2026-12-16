@@ -46,7 +46,7 @@ pub(crate) fn validate(
                 !hook_profiles.contains(profile.id.as_str()),
                 &profile.principal_claim,
                 writes,
-                writes_membership,
+                writes_membership.then_some(MembershipWrite::Direct),
                 &profile.row_boundaries,
                 has_membership,
                 &location,
@@ -139,19 +139,81 @@ pub(crate) fn validate(
     validate_source_key_writes(project, actions, entities, errors);
 }
 
+/// Check whole grants after boundary sets and Action target uses have been
+/// resolved. A profile that accepts statements needs a usable party bound
+/// on every grant, including grants contributed by modules.
+pub(crate) fn validate_acting_for_bounds(
+    profiles: &BTreeSet<&str>,
+    entities: &BTreeMap<String, CompiledEntity>,
+    actions: &CompiledActionInventory,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if profiles.is_empty() {
+        return;
+    }
+    let mut check = |path: String, explanation: Option<crate::access::ActingForExplanation>| {
+        if !explanation.is_some_and(|grant| grant.usable) {
+            errors.push(Diagnostic::error(
+                "breg.access-profile.acting-for-unbounded",
+                path,
+                "on a profile with actingFor, bound every target of each grant by membership entries keyed to one Record type",
+            ));
+        }
+    };
+    for entity in entities.values() {
+        for id in entity
+            .access_profiles
+            .keys()
+            .filter(|id| profiles.contains(id.as_str()))
+        {
+            check(
+                format!(
+                    "recordTypes[id={}].accessProfiles[id={id}].rowBoundaries",
+                    entity.id
+                ),
+                crate::acting_for::explain_grant(
+                    entities,
+                    crate::acting_for::record_target(entity, id),
+                ),
+            );
+        }
+    }
+    for action in &actions.actions {
+        for grant in &action.permissions {
+            if profiles.contains(grant.profile_id.as_str()) {
+                check(
+                    format!(
+                        "project.accessProfiles[id={}].permissions.actions[action={}].targets",
+                        grant.profile_id, action.id
+                    ),
+                    crate::acting_for::explain_grant(entities, grant.acting_for_targets()),
+                );
+            }
+        }
+        if let CompiledActionExecution::Proposal { proposal } = &action.execution {
+            for grant in &proposal.permissions {
+                if profiles.contains(grant.profile_id.as_str()) {
+                    check(
+                        format!("project.accessProfiles[id={}].permissions.proposals[action={}].targets", grant.profile_id, action.id),
+                        crate::acting_for::explain_grant(entities, grant.acting_for_targets()),
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn refuse_source_key_write(location: &str, errors: &mut Vec<Diagnostic>) {
     errors.push(Diagnostic::error(
         "breg.access.membership-source-key-write",
         location,
-        "Change a membership source's key, principal or active flag through an Action whose reference target grant you scope, or through an unrestricted grant. A bounded grant can only deactivate an existing row.",
+        "Use an Action with a bounded reference target to set the membership key. To change the principal or validity window of an existing row or reactivate it, use a grant bounded on the key by another membership source or an unrestricted grant.",
     ));
 }
 
-/// Whether a plan can decide who a row of `source` names, or for which key,
-/// other than by a create whose key comes from a reference input: a function
-/// ceiling over the key, principal or active field, a key set any other way,
-/// a principal set on an existing row, or an existing row's active flag set
-/// to anything but a fixed `false`.
+/// Whether a plan can change who holds authority, for which key or when,
+/// without checking a reference. A fixed create can set the other fields
+/// with a checked key. Clearing a probe field can extend authority.
 fn plan_sets_key_unchecked(
     action: &ActionSource,
     source: &str,
@@ -163,16 +225,19 @@ fn plan_sets_key_unchecked(
                 && matches!(candidate.field_type, FieldTypeSource::Reference { .. })
         })
     };
-    let validity_field = |field: &str| {
-        declaration.validity.as_ref().is_some_and(|validity| {
-            validity.from.as_deref() == Some(field) || validity.until.as_deref() == Some(field)
-        })
-    };
+    let fields = probe_fields(declaration);
     match &action.plan {
         ActionPlanSource::Fixed { effects } => effects
             .iter()
             .filter(|effect| writes_target(action, &effect.target, source))
             .any(|effect| {
+                if effect
+                    .clear
+                    .iter()
+                    .any(|field| fields.contains(&field.as_str()))
+                {
+                    return true;
+                }
                 effect.set.iter().any(|(field, value)| {
                     if *field == declaration.key {
                         // Defence in depth: compiling the plan already requires
@@ -180,15 +245,12 @@ fn plan_sets_key_unchecked(
                         // an earlier create, so no test reaches this arm alone.
                         !(value.from_field.as_deref().is_some_and(reference_input)
                             || value.from_effect.is_some())
-                    } else if effect.operation == Operation::Create {
+                    } else if effect.operation == Operation::Create
+                        || !fields.contains(&field.as_str())
+                    {
                         false
-                    } else if *field == declaration.principal || validity_field(field) {
-                        true
                     } else {
-                        *field == declaration.active
-                            && !(value.from_field.is_none()
-                                && value.from_effect.is_none()
-                                && value.value == Some(serde_json::Value::Bool(false)))
+                        !fixed_deactivation(field, value, declaration)
                     }
                 })
             }),
@@ -196,12 +258,10 @@ fn plan_sets_key_unchecked(
             .iter()
             .filter(|ceiling| writes_target(action, &ceiling.target, source))
             .any(|ceiling| {
-                ceiling.fields.iter().any(|field| {
-                    *field == declaration.key
-                        || *field == declaration.principal
-                        || *field == declaration.active
-                        || validity_field(field)
-                })
+                ceiling
+                    .fields
+                    .iter()
+                    .any(|field| fields.contains(&field.as_str()))
             }),
     }
 }
@@ -381,8 +441,19 @@ fn bounding_sources<'a>(
     records.chain(targets).collect()
 }
 
-/// Whether a plan can give authority on `source`: create a row, or set a
-/// field its probe reads to anything but a fixed `false` on the active flag.
+fn fixed_deactivation(
+    field: &str,
+    value: &crate::contract::ActionValueSource,
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    field == declaration.active
+        && value.from_field.is_none()
+        && value.from_effect.is_none()
+        && value.value == Some(serde_json::Value::Bool(false))
+}
+
+/// A plan can give authority on `source` by creating a row or clearing or
+/// setting a probe field, except for a fixed `false` on the active flag.
 fn plan_grants_authority(
     action: &ActionSource,
     source: &str,
@@ -399,12 +470,13 @@ fn plan_grants_authority(
                 // Defence in depth: a create must set the key, which the
                 // field check below already refuses.
                 effect.operation == Operation::Create
+                    || effect
+                        .clear
+                        .iter()
+                        .any(|field| fields.contains(&field.as_str()))
                     || effect.set.iter().any(|(field, value)| {
                         fields.contains(&field.as_str())
-                            && !(*field == declaration.active
-                                && value.from_field.is_none()
-                                && value.from_effect.is_none()
-                                && value.value == Some(serde_json::Value::Bool(false)))
+                            && !fixed_deactivation(field, value, declaration)
                     })
             }),
         ActionPlanSource::Function { writes, .. } => writes
@@ -424,7 +496,7 @@ fn refuse_source_write(location: &str, errors: &mut Vec<Diagnostic>) {
     errors.push(Diagnostic::error(
         "breg.access.membership-source-write",
         location,
-        "A profile bounded through a membership source cannot create its rows or write the key, principal or active field its probe reads, unless that write is itself bounded over a different membership source. A fixed active: false, a tombstone, or a field the probe does not read only removes authority and is admitted.",
+        "A profile bounded through a membership source cannot create its rows or change its key, principal, active flag or validity window unless another membership source bounds the write on the key. A fixed active: false, a tombstone or a change to other fields cannot grant authority.",
     ));
 }
 
@@ -600,7 +672,7 @@ fn validate_declaration(
         ));
     }
     // The membership predicate compares the principal column to the
-    // verified plaintext principal, so ciphertext can never match.
+    // plaintext principal or stated actor, so ciphertext can never match.
     if principal.is_some_and(|field| field.encrypted) {
         errors.push(Diagnostic::error(
             "breg.access.membership-principal-encrypted",
@@ -940,20 +1012,22 @@ fn validate_target_entries(
                 continue;
             }
             let location = format!("accessProfiles[id={}].permissions.{surface}[action={action}].targets[recordType={id}].rowBoundaries", profile.id);
-            let declares_membership = entities
+            let declaration = entities
                 .get(id)
-                .is_some_and(|entity| entity.membership.is_some());
-            let plan_writes_target = actions
-                .get(action)
-                .is_some_and(|action| plan_writes(&action.source, id));
-            let writes_membership = write_grant && declares_membership && plan_writes_target;
+                .and_then(|entity| entity.membership.as_ref());
+            let source = actions.get(action).map(|action| &action.source);
+            let plan_writes_target = source.is_some_and(|action| plan_writes(action, id));
+            let membership_write = source
+                .zip(declaration)
+                .filter(|_| write_grant && plan_writes_target)
+                .map(|(action, declaration)| MembershipWrite::Plan(action, id, declaration));
             validate_write_admission(
                 profile.required_scopes.is_empty(),
                 profile.requester_clients.is_empty(),
                 !hook_profile,
                 &profile.principal_claim,
                 write_grant,
-                writes_membership,
+                membership_write,
                 rows,
                 !entries.is_empty(),
                 &location,
@@ -962,7 +1036,7 @@ fn validate_target_entries(
             if entries.is_empty() {
                 continue;
             }
-            if declares_membership
+            if declaration.is_some()
                 && entries
                     .iter()
                     .any(|entry| !is_leaf_over(project, entities, id, &entry.membership))
@@ -1079,6 +1153,11 @@ fn refuse_open_membership_principal(location: &str, errors: &mut Vec<Diagnostic>
     ));
 }
 
+pub(crate) enum MembershipWrite<'a> {
+    Direct,
+    Plan(&'a ActionSource, &'a str, &'a MembershipDeclarationSource),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_write_admission(
     scopeless: bool,
@@ -1086,7 +1165,7 @@ pub(crate) fn validate_write_admission(
     http_reachable: bool,
     principal_claim: &str,
     writes: bool,
-    writes_membership: bool,
+    membership_write: Option<MembershipWrite<'_>>,
     row_boundaries: &[RowBoundarySource],
     has_membership: bool,
     location: &str,
@@ -1096,27 +1175,31 @@ pub(crate) fn validate_write_admission(
     if open && has_membership && principal_claim != "sub" {
         refuse_open_membership_principal(location, errors);
     }
-    // Only the principal-boundary requirement depends on HTTP admission.
-    // The membership source and principal rules govern these grants as well.
-    if open
-        && http_reachable
-        && writes
-        && !has_membership
-        && !row_boundaries
+    let bounded = has_membership
+        || row_boundaries
             .iter()
-            .any(|row| row.claim() == Some(principal_claim))
-    {
+            .any(|row| row.claim() == Some(principal_claim));
+    // Only the general open-write rule depends on HTTP admission.
+    if open && http_reachable && writes && !bounded {
         errors.push(Diagnostic::error(
             "breg.access.open-write-without-principal-boundary",
             location,
             "An open profile must bound each write target with a membership entry or a row boundary on its principalClaim.",
         ));
     }
-    if scopeless && writes_membership {
+    // A client restriction alone never bounds a membership write.
+    if scopeless
+        && membership_write.is_some_and(|write| match write {
+            MembershipWrite::Direct => true,
+            MembershipWrite::Plan(action, source, declaration) => {
+                !bounded || plan_grants_authority(action, source, declaration)
+            }
+        })
+    {
         errors.push(Diagnostic::error(
             "breg.access.scopeless-membership-source-write",
             location,
-            "A profile that admits tokens without scopes cannot write a Record type that declares membership.",
+            "Without scopes, write a membership source only through an Action or Proposal whose plan cannot grant authority. Bound the target with a membership entry or a row boundary on principalClaim.",
         ));
     }
 }
@@ -1367,11 +1450,13 @@ pub(crate) fn predicate(
         .join(" AND ")
 }
 
-pub(crate) fn source_predicate(boundary: &CompiledMembershipBoundary, alias: &str) -> String {
+pub(super) fn source_predicate(probe: &MembershipProbe<'_>, alias: &str) -> String {
+    let boundary = probe.boundary;
+    let setting = probe.principal_setting;
     let mut clauses = vec![
         format!("{alias}.record_lifecycle = 'active'"),
         format!(
-            "{alias}.{} = NULLIF(current_setting('registry.principal', true), '')",
+            "{alias}.{} = NULLIF(current_setting('{setting}', true), '')",
             quote_identifier(&boundary.principal_column)
         ),
         format!(
@@ -1397,24 +1482,46 @@ pub(crate) fn source_predicate(boundary: &CompiledMembershipBoundary, alias: &st
 /// The `registry_context` helper listing active, in-window parties for one
 /// membership source (used by `GET /v1/acting-for/parties`).
 pub(crate) fn parties_function_name(source: &str) -> String {
+    source_function_name("membership_parties", source)
+}
+
+pub(crate) fn mandate_function_name(source: &str) -> String {
+    source_function_name("membership_mandate", source)
+}
+
+fn source_function_name(namespace: &str, source: &str) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"breg/membership_parties/v1");
+    hash.update(format!("breg/{namespace}/v1"));
     hash.update((source.len() as u64).to_be_bytes());
     hash.update(source.as_bytes());
-    format!("membership_parties_{}", hex_prefix(&hash.finalize(), 12))
+    format!("{namespace}_{}", hex_prefix(&hash.finalize(), 12))
 }
 
 /// Active, in-window predicate over a membership source entity for listing
 /// parties the current `registry.principal` may act for.
 pub(crate) fn parties_source_predicate(entity: &CompiledEntity, alias: &str) -> Option<String> {
+    current_source_predicate(
+        entity,
+        alias,
+        Some("NULLIF(current_setting('registry.principal', true), '')"),
+    )
+}
+
+/// A mandate's actor is a function argument, so only the function can match
+/// it. Its RLS policy independently enforces lifecycle, activity and validity.
+pub(crate) fn current_source_predicate(
+    entity: &CompiledEntity,
+    alias: &str,
+    principal_sql: Option<&str>,
+) -> Option<String> {
     let declaration = entity.membership.as_ref()?;
-    let principal = quote_identifier(&entity.fields.get(&declaration.principal)?.physical_name);
     let active = quote_identifier(&entity.fields.get(&declaration.active)?.physical_name);
-    let mut clauses = vec![
-        format!("{alias}.record_lifecycle = 'active'"),
-        format!("{alias}.{principal} = NULLIF(current_setting('registry.principal', true), '')"),
-        format!("{alias}.{active} IS TRUE"),
-    ];
+    let mut clauses = vec![format!("{alias}.record_lifecycle = 'active'")];
+    if let Some(principal_sql) = principal_sql {
+        let principal = quote_identifier(&entity.fields.get(&declaration.principal)?.physical_name);
+        clauses.push(format!("{alias}.{principal} = {principal_sql}"));
+    }
+    clauses.push(format!("{alias}.{active} IS TRUE"));
     if let Some(validity) = &declaration.validity {
         if let Some(from) = &validity.from {
             let col = quote_identifier(&entity.fields.get(from)?.physical_name);
@@ -1428,9 +1535,8 @@ pub(crate) fn parties_source_predicate(entity: &CompiledEntity, alias: &str) -> 
     Some(clauses.join(" AND "))
 }
 
-/// RLS guard for one membership source's `membership_parties_*` probe: only
-/// that probe running under one of the source's listed profiles may read it.
-pub(crate) fn parties_source_guard(
+/// Only this probe running under one of its listed profiles may read the source.
+pub(crate) fn source_profiles_guard(
     name: &str,
     profiles: &crate::contract::UniqueSet<String>,
 ) -> String {
@@ -1473,14 +1579,52 @@ fn scoped_function_name(namespace: &str, profile: &str, source: &str) -> String 
 pub(super) struct MembershipProbe<'a> {
     pub name: String,
     pub profile: &'a str,
+    principal_setting: &'static str,
     pub boundary: &'a CompiledMembershipBoundary,
     pub locks: bool,
+}
+
+/// Access validation requires all grants of a profile to agree on actingFor.
+/// Use the compiled grants so migration baselines make the same choice.
+fn stating_profiles<'a>(
+    entities: &'a BTreeMap<String, CompiledEntity>,
+    actions: &'a CompiledActionInventory,
+) -> BTreeSet<&'a str> {
+    let mut profiles = entities
+        .values()
+        .flat_map(|entity| entity.access_profiles.values())
+        .filter(|grant| grant.acting_for.is_some())
+        .map(|grant| grant.id.as_str())
+        .collect::<BTreeSet<_>>();
+    for action in &actions.actions {
+        for grant in &action.permissions {
+            if grant.acting_for.is_some() {
+                profiles.insert(grant.profile_id.as_str());
+            }
+        }
+        if let CompiledActionExecution::Proposal { proposal } = &action.execution {
+            for grant in &proposal.permissions {
+                if grant.acting_for.is_some() {
+                    profiles.insert(grant.profile_id.as_str());
+                }
+            }
+        }
+    }
+    profiles
 }
 
 pub(super) fn probes<'a>(
     entities: &'a BTreeMap<String, CompiledEntity>,
     actions: &'a CompiledActionInventory,
 ) -> Vec<MembershipProbe<'a>> {
+    let stating = stating_profiles(entities, actions);
+    let principal_setting = |profile: &str| {
+        if stating.contains(profile) {
+            "registry.stated_actor"
+        } else {
+            "registry.principal"
+        }
+    };
     let mut probes = Vec::new();
     for entity in entities.values() {
         for (profile, boundaries) in &entity.membership_boundaries {
@@ -1488,6 +1632,7 @@ pub(super) fn probes<'a>(
                 probes.push(MembershipProbe {
                     name: function_name(&entity.id, profile, index),
                     profile,
+                    principal_setting: principal_setting(profile),
                     boundary,
                     locks: false,
                 });
@@ -1501,6 +1646,7 @@ pub(super) fn probes<'a>(
             probes.push(MembershipProbe {
                 name: target_function_name(profile, &boundary.membership_entity),
                 profile,
+                principal_setting: principal_setting(profile),
                 boundary,
                 locks: false,
             });
@@ -1512,6 +1658,7 @@ pub(super) fn probes<'a>(
             .map(|((profile, source), boundary)| MembershipProbe {
                 name: lock_function_name(profile, source),
                 profile,
+                principal_setting: principal_setting(profile),
                 boundary,
                 locks: true,
             }),

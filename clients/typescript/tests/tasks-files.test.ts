@@ -32,10 +32,11 @@ interface Seen { method: string; path: string; headers: Headers; body: string; s
 type Handler = (request: Seen) => Response | Promise<Response>
 
 // Routes by "METHOD /path" and records every request.
-function server(routes: Record<string, Handler | Response>, token = true) {
+function server(routes: Record<string, Handler | Response>, token = true, onFailure?: (error: RegistryError) => void) {
   const seen: Seen[] = []
   const options = {
     baseUrl,
+    onFailure,
     ...(token ? { token: () => 'fixture' } : {}),
     fetch: (async (url: string | URL | Request, init?: RequestInit) => {
       const target = new URL(String(url))
@@ -76,6 +77,74 @@ async function refusal(promise: Promise<unknown>, code: string): Promise<Registr
   if (code.startsWith('client.')) onScreen(error)
   else assert.equal(error.raisedByClient, false)
   return error
+}
+
+test('a service can reserve a document for a party and read the same party back', async () => {
+  const party = '18c43d2e-7d50-4ea6-81af-2cde90be51bd'
+  const document = { ...(reservation.document as object), party }
+  const { documents, seen } = server({
+    'POST /v1/documents': json({ ...reservation, document }, 201),
+    [`GET /v1/documents/${docId}`]: json(document),
+  })
+  const reserved = await documents.call('reserveDocument', { body: {
+    policyId: 'licence-evidence', custodian: { subject: 'person-1' }, party, label: 'Diploma',
+    expectedDigest: `sha256:${'2'.repeat(64)}`, length: 12, mediaType: 'application/pdf',
+  } })
+  assert.equal(JSON.parse(posts(seen)[0]!.body).party, party)
+  assert.equal(reserved.data.document.party, party)
+  const read = await documents.call('readDocument', { path: { documentId: reserved.data.document.id } })
+  assert.equal(read.data.party, party)
+})
+
+const mandateRefused = {
+  status: 403, code: 'mandate.refused', title: 'Mandate refused', failedCheck: 'membership',
+  detail: 'The caller has no active mandate for this operation. Check the mandate with the register.',
+}
+const concealed = {
+  status: 404, code: 'resource.not-found', title: 'Not found', failedCheck: 'visibility',
+  detail: 'The requested resource does not exist or is not available to the caller.',
+}
+const mandateUnavailable = {
+  status: 503, code: 'mandate.unavailable', title: 'Mandate check unavailable', failedCheck: 'mandate-check',
+  detail: 'The mandate could not be checked. Try again after the interval in Retry-After.',
+}
+
+for (const [route, call, denied] of [
+  ['GET /v1/documents', (client: Documents) => client.call('listDocuments'), mandateRefused],
+  [`GET /v1/documents/${docId}`, (client: Documents) => client.call('readDocument', { path: { documentId: docId } }), concealed],
+  [`GET /v1/documents/${docId}/versions/${versionId}/content`,
+    (client: Documents) => client.call('downloadDocumentVersion', { path: { documentId: docId, versionId } }), concealed],
+] as const) {
+  for (const { failedCheck, ...problem } of [denied, mandateUnavailable]) {
+    for (const posture of ['production', 'development']) {
+      const { status, code } = problem
+      test(`${route} preserves ${status} ${code} in ${posture}`, async () => {
+        const body = {
+          ...problem, type: `https://id.registrystack.org/problems/registry-documents/${code.replace('.', '/')}`,
+          traceId: 'a'.repeat(32), ...(posture === 'development' && { failedCheck }),
+        }
+        const headers = new Headers({ 'Content-Type': 'application/problem+json' })
+        if (posture === 'development') headers.set('Registry-Posture', 'development')
+        if (status === 503) headers.set('Retry-After', '5')
+        // Service functions observe product failures to carry the retry interval back to the caller.
+        let retryAfterSeconds: number | undefined
+        const { documents } = server({ [route]: Response.json(body, { status, headers }) }, true, error => {
+          retryAfterSeconds = error.retryAfterSeconds
+        })
+        const error = await refusal(call(documents), code)
+        assert.equal(error.status, status)
+        assert.equal(error.kind, status === 503 ? 'unreachable' : 'refused')
+        assert.equal(retryAfterSeconds, status === 503 ? 5 : undefined)
+        assert.deepEqual(error.problem, body)
+      })
+    }
+  }
+  if (denied === concealed) {
+    test(`${route} rejects the list-only mandate.refused code`, async () => {
+      const { documents } = server({ [route]: problemOf(403, 'mandate.refused', 'mandate/refused') })
+      await assert.rejects(call(documents), { status: 403, kind: 'unexpected', code: undefined })
+    })
+  }
 }
 
 test('upload checks the policy, reserves with the digest, then sends the bytes to the reserved upload', async () => {

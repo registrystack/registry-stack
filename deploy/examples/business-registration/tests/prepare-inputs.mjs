@@ -53,6 +53,10 @@ for (const [name, value] of Object.entries(secretFiles)) {
 }
 await write('session/secrets/registrar-client', secretFiles.REGISTRAR_CLIENT_SECRET)
 await write('session/secrets/audit-key', random())
+const callContext = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+await write('session/secrets/call-context.jwk', JSON.stringify({
+  ...callContext.privateKey.export({ format: 'jwk' }), alg: 'ES256', use: 'sig', kid: randomUUID(),
+}))
 if (claim) {
   // The pinned ThunderID PostgreSQL certificate reference column is 36
   // characters. The generated claim service client is 41 characters.

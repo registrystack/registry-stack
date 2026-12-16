@@ -155,6 +155,7 @@ pub async fn serve_from_path(
     let scheduling_id = policy.project.id.to_string();
     let policy_digest = policy.policy_digest();
     let secrets = secret_resolver(&config)?;
+    let call_context = config.call_context_verifier(&secrets)?;
     let store =
         PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
             .map_err(database_step("runtime database configuration"))?
@@ -283,7 +284,8 @@ pub async fn serve_from_path(
             .map_err(|error| RuntimeConfigError::InvalidIssuerSet {
                 message: error.to_string(),
             })?
-            .with_peer_policy(peer_policy),
+            .with_peer_policy(peer_policy)
+            .with_call_context_verifier(call_context),
     );
 
     // A deployment that lists status authorities resolves every commitment

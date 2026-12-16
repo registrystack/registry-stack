@@ -139,6 +139,8 @@ listener. The listener returns 401 to an anonymous request for a selected functi
 
 To offer several people on the sign-in page, replace `actor` and `breg` with `actors`.
 Each actor names a declared person and lists the product paths that person may reach.
+In the preview, a person acts under one access profile per product, even when a deployment lets the same person name several.
+To try a person who acts in more than one capacity, declare one synthetic person for each capacity, and check the combined person against the product directly.
 Casework and the Coordinator require `actors`. Generated Session routes use the service
 product ID under `/registry/`. With an authored Session file, use the declared module
 prefix. The Coordinator receives query parameters on the declared route and applies its
@@ -2143,6 +2145,7 @@ An Evidence project must supply `local-target.yaml`. `rstack dev check` and `rst
 `evidencectl init` writes `local-target.yaml` and `dev-authority.yaml` for a new local project.
 To start Evidence, the run copies the project, generates development secrets for the references in `local-target.yaml`, and creates the run target with `evidencectl target new --settings`.
 It points the target at the run's issuer, listener and package directory, packages the project, activates the compiled authority and runs `evidence serve`.
+Like the other products, Evidence gets the run's Session call context verifier automatically, replacing any authored `authentication.callContext` in the generated target.
 All of it lives in the run directory, and the project is never written.
 The package directory is made read-only because Evidence refuses a package that is writable.
 The run makes it writable again when it removes the run directory.
@@ -2167,8 +2170,13 @@ client credentials, resource and scope in the generated target. Evidence
 renews the source token, and stopping the run removes the client and key.
 `check` and `start` leave the authored target as written.
 
+| Startup message | What to change |
+| --- | --- |
+| `Evidence project <id> already has .generated/secrets/session-call-context-jwks.` | Rename the file in your project so the run can copy Session's public key set without overwriting different contents. |
+
 {/* Evidence: crates/registry-rstack-dev/src/dev_facts.rs evidence_target, local-target.yaml;
-    crates/registry-rstack-dev/src/evidence.rs activate_evidence, evidence_tags, local-target.yaml, evidence serve;
+    crates/registry-rstack-dev/src/evidence.rs activate_evidence, evidence_tags, local-target.yaml, evidence serve, point_target_at_run and copy_session_jwks;
+    crates/registry-rstack-dev/src/plan.rs local-service;
     crates/registry-rstack-dev/src/roles.rs resolve_person, evidence_tags, ACTOR_KIND_CLAIM;
     crates/registry-evidencectl/src/scaffold.rs local-target.yaml, dev-authority.yaml;
     crates/registry-evidencectl/src/target.rs local_authority, requesterTags;
@@ -2200,6 +2208,30 @@ A journey can call the Messaging API as a test person and poll for the delivery 
     crates/registry-rstack-dev/src/sinks.rs;
     crates/registry-rstack-dev/src/docker.rs org.registrystack.rstack.dev-run;
     products/messaging/examples/starter/dev.yaml. */}
+
+### Document Store mandate checks
+
+For a [Registry Document Store policy with representation](../../reference/documents-configuration/#representative-access),
+set `issuer: run` in `dev.yaml`.
+Match `representation.register` to the project ID under `products.breg.projects`.
+For each register, the runner selects exactly one service identity in `people`.
+Its BReg grant must carry exactly one scope.
+One [profile's `permissions.mandateChecks`](../../reference/breg-configuration/#mandate-checks)
+must cover every `mandateSources` entry across all policies naming that register.
+Leave `clientCredentials` unset and keep this identity separate from other bindings and preview actors.
+The runner generates the keys and runtime settings for both products.
+
+| `rstack dev check` code | What to change |
+| --- | --- |
+| `rstack.dev.mandate-register-not-in-run` | Correct `representation.register` in `documents.yaml` to match the BReg project ID or add that project to the run. |
+| `rstack.dev.mandate-check-identity` | Add a service identity with the required role to `people` in `dev.yaml` or remove the extra qualifying identity. |
+
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs, mandate_checks(), validate_run_issuer(),
+    a_register_outside_the_run_is_refused_at_plan_check and a_represented_policy_alone_allows_the_run_issuer;
+    crates/registry-rstack-dev/src/roles.rs, resolve_mandate_identities();
+    crates/registry-rstack-dev/src/bindings.rs, mandate_bindings() and RuntimeBindings::prepare;
+    crates/registry-rstack-dev/src/products.rs, mandate_checks_bind_the_run_register_and_the_one_service_identity
+    and every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set. */}
 
 ### Document Store and Scheduling hook captures
 
@@ -2543,10 +2575,11 @@ It requires no application root, Node, or host build and admits no browser clien
 The reserved loopback issuer URL is a logical issuer identifier in this mode, not a browser sign-in or discovery endpoint.
 Products use the pinned static JWKS; CLI tokens and the separately served run-local machine token endpoint continue to use the same effective issuer.
 The worker holds the reservation until cleanup.
-`issuer: run` requires a browser preview, a declared application, this exact paired binding, or an Evidence plan. Fixed HTTP is refused.
+This pairing qualifies for `issuer: run` even without a browser preview, a declared application, or an Evidence plan.
+Fixed HTTP is refused.
 
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs runIssuerBinding, run-test-people;
-    crates/registry-rstack-dev/src/plan.rs runIssuerBinding;
+    crates/registry-rstack-dev/src/plan.rs runIssuerBinding, validate_run_issuer();
     crates/registry-rstack-dev/src/lib.rs casework-bound;
     crates/registry-rstack-dev/src/products.rs bind_casework_run_issuer;
     crates/registry-platform-config/src/service_compiler.rs connect_review;

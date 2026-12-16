@@ -9,7 +9,8 @@
 //! is an audit reason family used by other Registry Stack products, and audit
 //! reasons and problem codes must not be conflated. The authorization
 //! refusals callers see here are `authentication.refused`,
-//! `operation.not-authorized`, and `profile.not-authorized`.
+//! `operation.not-authorized`, `profile.not-authorized`, and
+//! `acting-for.unsupported`.
 //!
 //! `message.not-visible` answers every read of a message the caller may not
 //! see, whether or not the message exists, so the status route is never an
@@ -28,7 +29,9 @@
 
 use crate::naming::MESSAGING_PROBLEM_TYPE_BASE;
 
+pub const ACTING_FOR_UNSUPPORTED_PROBLEM: &str = "acting-for.unsupported";
 pub const AUTHENTICATION_REFUSED_PROBLEM: &str = "authentication.refused";
+pub const CALL_CONTEXT_INVALID_PROBLEM: &str = "call-context.invalid";
 pub const CALLBACK_UNREADABLE_PROBLEM: &str = "callback.unreadable";
 pub const CALLBACK_UNVERIFIED_PROBLEM: &str = "callback.unverified";
 pub const CONTENT_INVALID_PROBLEM: &str = "content.invalid";
@@ -59,7 +62,9 @@ pub const TEMPLATE_RENDER_REFUSED_PROBLEM: &str = "template.render-refused";
 /// Every problem code Registry Messaging can return, in code-string order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProblemCode {
+    ActingForUnsupported,
     AuthenticationRefused,
+    CallContextInvalid,
     CallbackUnreadable,
     CallbackUnverified,
     ContentInvalid,
@@ -91,7 +96,9 @@ pub enum ProblemCode {
 impl ProblemCode {
     /// The complete closed vocabulary, in code-string order.
     pub const ALL: &'static [Self] = &[
+        Self::ActingForUnsupported,
         Self::AuthenticationRefused,
+        Self::CallContextInvalid,
         Self::CallbackUnreadable,
         Self::CallbackUnverified,
         Self::ContentInvalid,
@@ -123,7 +130,9 @@ impl ProblemCode {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_PROBLEM,
             Self::AuthenticationRefused => AUTHENTICATION_REFUSED_PROBLEM,
+            Self::CallContextInvalid => CALL_CONTEXT_INVALID_PROBLEM,
             Self::CallbackUnreadable => CALLBACK_UNREADABLE_PROBLEM,
             Self::CallbackUnverified => CALLBACK_UNVERIFIED_PROBLEM,
             Self::ContentInvalid => CONTENT_INVALID_PROBLEM,
@@ -169,9 +178,10 @@ impl ProblemCode {
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::RequestInvalid => 400,
+            Self::CallContextInvalid | Self::RequestInvalid => 400,
             Self::AuthenticationRefused => 401,
-            Self::CallbackUnverified
+            Self::ActingForUnsupported
+            | Self::CallbackUnverified
             | Self::OperationNotAuthorized
             | Self::ProfileNotAuthorized => 403,
             Self::MessageNotVisible | Self::RequestNotFound | Self::TemplateNotFound => 404,
@@ -201,7 +211,9 @@ impl ProblemCode {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => "Acting for a party is unsupported",
             Self::AuthenticationRefused => "Authentication refused",
+            Self::CallContextInvalid => "Call context invalid",
             Self::CallbackUnreadable => "Callback unreadable",
             Self::CallbackUnverified => "Callback not verified",
             Self::ContentInvalid => "Content invalid for the channel",
@@ -235,8 +247,14 @@ impl ProblemCode {
     #[must_use]
     pub const fn detail(self) -> &'static str {
         match self {
+            Self::ActingForUnsupported => {
+                "Messaging does not accept requests on behalf of a represented party."
+            }
             Self::AuthenticationRefused => {
                 "The bearer credential is missing, invalid, or expired. Sign in again."
+            }
+            Self::CallContextInvalid => {
+                "The signed call context could not be verified for this request."
             }
             Self::CallbackUnreadable => {
                 "The callback was verified, but the provider's receipt script could not read a delivery report from it."
@@ -318,7 +336,19 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 27);
+        assert_eq!(ProblemCode::ALL.len(), 29);
+        assert_eq!(
+            ProblemCode::from_code("call-context.invalid")
+                .unwrap()
+                .http_status(),
+            400
+        );
+        assert_eq!(
+            ProblemCode::from_code("acting-for.unsupported")
+                .unwrap()
+                .http_status(),
+            403
+        );
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }

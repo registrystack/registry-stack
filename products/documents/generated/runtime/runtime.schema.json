@@ -93,12 +93,57 @@
     "AuthenticationConfig": {
       "additionalProperties": false,
       "properties": {
+        "callContext": {
+          "$ref": "#/$defs/CallContextVerifierConfig",
+          "description": "Settings for verifying Session's signed call context. If omitted,\nno context is trusted. Every protected route still requires an access token."
+        },
         "oidc": {
           "$ref": "#/$defs/OidcConfig"
         }
       },
       "required": [
         "oidc"
+      ],
+      "type": "object"
+    },
+    "CallContextVerifierConfig": {
+      "additionalProperties": false,
+      "description": "A product's `authentication.callContext` block for verifying Session's\nsigned call context independently of the access token issuer.",
+      "properties": {
+        "jwksSource": {
+          "additionalProperties": false,
+          "description": "The mounted public key set for Session's call context signatures.",
+          "properties": {
+            "documentRef": {
+              "$ref": "#/$defs/SecretReference",
+              "description": "A `secret:file/` reference to the mounted public JWKS document.",
+              "pattern": "^secret:file/"
+            },
+            "type": {
+              "enum": [
+                "static"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "documentRef"
+          ],
+          "type": "object"
+        },
+        "trustDomain": {
+          "$ref": "#/$defs/Url",
+          "description": "Session's public origin exactly as signed in `aud`. Use the canonical\nHTTP or HTTPS origin with no path, trailing slash or default port.",
+          "not": {
+            "pattern": "^https://.*:443$|^http://.*:80$"
+          },
+          "pattern": "^https?://[^A-Z/?#]+$"
+        }
+      },
+      "required": [
+        "trustDomain",
+        "jwksSource"
       ],
       "type": "object"
     },
@@ -530,6 +575,51 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
+    "MandateCheckConfig": {
+      "additionalProperties": false,
+      "description": "One operator binding in `mandateChecks`. The register audience identifies\nthe service token resource. The check goes to the configured base URL.",
+      "properties": {
+        "audience": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "The register's exact audience, an absolute resource URI."
+        },
+        "baseUrl": {
+          "$ref": "#/$defs/Url",
+          "description": "Register base URL. HTTP is accepted only on loopback."
+        },
+        "caBundleRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "PEM CA bundle for both endpoints. Omitted, the platform's trusted\nroots verify them."
+        },
+        "clientAssertionAudience": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "privateKeyRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "scope": {
+          "$ref": "#/$defs/ExternalId",
+          "default": "registry:mandates:check",
+          "description": "One scope token. Omitted, `registry:mandates:check`."
+        },
+        "tokenEndpoint": {
+          "$ref": "#/$defs/Url",
+          "description": "Token endpoint. HTTP is accepted only on loopback."
+        }
+      },
+      "required": [
+        "audience",
+        "baseUrl",
+        "tokenEndpoint",
+        "clientAssertionAudience",
+        "clientId",
+        "privateKeyRef"
+      ],
+      "type": "object"
+    },
     "MetricsListenerConfig": {
       "additionalProperties": false,
       "description": "The operator-private metrics listener of a runtime. `networkExposure`\nhas the meaning it has on the serving listener: `private-address` (the\ndefault) requires a loopback or private address, and `container-private`\nalso permits the unspecified address inside a private container network.",
@@ -950,47 +1040,63 @@
     },
     {
       "if": {
-        "properties": {
-          "authentication": {
+        "anyOf": [
+          {
             "properties": {
-              "oidc": {
+              "authentication": {
                 "properties": {
-                  "issuers": {
-                    "not": {
-                      "additionalProperties": {
+                  "oidc": {
+                    "properties": {
+                      "issuers": {
                         "not": {
-                          "properties": {
-                            "jwksSource": {
+                          "additionalProperties": {
+                            "not": {
                               "properties": {
-                                "documentRef": {
-                                  "pattern": "^secret:file/"
+                                "jwksSource": {
+                                  "properties": {
+                                    "documentRef": {
+                                      "pattern": "^secret:file/"
+                                    }
+                                  },
+                                  "required": [
+                                    "documentRef"
+                                  ]
                                 }
                               },
                               "required": [
-                                "documentRef"
+                                "jwksSource"
                               ]
                             }
-                          },
-                          "required": [
-                            "jwksSource"
-                          ]
+                          }
                         }
                       }
-                    }
+                    },
+                    "required": [
+                      "issuers"
+                    ]
                   }
                 },
                 "required": [
-                  "issuers"
+                  "oidc"
                 ]
               }
             },
             "required": [
-              "oidc"
+              "authentication"
+            ]
+          },
+          {
+            "properties": {
+              "authentication": {
+                "required": [
+                  "callContext"
+                ]
+              }
+            },
+            "required": [
+              "authentication"
             ]
           }
-        },
-        "required": [
-          "authentication"
         ]
       },
       "then": {
@@ -1058,6 +1164,18 @@
     },
     "listener": {
       "$ref": "#/$defs/PrivateListenerConfig"
+    },
+    "mandateChecks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/MandateCheckConfig"
+      },
+      "default": {},
+      "description": "Register bindings for the policies that declare representation.",
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "metricsListener": {
       "$ref": "#/$defs/MetricsListenerConfig",

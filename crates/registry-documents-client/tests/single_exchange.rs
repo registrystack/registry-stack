@@ -36,6 +36,7 @@ fn reservation_request() -> ReserveDocumentRequest {
         media_type: MEDIA_TYPE.to_owned(),
         issuing_institution: None,
         label: None,
+        party: None,
     }
 }
 

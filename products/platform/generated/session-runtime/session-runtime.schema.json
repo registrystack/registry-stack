@@ -117,6 +117,21 @@
       "pattern": "^[a-z0-9._:\\[\\]-]+$",
       "type": "string"
     },
+    "CallContextConfig": {
+      "additionalProperties": false,
+      "description": "Call-context signing key configuration.",
+      "properties": {
+        "signingKeyRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "File secret reference to a dedicated EC P-256 private signing JWK.",
+          "pattern": "^secret:file/"
+        }
+      },
+      "required": [
+        "signingKeyRef"
+      ],
+      "type": "object"
+    },
     "ClaimName": {
       "maxLength": 64,
       "minLength": 1,
@@ -1651,6 +1666,66 @@
       }
     },
     {
+      "if": {
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": [
+              "serviceId"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "functions": {
+            "properties": {
+              "entries": {
+                "not": {
+                  "additionalProperties": {
+                    "properties": {
+                      "callers": {
+                        "not": {
+                          "required": [
+                            "page"
+                          ]
+                        },
+                        "properties": {
+                          "coordinator": {
+                            "maxItems": 0
+                          },
+                          "machine": {
+                            "maxItems": 0
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "entries"
+            ]
+          }
+        },
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "required": [
+          "callContext"
+        ]
+      }
+    },
+    {
       "else": {
         "not": {
           "required": [
@@ -1756,6 +1831,10 @@
     },
     "audit": {
       "$ref": "#/$defs/AuditConfig"
+    },
+    "callContext": {
+      "$ref": "#/$defs/CallContextConfig",
+      "description": "Call-context signing key configuration. Optional when no function admits\na non-public caller; required when any function admits a caller other\nthan `public`."
     },
     "checkListener": {
       "$ref": "#/$defs/ListenerBind",

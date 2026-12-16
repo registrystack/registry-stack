@@ -68,8 +68,9 @@ use crate::idempotent::{
     MAX_STORED_RESPONSE_BYTES,
 };
 use crate::journal::{self, JournalEvent};
-use crate::serve::{Authenticator, Caller, CallerRefusal, Requirements};
+use crate::serve::{Authenticator, Caller, CallerRefusal, RequestRefusal, Requirements};
 use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote};
+use registry_platform_oidc::call_context::VerifiedCallContext;
 
 const REQUEST_ID_HEADER: &str = "x-registry-request-id";
 const WRITE_REQUEST_DIGEST_DOMAIN: &[u8] = b"registry-adapter:write-request:v2\0";
@@ -508,10 +509,11 @@ async fn answer_async_status(
 ) -> Response {
     let representative = &state.loaded.served[indexes[0]];
     let profile = state.loaded.problems();
-    let caller = match authenticate(state, headers).await {
-        Ok(caller) => caller,
-        Err(refusal) => return refusal_response(profile, refusal, &physical_request_id),
-    };
+    let (caller, created_detail) =
+        match authenticate(state, headers, &physical_request_id, None).await {
+            Ok(request) => request,
+            Err(response) => return response,
+        };
     if !accepts_json(headers) {
         return refuse_call(
             state,
@@ -530,6 +532,7 @@ async fn answer_async_status(
             state,
             representative,
             &caller,
+            created_detail,
             &representative.record_type,
             &physical_request_id,
             Refusal::invalid_request("the asynchronous status operation takes no query parameters"),
@@ -682,6 +685,7 @@ async fn answer_async_status(
             at,
         )
     };
+    let created = event("exchangeCreated", created_detail, SystemTime::now());
     if let StatusLookup::Terminal {
         outcome, response, ..
     } = lookup
@@ -690,10 +694,7 @@ async fn answer_async_status(
             TerminalOutcome::Completed => "exchangeCompleted",
             TerminalOutcome::Failed => "exchangeFailed",
         };
-        let events = vec![
-            event("exchangeCreated", None, SystemTime::now()),
-            event(terminal_kind, None, SystemTime::now()),
-        ];
+        let events = vec![created, event(terminal_kind, None, SystemTime::now())];
         if let Err(fault) = append_all(state, events).await {
             tracing::error!(%fault, "the terminal status replay could not be journaled");
             return facade_problem(
@@ -710,7 +711,6 @@ async fn answer_async_status(
         unreachable!("terminal and absent status lookups returned above")
     };
     let accepted_response = pending.response().clone();
-    let created = event("exchangeCreated", None, SystemTime::now());
     let Some(semaphore) = state.async_recovery.get(&operation.binding) else {
         tracing::error!("asynchronous binding has no recovery admission pool");
         return facade_problem(
@@ -1109,8 +1109,8 @@ async fn readiness(state: Arc<FacadeState>) -> Response {
 /// upstream source.
 async fn runtime_contract(state: Arc<FacadeState>, headers: HeaderMap) -> Response {
     let request_id = new_id();
-    if let Err(refusal) = authenticate(&state, &headers).await {
-        return refusal_response(state.loaded.problems(), refusal, &request_id);
+    if let Err(response) = authenticate(&state, &headers, &request_id, None).await {
+        return response;
     }
     let journal_ready = match state.journal.get().await {
         Ok(client) => journal::ready(&client).await.unwrap_or(false),
@@ -1138,10 +1138,11 @@ async fn caller_capabilities(
     headers: HeaderMap,
 ) -> Response {
     let request_id = correlation.request_id().to_owned();
-    let caller = match authenticate(&state, &headers).await {
-        Ok(caller) => caller,
-        Err(refusal) => return refusal_response(state.loaded.problems(), refusal, &request_id),
-    };
+    let (caller, created_detail) =
+        match authenticate(&state, &headers, &request_id, Some(&correlation)).await {
+            Ok(request) => request,
+            Err(response) => return response,
+        };
     if !accepts_json(&headers) {
         return journal_capability_refusal(
             &state,
@@ -1185,22 +1186,25 @@ async fn caller_capabilities(
         }
     };
     let completed_at = SystemTime::now();
-    let audit = ["exchangeCreated", "exchangeCompleted"]
-        .into_iter()
-        .map(|event_kind| {
-            (
-                JournalEvent {
-                    event_kind,
-                    exchange_id: request_id.clone(),
-                    operation: "getCallerCapabilities".to_owned(),
-                    caller_ref: state.authenticator.journal_reference(&caller),
-                    route_id: "consultation-capabilities".to_owned(),
-                    detail: None,
-                },
-                completed_at,
-            )
-        })
-        .collect();
+    let audit = [
+        ("exchangeCreated", created_detail),
+        ("exchangeCompleted", None),
+    ]
+    .into_iter()
+    .map(|(event_kind, detail)| {
+        (
+            JournalEvent {
+                event_kind,
+                exchange_id: request_id.clone(),
+                operation: "getCallerCapabilities".to_owned(),
+                caller_ref: state.authenticator.journal_reference(&caller),
+                route_id: "consultation-capabilities".to_owned(),
+                detail: detail.map(|value| value.to_string()),
+            },
+            completed_at,
+        )
+    })
+    .collect();
     if let Err(fault) = append_all(&state, audit).await {
         tracing::error!(%fault, "the capability discovery audit row could not commit");
         return facade_problem(
@@ -1291,10 +1295,11 @@ async fn answer(
         .cloned()
         .unwrap_or_default();
 
-    let caller = match authenticate(state, headers).await {
-        Ok(caller) => caller,
-        Err(refusal) => return refusal_response(profile, refusal, &request_id),
-    };
+    let (caller, created_detail) =
+        match authenticate(state, headers, &request_id, correlation).await {
+            Ok(request) => request,
+            Err(response) => return response,
+        };
     // A GovStack Update never negotiates Accept. Its success carries no
     // representation and every Problem it returns is application/problem+json,
     // so an Accept that admits neither JSON form is disregarded (RFC 9110
@@ -1400,6 +1405,7 @@ async fn answer(
                 state,
                 operation,
                 &caller,
+                created_detail,
                 &record_type,
                 &request_id,
                 refusal,
@@ -1452,6 +1458,7 @@ async fn answer(
                 state,
                 operation,
                 &caller,
+                created_detail,
                 &record_type,
                 &request_id,
                 Refusal::invalid_request("a body-bearing operation takes no query parameters"),
@@ -1463,6 +1470,7 @@ async fn answer(
                 state,
                 operation,
                 &caller,
+                created_detail,
                 &record_type,
                 &request_id,
                 Refusal::invalid_request("the request body is not JSON"),
@@ -1516,6 +1524,7 @@ async fn answer(
                         state,
                         operation,
                         &caller,
+                        created_detail,
                         &record_type,
                         &request_id,
                         refusal,
@@ -1548,6 +1557,7 @@ async fn answer(
                         state,
                         operation,
                         &caller,
+                        created_detail,
                         &record_type,
                         &request_id,
                         match refusal {
@@ -1569,6 +1579,7 @@ async fn answer(
                     state,
                     operation,
                     &caller,
+                    created_detail,
                     &record_type,
                     &request_id,
                     refusal,
@@ -1581,6 +1592,7 @@ async fn answer(
             state,
             operation,
             &caller,
+            created_detail,
             &record_type,
             &request_id,
             Refusal::invalid_request("the operation takes no query parameters"),
@@ -1596,6 +1608,7 @@ async fn answer(
                 state,
                 operation,
                 &caller,
+                created_detail,
                 &record_type,
                 &request_id,
                 refusal,
@@ -1669,6 +1682,7 @@ async fn answer(
                 state,
                 operation,
                 &caller,
+                created_detail,
                 &record_type,
                 &request_id,
                 if govstack_write {
@@ -1733,6 +1747,7 @@ async fn answer(
                     state,
                     operation,
                     &caller,
+                    created_detail,
                     &record_type,
                     &request_id,
                     Refusal::invalid_request("the record identifier is not supported"),
@@ -1756,6 +1771,7 @@ async fn answer(
                     state,
                     operation,
                     &caller,
+                    created_detail,
                     &record_type,
                     &request_id,
                     Refusal::invalid_request("the write request cannot be canonicalized"),
@@ -1768,6 +1784,7 @@ async fn answer(
                     StaleConditionRequest {
                         operation,
                         caller: &caller,
+                        created_detail,
                         record_type: &record_type,
                         request_id: &request_id,
                         correlation,
@@ -1895,6 +1912,7 @@ async fn answer(
                     state,
                     operation,
                     &caller,
+                    created_detail,
                     &record_type,
                     &request_id,
                     refusal,
@@ -1926,7 +1944,10 @@ async fn answer(
     };
     // The exchange is on record before the source is called: a call that
     // never completes still leaves its `exchangeCreated` behind.
-    let created = vec![(journal_event("exchangeCreated", None), SystemTime::now())];
+    let created = vec![(
+        journal_event("exchangeCreated", created_detail),
+        SystemTime::now(),
+    )];
     if let Err(fault) = append_all(state, created).await {
         tracing::error!(%fault, "the audit journal could not record the exchange");
         return facade_problem(
@@ -3567,25 +3588,76 @@ fn journal_fault(error: &tokio_postgres::Error) -> String {
     }
 }
 
-async fn authenticate(state: &FacadeState, headers: &HeaderMap) -> Result<Caller, CallerRefusal> {
-    let token = bearer_token(headers).map_err(CallerRefusal::unauthenticated)?;
-    state.authenticator.authenticate(token).await
+async fn authenticate(
+    state: &FacadeState,
+    headers: &HeaderMap,
+    request_id: &str,
+    correlation: Option<&RequestCorrelation>,
+) -> Result<(Caller, Option<Value>), Response> {
+    let (caller, context) = state
+        .authenticator
+        .authenticate_request(headers, &state.metrics.refusals())
+        .await
+        .map_err(|refusal| {
+            request_refusal_response(state.loaded.problems(), refusal, request_id)
+        })?;
+    let detail = exchange_created_detail(context.as_ref(), correlation).map_err(|error| {
+        tracing::error!(%error, "the verified call context could not be journaled");
+        facade_problem(
+            state.loaded.problems(),
+            ErrorClass::Facade,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "",
+            request_id,
+        )
+    })?;
+    Ok((caller, detail))
 }
 
-/// The bearer credential of the `Authorization` header, or the check its
-/// header failed: absent or another scheme is a missing credential, an
-/// unreadable or empty one is a malformed credential.
-fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let value = values.next().ok_or(FailedCheck::CredentialMissing)?;
-    if values.next().is_some() {
-        return Err(FailedCheck::CredentialMalformed);
+fn exchange_created_detail(
+    context: Option<&VerifiedCallContext>,
+    correlation: Option<&RequestCorrelation>,
+) -> Result<Option<Value>, registry_platform_audit::CallContextAuditError> {
+    let mut detail = serde_json::Map::new();
+    if let Some(context) = context {
+        detail.insert("callContext".to_owned(), json!(context.to_audit(None)?));
     }
-    let value = value
-        .to_str()
-        .map_err(|_| FailedCheck::CredentialMalformed)?;
-    registry_platform_authcommon::parse_bearer_token(value)
-        .map_err(registry_platform_authcommon::BearerParseError::failed_check)
+    // The GovStack header identifies this attempt even when the stored
+    // Problem body carries the original attempt's trace.
+    if let Some(correlation) = correlation {
+        detail.insert("traceId".to_owned(), json!(correlation.trace_id().as_str()));
+    }
+    Ok((!detail.is_empty()).then_some(Value::Object(detail)))
+}
+
+fn request_refusal_response(
+    profile: Problems<'_>,
+    refusal: RequestRefusal,
+    request_id: &str,
+) -> Response {
+    match refusal {
+        RequestRefusal::Bearer(refusal) => refusal_response(profile, refusal, request_id),
+        RequestRefusal::InvalidContext => facade_problem(
+            profile,
+            ErrorClass::FacadeInvalidRequest,
+            StatusCode::BAD_REQUEST,
+            "",
+            request_id,
+        ),
+        RequestRefusal::ActingForUnsupported(error) => {
+            let mut response = facade_problem(
+                profile,
+                ErrorClass::FacadeForbidden,
+                StatusCode::FORBIDDEN,
+                "",
+                request_id,
+            );
+            response
+                .extensions_mut()
+                .insert(RefusalNote::new(error.failed_check()).with_remedy(error.code()));
+            response
+        }
+    }
 }
 
 /// Guard for every answer built from a status and an optional failed check:
@@ -4959,6 +5031,7 @@ async fn refuse_contract_pin(
 struct StaleConditionRequest<'a> {
     operation: &'a ServedOperation,
     caller: &'a Caller,
+    created_detail: Option<Value>,
     record_type: &'a str,
     request_id: &'a str,
     correlation: Option<&'a RequestCorrelation>,
@@ -4980,6 +5053,7 @@ async fn answer_stale_condition(
     let StaleConditionRequest {
         operation,
         caller,
+        created_detail,
         record_type,
         request_id,
         correlation,
@@ -5023,6 +5097,7 @@ async fn answer_stale_condition(
                 state,
                 operation,
                 caller,
+                created_detail,
                 record_type,
                 request_id,
                 Refusal::write("precondition-failed", StatusCode::PRECONDITION_FAILED),
@@ -5056,7 +5131,7 @@ async fn answer_stale_condition(
         )
     };
     let mut events = vec![
-        event("exchangeCreated", None),
+        event("exchangeCreated", created_detail),
         event(
             terminal,
             failure.map(|class| exchange_failure_detail(profile, class)),
@@ -5093,6 +5168,7 @@ async fn refuse_request(
     state: &FacadeState,
     operation: &ServedOperation,
     caller: &Caller,
+    created_detail: Option<Value>,
     record_type: &str,
     request_id: &str,
     refusal: Refusal,
@@ -5125,7 +5201,7 @@ async fn refuse_request(
         }
     }
     let events = vec![
-        event("exchangeCreated", None),
+        event("exchangeCreated", created_detail),
         event("exchangeFailed", Some(failure)),
     ];
     if let Err(fault) = append_all(state, events).await {
@@ -5536,6 +5612,7 @@ mod generated_properties;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve::bearer_token;
 
     #[test]
     #[cfg(debug_assertions)]
@@ -5739,6 +5816,75 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn exchange_creation_uses_keyless_service_facts_and_propagates_audit_errors() {
+        use registry_platform_oidc::call_context::{
+            CallContextCall, CallContextFunction, CallContextService, CallContextSigner,
+            CallContextSigningInput, CallContextVerifier,
+        };
+        let signer = CallContextSigner::from_private_jwk(
+            "https://session.example.test",
+            registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256),
+        )
+        .unwrap();
+        let verifier = CallContextVerifier::from_jwks_bytes(
+            signer.trust_domain(),
+            json!({"keys": [signer.public_jwk()]})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let digest = registry_platform_config::sha256_uri(b"synthetic lookup");
+        let input = CallContextSigningInput {
+            call_id: new_id(),
+            audience: "records-api".to_owned(),
+            call: CallContextCall::ServiceFunction {
+                service: CallContextService::Machine {
+                    client: "synthetic-client".to_owned(),
+                    caller_role: None,
+                },
+                function: CallContextFunction {
+                    service: "portal".to_owned(),
+                    function: "lookup".to_owned(),
+                    declaration_digest: digest.clone(),
+                },
+                service_role: None,
+            },
+        };
+        let bearer = "synthetic-bearer";
+        let token = signer.sign(&input, bearer, 60).await.unwrap();
+        let mut context = verifier
+            .verify_token(token.as_str(), &input.audience, bearer)
+            .unwrap();
+        let expected = json!({"callContext": {
+            "callId": input.call_id,
+            "callerKind": "service",
+            "via": "machine",
+            "function": "lookup",
+            "declarationDigest": digest
+        }});
+        assert_eq!(exchange_created_detail(None, None).unwrap(), None);
+        assert!(
+            exchange_created_detail(Some(&context), None)
+                .unwrap()
+                .as_ref()
+                == Some(&expected)
+        );
+
+        let correlation = RequestCorrelation::server_created();
+        let created = exchange_created_detail(Some(&context), Some(&correlation))
+            .unwrap()
+            .unwrap();
+        assert_eq!(created["traceId"], correlation.trace_id().as_str());
+        assert!(created["callContext"] == expected["callContext"]);
+
+        context.call_id.clear();
+        assert_eq!(
+            exchange_created_detail(Some(&context), Some(&correlation)),
+            Err(registry_platform_audit::CallContextAuditError::InvalidField("callId"))
+        );
+    }
+
     #[test]
     fn terminal_audit_uses_the_actual_govstack_problem_identity() {
         let response = govstack_problem(
@@ -5801,6 +5947,9 @@ mod tests {
         let stored = stored.expect("custody");
         let original_body = stored.body().to_vec();
         let response = second.finish(replay_response(stored));
+        let trace = registry_platform_httpsec::response_trace_id(response.headers()).unwrap();
+        let detail = exchange_created_detail(None, Some(&second)).unwrap();
+        assert_eq!(detail, Some(json!({"traceId": trace.as_str()})));
         let body = axum::body::to_bytes(response.into_body(), 4096)
             .await
             .unwrap();
@@ -6577,6 +6726,7 @@ mod tests {
     async fn facade_refusals_preserve_actor_kind_development_assertion_and_visibility_across_postures(
     ) {
         use registry_platform_config::{Posture, SecretProvider, SecretResolver};
+        use registry_platform_oidc::call_context::{ACTING_FOR_HEADER, TXN_TOKEN_HEADER};
         use registry_platform_testing::{
             access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
         };
@@ -6599,6 +6749,10 @@ mod tests {
             Arc::new(SecretResolver::new([SecretProvider::File], root).expect("resolver"));
         let runtime = crate::serve::test_runtime(json!({
             "id": "facade-refusal-unit",
+            "authentication": {"callContext": {
+                "trustDomain": "https://session.example.test",
+                "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"}
+            }},
             "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
             "listener": {"bind": "127.0.0.1:8080"},
             "database": {
@@ -6647,20 +6801,24 @@ mod tests {
             registry_platform_oidc::POSTURE_CLAIM: "development",
         }));
         let bad_actor_kind = sign(json!({ "registry_actor_kind": 42 }));
+        let valid = sign(json!({}));
 
         async fn invoke(
             posture: Posture,
             authenticator: Arc<crate::serve::Authenticator>,
             auth_header: Option<String>,
             conceal_visibility: bool,
+            extra_header: Option<&str>,
         ) -> (u16, String, Value, u64, String) {
             let recorder =
                 Arc::new(registry_platform_authcommon::RefusalRecorder::new("adapter").unwrap());
+            let checks = Arc::clone(&recorder);
             let app = Router::new()
                 .route(
                     "/probe",
                     axum::routing::get(move |headers: HeaderMap| {
                         let authenticator = Arc::clone(&authenticator);
+                        let checks = Arc::clone(&checks);
                         async move {
                             let profile = crate::govstack::consultation::built_in_profile();
                             let envelope = CompiledEnvelope::compile(
@@ -6684,19 +6842,9 @@ mod tests {
                                     FailedCheck::Visibility,
                                 );
                             }
-                            let token = match bearer_token(&headers) {
-                                Ok(token) => token,
-                                Err(check) => {
-                                    return refusal_response(
-                                        problems,
-                                        CallerRefusal::unauthenticated(check),
-                                        "00000000000000000000000000000001",
-                                    );
-                                }
-                            };
-                            match authenticator.authenticate(token).await {
-                                Ok(_) => StatusCode::OK.into_response(),
-                                Err(refusal) => refusal_response(
+                            match authenticator.authenticate_request(&headers, &checks).await {
+                                Ok(_) => json_response(StatusCode::OK, &json!({})),
+                                Err(refusal) => request_refusal_response(
                                     problems,
                                     refusal,
                                     "00000000000000000000000000000001",
@@ -6717,6 +6865,9 @@ mod tests {
             let mut request = String::from("GET /probe HTTP/1.1\r\nHost: localhost\r\n");
             if let Some(header) = auth_header {
                 request.push_str(&format!("Authorization: Bearer {header}\r\n"));
+            }
+            if let Some(name) = extra_header {
+                request.push_str(&format!("{name}: synthetic-canary\r\n"));
             }
             request.push_str("Connection: close\r\n\r\n");
             stream.write_all(request.as_bytes()).await.unwrap();
@@ -6750,6 +6901,7 @@ mod tests {
             expected_check,
             token,
             conceal_visibility,
+            extra_header,
         ) in [
             (
                 401,
@@ -6759,6 +6911,7 @@ mod tests {
                 "task-grant-claims",
                 Some(marked_unlisted),
                 false,
+                None,
             ),
             (
                 403,
@@ -6768,6 +6921,7 @@ mod tests {
                 "actor-kind",
                 Some(bad_actor_kind),
                 false,
+                None,
             ),
             (
                 404,
@@ -6777,6 +6931,27 @@ mod tests {
                 "visibility",
                 None,
                 true,
+                None,
+            ),
+            (
+                403,
+                "https://govstack.global/problems/digital-registries/forbidden",
+                "the caller may not make this request",
+                false,
+                "operation",
+                Some(valid.clone()),
+                false,
+                Some(ACTING_FOR_HEADER),
+            ),
+            (
+                400,
+                "https://govstack.global/problems/digital-registries/bad-request",
+                "the request is not valid",
+                false,
+                "credential-malformed",
+                Some(valid),
+                false,
+                Some(TXN_TOKEN_HEADER),
             ),
         ] {
             for posture in [Posture::Production, Posture::Development] {
@@ -6785,6 +6960,7 @@ mod tests {
                     Arc::clone(&authenticator),
                     token.clone(),
                     conceal_visibility,
+                    extra_header,
                 )
                 .await;
                 assert_eq!(status, expected_status, "{posture:?} {expected_check}");
@@ -6813,10 +6989,10 @@ mod tests {
                 );
                 assert_eq!(total, 1, "{posture:?} {expected_check}");
                 assert_eq!(counted_check, expected_check, "{posture:?}");
-                if posture == Posture::Production {
+                if posture == Posture::Production || extra_header == Some(TXN_TOKEN_HEADER) {
                     assert!(
                         body.get("failedCheck").is_none(),
-                        "production must not expose failedCheck: {body}"
+                        "unexpected failedCheck: {body}"
                     );
                     assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
                 } else {

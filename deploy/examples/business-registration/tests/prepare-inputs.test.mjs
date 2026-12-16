@@ -5,8 +5,8 @@
 // entry point, as for the other recipe tests.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -49,14 +49,49 @@ async function stage(t, profile, { chartReview = false, claim = false } = {}) {
   }
   const staged = spawnSync('node', [join(recipe, 'tests/prepare-inputs.mjs'), profile, root, yamlModule,
     project, ...(claim ? ['', '--claim'] : [])], { encoding: 'utf8' })
-  assert.equal(staged.status, 0, staged.stderr)
+  assert.equal(staged.status, 0)
+  assert.ok(!staged.stdout && !staged.stderr, 'Input preparation must be silent.')
   if (chartReview) {
     const review = spawnSync('node', [join(cluster, 'prepare-review.mjs'), yamlModule, recipe, reviewedSource,
       project, root], { encoding: 'utf8' })
     assert.equal(review.status, 0, review.stderr)
   }
-  return (path, decode = parse) => decode(readFileSync(join(root, path), 'utf8'))
+  const read = (path, decode = parse) => decode(readFileSync(join(root, path), 'utf8'))
+  read.root = root
+  return read
 }
+
+test('each reference run keeps a dedicated ES256 call-context key in Session secrets', {
+  skip: !yamlModule,
+}, async t => {
+  const keys = []
+  for (const [profile, options] of [
+    ['breg'], ['breg', { claim: true }], ['coordinator'], ['casework'], ['casework', { chartReview: true }],
+  ]) {
+    const read = await stage(t, profile, options)
+    const session = read('session.yaml')
+    assert.ok(session.callContext?.signingKeyRef === 'secret:file/call-context.jwk')
+    const path = 'session/secrets/call-context.jwk'
+    assert.equal(statSync(join(read.root, path)).mode & 0o777, 0o600)
+    const key = read(path, JSON.parse)
+    assert.ok(key.kty === 'EC' && key.crv === 'P-256' && key.alg === 'ES256')
+    assert.ok(typeof key.kid === 'string' && key.kid.trim())
+    const signer = createPrivateKey({ key, format: 'jwk' })
+    assert.ok(!keys.some(previous => signer.equals(previous)), 'Each run needs a fresh key.')
+    keys.push(signer)
+    const publicKey = createPublicKey(signer)
+    for (const file of readdirSync(read.root, { recursive: true })) {
+      if (file === path || !statSync(join(read.root, file)).isFile()) continue
+      const bytes = readFileSync(join(read.root, file))
+      assert.ok(!bytes.includes(key.d), 'Private key material escaped the Session secret.')
+      if (file.endsWith('.jwks.json')) {
+        for (const other of JSON.parse(bytes).keys) {
+          assert.ok(!publicKey.equals(createPublicKey({ key: other, format: 'jwk' })))
+        }
+      }
+    }
+  }
+})
 
 test('the issuer roles come from the preview service, never a recipe copy', { skip: !yamlModule }, async t => {
   const { parse } = await import(pathToFileURL(yamlModule))

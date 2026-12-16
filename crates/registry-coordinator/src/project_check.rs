@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Root-level authored companions. Owned state and secrets are never traversed.
-use crate::{authoring, definition::Definition, runtime, scenarios};
+use crate::{
+    authoring,
+    definition::{Definition, Step},
+    runtime, scenarios,
+};
 use registry_platform_config::RuntimeFileCheck;
 use registry_platform_yaml::{
     ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, NodeValue, Reader, Report,
@@ -94,19 +98,53 @@ fn workflow_binding_diagnostics(
     let Some(definition) = definition else {
         return Vec::new();
     };
+    let workflow = &definition.workflow;
+    if workflow.acting_for.is_some()
+        && !workflow.calendar_triggers.is_empty()
+        && workflow.event_triggers.is_empty()
+        && config.deployment.as_ref().is_some_and(|deployment| {
+            deployment
+                .workflows
+                .iter()
+                .any(|(id, entry)| id.as_str() == workflow.id && entry.starting_profiles.is_empty())
+        })
+    {
+        return vec![checked.error_at(
+            runtime::KIND,
+            "coordinator.acting-for.unverified-source",
+            &format!("/deployment/workflows/{}/startingProfiles", workflow.id),
+            "A calendar-only workflow has no verified starter or Session context.",
+            "Remove workflow.actingFor and party calls from the calendar-only workflow.",
+        )];
+    }
+    // The presence of taskAuthority is known even if a credential or
+    // endpoint in the connections map is deferred.
+    for target in workflow.party_targets() {
+        if matches!(config.connections.get(target),
+            Some(runtime::ConnectionConfig::Breg(binding)) if binding.authorization.task_authority.is_some())
+        {
+            return vec![checked.error_at(
+                runtime::KIND,
+                "coordinator.acting-for.unsupported-operation",
+                &format!("/connections/{target}/authorization/taskAuthority"),
+                "A party call cannot use a task grant.",
+                "Bind the party call to a BReg service connection without taskAuthority.",
+            )];
+        }
+    }
     if checked.defers_within("/connections") {
         return Vec::new();
     }
-    let Err(error) = config.validate_workflow(&definition.workflow) else {
+    let Err(error) = config.validate_workflow(workflow) else {
         return Vec::new();
     };
     let field = error.field.as_deref().unwrap_or("");
     let pointer = field
         .strip_prefix("steps.")
         .and_then(|field| field.strip_suffix(".call"))
-        .and_then(|step| definition.workflow.steps.get(step))
+        .and_then(|step| workflow.steps.get(step))
         .and_then(|step| match step {
-            crate::definition::Step::Call { call, .. } => Some(format!(
+            Step::Call { call, .. } => Some(format!(
                 "/connections/{}/authorization/taskAuthority",
                 call.connection
             )),
@@ -177,6 +215,11 @@ pub(crate) fn check_directory(
 ) -> (Report, u8) {
     let definition = project.map(|(definition, _)| definition);
     let mut report = Report::default();
+    if let Some((definition, document)) = project {
+        if let Err(error) = definition.require_party_step() {
+            report.extend(authoring::positioned(document, error).report());
+        }
+    }
     let mut exit = 1;
     // Project selection accepts relative paths. Discovered operator files are
     // passed to their owning loader using the resolved absolute project root.

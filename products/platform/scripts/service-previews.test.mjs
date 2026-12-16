@@ -1,10 +1,61 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { replaceFile } from './service-preview-session-probes.mjs'
 import { command } from './test-service-previews.mjs'
+
+test('the lock CLI pins every service preview example to the local client archive', async t => {
+  const examples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
+  const names = []
+  for (const entry of await readdir(examples, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const files = await readdir(join(examples, entry.name))
+    if (files.includes('package.json')) names.push(entry.name)
+  }
+  assert.ok(names.includes('delegate-invitation'))
+  const root = await mkdtemp(join(tmpdir(), 'preview-locks-'))
+  t.after(() => rm(root, { recursive: true }))
+  const copies = join(root, 'service-previews')
+  const committed = {}
+  for (const name of names) {
+    await mkdir(join(copies, name), { recursive: true })
+    await copyFile(join(examples, name, 'package.json'), join(copies, name, 'package.json'))
+    const lock = await readFile(join(examples, name, 'package-lock.json'), 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+    assert.ok(lock, `${name} has no package-lock.json`)
+    await writeFile(join(copies, name, 'package-lock.json'), lock)
+    committed[name] = JSON.parse(lock)
+  }
+  const dependencies = committed[names[0]].packages['node_modules/@registrystack/client'].dependencies
+  const source = join(root, 'source', 'package')
+  await mkdir(source, { recursive: true })
+  await writeFile(join(source, 'package.json'), JSON.stringify({
+    name: '@registrystack/client', version: '0.0.0-lock-test', dependencies,
+  }))
+  const archive = join(root, 'client.tgz')
+  await command('tar', ['-czf', archive, '-C', join(root, 'source'), 'package'])
+  const bytes = await readFile(archive)
+  const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64')
+  const script = fileURLToPath(new URL('./prepare-service-preview-locks.mjs', import.meta.url))
+  await command(process.execPath, [script, archive, copies])
+  for (const name of names) {
+    const lock = JSON.parse(await readFile(join(copies, name, 'package-lock.json'), 'utf8'))
+    const client = lock.packages['node_modules/@registrystack/client']
+    assert.equal(client.version, '0.0.0-lock-test', name)
+    assert.equal(client.integrity, integrity, name)
+    const expected = structuredClone(committed[name])
+    Object.assign(expected.packages['node_modules/@registrystack/client'],
+      { version: client.version, integrity })
+    assert.deepEqual(lock, expected, `${name} lock changed beyond the client archive identity`)
+    assert.deepEqual(await readFile(join(copies, name, 'registry-preview-client.tgz')), bytes, name)
+  }
+})
 
 test('a watched source stays intact until the whole edit is ready', async t => {
   const root = await mkdtemp(join(tmpdir(), 'preview-save-'))
@@ -38,4 +89,44 @@ test('a failed dev start reports the tail of each output stream', async () => {
     assert.doesNotMatch(error.message, /discarded/u)
     return true
   })
+})
+
+test('the eSignet preview DocumentsProject fixture matches the current project schema', async t => {
+  const source = await readFile(new URL('./service-preview-esignet.mjs', import.meta.url), 'utf8')
+  const match = source.match(/const documentsProjectFixture = `([^`]*)`/u)
+  assert.ok(match, 'service-preview-esignet.mjs must define documentsProjectFixture as a template literal.')
+  const fixture = match[1]
+  assert.doesNotMatch(fixture, /\$\{/u, 'documentsProjectFixture must stay a static YAML document.')
+  const schema = JSON.parse(await readFile(
+    new URL('../../documents/generated/project/project.schema.json', import.meta.url), 'utf8',
+  ))
+  const lines = fixture.split('\n')
+  assert.ok(lines.includes(`apiVersion: ${schema.properties.apiVersion.const}`))
+  assert.ok(lines.includes(`kind: ${schema.properties.kind.const}`))
+  for (const field of schema.$defs.DocumentPolicy.required) {
+    assert.ok(
+      lines.some(line => line.startsWith(`    ${field}:`)),
+      `documentsProjectFixture must declare required DocumentPolicy field ${field}.`,
+    )
+  }
+  const actsAsValues = schema.$defs.ActsAs.oneOf.map(entry => entry.const)
+  const custodianValues = schema.$defs.CustodianRule.oneOf.map(entry => entry.const)
+  const actsAs = fixture.match(/^    actsAs: ([a-z-]+)$/mu)?.[1]
+  const custodian = fixture.match(/^    custodian: ([a-z-]+)$/mu)?.[1]
+  assert.ok(actsAsValues.includes(actsAs), `actsAs value ${actsAs} must be admitted by the project schema.`)
+  assert.ok(custodianValues.includes(custodian), `custodian value ${custodian} must be admitted by the project schema.`)
+  assert.doesNotMatch(fixture, /\brepresented-principal\b|\brepresentedPrincipal(?:Profile|Grants)\b/u)
+  if (process.env.RSTACK_DOCUMENTSCTL_BIN) {
+    const root = await mkdtemp(join(tmpdir(), 'preview-documents-fixture-'))
+    t.after(() => rm(root, { recursive: true }))
+    await writeFile(join(root, 'documents.yaml'), fixture)
+    const stdout = await command(
+      process.env.RSTACK_DOCUMENTSCTL_BIN,
+      ['check', root, '--format', 'json'],
+    )
+    const report = JSON.parse(stdout)
+    assert.equal(report.ok, true)
+    assert.equal(report.status, 'complete')
+    assert.deepEqual(report.diagnostics, [])
+  }
 })

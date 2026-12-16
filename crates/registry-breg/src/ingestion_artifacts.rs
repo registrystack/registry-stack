@@ -75,6 +75,13 @@ pub(crate) fn append_openapi<'a>(
                 .map(String::as_str)
                 .collect(),
             OpenApiAccessProfiles::Selected(profile_id) => vec![profile_id],
+            OpenApiAccessProfiles::Admitted(profiles) => entry
+                .route
+                .access_profiles
+                .iter()
+                .filter(|id| profiles.iter().any(|profile| profile == *id))
+                .map(String::as_str)
+                .collect(),
         };
         if profile_ids.is_empty() {
             continue;
@@ -140,11 +147,8 @@ pub(crate) fn append_openapi<'a>(
                 .as_object_mut()
                 .expect("ingestion OpenAPI operation is an object");
             match entry.access_profiles {
-                OpenApiAccessProfiles::All => {
-                    map.insert(
-                        "x-registry-accessProfiles".to_owned(),
-                        json!(entry.route.access_profiles),
-                    );
+                OpenApiAccessProfiles::All | OpenApiAccessProfiles::Admitted(_) => {
+                    map.insert("x-registry-accessProfiles".to_owned(), json!(profile_ids));
                 }
                 OpenApiAccessProfiles::Selected(profile) => {
                     map.insert("x-registry-accessProfile".to_owned(), json!(profile));
@@ -920,5 +924,308 @@ pub(crate) mod test_support {
     fn schema_parity_helper_rejects_two_missing_schemas() {
         let empty = Map::new();
         assert_schemas_present_and_equal(&empty, &empty, &["MissingSchema"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{
+        assert_ingestion_routes, chunk_item_one_of, compile_entry_project, has_reason_problem,
+        ingestion_operations, profile_spec, reason_header,
+    };
+    use super::*;
+    use crate::model::CompiledRegistry;
+
+    fn emit_entry(
+        registry: &CompiledRegistry,
+        operation: Operation,
+        access_profiles: OpenApiAccessProfiles<'_>,
+    ) -> Value {
+        let entity = &registry.entities()["entry"];
+        let route = registry
+            .routes()
+            .routes
+            .iter()
+            .find(|route| route.entity_id == "entry" && route.operation == operation)
+            .expect("compiled entry route");
+        let (mut paths, mut schemas) = (Map::new(), Map::new());
+        append_openapi(
+            [IngestionOpenApiEntry {
+                entity,
+                route,
+                access_profiles,
+            }],
+            &mut paths,
+            &mut schemas,
+        );
+        json!({"paths": paths, "components": {"schemas": schemas}})
+    }
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn assert_no_statement_headers(operation: &Value) {
+        for parameter in operation["parameters"].as_array().unwrap() {
+            let name = parameter["name"].as_str().unwrap();
+            assert!(
+                !matches!(
+                    name,
+                    "Registry-Acting-For"
+                        | "Registry-Acting-For-Actor"
+                        | "Registry-Run-Id"
+                        | "Registry-Run-Step"
+                        | "Registry-Run-Attempt"
+                ),
+                "ingestion operation must not advertise {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn admitted_batch_subset_narrows_profiles_reason_flags_operations_and_omits_statement_headers()
+    {
+        let registry = compile_entry_project(
+            Some((4, 8192)),
+            &[("label", true), ("note", false), ("extra", false)],
+            [
+                (
+                    "creator-plain",
+                    profile_spec(
+                        true,
+                        &["create", "get", "batch"],
+                        &["label"],
+                        &["label"],
+                        false,
+                    ),
+                ),
+                (
+                    "creator-reason",
+                    profile_spec(false, &["create", "batch"], &[], &["label", "note"], true),
+                ),
+                (
+                    "patcher-plain",
+                    profile_spec(
+                        false,
+                        &["patch", "get", "batch"],
+                        &["label", "note"],
+                        &["note"],
+                        false,
+                    ),
+                ),
+                (
+                    "patcher-reason",
+                    profile_spec(
+                        false,
+                        &["patch", "get", "batch"],
+                        &["label", "note", "extra"],
+                        &["extra"],
+                        true,
+                    ),
+                ),
+                (
+                    "reader",
+                    profile_spec(false, &["get", "list"], &["label"], &[], true),
+                ),
+            ],
+        );
+
+        // 1. Plain subset: neither admitted profile requires a reason even though unadmitted ones do.
+        let plain_admitted = owned(&["patcher-plain", "creator-plain"]);
+        let plain_doc = emit_entry(
+            &registry,
+            Operation::Batch,
+            OpenApiAccessProfiles::Admitted(&plain_admitted),
+        );
+        assert_ingestion_routes(
+            &plain_doc,
+            "entries",
+            "entry",
+            &["creator-plain", "patcher-plain"],
+        );
+        for (_, _, op) in ingestion_operations(&plain_doc) {
+            let is_chunk = op["x-registry-operation"] == "ingestionSubmitChunk";
+            assert_eq!(reason_header(op), is_chunk.then_some(("header", false)));
+            assert!(!has_reason_problem(op));
+            assert_no_statement_headers(op);
+        }
+        let plain_submit =
+            &plain_doc["paths"]["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+        let plain_items = chunk_item_one_of(plain_submit);
+        assert_eq!(plain_items.len(), 2);
+        assert_eq!(plain_items[0]["properties"]["operation"]["const"], "create");
+        assert_eq!(plain_items[1]["properties"]["operation"]["const"], "patch");
+        let add_branch = &plain_items[1]["properties"]["patch"]["items"]["oneOf"][0];
+        assert_eq!(add_branch["properties"]["op"]["const"], "add");
+        assert_eq!(
+            add_branch["properties"]["path"]["enum"],
+            json!(["/data/note"])
+        );
+
+        // 2. Mixed-reason, create-only subset: optional reason header + 400 problem, no patch shape.
+        let mixed_admitted = owned(&["creator-plain", "creator-reason"]);
+        let mixed_doc = emit_entry(
+            &registry,
+            Operation::Batch,
+            OpenApiAccessProfiles::Admitted(&mixed_admitted),
+        );
+        assert_ingestion_routes(
+            &mixed_doc,
+            "entries",
+            "entry",
+            &["creator-plain", "creator-reason"],
+        );
+        for (_, _, op) in ingestion_operations(&mixed_doc) {
+            assert_eq!(reason_header(op), Some(("header", false)));
+            assert!(has_reason_problem(op));
+            assert_no_statement_headers(op);
+        }
+        let mixed_submit =
+            &mixed_doc["paths"]["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+        let mixed_items = chunk_item_one_of(mixed_submit);
+        assert_eq!(mixed_items.len(), 1);
+        assert_eq!(mixed_items[0]["properties"]["operation"]["const"], "create");
+
+        // 3. All-reason subset: required reason header + 400 problem on every ingestion operation.
+        let reason_admitted = owned(&["creator-reason", "patcher-reason"]);
+        let reason_doc = emit_entry(
+            &registry,
+            Operation::Batch,
+            OpenApiAccessProfiles::Admitted(&reason_admitted),
+        );
+        assert_ingestion_routes(
+            &reason_doc,
+            "entries",
+            "entry",
+            &["creator-reason", "patcher-reason"],
+        );
+        for (_, _, op) in ingestion_operations(&reason_doc) {
+            assert_eq!(reason_header(op), Some(("header", true)));
+            assert!(has_reason_problem(op));
+            assert_no_statement_headers(op);
+        }
+
+        // 4. Non-route and unknown profiles are excluded without widening access or reason flags.
+        let filtered_admitted = owned(&["patcher-plain", "reader", "unknown"]);
+        let filtered_doc = emit_entry(
+            &registry,
+            Operation::Batch,
+            OpenApiAccessProfiles::Admitted(&filtered_admitted),
+        );
+        assert_ingestion_routes(&filtered_doc, "entries", "entry", &["patcher-plain"]);
+        for (_, _, op) in ingestion_operations(&filtered_doc) {
+            let is_chunk = op["x-registry-operation"] == "ingestionSubmitChunk";
+            assert_eq!(reason_header(op), is_chunk.then_some(("header", false)));
+            assert!(!has_reason_problem(op));
+            assert_no_statement_headers(op);
+        }
+        let filtered_submit =
+            &filtered_doc["paths"]["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+        let filtered_items = chunk_item_one_of(filtered_submit);
+        assert_eq!(filtered_items.len(), 1);
+        assert_eq!(
+            filtered_items[0]["properties"]["operation"]["const"],
+            "patch"
+        );
+
+        // 5. Empty or disjoint admitted sets advertise neither routes nor ingestion schemas.
+        for excluded in [owned(&[]), owned(&["reader", "unknown"])] {
+            let empty_doc = emit_entry(
+                &registry,
+                Operation::Batch,
+                OpenApiAccessProfiles::Admitted(&excluded),
+            );
+            assert!(empty_doc["paths"].as_object().unwrap().is_empty());
+            assert!(empty_doc["components"]["schemas"]
+                .as_object()
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn admitted_import_subset_narrows_writable_fields_and_profiles() {
+        let registry = compile_entry_project(
+            Some((5, 8192)),
+            &[("label", true), ("note", false), ("extra", false)],
+            [
+                (
+                    "loader-a",
+                    profile_spec(true, &["import"], &[], &["label"], false),
+                ),
+                (
+                    "loader-b",
+                    profile_spec(false, &["import"], &[], &["label", "note"], false),
+                ),
+                (
+                    "loader-c",
+                    profile_spec(false, &["import"], &[], &["label", "extra"], false),
+                ),
+            ],
+        );
+
+        let admitted = owned(&["loader-b", "loader-a"]);
+        let doc = emit_entry(
+            &registry,
+            Operation::Import,
+            OpenApiAccessProfiles::Admitted(&admitted),
+        );
+        assert_ingestion_routes(&doc, "entries", "entry", &["loader-a", "loader-b"]);
+        for (_, _, op) in ingestion_operations(&doc) {
+            assert_eq!(reason_header(op), None);
+            assert!(!has_reason_problem(op));
+            assert_no_statement_headers(op);
+        }
+        let props: BTreeSet<&str> = doc["components"]["schemas"]["entry-import-input"]
+            ["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(props, BTreeSet::from(["label", "note"]));
+    }
+
+    #[test]
+    fn selected_profile_retains_singular_extension_without_statement_headers() {
+        let registry = compile_entry_project(
+            Some((4, 8192)),
+            &[("label", true), ("note", false)],
+            [
+                (
+                    "creator-reason",
+                    profile_spec(true, &["create", "batch"], &[], &["label"], true),
+                ),
+                (
+                    "patcher-plain",
+                    profile_spec(
+                        false,
+                        &["patch", "get", "batch"],
+                        &["label", "note"],
+                        &["note"],
+                        false,
+                    ),
+                ),
+            ],
+        );
+
+        let doc = emit_entry(
+            &registry,
+            Operation::Batch,
+            OpenApiAccessProfiles::Selected("creator-reason"),
+        );
+        let ops = ingestion_operations(&doc);
+        assert_eq!(ops.len(), 6);
+        for (_, _, op) in ops {
+            assert_eq!(op["x-registry-accessProfile"], "creator-reason");
+            assert!(op.get("x-registry-accessProfiles").is_none());
+            assert_eq!(reason_header(op), Some(("header", true)));
+            assert!(has_reason_problem(op));
+            assert_no_statement_headers(op);
+        }
+        let submit = &doc["paths"]["/v1/records/entries/ingestion-runs/{run_id}/chunks"]["post"];
+        let items = chunk_item_one_of(submit);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["properties"]["operation"]["const"], "create");
     }
 }

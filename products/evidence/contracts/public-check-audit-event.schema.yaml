@@ -31,6 +31,11 @@ properties:
   eventId: {type: string, format: uri, maxLength: 512}
   occurredAt: {type: string, format: date-time}
   operation: {type: string, minLength: 16, maxLength: 128}
+  traceId:
+    description: Server-minted trace identifier returned in the HTTP response. Offline and historical records omit it.
+    type: string
+    pattern: '^[0-9a-f]{32}$'
+    not: {const: '00000000000000000000000000000000'}
   phase: {enum: [access-attempt, disclosure-release, denial, transient-failure]}
   requirement: {type: string, format: uri, maxLength: 512}
   bundleRevision: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
@@ -85,6 +90,8 @@ properties:
     items: {type: string, format: uri, maxLength: 512}
   safeErrorCategory: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
   durationMilliseconds: {type: integer, minimum: 0, maximum: 86400000}
+if: {required: [traceId]}
+then: {properties: {phase: {const: access-attempt}}}
 oneOf:
   - title: Source access attempt
     required: [executionBounds]

@@ -55,12 +55,13 @@ fn uses_current_record_profiles_and_their_exact_scope_union() {
         "statisticalDatasets",
         "externalViews",
         "refreshExternalProjections",
+        "mandateChecks",
         "routes",
         "claimContractError",
     ] {
         let mut malformed = report.clone();
         malformed.as_object_mut().unwrap().remove(member);
-        assert_eq!(check(&malformed), Err(Error::BregReport));
+        assert_eq!(check(&malformed), Err(Error::BregReport), "{member}");
     }
     let mut old = report;
     old["apiVersion"] = json!("id.registrystack.org/formats/breg/access-explanation/v1");
@@ -345,6 +346,294 @@ fn public_breg_lists_distinguish_search_and_browse_grants_and_parse_minimum_leng
         }
         assert_eq!(check(&malformed), Err(Error::BregReport), "{invalid}");
     }
+}
+
+#[test]
+fn mandate_checks_follow_the_public_ceiling_and_scope_exclusivity() {
+    let report = breg();
+    let mandate_check = |profile_id: &str, clients: Value, scopes: Value| {
+        json!({
+            "profileId": profile_id,
+            "resources": ["guardianship"],
+            "actorKind": "service",
+            "requesterClients": clients,
+            "principalClaim": "sub",
+            "requiredScopes": scopes,
+            "requiredPurposes": ["delivery"]
+        })
+    };
+
+    // Selected profile with mandateChecks is refused.
+    let mut selected = report.clone();
+    selected["mandateChecks"] = json!([mandate_check(
+        "facility-reader",
+        json!([CLIENT]),
+        json!(["registry:facility:read"]),
+    )]);
+    let err = check(&selected).unwrap_err();
+    assert!(matches!(err, Error::BregMandateChecks(ref id) if id.as_str() == "facility-reader"));
+    assert_eq!(
+        err.to_string(),
+        "BReg profile facility-reader permits mandate checks"
+    );
+
+    // Selected profile with only mandateChecks (no Record grant) gets the named mandate refusal
+    // rather than UnknownBregProfile, while an unknown profile still returns UnknownBregProfile.
+    let mut selected_mandate_only = report.clone();
+    selected_mandate_only["mandateChecks"] = json!([mandate_check(
+        "document-store-mandates",
+        json!([CLIENT]),
+        json!(["mandates:verify"]),
+    )]);
+    let err = check_breg_profiles(
+        &selected_mandate_only,
+        &["document-store-mandates".into()],
+        CLIENT,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, Error::BregMandateChecks(ref id) if id.as_str() == "document-store-mandates")
+    );
+    assert_eq!(
+        err.to_string(),
+        "BReg profile document-store-mandates permits mandate checks"
+    );
+    assert!(matches!(
+        check_breg_profiles(&selected_mandate_only, &["typo".into()], CLIENT),
+        Err(Error::UnknownBregProfile(ref id)) if id == "typo"
+    ));
+
+    // Unselected profile with mandateChecks reachable by the public client's scopes is refused,
+    // without assuming requiredPurposes narrows it.
+    let mut reachable = report.clone();
+    reachable["mandateChecks"] = json!([mandate_check(
+        "mandate-verifier",
+        json!([CLIENT]),
+        json!(["registry:facility:read"]),
+    )]);
+    let err = check(&reachable).unwrap_err();
+    assert!(matches!(err, Error::BregMandateChecks(ref id) if id.as_str() == "mandate-verifier"));
+    assert_eq!(
+        err.to_string(),
+        "BReg profile mandate-verifier permits mandate checks"
+    );
+
+    // Reachable non-selected profile with both Record and mandateChecks grants for the same client
+    // gets the named mandate refusal rather than BregAlternateProfile.
+    let mut reachable_record_and_mandate = report.clone();
+    reachable_record_and_mandate["recordTypes"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "alternate-mandate-reader",
+            "actorKind": "service",
+            "requesterClients": [CLIENT],
+            "requiredScopes": ["registry:facility:read"],
+            "operations": ["get", "list"],
+            "allowCount": false,
+            "allowDataExport": false,
+            "revisionAccess": false
+        }));
+    reachable_record_and_mandate["mandateChecks"] = json!([mandate_check(
+        "alternate-mandate-reader",
+        json!([CLIENT]),
+        json!(["registry:facility:read"]),
+    )]);
+    let err = check(&reachable_record_and_mandate).unwrap_err();
+    assert!(
+        matches!(err, Error::BregMandateChecks(ref id) if id.as_str() == "alternate-mandate-reader")
+    );
+    assert_eq!(
+        err.to_string(),
+        "BReg profile alternate-mandate-reader permits mandate checks"
+    );
+
+    // Unrestricted requesterClients and empty requiredScopes are also reachable.
+    let mut open = report.clone();
+    open["mandateChecks"] = json!([mandate_check("open-mandate-verifier", json!([]), json!([]))]);
+    let err = check(&open).unwrap_err();
+    assert!(
+        matches!(err, Error::BregMandateChecks(ref id) if id.as_str() == "open-mandate-verifier")
+    );
+    assert_eq!(
+        err.to_string(),
+        "BReg profile open-mandate-verifier permits mandate checks"
+    );
+
+    // Disjoint client but overlapping scope still triggers scope exclusivity against non-selected
+    // mandateChecks profiles.
+    let mut shared_scope = report.clone();
+    shared_scope["mandateChecks"] = json!([mandate_check(
+        "mandate-verifier",
+        json!(["documents-service"]),
+        json!(["registry:facility:read"]),
+    )]);
+    match check(&shared_scope) {
+        Err(Error::BregScope { profiles, lists }) => {
+            assert_eq!(
+                profiles.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+                vec!["facility-reader"]
+            );
+            assert!(!lists.is_empty());
+        }
+        other => panic!("expected BregScope, got {other:?}"),
+    }
+
+    // Adding a dedicated public scope allows an overlapping scope on a disjoint client.
+    let mut overlap_with_dedicated = shared_scope;
+    for record in overlap_with_dedicated["recordTypes"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" {
+                profile["requiredScopes"] =
+                    json!(["registry:facility:read", "registry:facility:public"]);
+            }
+        }
+    }
+    let checked = check(&overlap_with_dedicated).unwrap();
+    assert_eq!(
+        checked.scopes,
+        BTreeSet::from([
+            "registry:facility:read".into(),
+            "registry:facility:public".into(),
+        ])
+    );
+
+    // Disjoint scopes and disjoint client pass, as do disjoint scopes on an unrestricted client
+    // or empty scopes on a disjoint client.
+    for (clients, scopes) in [
+        (json!(["documents-service"]), json!(["mandates:check"])),
+        (json!([]), json!(["mandates:check"])),
+        (json!(["documents-service"]), json!([])),
+    ] {
+        let mut disjoint = report.clone();
+        disjoint["mandateChecks"] = json!([mandate_check("mandate-verifier", clients, scopes)]);
+        assert!(check(&disjoint).is_ok());
+    }
+
+    // Empty resources or missing mandateChecks fail closed as an incomplete report.
+    let mut empty_resources = report.clone();
+    empty_resources["mandateChecks"] = json!([{
+        "profileId": "mandate-verifier",
+        "resources": [],
+        "actorKind": "service",
+        "requesterClients": ["documents-service"],
+        "principalClaim": "sub",
+        "requiredScopes": ["mandates:check"],
+        "requiredPurposes": []
+    }]);
+    assert_eq!(check(&empty_resources), Err(Error::BregReport));
+
+    let mut missing = report;
+    missing.as_object_mut().unwrap().remove("mandateChecks");
+    let err = check(&missing).unwrap_err();
+    assert_eq!(err, Error::BregReport);
+    assert_eq!(
+        err.to_string(),
+        "BReg did not report complete access authority in its current access explanation"
+    );
+}
+
+#[test]
+fn stated_actor_grants_are_refused_while_own_membership_reads_stay_allowed() {
+    let membership_boundary = json!([{
+        "field": "operator",
+        "membershipRecordType": "membership",
+        "membershipKeyField": "operator",
+        "principalField": "member",
+        "activeField": "active"
+    }]);
+
+    // Selected profile with a compiled grant actingFor is refused.
+    let mut stated = breg();
+    for record in stated["recordTypes"].as_array_mut().unwrap() {
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" {
+                profile["actingFor"] = json!({"sourceLabel": "permits-procedure"});
+                profile["membershipBoundaries"] = membership_boundary.clone();
+            }
+        }
+    }
+    let err = check(&stated).unwrap_err();
+    assert!(matches!(err, Error::BregStatedActor(ref id) if id.as_str() == "facility-reader"));
+    assert_eq!(
+        err.to_string(),
+        "BReg profile facility-reader accepts a stated actor"
+    );
+
+    // Malformed actingFor on a compiled Record grant (such as rowReach.actingFor metadata shape)
+    // is refused as an incomplete report.
+    let mut malformed = breg();
+    for record in malformed["recordTypes"].as_array_mut().unwrap() {
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" {
+                profile["actingFor"] = json!({"keyRecordTypes": ["operator"], "usable": true});
+            }
+        }
+    }
+    assert_eq!(check(&malformed), Err(Error::BregReport));
+
+    // Own membership-bound ordinary reads remain allowed even when rowReach reports the unrelated
+    // rowReach.actingFor metadata for the same profile.
+    let mut own_membership = breg();
+    for record in own_membership["recordTypes"].as_array_mut().unwrap() {
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" {
+                profile["membershipBoundaries"] = membership_boundary.clone();
+            }
+        }
+    }
+    own_membership["rowReach"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType": "facility",
+            "profile": "facility-reader",
+            "sourcePath": "project.accessProfiles[id=facility-reader].permissions.records[recordType=facility]",
+            "surface": "record",
+            "rows": "membership",
+            "rowBoundaries": [],
+            "membershipBoundaries": membership_boundary,
+            "actingFor": {"keyRecordTypes": ["operator"], "usable": true},
+            "ownerOnly": false
+        }));
+    let checked = check(&own_membership).unwrap();
+    assert_eq!(
+        checked.scopes,
+        BTreeSet::from(["registry:facility:read".into()])
+    );
+
+    // An unselected stating profile reachable by the public token is refused as an alternate
+    // profile; one with a disjoint client and scope passes.
+    let mut unselected_stated = breg();
+    unselected_stated["recordTypes"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "coordinator-for-guardians",
+            "actorKind": "service",
+            "requesterClients": [CLIENT],
+            "requiredScopes": ["registry:facility:read"],
+            "actingFor": {"sourceLabel": "permits-procedure"},
+            "operations": ["get", "list"],
+            "allowCount": false,
+            "allowDataExport": false,
+            "revisionAccess": false
+        }));
+    assert!(matches!(
+        check(&unselected_stated),
+        Err(Error::BregAlternateProfile(_))
+    ));
+    let added = unselected_stated["recordTypes"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    added["requesterClients"] = json!(["coordinator-permits"]);
+    added["requiredScopes"] = json!(["registry:facility:stated"]);
+    assert!(check(&unselected_stated).is_ok());
 }
 
 #[test]

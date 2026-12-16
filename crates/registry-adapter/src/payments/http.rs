@@ -15,9 +15,9 @@ use super::{
     provider_mapping::{PaymentMappingProgram, PaymentMappingRegistry},
     registry::BregBridge,
     service::{PaymentFailure, PaymentService, SyntheticProvider},
-    store::{migrate, PaymentStore},
+    store::{migrate, PaymentStore, RequestAudit},
 };
-use crate::serve::{Authenticator, Caller, CallerRefusal, ServeError};
+use crate::serve::{Authenticator, Caller, CallerRefusal, RequestRefusal, ServeError};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
@@ -25,7 +25,7 @@ use axum::{
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use registry_adapter_core::AdapterRuntimeConfig;
 use registry_payment_protocol::{
@@ -37,6 +37,8 @@ use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote};
 use registry_platform_config::{
     RuntimeConfigLoader, RuntimeEnvelope, SecretProvider, SecretResolver,
 };
+use registry_platform_httpsec::{TraceContext, TraceId};
+use registry_platform_oidc::call_context::CALL_CONTEXT_INVALID_CODE;
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     collections::BTreeMap,
@@ -506,6 +508,7 @@ fn payment_router(state: Arc<HttpState>) -> Router {
             post(record_provider_confirmation),
         )
         .layer(DefaultBodyLimit::max(MAX_PAYMENT_BODY_BYTES))
+        .layer(middleware::from_fn(payment_trace))
         .layer(middleware::from_fn_with_state(
             crate::metrics::refusal_recorder(),
             crate::metrics::record_refusals,
@@ -587,29 +590,70 @@ pub async fn run_only(
         .map_err(|_| refused("payment listener stopped"))
 }
 
-async fn caller(state: &HttpState, headers: &HeaderMap) -> Result<Caller, HttpError> {
-    let mut values = headers.get_all("authorization").iter();
-    let value = match (values.next(), values.next()) {
-        (Some(value), None) => value.to_str().ok(),
-        (None, _) => {
-            return Err(HttpError::refused(
-                Error::Unauthenticated,
-                FailedCheck::CredentialMissing,
-            ))
-        }
-        _ => None,
-    }
-    .ok_or(HttpError::refused(
-        Error::Unauthenticated,
-        FailedCheck::CredentialMalformed,
-    ))?;
-    let bearer = registry_platform_authcommon::parse_bearer_token(value)
-        .map_err(|error| HttpError::refused(Error::Unauthenticated, error.failed_check()))?;
-    state
+async fn caller(
+    state: &HttpState,
+    headers: &HeaderMap,
+    trace_id: TraceId,
+) -> Result<(Caller, RequestAudit), HttpError> {
+    let recorder = crate::metrics::refusal_recorder();
+    let (caller, context) = state
         .authenticator
-        .authenticate(bearer)
-        .await
-        .map_err(caller_refusal_error)
+        .authenticate_request(headers, &recorder)
+        .await?;
+    let call_context = if let Some(context) = context {
+        let invalid = |reason: &'static str| {
+            if let Some(line) = recorder.record(FailedCheck::TokenClaims) {
+                tracing::info!(
+                    decision = "refused",
+                    failed_check = line.failed_check,
+                    suppressed = line.suppressed,
+                    code = CALL_CONTEXT_INVALID_CODE,
+                    reason,
+                    "request refused"
+                );
+            }
+            HttpError::from(RequestRefusal::InvalidContext)
+        };
+        let audit = context
+            .to_audit(None)
+            .map_err(|_| invalid("invalid audit fields"))?;
+        let audit = serde_json::json!(audit);
+        // The column bounds jsonb::text. For this flat object PostgreSQL adds
+        // one space per colon and comma. Refuse before any payment effect.
+        let fields = audit
+            .as_object()
+            .ok_or_else(|| invalid("invalid audit fields"))?
+            .len();
+        if audit.to_string().len() + 2 * fields - 1 > 4096 {
+            return Err(invalid("payment audit context exceeds 4096 bytes"));
+        }
+        Some(audit)
+    } else {
+        None
+    };
+    Ok((
+        caller,
+        RequestAudit {
+            call_context,
+            trace_id,
+        },
+    ))
+}
+
+impl From<RequestRefusal> for HttpError {
+    fn from(refusal: RequestRefusal) -> Self {
+        match refusal {
+            RequestRefusal::Bearer(error) => caller_refusal_error(error),
+            // The verifier already recorded the check. A note here would both
+            // count it twice and disclose it in the development body.
+            RequestRefusal::InvalidContext => Self::plain(Error::InvalidRequest),
+            RequestRefusal::ActingForUnsupported(error) => Self {
+                code: Error::Forbidden,
+                check: Some(RefusalNote::new(error.failed_check()).with_remedy(error.code())),
+                declared: None,
+            },
+        }
+    }
 }
 
 /// Map any failed check to its payment HTTP refusal code through the shared
@@ -640,7 +684,10 @@ fn caller_refusal_error(error: CallerRefusal) -> HttpError {
 
 #[cfg(test)]
 pub(crate) fn corpus_refusal(refusal: CallerRefusal) -> Response {
-    caller_refusal_error(refusal).into_response()
+    // The token corpus renders directly, outside the payment router.
+    let mut response = caller_refusal_error(refusal).into_response();
+    TraceContext::server_created().apply(response.headers_mut());
+    response
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, HttpError> {
@@ -683,17 +730,16 @@ async fn request(
     RoutePath(connection): RoutePath<String>,
     uri: Uri,
     headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
     bytes: Bytes,
 ) -> Result<Response, HttpError> {
-    let caller = caller(&state, &headers).await?;
+    let (caller, audit) = caller(&state, &headers, trace).await?;
     let request: RequestCollection = body(&headers, &uri, &bytes)?;
     let key = single_header(&headers, "idempotency-key")?;
-    let result = state
-        .service
-        .request(&connection, &caller, key, &request)
-        .await;
+    let service = state.service.for_request(&audit);
+    let result = service.request(&connection, &caller, key, &request).await;
     finish(
-        &state,
+        &service,
         &caller,
         "request",
         audited_attempt(&result),
@@ -708,17 +754,18 @@ async fn request_receipt(
     RoutePath(connection): RoutePath<String>,
     uri: Uri,
     headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
     bytes: Bytes,
 ) -> Result<Response, HttpError> {
-    let caller = caller(&state, &headers).await?;
+    let (caller, audit) = caller(&state, &headers, trace).await?;
     let request: RequestCollection = body(&headers, &uri, &bytes)?;
     let key = single_header(&headers, "idempotency-key")?;
-    let result = state
-        .service
+    let service = state.service.for_request(&audit);
+    let result = service
         .request_receipt(&connection, &caller, key, &request)
         .await;
     finish(
-        &state,
+        &service,
         &caller,
         "request-receipt",
         audited_attempt(&result),
@@ -733,16 +780,18 @@ async fn read(
     RoutePath((connection, id)): RoutePath<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
     bytes: Bytes,
 ) -> Result<Response, HttpError> {
-    let caller = caller(&state, &headers).await?;
+    let (caller, audit) = caller(&state, &headers, trace).await?;
     if uri.query().is_some() || !bytes.is_empty() {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
     let id = collection(&id)?;
-    let result = state.service.read(&connection, &caller, id).await;
+    let service = state.service.for_request(&audit);
+    let result = service.read(&connection, &caller, id).await;
     finish(
-        &state,
+        &service,
         &caller,
         "read",
         Some(id),
@@ -757,21 +806,20 @@ async fn record_receipt(
     RoutePath((connection, id)): RoutePath<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
     bytes: Bytes,
 ) -> Result<Response, HttpError> {
-    let caller = caller(&state, &headers).await?;
+    let (caller, audit) = caller(&state, &headers, trace).await?;
     let id = collection(&id)?;
     let request: RecordReceipt = body(&headers, &uri, &bytes)?;
     if request.collection_id != id {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
     let key = single_header(&headers, "idempotency-key")?;
-    let result = state
-        .service
-        .record_receipt(&connection, &caller, key, id)
-        .await;
+    let service = state.service.for_request(&audit);
+    let result = service.record_receipt(&connection, &caller, key, id).await;
     finish(
-        &state,
+        &service,
         &caller,
         "record-receipt",
         Some(id),
@@ -786,6 +834,7 @@ async fn g2p_connection<'a>(
     state: &'a HttpState,
     id: &str,
     caller: &Caller,
+    audit: &RequestAudit,
     operation: &str,
 ) -> Result<&'a G2pConnection, HttpError> {
     let selected = state
@@ -812,6 +861,7 @@ async fn g2p_connection<'a>(
     if let Err(failure) = &selected {
         state
             .service
+            .for_request(audit)
             .audit_access(caller, operation, None, Some(failure.code))
             .await
             .map_err(|_| HttpError::plain(Error::Unavailable))?;
@@ -896,9 +946,10 @@ async fn request_disbursement(
     RoutePath(connection): RoutePath<String>,
     uri: Uri,
     headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
     bytes: Bytes,
 ) -> Result<Response, HttpError> {
-    let caller = caller(&state, &headers).await?;
+    let (caller, audit) = caller(&state, &headers, trace).await?;
     let request: RequestDisbursement = body(&headers, &uri, &bytes)?;
     request
         .validate()
@@ -907,9 +958,11 @@ async fn request_disbursement(
     if !super::config::text(key, 128) {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
-    let selected = g2p_connection(&state, &connection, &caller, "request-disbursement").await?;
+    let selected =
+        g2p_connection(&state, &connection, &caller, &audit, "request-disbursement").await?;
     let result = state
         .g2p
+        .for_request(&audit)
         .request_disbursement(
             &connection,
             &g2p_principal(&caller).map_err(HttpError::plain)?,
@@ -923,7 +976,7 @@ async fn request_disbursement(
         .map_err(g2p_error)
         .and_then(|attempt| disbursement_accepted(&attempt).map_err(PaymentFailure::from));
     finish(
-        &state,
+        &state.service.for_request(&audit),
         &caller,
         "request-disbursement",
         audited_attempt(&result),
@@ -939,9 +992,10 @@ async fn disbursement_receipt(
     RoutePath(connection): RoutePath<String>,
     uri: Uri,
     headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
     bytes: Bytes,
 ) -> Result<Response, HttpError> {
-    let caller = caller(&state, &headers).await?;
+    let (caller, audit) = caller(&state, &headers, trace).await?;
     let request: RequestDisbursement = body(&headers, &uri, &bytes)?;
     request
         .validate()
@@ -950,9 +1004,17 @@ async fn disbursement_receipt(
     if !super::config::text(key, 128) {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
-    g2p_connection(&state, &connection, &caller, "request-disbursement-receipt").await?;
+    g2p_connection(
+        &state,
+        &connection,
+        &caller,
+        &audit,
+        "request-disbursement-receipt",
+    )
+    .await?;
     let result = state
         .g2p
+        .for_request(&audit)
         .request_receipt(
             &connection,
             &g2p_principal(&caller).map_err(HttpError::plain)?,
@@ -964,7 +1026,7 @@ async fn disbursement_receipt(
         .map_err(g2p_error)
         .and_then(|attempt| disbursement_accepted(&attempt).map_err(PaymentFailure::from));
     finish(
-        &state,
+        &state.service.for_request(&audit),
         &caller,
         "request-disbursement-receipt",
         audited_attempt(&result),
@@ -980,16 +1042,18 @@ async fn read_disbursement(
     RoutePath((connection, id)): RoutePath<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
     bytes: Bytes,
 ) -> Result<Response, HttpError> {
-    let caller = caller(&state, &headers).await?;
+    let (caller, audit) = caller(&state, &headers, trace).await?;
     if uri.query().is_some() || !bytes.is_empty() {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
-    g2p_connection(&state, &connection, &caller, "read-disbursement").await?;
+    g2p_connection(&state, &connection, &caller, &audit, "read-disbursement").await?;
     let id = collection(&id)?;
     let result = state
         .g2p
+        .for_request(&audit)
         .disbursement_status(
             &connection,
             &g2p_principal(&caller).map_err(HttpError::plain)?,
@@ -999,7 +1063,7 @@ async fn read_disbursement(
         .map_err(g2p_error)
         .and_then(|attempt| disbursement_status(&attempt).map_err(PaymentFailure::from));
     finish(
-        &state,
+        &state.service.for_request(&audit),
         &caller,
         "read-disbursement",
         Some(id),
@@ -1015,9 +1079,10 @@ async fn record_provider_confirmation(
     RoutePath((connection, id)): RoutePath<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
     bytes: Bytes,
 ) -> Result<Response, HttpError> {
-    let caller = caller(&state, &headers).await?;
+    let (caller, audit) = caller(&state, &headers, trace).await?;
     let id = collection(&id)?;
     let request: RecordProviderConfirmation = body(&headers, &uri, &bytes)?;
     if request.disbursement_id != id {
@@ -1027,9 +1092,17 @@ async fn record_provider_confirmation(
     if !super::config::text(key, 128) {
         return Err(HttpError::plain(Error::InvalidRequest));
     }
-    g2p_connection(&state, &connection, &caller, "record-provider-confirmation").await?;
+    g2p_connection(
+        &state,
+        &connection,
+        &caller,
+        &audit,
+        "record-provider-confirmation",
+    )
+    .await?;
     let result = state
         .g2p
+        .for_request(&audit)
         .record_provider_confirmation(
             &connection,
             &g2p_principal(&caller).map_err(HttpError::plain)?,
@@ -1058,7 +1131,7 @@ async fn record_provider_confirmation(
             Ok(confirmation)
         });
     finish(
-        &state,
+        &state.service.for_request(&audit),
         &caller,
         "record-provider-confirmation",
         Some(id),
@@ -1069,9 +1142,8 @@ async fn record_provider_confirmation(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn finish<T: Serialize>(
-    state: &HttpState,
+    service: &PaymentService,
     caller: &Caller,
     operation: &str,
     id: Option<Uuid>,
@@ -1079,8 +1151,7 @@ async fn finish<T: Serialize>(
     status: StatusCode,
     result: Result<T, PaymentFailure>,
 ) -> Result<Response, HttpError> {
-    state
-        .service
+    service
         .audit_access(
             caller,
             operation,
@@ -1132,6 +1203,7 @@ impl HttpError {
             declared: None,
         }
     }
+    #[cfg(test)]
     fn refused(code: Error, check: FailedCheck) -> Self {
         Self {
             code,
@@ -1175,16 +1247,27 @@ impl IntoResponse for HttpError {
         headers(response)
     }
 }
+
+// Only payment answers carry a trace. Leave routing and extractor rejections unchanged.
+#[derive(Clone, Copy)]
+struct PaymentResponse;
+
+async fn payment_trace(mut request: axum::extract::Request, next: middleware::Next) -> Response {
+    let trace = TraceContext::from_headers(request.headers());
+    request.extensions_mut().insert(trace.trace_id.clone());
+    let mut response = next.run(request).await;
+    if response
+        .extensions_mut()
+        .remove::<PaymentResponse>()
+        .is_some()
+    {
+        trace.apply(response.headers_mut());
+    }
+    response
+}
+
 fn headers(mut response: Response) -> Response {
-    let trace = format!(
-        "00-{}-{}-00",
-        Uuid::new_v4().simple(),
-        &Uuid::new_v4().simple().to_string()[..16]
-    );
-    response.headers_mut().insert(
-        "traceparent",
-        HeaderValue::from_str(&trace).expect("UUID hex produces a valid trace header"),
-    );
+    response.extensions_mut().insert(PaymentResponse);
     response
         .headers_mut()
         .insert("cache-control", HeaderValue::from_static("no-store"));
@@ -1207,8 +1290,10 @@ mod tests {
 
     #[test]
     fn a_401_carries_a_bearer_challenge() {
-        let response = HttpError::refused(Error::Unauthenticated, FailedCheck::CredentialMissing)
-            .into_response();
+        let response = corpus_refusal(CallerRefusal::unauthenticated(
+            FailedCheck::CredentialMissing,
+        ));
+        registry_platform_httpsec::response_trace_id(response.headers()).expect("payment trace");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             response.headers().get(axum::http::header::WWW_AUTHENTICATE),
@@ -1338,10 +1423,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn payment_bearer_parsing_accepts_case_insensitive_scheme_and_rejects_malformed_shapes() {
-        let (auth, staff, _) =
-            crate::serve::tests::issuer_fixture(serde_json::json!({}), false).await;
+    async fn payment_test_state(auth: Authenticator) -> HttpState {
         let manager = deadpool_postgres::Manager::new(
             "postgresql://127.0.0.1:1/unused".parse().unwrap(),
             tokio_postgres::NoTls,
@@ -1387,7 +1469,7 @@ mod tests {
             .await
             .expect("empty g2p provider");
         let peer_policy = registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer;
-        let state = HttpState {
+        HttpState {
             authenticator: auth,
             service: PaymentService::new(
                 loaded.config,
@@ -1402,7 +1484,14 @@ mod tests {
                 Arc::new(g2p_provider),
             ),
             disbursements: Vec::new(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn payment_bearer_parsing_accepts_case_insensitive_scheme_and_rejects_malformed_shapes() {
+        let (auth, staff, _) =
+            crate::serve::tests::issuer_fixture(serde_json::json!({}), false).await;
+        let state = payment_test_state(auth).await;
 
         let valid = crate::serve::tests::issuer_token(
             &staff,
@@ -1422,20 +1511,38 @@ mod tests {
         };
 
         let lowercase = format!("bearer {valid}");
-        assert!(
-            caller(&state, &header_map(&[lowercase.as_bytes()]))
-                .await
-                .is_ok(),
-            "RFC 6750 Bearer scheme matching must be case-insensitive"
-        );
+        let trace = TraceContext::server_created().trace_id;
+        let Ok((_, audit)) =
+            caller(&state, &header_map(&[lowercase.as_bytes()]), trace.clone()).await
+        else {
+            panic!("RFC 6750 Bearer scheme matching must be case-insensitive");
+        };
+        assert!(audit.call_context.is_none());
+        assert_eq!(audit.trace_id, trace);
 
-        let missing = caller(&state, &header_map(&[])).await.err().unwrap();
+        let mut party = header_map(&[lowercase.as_bytes()]);
+        party.insert(
+            registry_platform_oidc::call_context::ACTING_FOR_ACTOR_HEADER,
+            HeaderValue::from_static("synthetic"),
+        );
+        assert!(matches!(
+            caller(&state, &party, trace.clone()).await,
+            Err(HttpError {
+                code: Error::Forbidden,
+                ..
+            })
+        ));
+
+        let missing = caller(&state, &header_map(&[]), trace.clone())
+            .await
+            .err()
+            .unwrap();
         assert_eq!(missing.code, Error::Unauthenticated);
         assert_eq!(
             missing.check.map(|note| note.check),
             Some(FailedCheck::CredentialMissing)
         );
-        let basic = caller(&state, &header_map(&[b"Basic dXNlcjpwYXNz"]))
+        let basic = caller(&state, &header_map(&[b"Basic dXNlcjpwYXNz"]), trace.clone())
             .await
             .err()
             .unwrap();
@@ -1457,7 +1564,10 @@ mod tests {
             &[b"Bearer one,two"],
             &[b"Bearer \xff\xfe"],
         ] {
-            let refused = caller(&state, &header_map(malformed)).await.err().unwrap();
+            let refused = caller(&state, &header_map(malformed), trace.clone())
+                .await
+                .err()
+                .unwrap();
             assert_eq!(refused.code, Error::Unauthenticated, "{malformed:?}");
             assert_eq!(
                 refused.check.map(|note| note.check),
@@ -1467,24 +1577,19 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn payment_refusal_middleware_counts_actor_kind_development_assertion_and_visibility() {
-        use registry_platform_config::{Posture, SecretProvider};
-        use registry_platform_testing::{
-            access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
-        };
+    const ISSUER: &str = "https://issuer.example.test";
+    const AUDIENCE: &str = "registry-adapter-test";
+
+    async fn payment_authenticator(
+        signing_key: &registry_platform_crypto::PrivateJwk,
+    ) -> Authenticator {
+        use registry_platform_testing::jwks_from_private_jwk;
         use std::os::unix::fs::PermissionsExt as _;
-        use std::time::{SystemTime, UNIX_EPOCH};
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-        const ISSUER: &str = "https://issuer.example.test";
-        const AUDIENCE: &str = "registry-adapter-test";
-
-        let signing_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().canonicalize().expect("canonicalize");
         let key_file = root.join("issuer-keys.json");
-        std::fs::write(&key_file, jwks_from_private_jwk(&signing_key).to_string())
+        std::fs::write(&key_file, jwks_from_private_jwk(signing_key).to_string())
             .expect("write jwks");
         std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
             .expect("chmod jwks");
@@ -1492,6 +1597,10 @@ mod tests {
             Arc::new(SecretResolver::new([SecretProvider::File], root).expect("resolver"));
         let runtime = crate::serve::test_runtime(serde_json::json!({
             "id": "payment-refusal-unit",
+            "authentication": {"callContext": {
+                "trustDomain": "https://session.example.test",
+                "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"}
+            }},
             "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
             "listener": {"bind": "127.0.0.1:8080"},
             "database": {
@@ -1507,11 +1616,91 @@ mod tests {
             "allowedPrivateCidrs": ["10.0.0.0/8"],
             "audit": {"retentionDays": 90}
         }));
-        let authenticator = Arc::new(
-            crate::serve::authenticator(&runtime, &resolver)
-                .await
-                .expect("production authenticator"),
+        crate::serve::authenticator(&runtime, &resolver)
+            .await
+            .expect("production authenticator")
+    }
+
+    #[tokio::test]
+    async fn payment_context_must_fit_the_access_row_before_service_work() {
+        use registry_platform_oidc::call_context::{
+            CallContextCall, CallContextFunction, CallContextService, CallContextSigner,
+            CallContextSigningInput, TXN_TOKEN_HEADER,
+        };
+        use serde_json::json;
+
+        let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let state = payment_test_state(payment_authenticator(&key).await).await;
+        let bearer = crate::serve::tests::issuer_token(
+            &key,
+            "at+jwt",
+            ISSUER,
+            json!({"aud": AUDIENCE, "client_id": "coordinator"}),
         );
+        let signer =
+            CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {bearer}").parse().unwrap());
+        let digest = registry_platform_config::sha256_uri(b"synthetic lookup");
+        let empty = format!(
+            r#"{{"callId": "", "callerKind": "service", "via": "machine", "function": "lookup", "declarationDigest": "{digest}"}}"#
+        );
+        let mut input = CallContextSigningInput {
+            call_id: "a".repeat(4096 - empty.len()),
+            audience: AUDIENCE.to_owned(),
+            call: CallContextCall::ServiceFunction {
+                service: CallContextService::Machine {
+                    client: "synthetic-client".to_owned(),
+                    caller_role: None,
+                },
+                function: CallContextFunction {
+                    service: "portal".to_owned(),
+                    function: "lookup".to_owned(),
+                    declaration_digest: digest.clone(),
+                },
+                service_role: None,
+            },
+        };
+        let signed = signer.sign(&input, &bearer, 60).await.unwrap();
+        headers.insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+        let trace = TraceContext::server_created().trace_id;
+        let Ok((identity, audit)) = caller(&state, &headers, trace.clone()).await else {
+            panic!("a 4096-byte projected context must fit");
+        };
+        assert_eq!(identity.client_id, "coordinator");
+        assert_eq!(audit.trace_id, trace);
+        assert!(
+            audit.call_context
+                == Some(json!({
+                    "callId": input.call_id, "callerKind": "service", "via": "machine",
+                    "function": "lookup", "declarationDigest": digest
+                }))
+        );
+
+        input.call_id.push('b');
+        let signed = signer.sign(&input, &bearer, 60).await.unwrap();
+        headers.insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
+        assert!(matches!(
+            caller(&state, &headers, trace).await,
+            Err(HttpError {
+                code: Error::InvalidRequest,
+                check: None,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn payment_refusal_middleware_counts_actor_kind_development_assertion_and_visibility() {
+        use crate::serve::tests::CapturedLog;
+        use axum::{body::Body, handler::Handler};
+        use registry_platform_config::Posture;
+        use registry_platform_oidc::call_context::{ACTING_FOR_HEADER, TXN_TOKEN_HEADER};
+        use registry_platform_testing::{access_token_test_key, sign_compact_jwt_with_key};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let signing_key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let authenticator = Arc::new(payment_authenticator(&signing_key).await);
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1540,71 +1729,29 @@ mod tests {
         }));
         let bad_actor_kind = sign(serde_json::json!({ "registry_actor_kind": 42 }));
 
+        let valid = sign(serde_json::json!({}));
         let recorder =
             Arc::new(registry_platform_authcommon::RefusalRecorder::new("adapter").unwrap());
-        let make_app = |posture: Posture| {
+        let checks = Arc::clone(&recorder);
+        let probe = move |uri: Uri, headers: HeaderMap| {
             let authenticator = Arc::clone(&authenticator);
-            let recorder = Arc::clone(&recorder);
-            Router::new()
-                .route(
-                    "/auth",
-                    get(move |headers: HeaderMap| {
-                        let authenticator = Arc::clone(&authenticator);
-                        async move {
-                            let mut values = headers.get_all("authorization").iter();
-                            let value = match (values.next(), values.next()) {
-                                (Some(value), None) => value.to_str().ok(),
-                                (None, _) => {
-                                    return HttpError::refused(
-                                        Error::Unauthenticated,
-                                        FailedCheck::CredentialMissing,
-                                    )
-                                    .into_response()
-                                }
-                                _ => None,
-                            };
-                            let Some(value) = value else {
-                                return HttpError::refused(
-                                    Error::Unauthenticated,
-                                    FailedCheck::CredentialMalformed,
-                                )
-                                .into_response();
-                            };
-                            let bearer =
-                                match registry_platform_authcommon::parse_bearer_token(value) {
-                                    Ok(bearer) => bearer,
-                                    Err(error) => {
-                                        return HttpError::refused(
-                                            Error::Unauthenticated,
-                                            error.failed_check(),
-                                        )
-                                        .into_response();
-                                    }
-                                };
-                            match authenticator.authenticate(bearer).await {
-                                Ok(_) => StatusCode::OK.into_response(),
-                                Err(error) => caller_refusal_error(error).into_response(),
-                            }
-                        }
-                    }),
-                )
-                .route(
-                    "/visibility",
-                    get(|| async {
-                        HttpError::from(PaymentFailure::concealing(Error::NotFound)).into_response()
-                    }),
-                )
-                .layer(middleware::from_fn_with_state(
-                    recorder,
-                    crate::metrics::record_refusals,
-                ))
-                .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
+            let checks = Arc::clone(&checks);
+            async move {
+                if uri.path() == "/visibility" {
+                    return Err(HttpError::from(PaymentFailure::concealing(Error::NotFound)));
+                }
+                authenticator
+                    .authenticate_request(&headers, &checks)
+                    .await?;
+                Ok(StatusCode::OK)
+            }
         };
 
-        for (path, token, expected_status, expected_code, expect_bearer, check) in [
+        for (path, token, extra, expected_status, expected_code, expect_bearer, check) in [
             (
                 "/auth",
                 Some(marked_unlisted),
+                None,
                 401,
                 "adapter.payment.authentication-required",
                 true,
@@ -1613,6 +1760,7 @@ mod tests {
             (
                 "/auth",
                 Some(bad_actor_kind),
+                None,
                 403,
                 "adapter.payment.forbidden",
                 false,
@@ -1621,52 +1769,73 @@ mod tests {
             (
                 "/visibility",
                 None,
+                None,
                 404,
                 "adapter.payment.not-found",
                 false,
                 FailedCheck::Visibility,
             ),
+            (
+                "/auth",
+                Some(valid.clone()),
+                Some(TXN_TOKEN_HEADER),
+                422,
+                "adapter.payment.invalid-request",
+                false,
+                FailedCheck::CredentialMalformed,
+            ),
+            (
+                "/auth",
+                Some(valid),
+                Some(ACTING_FOR_HEADER),
+                403,
+                "adapter.payment.forbidden",
+                false,
+                FailedCheck::Operation,
+            ),
         ] {
             for posture in [Posture::Production, Posture::Development] {
                 let before = recorder.counter().get(&[check.as_str()]).unwrap_or(0);
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let address = listener.local_addr().unwrap();
-                let app = make_app(posture);
-                let task = tokio::spawn(async move { axum::serve(listener, app).await });
-                let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-                let mut request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n");
-                if let Some(ref bearer) = token {
-                    request.push_str(&format!("Authorization: Bearer {bearer}\r\n"));
+                let mut request = axum::http::Request::get(path);
+                if let Some(bearer) = &token {
+                    request = request.header("authorization", format!("Bearer {bearer}"));
                 }
-                request.push_str("Connection: close\r\n\r\n");
-                stream.write_all(request.as_bytes()).await.unwrap();
-                let mut raw = String::new();
-                stream.read_to_string(&mut raw).await.unwrap();
-                task.abort();
-                let (head, body) = raw.split_once("\r\n\r\n").expect("http response");
-                let status: u16 = head
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|s| s.parse().ok())
-                    .expect("status");
-                let body: serde_json::Value = serde_json::from_str(body).expect("json body");
-                assert_eq!(status, expected_status, "{posture:?} {path}");
-                assert!(
-                    head.to_ascii_lowercase()
-                        .contains("content-type: application/problem+json"),
-                    "{head}"
-                );
-                assert!(
-                    head.to_ascii_lowercase()
-                        .contains("cache-control: no-store"),
-                    "{head}"
-                );
+                if let Some(name) = extra {
+                    request = request.header(name, "invalid");
+                }
+                let log = CapturedLog::default();
+                let subscriber = tracing_subscriber::fmt()
+                    .json()
+                    .with_writer(log.clone())
+                    .finish();
+                let _guard = tracing::subscriber::set_default(subscriber);
+                let response = probe
+                    .clone()
+                    .layer(middleware::from_fn_with_state(
+                        Arc::clone(&recorder),
+                        crate::metrics::record_refusals,
+                    ))
+                    .layer(registry_platform_httpsec::refusal_detail::name_failed_check(posture))
+                    .call(request.body(Body::empty()).unwrap(), ())
+                    .await;
                 assert_eq!(
-                    head.to_ascii_lowercase()
-                        .contains("www-authenticate: bearer"),
-                    expect_bearer,
-                    "{posture:?} {path}: {head}"
+                    response.status().as_u16(),
+                    expected_status,
+                    "{posture:?} {path}"
                 );
+                let head = response.headers();
+                assert_eq!(head["content-type"], "application/problem+json");
+                assert_eq!(head["cache-control"], "no-store");
+                assert_eq!(
+                    head.get("www-authenticate"),
+                    expect_bearer
+                        .then(registry_platform_httpsec::bearer_challenge)
+                        .as_ref()
+                );
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
                 assert_eq!(body["status"], expected_status, "{body}");
                 assert_eq!(body["code"], expected_code, "{body}");
                 assert_eq!(body["title"], expected_code, "{body}");
@@ -1685,10 +1854,10 @@ mod tests {
                     "adapter_request_refusals_total must increment for {} in {posture:?}",
                     check.as_str()
                 );
-                if posture == Posture::Production {
+                if posture == Posture::Production || extra == Some(TXN_TOKEN_HEADER) {
                     assert!(
                         body.get("failedCheck").is_none(),
-                        "production body must not gain failedCheck: {body}"
+                        "unexpected failedCheck: {body}"
                     );
                     assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
                 } else {
@@ -1699,8 +1868,34 @@ mod tests {
                     );
                     assert_eq!(body.as_object().unwrap().len(), 5, "{body}");
                 }
+                if extra == Some(ACTING_FOR_HEADER) {
+                    let line = log.take();
+                    assert!(!line.contains(token.as_ref().unwrap()) && !line.contains("invalid"));
+                    let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(event["fields"]["failed_check"], "operation");
+                    assert_eq!(event["fields"]["code"], "acting-for.unsupported");
+                }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn payment_refusal_continues_the_request_trace() {
+        use axum::{body::Body, handler::Handler};
+
+        let inbound = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+        let request = axum::http::Request::get("/")
+            .header("traceparent", inbound)
+            .body(Body::empty())
+            .unwrap();
+        let response = (|Extension(trace): Extension<TraceId>| async move {
+            assert_eq!(trace.as_str(), "0123456789abcdef0123456789abcdef");
+            HttpError::refused(Error::Unauthenticated, FailedCheck::CredentialMissing)
+        })
+        .layer(middleware::from_fn(payment_trace))
+        .call(request, ())
+        .await;
+        assert_eq!(response.headers()["traceparent"], inbound);
     }
 
     #[test]

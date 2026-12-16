@@ -929,6 +929,22 @@ async fn mutation_records_and_action_receipts_are_validated_against_the_selected
     ));
 }
 
+#[test]
+fn acting_for_request_problems_match_the_server() {
+    for wire_name in [
+        "request.acting-for-invalid",
+        "request.acting-for-statement-not-accepted",
+        "request.acting-for-statement-required",
+    ] {
+        let code = BRegProblemCode::ALL
+            .into_iter()
+            .find(|code| code.code() == wire_name)
+            .unwrap_or_else(|| panic!("missing {wire_name}"));
+        assert_eq!(code.status(), 400);
+        assert_eq!(code.detail(), problem_detail(code));
+    }
+}
+
 #[tokio::test]
 async fn every_registered_problem_is_accepted_exactly_for_a_direct_write() {
     let responses = std::iter::once(metadata_response())
@@ -2353,6 +2369,8 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         }
         Code::AttachmentTooLarge => "The file is larger than the attachment slot accepts.",
         Code::AuthenticationRefused => "The bearer token or delivery signature was not accepted.",
+        Code::CallContextInvalid => "The call context could not be verified for this request.",
+        Code::CallContextRequired => "The mandate check requires a verified call context naming the party.",
         Code::ExternalViewIncomplete => {
             "The external view's indexed coverage is incomplete for this request."
         }
@@ -2409,10 +2427,16 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
             "The access profile requires a valid Registry-Access-Reason header."
         }
         Code::RequestActingForInvalid => {
-            "The Registry-Acting-For header must appear once with a canonical lowercase UUID."
+            "Send Registry-Acting-For once with the party's canonical lowercase UUID. If present, Registry-Acting-For-Actor requires Registry-Acting-For and must appear once with 1 to 512 visible ASCII bytes."
         }
         Code::RequestActingForNotApplicable => {
             "Registry-Acting-For is accepted only on a token that is not delegated, under a grant whose every target is bounded by membership sources keying on one Record type."
+        }
+        Code::RequestActingForStatementNotAccepted => {
+            "This request does not accept a Registry-Acting-For-Actor header."
+        }
+        Code::RequestActingForStatementRequired => {
+            "Send Registry-Acting-For with the party's UUID and Registry-Acting-For-Actor with the actor's subject."
         }
         Code::RequestInvalid => "The request is invalid.",
         Code::RequestTimeout => "The request timed out.",

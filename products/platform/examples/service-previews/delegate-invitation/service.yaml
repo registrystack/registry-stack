@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: delegate-invitation
+products:
+  breg:
+    projects:
+      people:
+        path: project
+ui:
+  project: web
+  output: dist
+functions:
+  issue-invitation:
+    asCaller: [people]
+    callers:
+      page: {}
+  redeem-invitation:
+    asService:
+      role: redeem-service
+      products: [people]
+    callers:
+      page: {}
+roles:
+  resident:
+    actorKind: human
+    accessProfiles:
+      breg: [resident]
+  delegate:
+    actorKind: human
+    accessProfiles:
+      breg: [delegate]
+  registrar:
+    actorKind: human
+    accessProfiles:
+      breg: [registrar]
+  redeem-service:
+    actorKind: service
+    accessProfiles:
+      breg: [delegation-redeemer]

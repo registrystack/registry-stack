@@ -17,10 +17,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::http::HeaderMap;
 use registry_messaging_core::{
     AccessProfiles, AccessRefusal, ActorKind, ActorKindClaim, Caller, VerifiedTokenFacts,
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
+use registry_platform_oidc::call_context::{
+    CallContextVerificationError, CallContextVerifier, VerifiedCallContext, TXN_TOKEN_HEADER,
+};
 use registry_platform_oidc::{
     CallerKind, CallerRefusal, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
     JwksFetcher, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig, VerifiedCaller,
@@ -58,6 +62,8 @@ impl IssuerSource {
 /// What the deployment declared about one issuer entry, which a token it
 /// verified is held to after verification.
 struct IssuerSettings {
+    /// The audience accepted by this entry, independent of the token's aud list.
+    audiences: Vec<String>,
     /// The claim the entry reads scopes from, as configured.
     scope_claim: String,
     /// Whether the entry declared any assertion authority at all.
@@ -66,6 +72,7 @@ struct IssuerSettings {
 
 pub struct MessagingAuthenticator {
     issuers: IssuerSet,
+    call_context: Option<CallContextVerifier>,
     profiles: AccessProfiles,
     /// The settings of each entry, by issuer id.
     settings: BTreeMap<String, IssuerSettings>,
@@ -84,6 +91,7 @@ impl MessagingAuthenticator {
             settings.insert(
                 source.id.clone(),
                 IssuerSettings {
+                    audiences: source.verifier.audiences.clone(),
                     scope_claim: source.verifier.scope_claim.clone(),
                     binds_assertion_issuers: !source.verifier.assertion_issuers.is_empty(),
                 },
@@ -97,9 +105,18 @@ impl MessagingAuthenticator {
         Ok(Self {
             issuers: IssuerSet::new(entries, ClaimNames::default())?
                 .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer),
+            call_context: None,
             profiles,
             settings,
         })
+    }
+
+    pub(crate) fn with_call_context_verifier(
+        mut self,
+        verifier: Option<CallContextVerifier>,
+    ) -> Self {
+        self.call_context = verifier;
+        self
     }
 
     /// Enforce `peer_policy` on development-marked tokens across every issuer
@@ -130,6 +147,40 @@ impl MessagingAuthenticator {
     /// verifier refusal the sentence that names the setting involved. None of
     /// it comes from the token.
     pub async fn authenticate_declaring(&self, token: &str) -> Result<Caller, DeclaredRefusal> {
+        self.authenticate_with_settings(token)
+            .await
+            .map(|(caller, _)| caller)
+    }
+
+    /// Only the bearer decides the profile. Bind Session's optional context
+    /// to that exact bearer and the entry that verified it.
+    pub(crate) async fn authenticate_with_context(
+        &self,
+        token: &str,
+        headers: &HeaderMap,
+    ) -> Result<(Caller, Option<VerifiedCallContext>), RequestRefusal> {
+        let (caller, settings) = self
+            .authenticate_with_settings(token)
+            .await
+            .map_err(RequestRefusal::Authentication)?;
+        let Some(verifier) = &self.call_context else {
+            return Ok((caller, None));
+        };
+        // A runtime issuer has exactly one audience. Never guess which
+        // audience was accepted if a verifier was built with several.
+        let context = match settings.audiences.as_slice() {
+            [audience] => verifier.verify_optional_header(headers, audience, token),
+            _ if !headers.contains_key(TXN_TOKEN_HEADER) => Ok(None),
+            _ => Err(CallContextVerificationError::TargetAudienceMismatch),
+        }
+        .map_err(RequestRefusal::CallContext)?;
+        Ok((caller, context))
+    }
+
+    async fn authenticate_with_settings(
+        &self,
+        token: &str,
+    ) -> Result<(Caller, &IssuerSettings), DeclaredRefusal> {
         validate_compact_access_token(token)
             .map_err(|_| AuthenticationError::Refused(FailedCheck::CredentialMalformed))?;
         let verified = self.verify(token).await.map_err(|refusal| {
@@ -164,6 +215,7 @@ impl MessagingAuthenticator {
         };
         self.profiles
             .resolve(&facts)
+            .map(|caller| (caller, settings))
             .map_err(|refusal| self.access_refusal(refusal, &facts, &settings.scope_claim))
     }
 
@@ -215,6 +267,11 @@ impl std::fmt::Debug for MessagingAuthenticator {
             .field("issuers", &"<redacted>")
             .finish_non_exhaustive()
     }
+}
+
+pub(crate) enum RequestRefusal {
+    Authentication(DeclaredRefusal),
+    CallContext(CallContextVerificationError),
 }
 
 /// A refusal of authentication with the values the deployment declared about

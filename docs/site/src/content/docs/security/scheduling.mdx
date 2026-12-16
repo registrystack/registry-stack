@@ -45,6 +45,24 @@ callers holding bearer tokens from a configured issuer.
 - Scheduling verifies each access token against the configured key source. A capacity change also
   requires a complete task grant covering the service, location and action. Scheduling refuses
   partial grant claims (SCHEDULING-SEC-04, SCHEDULING-SEC-05).
+- Scheduling does not yet support self-booking for a represented party.
+  After authentication, every protected route refuses `Registry-Acting-For` or
+  `Registry-Acting-For-Actor` with `403 acting-for.unsupported`, even with a signed context.
+  {/* Evidence: crates/registry-scheduling/src/http.rs, finish_authentication;
+      crates/registry-scheduling/tests/postgres_commitments.rs, scheduling_refuses_a_party_header_on_every_route,
+      unsupported_product_refuses_party_header_with_and_without_context_key. */}
+- With `authentication.callContext` configured, Scheduling verifies any `Txn-Token` against
+  Registry Session's public keys and trust domain.
+  It checks the exact bearer and the audience accepted by the verifying issuer entry.
+  An invalid context or a signed party without its header returns `400 call-context.invalid`.
+  Without the verifier, Scheduling ignores `Txn-Token`.
+  A context supplies no booking authority and cannot replace a task grant.
+  {/* Evidence: crates/registry-scheduling/src/runtime.rs, call_context_verifier;
+      crates/registry-scheduling/src/http.rs, authenticate_request, invalid_context;
+      crates/registry-scheduling/src/auth.rs, call_context_uses_the_verifying_issuers_audience_and_never_admits_a_party;
+      crates/registry-scheduling/tests/postgres_commitments.rs,
+      invalid_call_context_follows_bearer_verification_and_is_ignored_without_a_key,
+      signed_call_context_binds_the_service_bearer_and_accepted_audience. */}
 - Configure `authentication.oidc.availabilityScope` for access to `GET /v1/availability` only.
   A verified caller holding this scope can query availability for every published offering in the deployment.
   Use a scope distinct from every other Scheduling route scope.
@@ -119,8 +137,19 @@ A refused `request` entry opens no transaction; a refused `response` entry after
 `service.unavailable` with the commitment in place.
 `/ready` follows the audit writer.
 
+On audited function calls with a verified context, only the `request` entry in
+`registry-scheduling-audit/v1` carries `callContext`.
+It identifies the call and function and uses the audit key to pseudonymise the person or service
+that initiated the call.
+Responses, including unfinished outcomes, omit the context.
+
+{/* Evidence: crates/registry-scheduling/src/audit.rs, SchedulingAudit::begin, call_context_on_request_phase_only,
+    absent_context_record_unchanged;
+    crates/registry-scheduling/tests/postgres_commitments.rs, audit_records_call_context_with_pseudonyms_only. */}
+
 A read admitted by `availabilityScope` requires an audit entry before Scheduling returns the page.
-The entry carries the caller's pseudonym, a fixed operation and outcome, and an audit correlation
+Scheduling writes only a response entry for this read, so it carries no `callContext`.
+It records the caller's pseudonym, a fixed operation and outcome, and an audit correlation
 generated independently of the request. Scheduling records no visitor data with it.
 The caller receives `service.unavailable` when the destination refuses the entry.
 
@@ -131,7 +160,7 @@ The caller receives `service.unavailable` when the destination refuses the entry
     crates/registry-scheduling/tests/postgres_commitments/public_availability.rs
     a_public_availability_answer_requires_a_value_free_audit_receipt;
     crates/registry-scheduling/src/http.rs ready;
-    crates/registry-scheduling/src/service.rs audit_ready. */}
+    crates/registry-scheduling/src/service.rs audit_ready, audit_availability_read. */}
 
 ## Deployment posture
 

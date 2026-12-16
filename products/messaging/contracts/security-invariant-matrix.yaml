@@ -30,6 +30,13 @@ invariants:
       each be listed, direct content needs the profile's explicit opt-in, and
       only the sender role submits. Authentication, role checks, and per-caller
       rate admission happen before the router buffers the submission body.
+      On every bearer route, Messaging resolves the access profile first.
+      When authentication.callContext is configured, startup loads Session's
+      public keys and the shared verifier checks any Txn-Token against the
+      trust domain, the exact bearer and the verifying issuer's audience.
+      Without that configuration Messaging ignores Txn-Token. A context
+      grants no authority. The shared guard refuses either acting-for header
+      with or without a configured key before the handler processes the request.
       Before constructing authentication, the runtime loader reads issuer
       and explicit JWKS URI through the shared checked URL type, refusing
       backslashes and rewritten host text with value-free diagnostics. Issuer
@@ -56,6 +63,10 @@ invariants:
       direct content outside the profile, and with operation.not-authorized
       for an operator; accept nothing. Refuse tokens from a replaced key
       or for a different audience.
+      Refuse startup if the configured Session key set cannot be loaded.
+      Return 400 call-context.invalid for a failed context check or a signed
+      party without its header. After context verification, return 403
+      acting-for.unsupported for Registry-Acting-For or Registry-Acting-For-Actor.
       Refuse non-regular file inputs before the API request is sent; on Unix,
       refuse a FIFO without blocking while opening it. Refuse an explicit or
       implicit saved-connections store that is not a regular file, likewise
@@ -115,6 +126,8 @@ invariants:
       answers exactly like an invisible one. Original receipt lookup requires
       the exact submitter issuer and subject, original key, and canonical request
       hash; a different principal never gains receipt ownership.
+      The verified context cannot change the bearer principal, profile or
+      receipt owner on any of these routes.
     refusal: >-
       Answer 404 message.not-visible to every other caller, whether or not the
       message exists.
@@ -206,6 +219,8 @@ invariants:
       per check per minute, with every refusal counted by its check. This
       includes HTTP bearer and compact-token admission failures; required
       time claims and maximum-lifetime failures are token-time refusals.
+      A failed call context check reports the verifier's fixed reason on
+      the operator log line and writes no request audit record.
       These diagnostics never contain credentials,
       claim or scope values, issuer URLs, or underlying error text, and do not
       change public refusal/outage status or audit acceptance.

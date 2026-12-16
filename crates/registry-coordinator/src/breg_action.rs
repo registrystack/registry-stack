@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     adapters::{refused, retryable, token_failure},
+    definition::{CallAs, MANDATE_NOT_HELD},
     protocol::{CallOutcome, CallRequest, DeclaredRefusal, Operation},
 };
 
@@ -68,7 +69,11 @@ fn declared_refusal(
         .and_then(DeclaredRefusal::new)
 }
 
-pub(crate) fn failure(error: BaseRegistryClientError, mutation: bool) -> CallOutcome {
+pub(crate) fn failure(
+    error: BaseRegistryClientError,
+    mutation: bool,
+    call_as: CallAs,
+) -> CallOutcome {
     if mutation && error.problem_code() == Some(BRegProblemCode::IdempotencyExpired) {
         return CallOutcome::ReceiptExpired;
     }
@@ -92,6 +97,14 @@ pub(crate) fn failure(error: BaseRegistryClientError, mutation: bool) -> CallOut
         } => refused("invalid-response"),
         BaseRegistryClientError::Transport { .. } => retryable("transport-unavailable"),
         error if error.status() == Some(429) => retryable("rate-limited"),
+        error if call_as == CallAs::Party && error.status() == Some(403) => {
+            match error.problem_code() {
+                Some(BRegProblemCode::ActingForNotHeld) => DeclaredRefusal::new(MANDATE_NOT_HELD)
+                    .map(CallOutcome::DeclaredRefusal)
+                    .unwrap_or_else(|| refused("invalid-response")),
+                _ => refused("product-forbidden"),
+            }
+        }
         BaseRegistryClientError::Problem {
             status: 401 | 403, ..
         } => refused("product-forbidden"),
@@ -119,10 +132,13 @@ async fn binding(
     expected: &ActionContract,
 ) -> Result<BRegActionBinding, CallOutcome> {
     let metadata = crate::adapters::breg_metadata_client(client)
-        .map_err(|error| failure(error, false))?
+        .map_err(|error| failure(error, false, CallAs::Service))?
         .registry_contract(Some(profile))
         .await
-        .map_err(|error| failure(error, false))?;
+        .map_err(|error| match error.status() {
+            Some(403) => refused("product-forbidden"),
+            _ => failure(error, false, CallAs::Service),
+        })?;
     let action = metadata
         .value
         .select_action(&expected.action_id, profile)
@@ -143,6 +159,17 @@ async fn binding(
     Ok(action)
 }
 
+// Only data requests use the stated client. Metadata always uses the service.
+fn data_client<'a>(
+    service: &'a BaseRegistryClient,
+    stated: Option<&'a BaseRegistryClient>,
+) -> (&'a BaseRegistryClient, CallAs) {
+    match stated {
+        Some(client) => (client, CallAs::Party),
+        None => (service, CallAs::Service),
+    }
+}
+
 /// Prepare exact client-owned evidence before durable dispatch. The configured
 /// service profile owns authority; caller input cannot select another profile.
 pub async fn prepare(
@@ -150,12 +177,22 @@ pub async fn prepare(
     profile: &str,
     request: &CallRequest,
 ) -> Result<Vec<u8>, CallOutcome> {
+    prepare_as(client, profile, request, None).await
+}
+
+pub(crate) async fn prepare_as(
+    service: &BaseRegistryClient,
+    profile: &str,
+    request: &CallRequest,
+    stated: Option<&BaseRegistryClient>,
+) -> Result<Vec<u8>, CallOutcome> {
     let (input, key) = input(request)?;
     let expected = request
         .operation_contract
         .as_ref()
         .ok_or_else(|| refused("action-contract-missing"))?;
-    let action = binding(client, profile, request.operation, expected).await?;
+    let action = binding(service, profile, request.operation, expected).await?;
+    let (client, call_as) = data_client(service, stated);
     BRegActionInvocationRequest::validate_inputs(&action, &input.input)
         .map_err(|_| refused("invalid-command"))?;
     let conditions = if action.required_condition_keys().is_empty() {
@@ -179,7 +216,7 @@ pub async fn prepare(
             client
                 .action_target_conditions(&action, &conditions_request)
                 .await
-                .map_err(|error| failure(error, false))?
+                .map_err(|error| failure(error, false, call_as))?
                 .value,
         )
     };
@@ -198,7 +235,7 @@ pub async fn prepare(
     client
         .prepare_action(&action, &invocation, &key)
         .map(|prepared| prepared.as_bytes().to_vec())
-        .map_err(|error| failure(error, false))
+        .map_err(|error| failure(error, false, call_as))
 }
 
 /// Rebind saved evidence to fresh caller-filtered metadata and perform exactly
@@ -209,6 +246,16 @@ pub async fn execute(
     profile: &str,
     request: &CallRequest,
     prepared: &[u8],
+) -> CallOutcome {
+    execute_as(client, profile, request, prepared, None).await
+}
+
+pub(crate) async fn execute_as(
+    service: &BaseRegistryClient,
+    profile: &str,
+    request: &CallRequest,
+    prepared: &[u8],
+    stated: Option<&BaseRegistryClient>,
 ) -> CallOutcome {
     let (input, key) = match input(request) {
         Ok(input) => input,
@@ -221,17 +268,25 @@ pub async fn execute(
     let Some(expected) = request.operation_contract.as_ref() else {
         return refused("action-contract-missing");
     };
-    let action = match binding(client, profile, request.operation, expected).await {
+    let action = match binding(service, profile, request.operation, expected).await {
         Ok(action) => action,
         Err(outcome) => return outcome,
     };
+    let (client, call_as) = data_client(service, stated);
     let invocation = match client.recover_action(&action, &prepared, &input.input, &key) {
         Ok(invocation) => invocation,
         Err(_) => return refused("prepared-command-mismatch"),
     };
     if request.operation != Operation::InvokeBregAction {
-        return crate::breg_proposal::start(client, &action, &invocation, &key, request.operation)
-            .await;
+        return crate::breg_proposal::start(
+            client,
+            &action,
+            &invocation,
+            &key,
+            request.operation,
+            call_as,
+        )
+        .await;
     }
     match client.invoke_action(&action, &invocation, &key).await {
         Ok(answer) => match serde_json::to_value(answer.value) {
@@ -240,15 +295,71 @@ pub async fn execute(
                 code: "invalid-response".into(),
             },
         },
-        Err(error) => failure(error, true),
+        Err(error) => failure(error, true, call_as),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{declared_refusal, failure};
-    use crate::protocol::CallOutcome;
+    use crate::{definition::CallAs, protocol::CallOutcome};
     use registry_breg_client::{BRegProblemCode, BRegProtocolFailure, BaseRegistryClientError};
+    use registry_platform_httpsec::TraceId;
+
+    pub(crate) fn problem(status: u16, code: BRegProblemCode) -> BaseRegistryClientError {
+        BaseRegistryClientError::Problem {
+            status,
+            code,
+            trace_id: TraceId::parse("4bf92f3577b34da6a3ce929d0e0e4736").unwrap(),
+            field_path: None,
+            constraint: None,
+            refusal_code: None,
+        }
+    }
+
+    #[test]
+    fn a_party_action_refusal_keeps_its_own_code_and_only_the_typed_403_is_mandate_not_held() {
+        use BRegProblemCode::{ActingForNotHeld, ActionRefused, ProfileNotAuthorized};
+
+        let native =
+            declared_refusal(true, Some(422), Some(ActionRefused), Some("invalid-reason")).unwrap();
+        assert_eq!(native.refusal_code(), "invalid-reason");
+        let party_failure = |code| failure(problem(403, code), true, CallAs::Party);
+        assert!(matches!(
+            party_failure(ActingForNotHeld),
+            CallOutcome::DeclaredRefusal(refusal) if refusal.refusal_code() == "mandate-not-held"
+        ));
+        assert!(matches!(
+            party_failure(ProfileNotAuthorized),
+            CallOutcome::Refused { code } if code == "product-forbidden"
+        ));
+    }
+
+    #[test]
+    fn only_a_party_call_with_a_typed_not_held_403_declares_a_mandate_refusal() {
+        use BRegProblemCode::{ActingForNotHeld, ProfileNotAuthorized};
+
+        for mutation in [false, true] {
+            assert!(matches!(
+                failure(problem(403, ActingForNotHeld), mutation, CallAs::Party),
+                CallOutcome::DeclaredRefusal(refusal) if refusal.refusal_code() == "mandate-not-held"
+            ));
+            for (call_as, status, code) in [
+                (CallAs::Service, 403, ActingForNotHeld),
+                (CallAs::Service, 403, ProfileNotAuthorized),
+                (CallAs::Party, 403, ProfileNotAuthorized),
+                (CallAs::Party, 401, ActingForNotHeld),
+            ] {
+                assert!(
+                    matches!(
+                        failure(problem(status, code), mutation, call_as),
+                        CallOutcome::Refused { code } if code == "product-forbidden"
+                    ),
+                    "{call_as:?} mutation={mutation} {status} {code:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn local_invalid_commands_and_post_send_protocol_failures_keep_distinct_outcomes() {
@@ -257,7 +368,8 @@ mod tests {
                 BaseRegistryClientError::InvalidRequest {
                     reason: "synthetic local preparation refusal"
                 },
-                true
+                true,
+                CallAs::Service
             ),
             CallOutcome::Refused { code } if code == "invalid-command"
         ));
@@ -270,7 +382,8 @@ mod tests {
                         trace_id: None,
                         metadata: None,
                     },
-                    true
+                    true,
+                    CallAs::Service
                 ),
                 CallOutcome::Uncertain { code } if code == "transport-uncertain"
             ));
@@ -280,7 +393,7 @@ mod tests {
     #[test]
     fn a_development_peer_is_refused_as_an_invalid_response() {
         assert!(matches!(
-            failure(BaseRegistryClientError::DevelopmentPeer, false),
+            failure(BaseRegistryClientError::DevelopmentPeer, false, CallAs::Service),
             CallOutcome::Refused { code } if code == "invalid-response"
         ));
     }

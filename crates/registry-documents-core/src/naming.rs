@@ -11,7 +11,7 @@ pub const DOCUMENTS_RUNTIME_KIND: &str = "DocumentsRuntimeConfig";
 
 /// apiVersion of the authored project document, `documents.yaml`.
 pub const DOCUMENTS_PROJECT_API_VERSION: &str =
-    "id.registrystack.org/formats/documents/project/v1alpha1";
+    "id.registrystack.org/formats/documents/project/v1alpha2";
 
 /// Kind of the authored project document.
 pub const DOCUMENTS_PROJECT_KIND: &str = "DocumentsProject";
@@ -39,7 +39,7 @@ pub const PROJECT_SCHEMA_FILE: &str = "project.schema.json";
 
 /// `$id` of the project JSON Schema.
 pub const DOCUMENTS_PROJECT_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/documents/project/project.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json";
 
 /// `$id` of the data schema of a `document-version.ready` event.
 pub const DOCUMENT_VERSION_READY_EVENT_SCHEMA_ID: &str =
@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(DOCUMENTS_RUNTIME_KIND, "DocumentsRuntimeConfig");
         assert_eq!(
             DOCUMENTS_PROJECT_API_VERSION,
-            "id.registrystack.org/formats/documents/project/v1alpha1"
+            "id.registrystack.org/formats/documents/project/v1alpha2"
         );
         assert_eq!(DOCUMENTS_PROJECT_KIND, "DocumentsProject");
         assert_eq!(
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(PROJECT_SCHEMA_FILE, "project.schema.json");
         assert_eq!(
             DOCUMENTS_PROJECT_SCHEMA_ID,
-            "https://id.registrystack.org/schemas/documents/project/project.v1alpha1.schema.json"
+            "https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json"
         );
         assert_eq!(
             DOCUMENTS_PROBLEM_TYPE_BASE,

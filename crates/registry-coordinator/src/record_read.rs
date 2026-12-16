@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::{
     adapters::{read_failure, refused},
+    definition::CallAs,
     protocol::{CallOutcome, DeclaredRefusal},
 };
 
@@ -116,6 +117,7 @@ pub(crate) async fn lookup_record(
     client: &BaseRegistryClient,
     options: &BRegRecordOptions,
     input: &Value,
+    call_as: CallAs,
 ) -> CallOutcome {
     let Ok(input) = serde_json::from_value::<LookupRequest>(input.clone()) else {
         return refused("invalid-command");
@@ -131,7 +133,7 @@ pub(crate) async fn lookup_record(
                 .map(CallOutcome::DeclaredRefusal)
                 .unwrap_or_else(|| refused("invalid-response"))
         }
-        Err(error) => read_failure(error),
+        Err(error) => read_failure(error, call_as),
     }
 }
 

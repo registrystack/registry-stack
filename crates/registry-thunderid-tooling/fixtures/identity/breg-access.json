@@ -23,6 +23,7 @@
   "statisticalDatasets": [],
   "externalViews": [],
   "refreshExternalProjections": [],
+  "mandateChecks": [],
   "claimContract": {},
   "claimContractError": null
 }

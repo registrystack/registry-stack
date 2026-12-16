@@ -5,8 +5,9 @@
 //!
 //! A report is one JSON object on standard output. It opens with `ok`,
 //! `command`, and `status`, in that order, then names its own format with
-//! `apiVersion` and `kind`, followed by the command's own camelCase members.
-//! `ok` is true exactly when the process exits zero;
+//! `apiVersion` and `kind` and the binary's displayed `version`, followed by
+//! the command's own camelCase members and a `diagnostics` array (empty when
+//! there are no diagnostics). `ok` is true exactly when the process exits zero;
 //! `status` names what happened. A report that is not ok carries a non-empty
 //! `diagnostics` array whose entries each name a `suggestedAction`.
 
@@ -27,10 +28,12 @@ pub(crate) const OPERATIONAL_FAILURE_EXIT: u8 = 3;
 
 /// The members every report opens with, in the order they are written.
 const HEAD: [&str; 3] = ["ok", "command", "status"];
-/// The members that name the report's format, written after [`HEAD`].
-const FORMAT: [(&str, &str); 2] = [
+/// The members that name the report's format and binary version, written after
+/// [`HEAD`].
+const FORMAT: [(&str, &str); 3] = [
     ("apiVersion", DOCUMENTS_CTL_REPORT_API_VERSION),
     ("kind", DOCUMENTS_CTL_REPORT_KIND),
+    ("version", registry_platform_buildinfo::DISPLAY_VERSION),
 ];
 
 /// The status a failure envelope carries for each exit class.
@@ -149,7 +152,9 @@ impl Serialize for Ordered<'_> {
             .iter()
             .filter(|key| members.contains_key(**key))
             .count();
-        let mut map = serializer.serialize_map(Some(head + FORMAT.len() + own))?;
+        let missing_diagnostics = usize::from(!members.contains_key("diagnostics"));
+        let mut map =
+            serializer.serialize_map(Some(head + FORMAT.len() + own + missing_diagnostics))?;
         for key in HEAD {
             if let Some(value) = members.get(key) {
                 map.serialize_entry(key, value)?;
@@ -176,11 +181,18 @@ impl Serialize for Ordered<'_> {
                 source: &posture["source"],
             };
             map.serialize_entry("posture", &member)?;
-            for key in ["explicitProductionSettings", "outcome", "diagnostics"] {
+            for key in ["explicitProductionSettings", "outcome"] {
                 if let Some(value) = members.get(key) {
                     map.serialize_entry(key, value)?;
                 }
             }
+            if let Some(value) = members.get("diagnostics") {
+                map.serialize_entry("diagnostics", value)?;
+            } else {
+                map.serialize_entry("diagnostics", &[] as &[Value])?;
+            }
+        } else if !members.contains_key("diagnostics") {
+            map.serialize_entry("diagnostics", &[] as &[Value])?;
         }
         map.end()
     }
@@ -257,10 +269,16 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text,
-            concat!(
-                "{\n  \"ok\": true,\n  \"command\": \"check\",\n  \"status\": \"complete\",\n",
-                "  \"apiVersion\": \"id.registrystack.org/formats/documents/ctl-report/v1alpha1\",\n",
-                "  \"kind\": \"DocumentsCtlReport\",\n  \"alpha\": 1\n}\n"
+            format!(
+                concat!(
+                    "{{\n  \"ok\": true,\n  \"command\": \"check\",\n  \"status\": \"complete\",\n",
+                    "  \"apiVersion\": \"id.registrystack.org/formats/documents/ctl-report/v1alpha1\",\n",
+                    "  \"kind\": \"DocumentsCtlReport\",\n",
+                    "  \"version\": \"{}\",\n",
+                    "  \"alpha\": 1,\n",
+                    "  \"diagnostics\": []\n}}\n"
+                ),
+                registry_platform_buildinfo::DISPLAY_VERSION
             )
         );
     }
@@ -269,14 +287,59 @@ mod tests {
     fn a_command_cannot_rename_the_report_format() {
         let mut out = Vec::new();
         write(
-            &json!({"ok": true, "command": "check", "status": "complete", "kind": "Other", "apiVersion": "other/v1"}),
+            &json!({
+                "ok": true,
+                "command": "check",
+                "status": "complete",
+                "kind": "Other",
+                "apiVersion": "other/v1",
+                "version": "0.0.0-spoofed",
+            }),
             &mut out,
         )
         .unwrap();
-        let report: Value = serde_json::from_slice(&out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let report: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(report["apiVersion"], DOCUMENTS_CTL_REPORT_API_VERSION);
         assert_eq!(report["kind"], DOCUMENTS_CTL_REPORT_KIND);
-        assert_eq!(report.as_object().unwrap().len(), 5);
+        assert_eq!(
+            report["version"],
+            registry_platform_buildinfo::DISPLAY_VERSION
+        );
+        assert_eq!(report["diagnostics"], json!([]));
+        assert_eq!(report.as_object().unwrap().len(), 7);
+        assert!(!text.contains("0.0.0-spoofed"), "{text}");
+        assert!(!text.contains("other/v1"), "{text}");
+        assert!(!text.contains("\"Other\""), "{text}");
+        assert_eq!(text.matches("\"version\"").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn posture_order_is_preserved_and_absent_diagnostics_defaults_to_empty() {
+        let mut out = Vec::new();
+        write(
+            &json!({
+                "ok": true,
+                "command": "check",
+                "status": "complete",
+                "filesChecked": 1,
+                "outcome": "accepted",
+                "explicitProductionSettings": [],
+                "posture": {"source": "default", "value": "production"},
+            }),
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let at = |member: &str| text.find(&format!("\"{member}\"")).unwrap();
+        assert!(at("kind") < at("version"), "{text}");
+        assert!(at("version") < at("filesChecked"), "{text}");
+        assert!(at("filesChecked") < at("posture"), "{text}");
+        assert!(at("posture") < at("explicitProductionSettings"), "{text}");
+        assert!(at("explicitProductionSettings") < at("outcome"), "{text}");
+        assert!(at("outcome") < at("diagnostics"), "{text}");
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["diagnostics"], json!([]));
     }
 
     #[test]

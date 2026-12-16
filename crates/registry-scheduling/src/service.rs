@@ -299,6 +299,10 @@ impl SchedulingService {
         self.policy_revision
     }
 
+    pub(crate) fn audit_hasher(&self) -> &AuditKeyHasher {
+        &self.hasher
+    }
+
     /// The instant requests are decided under: the store's clock, which is
     /// the system clock in production. Handlers read time here so that none
     /// reaches around the service to the store.

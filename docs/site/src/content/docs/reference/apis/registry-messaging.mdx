@@ -20,14 +20,14 @@ bearer access token, and the access profile that token resolves to decides what 
 The contract ships in releases as an [experimental surface](../../api-stability/#experimental-surfaces):
 it stays outside the compatibility promise and may change in any minor release.
 
-[Open the Registry Messaging API operations](../messaging/) for every route, parameter, schema, and
-reachable problem code. This page holds the authentication, idempotency, status, and callback rules
+[Open the Registry Messaging API operations](../messaging/) for routes, parameters and schemas.
+This page holds the authentication, idempotency, status, and callback rules
 those operations assume.
 
 ## Contract boundary
 
 Every caller request presents `Authorization: Bearer <token>` holding an RFC 9068 access token,
-`typ: at+jwt`, issued by the one issuer the deployment names, for its audience, to a client the
+`typ: at+jwt`, issued by a configured issuer for its audience to a client the
 deployment admits. The token's scopes are read from `scope` unless the deployment names
 another claim. Liveness and readiness take no token, and provider callbacks take none either: a
 callback verifier authenticates them instead.
@@ -135,6 +135,29 @@ message.not-visible`, the same answer a message that does not exist receives.
 
 {/* Evidence: crates/registry-messaging-core/src/visibility.rs;
     products/messaging/generated/registry-messaging.openapi.json, getMessage. */}
+
+### Session call context
+
+After accepting the bearer and resolving its access profile, Messaging applies these checks in order.
+
+1. Without a [Session verifier](../../messaging-configuration/#verify-session-calls),
+   Messaging ignores `Txn-Token`.
+   With a verifier the header is optional.
+   Messaging returns `400 call-context.invalid` for a repeated or invalid `Txn-Token`.
+2. If either `Registry-Acting-For` or `Registry-Acting-For-Actor` is present,
+   Messaging returns `403 acting-for.unsupported` with or without a verifier.
+3. If neither header is present but the verified context names a party,
+   Messaging returns `400 call-context.invalid`.
+
+Neither refusal carries a `WWW-Authenticate` challenge or opens an audit entry.
+For an invalid context, use the response trace to
+[diagnose the refusal](../../../operate/messaging/#troubleshooting).
+
+{/* Evidence: crates/registry-messaging/src/auth.rs authenticate;
+    crates/registry-messaging/src/http.rs authenticate and problem_answer;
+    crates/registry-messaging-core/src/problem.rs ProblemCode;
+    crates/registry-platform-oidc/src/call_context.rs refuse_unsupported_acting_for;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_optional_header_at. */}
 
 ## Limits
 
@@ -255,8 +278,9 @@ answers `503 service.unavailable` so the provider retries.
 
 ## Problem codes
 
-Every Messaging problem response carries one `code` from this closed catalogue, answered with the
-HTTP status listed beside it. `request.not-found` answers a path the contract does not declare.
+Read the response `code` alongside its HTTP status.
+For bearer routes, also check the [Session call context refusals](#session-call-context).
+`request.not-found` answers a path the contract does not declare.
 
 <ApiReferenceTable id="problem-codes" source="messaging-api" />
 
@@ -277,11 +301,11 @@ HTTP status listed beside it. `request.not-found` answers a path the contract do
 | `POST /v1/messages/receipt` | Bearer, the exact original submitting principal | Observe a retained success receipt using the original key and request |
 | `GET /v1/messages/{messageId}` | Bearer, the submitting principal or an operator | Read one message's status and attempts |
 | `POST /v1/messages/{messageId}/cancel` | Bearer, the submitting principal or an operator | Cancel a queued message |
-| `POST /v1/templates/{templateId}/versions/{templateVersion}/preview` | Bearer, sender | Render a listed template version with given data, persisting nothing |
+| `POST /v1/templates/{templateId}/versions/{templateVersion}/preview` | Bearer, sender | Render a listed template version and audit the preview without storing a message |
 | `POST /v1/provider-callbacks/{providerId}` | The provider's callback verifier | Take one delivery callback |
 | `POST /v1/provider-callbacks/{providerId}/{token}` | A `path-token` verifier | Take one delivery callback |
 
-{/* Evidence: crates/registry-messaging/src/http.rs, router();
+{/* Evidence: crates/registry-messaging/src/http.rs, router() and preview_template();
     products/messaging/generated/registry-messaging.openapi.json. */}
 
 `GET /metrics` is not part of this surface: it is served only on the separate metrics listener, and
@@ -300,9 +324,8 @@ Messaging process serves the routes in that document, and does not serve the doc
 {/* Evidence: crates/registry-messaging/src/schema.rs, openapi_documents();
     crates/registry-messaging/examples/openapi.rs; products/messaging/scripts/check-checkpoint.sh. */}
 
-The problem code table is generated from maintained data whose codes and statuses a site test holds
-to the generated document. The other tables on this page are maintained by hand against the cited
-source.
+The problem code table is generated from maintained data.
+The other tables on this page are maintained by hand against the cited source.
 
 {/* Evidence: docs/site/src/data/messaging-api.yaml;
     docs/site/scripts/messaging-api-reference.test.mjs. */}

@@ -59,7 +59,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.ok(archive && directory && extra.length === 0 && [archive, directory].every(isAbsolute),
     'Usage: node prepare-service-preview-locks.mjs /absolute/client.tgz /absolute/service-previews')
   const client = await previewClientArchive(archive)
-  for (const name of ['medical-renewal', 'business-registration', 'permit-review']) {
+  for (const name of ['medical-renewal', 'business-registration', 'permit-review', 'delegate-invitation']) {
     await stagePreviewClient(join(directory, name), client, { pin: true })
   }
 }

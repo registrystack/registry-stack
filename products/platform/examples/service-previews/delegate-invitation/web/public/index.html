@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delegate invitations</title>
+  <link rel="stylesheet" href="service.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Delegate invitations</h1>
+    <p>Invite someone you trust to read a person's record, or <a href="#redeem">redeem an invitation</a>.</p>
+    <p>If the service confirms a request never started, this page may try once more.</p>
+
+    <section aria-labelledby="issue-heading">
+      <h2 id="issue-heading">Invite a delegate</h2>
+      <form id="issue" method="post" autocomplete="off">
+        <label for="profile">Issue as</label>
+        <select id="profile" required>
+          <option value="">Choose your profile</option>
+          <option value="resident">Resident</option>
+          <option value="registrar">Registrar</option>
+        </select>
+        <label for="party">Party UUID</label>
+        <span id="party-hint">Enter the record ID of the person the delegate will represent.</span>
+        <input id="party" required aria-describedby="party-hint" spellcheck="false"
+          pattern="[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}">
+        <label for="mandate-until">When should the delegate's access end? (UTC)</label>
+        <input id="mandate-until" type="datetime-local" required>
+        <button id="issue-submit" type="submit">Issue invitation</button>
+      </form>
+      <p id="issue-status" role="status"></p>
+      <p id="issue-error" role="alert"></p>
+      <div id="invitation" hidden>
+        <p>Share this one-use code privately with the delegate. You cannot retrieve it later.</p>
+        <code id="issued-code"></code>
+        <button id="clear-code" type="button">Clear code</button>
+      </div>
+    </section>
+
+    <section aria-labelledby="redeem-heading">
+      <h2 id="redeem-heading">Redeem an invitation</h2>
+      <form id="redeem" method="post" autocomplete="off">
+        <p>Sign in as the delegate to redeem the code and read the person's record.</p>
+        <label for="code">Invitation code</label>
+        <span id="code-hint">Enter all 16 characters, with or without spaces or hyphens.</span>
+        <input id="code" type="password" required autocomplete="off" aria-describedby="code-hint">
+        <button id="redeem-submit" type="submit">Redeem invitation</button>
+      </form>
+      <p id="redeem-status" role="status"></p>
+      <p id="redeem-error" role="alert"></p>
+    </section>
+    <form action="/session/sign-out" method="post">
+      <button type="submit">Sign out</button>
+    </form>
+  </main>
+</body>
+</html>

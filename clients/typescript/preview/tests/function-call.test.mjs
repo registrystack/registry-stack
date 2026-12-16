@@ -268,6 +268,32 @@ test('the function door routes an authored product reference to that actor\'s ch
   assert.equal((await page('/registry/resident-claims/.well-known/jwks.json', { method: 'GET' })).status, 404)
 })
 
+test('a local function pass preserves BReg parties pagination without adding accessProfile', async t => {
+  const breg = await product(t)
+  const path = '/v1/acting-for/parties?limit=5&cursor=next_page'
+  const { page, internalCall, logs } = await functionRun(t, {
+    handlers: { check: async request => {
+      const pass = request.headers.get(functionCallHeaders.pass)
+      const parties = '/products/permits' + path
+      const denied = await internalCall(pass, parties + '&accessProfile=other')
+      const record = await internalCall(pass, permitsPath)
+      const list = await internalCall(pass, parties)
+      return Response.json([await refusal(denied), record.status, list.status])
+    } },
+    products: { permits: { kind: 'breg', origin: breg.origin, profile: 'permit-reader', allows: () => false,
+      authorization: () => officerToken } },
+    functionProducts: { check: ['permits'] },
+  })
+  assert.deepEqual(await (await page('/api/functions/check')).json(), [[403, '1', 'session.refused'], 200, 200])
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /^Function check call [0-9a-f]{32}: a call to permits was refused\.$/u)
+  assert.ok(breg.seen.every(call => call.headers.authorization === officerToken))
+  assert.deepEqual(breg.seen.map(call => [call.method, call.url]), [
+    ['GET', '/v1/records/permit-applications?accessProfile=permit-reader'],
+    ['GET', path],
+  ])
+})
+
 test('Scheduling receives its pinned profile only on routes that select one', async t => {
   const scheduling = await product(t)
   const { page, internal } = await functionRun(t, {

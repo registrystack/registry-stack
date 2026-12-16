@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::acting_for::ACTING_FOR_HEADER;
 use crate::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use crate::compiler::{compile_project, CompileProfile};
 use crate::contract::parse_project_yaml;
 use crate::cursor::CursorCodec;
-use crate::model::{CompiledAction, CompiledRegistry};
+use crate::model::{CompiledAction, CompiledRegistry, HttpMethod};
 use crate::postgres::{
     ConnectionConfig, ExpectedRegistryIdentity, PoolBounds, PostgresRecordMutationService,
     RegistryLockKey,
@@ -1293,6 +1294,596 @@ fn parse_error_path(
     }
 }
 
+fn guardian_service_project(stated: bool) -> (Value, VerifiedRequestClaims) {
+    let mut project = registry_platform_yaml::Reader::new("registry.yaml")
+        .decode::<Value>(
+            include_bytes!(
+                "../../../../../products/breg/examples/guardian-for-child/registry.yaml"
+            ),
+            &registry_platform_yaml::Expect::one(&crate::contract::PROJECT_FORMAT),
+        )
+        .unwrap()
+        .value;
+    let mut proposed = project["actions"]["submit-enrolment"].clone();
+    proposed["execution"] = json!({"mode":"proposal","proposal":{
+        "review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"retain"}
+    }});
+    project["actions"]["propose-enrolment"] = proposed;
+    let profile = &mut project["accessProfiles"]["guardian"];
+    profile["actorKind"] = json!("service");
+    profile["requesterClients"] = json!(["coordinator"]);
+    let permissions = &mut profile["permissions"];
+    let targets = permissions["actions"][0]["targets"].clone();
+    permissions["actions"].as_array_mut().unwrap().push(json!({
+        "action":"propose-enrolment","operations":["start"],"targets":targets
+    }));
+    permissions["proposals"] = json!([{
+        "action":"propose-enrolment","operations":["get"],"party":"owner","targets":targets
+    }]);
+    if stated {
+        for kind in ["records", "actions", "proposals"] {
+            for grant in permissions[kind].as_array_mut().unwrap() {
+                grant["actingFor"] = json!({"sourceLabel":"permits-procedure"});
+            }
+        }
+    }
+    let caller = claims("sub", ["registry:guardianship:act"], None, false)
+        .with_contextual_authority(
+            Some(registry_platform_oidc::ActorKind::Service),
+            Some("coordinator".to_owned()),
+            None,
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+    (project, caller)
+}
+
+#[test]
+fn party_list_excludes_statement_grants_from_ordinary_service_authority() {
+    for stated in [false, true] {
+        let (mut project, caller) = guardian_service_project(stated);
+        // Give each admission path its own profile so a Record grant cannot mask the others.
+        let guardian = project["accessProfiles"]["guardian"].take();
+        let grants = &guardian["permissions"];
+        let profiles = ["guardian", "invoke", "lifecycle", "start"];
+        project["recordTypes"]["guardianship"]["membership"]["profiles"] = json!(profiles);
+        for (id, permissions) in [
+            ("guardian", json!({"records": grants["records"]})),
+            ("invoke", json!({"actions": [grants["actions"][0]]})),
+            ("start", json!({"actions": [grants["actions"][1]]})),
+            ("lifecycle", json!({"proposals": grants["proposals"]})),
+        ] {
+            let mut profile = guardian.clone();
+            profile["permissions"] = permissions;
+            project["accessProfiles"][id] = profile;
+        }
+        let source = parse_project_yaml(&serde_json::to_vec(&project).unwrap()).unwrap();
+        let registry = compile_project(&source, &[], CompileProfile::Authoring).unwrap();
+        let sources = acting_for::eligible_party_sources(&registry, &caller);
+        if stated {
+            assert!(sources.is_empty(), "{sources:?}");
+        } else {
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0].source_record_type, "guardianship");
+            assert_eq!(sources[0].admitted_profiles, profiles);
+        }
+    }
+}
+
+#[test]
+fn acting_for_grants_cannot_be_used_as_ordinary_service_grants() {
+    use crate::{model::ProposalOperation, postgres::ProposalAuthorityOperation};
+    for stated in [false, true] {
+        let (project, caller) = guardian_service_project(stated);
+        let source = parse_project_yaml(&serde_json::to_vec(&project).unwrap()).unwrap();
+        let registry = Arc::new(compile_project(&source, &[], CompileProfile::Authoring).unwrap());
+        let service = service_for(registry.clone(), true);
+        let record = &registry.entities()["person"].access_profiles["guardian"];
+        let route = registry
+            .actions()
+            .routes
+            .iter()
+            .find(|route| route.operation == Operation::Invoke)
+            .unwrap();
+        let proposal = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.execution.is_proposal())
+            .unwrap();
+        let proposal_check = |operation| {
+            proposals::authorize_checked(
+                &registry,
+                proposal,
+                &caller,
+                Some("guardian"),
+                operation,
+                None,
+                proposals::PartySelection::Any,
+            )
+            .err()
+            .map(|error| match error {
+                proposals::ProposalAdmissionError::Refused(check) => check,
+                other => panic!("unexpected admission error: {other:?}"),
+            })
+        };
+        let checks = [
+            authorize_profile_claims(record, &caller)
+                .err()
+                .map(|refusal| refusal.check),
+            authorize_action_checked(&service, route, &caller, &QueryOptions::default())
+                .err()
+                .map(|error| match error {
+                    ActionAdmissionError::Refused(check) => check,
+                    other => panic!("unexpected admission error: {other:?}"),
+                }),
+            proposal_check(ProposalAuthorityOperation::Start),
+            proposal_check(ProposalAuthorityOperation::Lifecycle(
+                ProposalOperation::Get,
+            )),
+        ];
+        assert_eq!(checks, [stated.then_some(FailedCheck::AccessProfile); 4]);
+    }
+}
+
+const ACTION_INVOKE: &str = "/v1/actions/submit-enrolment";
+const TARGET_CONDITIONS: &str = "/v1/actions/submit-enrolment/target-conditions";
+const PROPOSAL_START: &str = "/v1/actions/propose-enrolment/proposals";
+const PROPOSAL_ID: &str = "00000000-0000-4000-8000-000000000001";
+const PARTY_ID: &str = "00000000-0000-4000-8000-000000000002";
+const STATED_ACTOR: &str = "person-2";
+// The ordinary profile is also eligible only when the caller explicitly selects guardian.
+const STATING_PROFILE_CASES: [(&str, &str); 2] = [
+    ("coordinator", "?accessProfile=guardian"),
+    ("other-client", ""),
+];
+
+fn guardian_proposal_router(stating_client: &str, ordinary_client: &str) -> Router {
+    let (registry, caller) = guardian_registry(stating_client, ordinary_client, &get_only());
+    router(Arc::new(service_for(registry, true))).layer(Extension(caller))
+}
+
+fn get_only() -> Value {
+    json!({"operations":["get"]})
+}
+
+/// Each member of `proposal_grant` replaces that member of the stating profile's Proposal grant.
+fn guardian_registry(
+    stating_client: &str,
+    ordinary_client: &str,
+    proposal_grant: &Value,
+) -> (Arc<CompiledRegistry>, VerifiedRequestClaims) {
+    let (mut project, caller) = guardian_service_project(true);
+    // A revision guard gives the immediate Action a target-conditions route.
+    // Proposals freeze revisions at submission and have no such route.
+    project["actions"]["submit-enrolment"]["commitGuards"] =
+        json!({"targets":[{"input":"person","revision":"unchanged"}]});
+    let (ordinary, _) = guardian_service_project(false);
+    let profiles = &mut project["accessProfiles"];
+    profiles["guardian"]["requesterClients"] = json!([stating_client]);
+    let grant = &mut profiles["guardian"]["permissions"]["proposals"][0];
+    for (key, value) in proposal_grant.as_object().unwrap() {
+        grant[key] = value.clone();
+    }
+    profiles["ordinary"] = ordinary["accessProfiles"]["guardian"].clone();
+    profiles["ordinary"]["requesterClients"] = json!([ordinary_client]);
+    project["recordTypes"]["guardianship"]["membership"]["profiles"] =
+        json!(["guardian", "ordinary"]);
+    let source = parse_project_yaml(&serde_json::to_vec(&project).unwrap()).unwrap();
+    let registry = Arc::new(compile_project(&source, &[], CompileProfile::Authoring).unwrap());
+    (registry, caller)
+}
+
+fn proposal_requests(query: &str) -> [axum::http::request::Builder; 2] {
+    [
+        axum::http::Request::post(format!("{PROPOSAL_START}{query}")),
+        axum::http::Request::get(format!("/v1/proposals/{PROPOSAL_ID}{query}")),
+    ]
+}
+
+async fn assert_guardian_admission(
+    app: &Router,
+    request: axum::http::request::Builder,
+    expected_status: StatusCode,
+    expected_code: &str,
+) {
+    let request = request.body(Body::empty()).unwrap();
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert!(!response.headers().contains_key(ACTING_FOR_HEADER));
+    assert!(!response.headers().contains_key(ACTING_FOR_ACTOR_HEADER));
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body = std::str::from_utf8(&bytes).unwrap();
+    for value in [
+        PROPOSAL_ID,
+        PARTY_ID,
+        STATED_ACTOR,
+        "synthetic-registrar",
+        "coordinator",
+        "other-client",
+        "guardian",
+        "ordinary",
+        "permits-procedure",
+    ] {
+        assert!(!body.contains(value));
+    }
+    let problem = parse_json_strict(&bytes).unwrap();
+    assert_eq!(
+        (status, problem["code"].as_str()),
+        (expected_status, Some(expected_code)),
+        "{method} {path}"
+    );
+}
+
+#[tokio::test]
+async fn stated_record_create_and_get_admit_the_selected_service_before_validation() {
+    // Stop after profile and party binding, before either operation reaches storage.
+    for (ordinary_client, query) in STATING_PROFILE_CASES {
+        let app = guardian_proposal_router("coordinator", ordinary_client);
+        let collection = "/v1/records/enrolments";
+        let separator = if query.is_empty() { '?' } else { '&' };
+        for (request, code) in [
+            (
+                axum::http::Request::post(format!("{collection}{query}")),
+                "request.invalid",
+            ),
+            (
+                axum::http::Request::get(format!(
+                    "{collection}/{PROPOSAL_ID}{query}{separator}limit=1"
+                )),
+                "query.invalid",
+            ),
+        ] {
+            assert_guardian_admission(
+                &app,
+                request
+                    .header(ACTING_FOR_HEADER, PARTY_ID)
+                    .header(ACTING_FOR_ACTOR_HEADER, STATED_ACTOR),
+                StatusCode::BAD_REQUEST,
+                code,
+            )
+            .await;
+        }
+    }
+}
+
+#[test]
+fn stated_record_claims_require_the_service_principal_scope_and_row_claims() {
+    let (project, caller) = guardian_service_project(true);
+    let source = parse_project_yaml(&serde_json::to_vec(&project).unwrap()).unwrap();
+    let registry = compile_project(&source, &[], CompileProfile::Authoring).unwrap();
+    let grant = &registry.entities()["enrolment"].access_profiles["guardian"];
+    let refusal = |profile| {
+        check_record_profile_claims(profile, &caller)
+            .unwrap_err()
+            .check
+    };
+    let mut profile = grant.clone();
+    profile.principal_claim = "other".into();
+    assert_eq!(refusal(&profile), FailedCheck::TokenClaims);
+    let mut profile = grant.clone();
+    profile.required_scopes = ["other".to_owned()].into();
+    assert_eq!(refusal(&profile), FailedCheck::Scope);
+    let mut profile = grant.clone();
+    profile.row_boundaries.push(RowBoundarySource::for_claim(
+        "person".into(),
+        "subject".into(),
+        BoundaryOperator::Equals,
+    ));
+    assert_eq!(refusal(&profile), FailedCheck::RowBoundary);
+    let mut profile = grant.clone();
+    profile.requester_clients = Default::default();
+    assert_eq!(refusal(&profile), FailedCheck::AccessProfile);
+    let mut profile = grant.clone();
+    profile.actor_kind = None;
+    assert_eq!(refusal(&profile), FailedCheck::AccessProfile);
+}
+
+#[test]
+fn stated_record_create_fits_its_reference_without_granting_a_linked_read() {
+    let (project, caller) = guardian_service_project(true);
+    let source = parse_project_yaml(&serde_json::to_vec(&project).unwrap()).unwrap();
+    let registry = Arc::new(compile_project(&source, &[], CompileProfile::Authoring).unwrap());
+    let service = service_for(registry.clone(), true);
+    let route = |entity: &str, operation| {
+        registry
+            .routes()
+            .routes
+            .iter()
+            .find(|route| route.entity_id == entity && route.operation == operation)
+            .unwrap()
+    };
+    let options = QueryOptions::default();
+    let mut headers = HeaderMap::new();
+    headers.insert(ACTING_FOR_HEADER, PARTY_ID.parse().unwrap());
+    headers.insert(ACTING_FOR_ACTOR_HEADER, STATED_ACTOR.parse().unwrap());
+    let create = route("enrolment", Operation::Create);
+    let get = route("person", Operation::Get);
+    let mut surface = select_record_route(&service, create, &caller, &options, &headers).unwrap();
+    assert!(acting_for::bind_record_acting_for(&registry, &mut surface, &caller, &headers).is_ok());
+    assert!(surface.context.principal() == caller.principal());
+    assert!(surface.context.party_binding().unwrap().stated_actor() == Some(STATED_ACTOR));
+    assert!(authorize_route_with_reason(&service, get, &caller, &options).is_err());
+    assert!(authorize_direct_route_mode(&service, get, &caller, &options, false).is_err());
+    let mut targets = surface.context.reference_contexts();
+    assert!(targets
+        .next()
+        .is_some_and(|(target, context)| target == "person"
+            && context.selected_profile() == "guardian"
+            && context.principal() == caller.principal()));
+    assert!(targets.next().is_none());
+}
+
+#[tokio::test]
+async fn stated_record_create_refuses_an_ordinary_profile_or_an_unlisted_client() {
+    for (client, profile, status, code) in [
+        (
+            "coordinator",
+            "ordinary",
+            StatusCode::BAD_REQUEST,
+            "request.acting-for-statement-not-accepted",
+        ),
+        (
+            "other-client",
+            "guardian",
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+    ] {
+        let app = guardian_proposal_router(client, "coordinator");
+        let request =
+            axum::http::Request::post(format!("/v1/records/enrolments?accessProfile={profile}"))
+                .header(ACTING_FOR_HEADER, PARTY_ID)
+                .header(ACTING_FOR_ACTOR_HEADER, STATED_ACTOR);
+        assert_guardian_admission(&app, request, status, code).await;
+    }
+}
+
+#[tokio::test]
+async fn action_invoke_requires_a_statement_on_an_explicit_or_sole_eligible_profile() {
+    assert_statement_required("POST", ACTION_INVOKE).await;
+}
+
+#[tokio::test]
+async fn target_conditions_require_a_statement_on_an_explicit_or_sole_eligible_profile() {
+    assert_statement_required("POST", TARGET_CONDITIONS).await;
+}
+
+#[tokio::test]
+async fn proposal_start_requires_a_statement_on_an_explicit_or_sole_eligible_profile() {
+    assert_statement_required("POST", PROPOSAL_START).await;
+}
+
+#[tokio::test]
+async fn proposal_get_requires_a_statement_on_an_explicit_or_sole_eligible_profile() {
+    assert_statement_required("GET", &format!("/v1/proposals/{PROPOSAL_ID}")).await;
+}
+
+#[tokio::test]
+async fn a_stating_profile_refuses_a_party_request_without_a_statement_on_every_grant() {
+    // Record and Action routes come from the compiled grants of the stating profile.
+    // The Proposal grant holds every lifecycle operation the example can compile on a
+    // service profile. `message` is refused at compile for a service and so has no route.
+    const LIFECYCLE: [&str; 10] = [
+        "get",
+        "list",
+        "edit",
+        "submit",
+        "revise",
+        "cancel",
+        "apply",
+        "rebase",
+        "retry",
+        "get-review-status",
+    ];
+    let grant = json!({"operations":LIFECYCLE,"readableInputs":["person","school-name"]});
+    let (registry, _) = guardian_registry("coordinator", "other-client", &grant);
+    let guardian = |profiles: &[String]| profiles.iter().any(|id| id == "guardian");
+    let request = |method: HttpMethod, path: &str| {
+        let method = serde_json::to_value(method).unwrap();
+        let path = path
+            .replace("{record_id}", PROPOSAL_ID)
+            .replace("{revision}", "1");
+        (method.as_str().unwrap().to_owned(), path)
+    };
+    let records = registry.routes().routes.iter();
+    let mut requests: Vec<_> = records
+        .filter(|route| guardian(&route.access_profiles))
+        .map(|route| request(route.method, &route.path))
+        .collect();
+    let mut availability = Vec::new();
+    for route in &registry.actions().routes {
+        if guardian(&route.access_profiles) {
+            if route.kind == ActionRouteKind::Availability {
+                availability.push(request(route.method, &route.path));
+            } else {
+                requests.push(request(route.method, &route.path));
+            }
+        }
+    }
+    let proposal = format!("/v1/proposals/{PROPOSAL_ID}");
+    for operation in LIFECYCLE {
+        requests.push(match operation {
+            "get-review-status" => ("GET".to_owned(), format!("{proposal}/review-status")),
+            "list" => ("GET".to_owned(), "/v1/proposals".to_owned()),
+            "get" => ("GET".to_owned(), proposal.clone()),
+            transition => ("POST".to_owned(), format!("{proposal}/{transition}")),
+        });
+    }
+    // Eight Record routes, three Action routes and the ten Proposal operations.
+    assert_eq!(requests.len(), 21, "{requests:#?}");
+    for (method, path) in &requests {
+        assert_statement_required_on(&grant, method, path).await;
+    }
+    // Availability selects only profiles without actingFor, so a stating grant
+    // never admits it, with or without a statement.
+    assert_eq!(availability.len(), 1);
+    for (method, path) in &availability {
+        let forbidden = (StatusCode::FORBIDDEN, "profile.not-authorized");
+        assert_without_statement(&grant, method, path, forbidden).await;
+    }
+}
+
+async fn assert_statement_required(method: &str, path: &str) {
+    assert_statement_required_on(&get_only(), method, path).await;
+}
+
+async fn assert_statement_required_on(proposal_grant: &Value, method: &str, path: &str) {
+    let required = (
+        StatusCode::BAD_REQUEST,
+        "request.acting-for-statement-required",
+    );
+    assert_without_statement(proposal_grant, method, path, required).await;
+}
+
+async fn assert_without_statement(
+    proposal_grant: &Value,
+    method: &str,
+    path: &str,
+    (status, code): (StatusCode, &str),
+) {
+    for (ordinary_client, query) in STATING_PROFILE_CASES {
+        let (registry, caller) = guardian_registry("coordinator", ordinary_client, proposal_grant);
+        // A revision reader mounts the revisions route. Admission refuses before it is read.
+        let service = service_for(registry, true).with_revisions(Arc::new(UnreadRevisions));
+        let app = router(Arc::new(service)).layer(Extension(caller));
+        for party in [None, Some(PARTY_ID)] {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(format!("{path}{query}"));
+            if let Some(party) = party {
+                request = request.header(ACTING_FOR_HEADER, party);
+            }
+            assert_guardian_admission(&app, request, status, code).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn stated_action_invoke_reaches_payload_validation() {
+    assert_stated_action_reaches_payload_validation(ACTION_INVOKE).await;
+}
+
+#[tokio::test]
+async fn stated_target_conditions_reach_payload_validation() {
+    assert_stated_action_reaches_payload_validation(TARGET_CONDITIONS).await;
+}
+
+#[tokio::test]
+async fn stated_proposal_start_reaches_payload_validation() {
+    assert_stated_action_reaches_payload_validation(PROPOSAL_START).await;
+}
+
+async fn assert_stated_action_reaches_payload_validation(path: &str) {
+    // An empty JSON body fails parsing after admission and before storage.
+    for (ordinary_client, query) in STATING_PROFILE_CASES {
+        let app = guardian_proposal_router("coordinator", ordinary_client);
+        let mut request = axum::http::Request::post(format!("{path}{query}"))
+            .header(ACTING_FOR_HEADER, PARTY_ID)
+            .header(ACTING_FOR_ACTOR_HEADER, STATED_ACTOR)
+            .header(CONTENT_TYPE, "application/json");
+        if path != TARGET_CONDITIONS {
+            request = request.header("idempotency-key", "admission-test");
+        }
+        assert_guardian_admission(&app, request, StatusCode::BAD_REQUEST, "request.invalid").await;
+    }
+}
+
+#[tokio::test]
+async fn action_ordinary_profile_refuses_a_statement_without_fallback() {
+    let app = guardian_proposal_router("coordinator", "coordinator");
+    for path in [ACTION_INVOKE, TARGET_CONDITIONS] {
+        let request = axum::http::Request::post(format!("{path}?accessProfile=ordinary"))
+            .header(ACTING_FOR_HEADER, PARTY_ID)
+            .header(ACTING_FOR_ACTOR_HEADER, STATED_ACTOR);
+        assert_guardian_admission(
+            &app,
+            request,
+            StatusCode::BAD_REQUEST,
+            "request.acting-for-statement-not-accepted",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn unlisted_client_cannot_select_the_stating_action_profile() {
+    let app = guardian_proposal_router("other-client", "coordinator");
+    for path in [ACTION_INVOKE, TARGET_CONDITIONS, PROPOSAL_START] {
+        let request = || axum::http::Request::post(format!("{path}?accessProfile=guardian"));
+        let party = || request().header(ACTING_FOR_HEADER, PARTY_ID);
+        for request in [
+            request(),
+            party(),
+            party().header(ACTING_FOR_ACTOR_HEADER, STATED_ACTOR),
+        ] {
+            assert_guardian_admission(
+                &app,
+                request,
+                StatusCode::FORBIDDEN,
+                "profile.not-authorized",
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn proposal_start_admits_a_complete_statement_before_body_validation() {
+    // Omit Content-Type to stop after admission and before any database work.
+    for (ordinary_client, query) in STATING_PROFILE_CASES {
+        let app = guardian_proposal_router("coordinator", ordinary_client);
+        let request = axum::http::Request::post(format!("{PROPOSAL_START}{query}"))
+            .header(ACTING_FOR_HEADER, PARTY_ID)
+            .header(ACTING_FOR_ACTOR_HEADER, STATED_ACTOR);
+        assert_guardian_admission(
+            &app,
+            request,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported.media-type",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn proposal_ordinary_profile_refuses_a_statement_without_fallback() {
+    let app = guardian_proposal_router("coordinator", "coordinator");
+    for request in proposal_requests("?accessProfile=ordinary") {
+        assert_guardian_admission(
+            &app,
+            request
+                .header(ACTING_FOR_HEADER, PARTY_ID)
+                .header(ACTING_FOR_ACTOR_HEADER, STATED_ACTOR),
+            StatusCode::BAD_REQUEST,
+            "request.acting-for-statement-not-accepted",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn proposal_missing_statement_does_not_reveal_a_grant_to_an_ineligible_client() {
+    let app = guardian_proposal_router("other-client", "coordinator");
+    for party in [None, Some(PARTY_ID)] {
+        for mut request in proposal_requests("?accessProfile=guardian") {
+            if let Some(party) = party {
+                request = request.header(ACTING_FOR_HEADER, party);
+            }
+            assert_guardian_admission(
+                &app,
+                request,
+                StatusCode::FORBIDDEN,
+                "profile.not-authorized",
+            )
+            .await;
+        }
+    }
+}
+
 #[test]
 fn action_authority_has_no_crud_requirement_or_profile_fallback() {
     let registry = compiled();
@@ -1624,6 +2215,93 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
     )
     .await;
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+}
+
+async fn guardian_metadata(app: Router) -> Value {
+    let request = axum::http::Request::get("/v1/registry")
+        .body(Body::empty())
+        .unwrap();
+    response_json(app.oneshot(request).await.unwrap()).await
+}
+
+fn guardian_action<'a>(document: &'a Value, profile: &str, id: &str) -> &'a Value {
+    let action = document["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|action| action["id"] == id)
+        .unwrap_or_else(|| panic!("missing {id} for {profile}"));
+    assert_eq!(action["access"]["selectedProfile"], profile);
+    assert_eq!(action["accessProfiles"], json!([profile]));
+    action
+}
+
+fn assert_guardian_invoke(document: &Value, profile: &str) {
+    let action = guardian_action(document, profile, "submit-enrolment");
+    assert_eq!(action["execution"]["mode"], "immediate");
+    let route = &action["routes"]["invoke"];
+    assert_eq!(route["method"], "POST");
+    assert_eq!(route["path"], "/v1/actions/submit-enrolment");
+    assert_eq!(route["operationId"], "actions.submit-enrolment.invoke");
+}
+
+fn assert_guardian_start(document: &Value, profile: &str) {
+    let action = guardian_action(document, profile, "propose-enrolment");
+    assert_eq!(action["execution"]["mode"], "proposal");
+    let route = &action["routes"]["start"];
+    assert_eq!(route["method"], "POST");
+    assert_eq!(route["path"], PROPOSAL_START);
+    assert_eq!(route["operationId"], "actions.propose-enrolment.start");
+}
+
+fn assert_guardian_proposal_get(document: &Value, profile: &str) {
+    let proposals = &document["proposals"];
+    assert_eq!(proposals["get"]["accessProfiles"], json!([profile]));
+    assert_eq!(proposals["accessProfiles"], json!([]));
+    let entries = proposals["actions"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["actionId"], "propose-enrolment");
+    assert_eq!(entries[0]["accessProfile"], profile);
+    assert_eq!(entries[0]["operations"], json!(["get"]));
+    assert_eq!(entries[0]["party"], "owner");
+}
+
+#[tokio::test]
+async fn metadata_lists_a_statement_grant_to_its_client_without_a_statement() {
+    let document = guardian_metadata(guardian_proposal_router("coordinator", "other-client")).await;
+    assert_guardian_invoke(&document, "guardian");
+}
+
+#[tokio::test]
+async fn metadata_lists_proposal_start_to_the_stating_client_without_a_statement() {
+    let document = guardian_metadata(guardian_proposal_router("coordinator", "other-client")).await;
+    assert_guardian_start(&document, "guardian");
+}
+
+#[tokio::test]
+async fn metadata_lists_only_owner_get_to_the_stating_client_without_a_statement() {
+    let document = guardian_metadata(guardian_proposal_router("coordinator", "other-client")).await;
+    assert_guardian_proposal_get(&document, "guardian");
+}
+
+#[tokio::test]
+async fn metadata_conceals_the_stating_profile_from_an_unlisted_client() {
+    let app = guardian_proposal_router("other-client", "coordinator");
+    assert_guardian_admission(
+        &app,
+        axum::http::Request::get("/v1/registry?accessProfile=guardian"),
+        StatusCode::NOT_FOUND,
+        "resource.not-found",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn metadata_fits_only_the_ordinary_grants_for_an_unlisted_client() {
+    let document = guardian_metadata(guardian_proposal_router("other-client", "coordinator")).await;
+    assert_guardian_invoke(&document, "ordinary");
+    assert_guardian_start(&document, "ordinary");
+    assert_guardian_proposal_get(&document, "ordinary");
 }
 
 #[tokio::test]
@@ -2235,6 +2913,23 @@ fn service_for(registry: Arc<CompiledRegistry>, mutations: bool) -> HttpService 
         )
         .0,
     )))
+}
+
+struct UnreadRevisions;
+impl RevisionReadService for UnreadRevisions {
+    fn detail(
+        &self,
+        _request: RevisionReadRequest,
+    ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>> {
+        panic!("admission refuses before a revision is read")
+    }
+
+    fn list(
+        &self,
+        _request: RevisionReadRequest,
+    ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>> {
+        panic!("admission refuses before revisions are listed")
+    }
 }
 
 struct Ready;

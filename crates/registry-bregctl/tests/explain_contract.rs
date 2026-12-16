@@ -724,10 +724,39 @@ fn access_contract_describes_the_checked_public_profile() {
         public["lookups"],
         json!([{"claimMapping":{},"selector":"by-code","valueOrigin":"request"}])
     );
+    assert!(public.get("actingFor").is_none());
 
-    let mut invalid = explanation;
+    let schema = load_schema("AccessExplanation");
+    let mut invalid = explanation.clone();
     invalid["recordTypes"][0]["profiles"][index]["rowBoundaries"][0]["claim"] = json!("published");
-    assert!(!load_schema("AccessExplanation").is_valid(&invalid));
+    assert!(!schema.is_valid(&invalid));
+
+    let mut stated = explanation.clone();
+    stated["recordTypes"][0]["profiles"][index]["actingFor"] =
+        json!({"sourceLabel": "permits-procedure"});
+    assert!(
+        schema.is_valid(&stated),
+        "AccessExplanation refuses a valid Record profile actingFor object"
+    );
+
+    for malformed in [
+        Value::Null,
+        json!("permits-procedure"),
+        json!(true),
+        json!([]),
+        json!({}),
+        json!({"sourceLabel": 7}),
+        json!({"sourceLabel": null}),
+        json!({"sourceLabel": "permits-procedure", "extra": true}),
+        json!({"keyRecordTypes": ["operator"], "usable": true}),
+    ] {
+        let mut changed = explanation.clone();
+        changed["recordTypes"][0]["profiles"][index]["actingFor"] = malformed.clone();
+        assert!(
+            !schema.is_valid(&changed),
+            "AccessExplanation accepts malformed Record profile actingFor {malformed}"
+        );
+    }
 }
 
 #[test]
@@ -1642,4 +1671,391 @@ fn access_contract_pins_optional_unreadable_lookup_selector_notes_and_v2_compati
     bad_source["recordTypes"][0]["profiles"][index]["unreadableLookupSelectorFields"][0]
         ["source"]["pointer"] = json!("not-a-pointer");
     assert!(!schema.is_valid(&bad_source));
+}
+
+#[test]
+fn access_contract_pins_mandate_check_grants() {
+    let project = tempfile::tempdir().unwrap();
+    let example =
+        fixture_path("products/breg/fixtures/organization-membership-access").join("registry.yaml");
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&std::fs::read(example).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["accessProfiles"]["member"]["principalClaim"] = json!("sub");
+    source["accessProfiles"]["mandate-verifier"] = json!({
+        "actorKind": "service",
+        "principalClaim": "service_id",
+        "requesterClients": ["documents-service"],
+        "requiredScopes": ["mandates:check"],
+        "requiredPurposes": ["delivery"],
+        "permissions": {"mandateChecks": ["membership"]}
+    });
+    source["accessProfiles"]["open-mandate-verifier"] = json!({
+        "actorKind": "service",
+        "principalClaim": "sub",
+        "requiredScopes": "unrestricted",
+        "permissions": {"mandateChecks": ["membership"]}
+    });
+    std::fs::write(
+        project.path().join("registry.yaml"),
+        serde_norway::to_string(&source).unwrap(),
+    )
+    .unwrap();
+
+    let explanation = explain("access", project.path());
+    assert_matches_contract("mandate checks", "AccessExplanation", &explanation);
+    assert_eq!(
+        explanation["mandateChecks"],
+        json!([
+            {
+                "profileId": "mandate-verifier",
+                "resources": ["membership"],
+                "actorKind": "service",
+                "requesterClients": ["documents-service"],
+                "principalClaim": "service_id",
+                "requiredScopes": ["mandates:check"],
+                "requiredPurposes": ["delivery"]
+            },
+            {
+                "profileId": "open-mandate-verifier",
+                "resources": ["membership"],
+                "actorKind": "service",
+                "requesterClients": [],
+                "principalClaim": "sub",
+                "requiredScopes": [],
+                "requiredPurposes": []
+            }
+        ])
+    );
+
+    let stdout = explain_text("access", project.path());
+    assert!(!stdout.contains("stated actor"), "{stdout}");
+    let mandate_section = stdout
+        .split_once("\nMandate checks:")
+        .and_then(|(_, rest)| rest.split_once("\nTarget row reach:\n"))
+        .expect("explain access renders Mandate checks before Target row reach")
+        .0;
+    let checker_blocks: Vec<&str> = mandate_section.split("\n  profile ").skip(1).collect();
+    assert_eq!(checker_blocks.len(), 2, "{mandate_section}");
+    for (profile_id, clients, claim, scopes, purposes) in [
+        (
+            "mandate-verifier",
+            r#"["documents-service"]"#,
+            "service_id",
+            r#"["mandates:check"]"#,
+            r#"["delivery"]"#,
+        ),
+        (
+            "open-mandate-verifier",
+            "any",
+            "sub",
+            "unrestricted",
+            "unrestricted",
+        ),
+    ] {
+        let block = find_block(&checker_blocks, &format!("{profile_id}\n"), mandate_section);
+        for (label, value) in [
+            ("membership sources", "membership"),
+            ("actor kind", "service"),
+            ("requester clients", clients),
+            ("principal claim", claim),
+            ("required scopes (all)", scopes),
+            ("allowed purposes (any)", purposes),
+        ] {
+            assert_pair(block, "    ", label, value);
+        }
+    }
+
+    let minimal_dir = fixture_path("products/breg/examples/minimal");
+    let minimal = explain("access", &minimal_dir);
+    assert_matches_contract("minimal", "AccessExplanation", &minimal);
+    assert_eq!(minimal["mandateChecks"], json!([]));
+    assert!(
+        !explain_text("access", &minimal_dir).contains("Mandate checks:"),
+        "projects without mandateChecks must not print Mandate checks"
+    );
+
+    let schema = load_schema("AccessExplanation");
+
+    let mut missing_array = explanation.clone();
+    missing_array
+        .as_object_mut()
+        .unwrap()
+        .remove("mandateChecks");
+    assert!(
+        !schema.is_valid(&missing_array),
+        "AccessExplanation accepts a report without mandateChecks"
+    );
+
+    for malformed_array in [Value::Null, json!({})] {
+        let mut changed = explanation.clone();
+        changed["mandateChecks"] = malformed_array.clone();
+        assert!(
+            !schema.is_valid(&changed),
+            "AccessExplanation accepts malformed mandateChecks {malformed_array}"
+        );
+    }
+
+    let mut unknown_field = explanation.clone();
+    unknown_field["mandateChecks"][0]["extra"] = json!(true);
+    assert!(
+        !schema.is_valid(&unknown_field),
+        "AccessExplanation accepts an unknown mandateChecks grant member"
+    );
+
+    for member in [
+        "profileId",
+        "resources",
+        "actorKind",
+        "requesterClients",
+        "principalClaim",
+        "requiredScopes",
+        "requiredPurposes",
+    ] {
+        let mut missing_member = explanation.clone();
+        missing_member["mandateChecks"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(member);
+        assert!(
+            !schema.is_valid(&missing_member),
+            "AccessExplanation accepts a mandateChecks grant without {member}"
+        );
+    }
+
+    for (field, invalid) in [
+        ("profileId", json!("")),
+        ("profileId", json!("Not An Id")),
+        ("resources", json!([])),
+        ("resources", json!(["membership", "membership"])),
+        ("resources", json!(["Not An Id"])),
+        ("actorKind", Value::Null),
+        ("actorKind", json!("human")),
+        ("actorKind", json!("agent")),
+        ("principalClaim", json!("")),
+        ("principalClaim", Value::Null),
+        ("requesterClients", json!([""])),
+        (
+            "requesterClients",
+            json!(["documents-service", "documents-service"]),
+        ),
+        ("requesterClients", json!("documents-service")),
+        ("requiredScopes", json!([""])),
+        (
+            "requiredScopes",
+            json!(["mandates:check", "mandates:check"]),
+        ),
+        ("requiredScopes", json!("unrestricted")),
+        ("requiredPurposes", json!([""])),
+        ("requiredPurposes", json!(["delivery", "delivery"])),
+        ("requiredPurposes", json!("delivery")),
+    ] {
+        let mut changed = explanation.clone();
+        changed["mandateChecks"][0][field] = invalid.clone();
+        assert!(
+            !schema.is_valid(&changed),
+            "AccessExplanation accepts malformed mandateChecks {field}: {invalid}"
+        );
+    }
+}
+
+fn explain_text(subject: &str, project: &Path) -> String {
+    let output = bregctl(&[
+        "explain",
+        subject,
+        project.to_str().expect("fixture path is UTF-8"),
+    ]);
+    assert!(
+        output.status.success(),
+        "bregctl explain {subject} {project:?} failed: {output:?}"
+    );
+    String::from_utf8(output.stdout).expect("bregctl writes UTF-8")
+}
+
+fn find_block<'a>(blocks: &[&'a str], prefix: &str, context: &str) -> &'a str {
+    blocks
+        .iter()
+        .copied()
+        .find(|block| block.starts_with(prefix))
+        .unwrap_or_else(|| panic!("missing block {prefix:?} in:\n{context}"))
+}
+
+fn assert_pair(section: &str, indent: &str, label: &str, value: &str) {
+    assert!(
+        section.lines().any(|line| {
+            line.strip_prefix(indent)
+                .and_then(|rest| rest.strip_prefix(label))
+                .is_some_and(|rest| rest.starts_with("  ") && rest.trim() == value)
+        }),
+        "missing {label:?} = {value:?} in:\n{section}"
+    );
+}
+
+#[test]
+fn explain_access_human_names_stated_actor_grants_and_mandate_checks() {
+    fn find_by<'a>(items: &'a Value, key: &str, id: &str) -> &'a Value {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item[key] == id)
+            .unwrap()
+    }
+
+    const RECORD_GRANTS: &[(&str, &str)] = &[
+        ("household", "benefits-record"),
+        ("benefit-application", "benefits-application"),
+    ];
+
+    let baseline_dir = fixture_path("products/breg/examples/household-head");
+    let baseline_stdout = explain_text("access", &baseline_dir);
+    for forbidden in ["stated actor", "Mandate checks:"] {
+        assert!(
+            !baseline_stdout.contains(forbidden),
+            "ordinary project must not print {forbidden}: {baseline_stdout}"
+        );
+    }
+    assert_pair(
+        &baseline_stdout,
+        "    ",
+        "acting-for",
+        "usable (key Record types: household)",
+    );
+
+    let project = tempfile::tempdir().unwrap();
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&std::fs::read(baseline_dir.join("registry.yaml")).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["recordTypes"]["household-headship"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("benefits-service"));
+    let mut service = source["accessProfiles"]["household-head"].clone();
+    service["label"] = json!("Benefits service");
+    service["actorKind"] = json!("service");
+    service["requesterClients"] = json!(["coordinator-benefits"]);
+    for (pointer, label) in [
+        ("/permissions/records/0", "benefits-record"),
+        ("/permissions/records/1", "benefits-application"),
+        ("/permissions/actions/0", "benefits-action"),
+        ("/permissions/proposals/0", "benefits-proposal"),
+    ] {
+        service.pointer_mut(pointer).unwrap()["actingFor"] = json!({"sourceLabel": label});
+    }
+    source["accessProfiles"]["benefits-service"] = service;
+    std::fs::write(
+        project.path().join("registry.yaml"),
+        serde_norway::to_string(&source).unwrap(),
+    )
+    .unwrap();
+
+    let explanation = explain("access", project.path());
+    assert_matches_contract("stated actor grants", "AccessExplanation", &explanation);
+    for &(record_type, label) in RECORD_GRANTS {
+        let profiles = &find_by(&explanation["recordTypes"], "recordType", record_type)["profiles"];
+        assert_eq!(
+            find_by(profiles, "id", "benefits-service")["actingFor"],
+            json!({"sourceLabel": label})
+        );
+        for ordinary in ["household-head", "registrar"] {
+            assert!(find_by(profiles, "id", ordinary).get("actingFor").is_none());
+        }
+    }
+    let action = find_by(
+        &explanation["actions"]["actions"],
+        "id",
+        "propose-application",
+    );
+    for (grants, label) in [
+        (&action["permissions"], "benefits-action"),
+        (
+            &action["execution"]["proposal"]["permissions"],
+            "benefits-proposal",
+        ),
+    ] {
+        assert_eq!(
+            find_by(grants, "profileId", "benefits-service")["actingFor"],
+            json!({"sourceLabel": label})
+        );
+        assert!(find_by(grants, "profileId", "household-head")
+            .get("actingFor")
+            .is_none());
+    }
+
+    let stdout = explain_text("access", project.path());
+    assert!(!stdout.contains("Mandate checks:"), "{stdout}");
+    let (records_section, after_actions) = stdout
+        .split_once("\nActions:\n")
+        .expect("explain access renders Actions section");
+    let (actions_section, after_membership) = after_actions
+        .split_once("\nMembership sources:\n")
+        .expect("explain access renders Membership sources section");
+    let (_, row_reach_section) = after_membership
+        .split_once("\nTarget row reach:\n")
+        .expect("explain access renders Target row reach section");
+
+    assert_eq!(
+        records_section
+            .lines()
+            .filter(|line| line.contains("stated actor"))
+            .count(),
+        2,
+        "{records_section}"
+    );
+    let record_types: Vec<&str> = records_section.split("\n  record type ").skip(1).collect();
+    for &(record_type, label) in RECORD_GRANTS {
+        let section = find_block(&record_types, &format!("{record_type} ("), records_section);
+        let profiles: Vec<&str> = section.split("\n\n    profile ").skip(1).collect();
+        assert_pair(
+            find_block(&profiles, "benefits-service\n", section),
+            "      ",
+            "stated actor",
+            &format!(r#"required (source label "{label}")"#),
+        );
+        for ordinary in ["household-head", "registrar"] {
+            assert!(
+                !find_block(&profiles, &format!("{ordinary}\n"), section).contains("stated actor"),
+                "ordinary Record profile {ordinary} printed stated actor in {section}"
+            );
+        }
+    }
+
+    let (action_grants, proposal_grants) = actions_section
+        .split_once("\n    review ")
+        .expect("explain access renders proposal review details");
+    for (section, prefix, label) in [
+        (action_grants, "\n    Action profile ", "benefits-action"),
+        (
+            proposal_grants,
+            "\n    Proposal profile ",
+            "benefits-proposal",
+        ),
+    ] {
+        let grants: Vec<&str> = section.split(prefix).skip(1).collect();
+        assert_pair(
+            find_block(&grants, "benefits-service:", section),
+            "      ",
+            "stated actor",
+            &format!(r#"required (source label "{label}")"#),
+        );
+        assert!(
+            !find_block(&grants, "household-head:", section).contains("stated actor"),
+            "ordinary grant printed stated actor in {section}"
+        );
+    }
+
+    assert_pair(
+        row_reach_section,
+        "    ",
+        "acting-for",
+        "usable (key Record types: household)",
+    );
+    assert!(
+        !row_reach_section.contains("stated actor"),
+        "rowReach must stay distinct from grant stated actor: {row_reach_section}"
+    );
 }
