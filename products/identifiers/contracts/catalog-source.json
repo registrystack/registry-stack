@@ -396,6 +396,18 @@
       "reason": "Synthetic Problem type used to test Evidence client response tolerance."
     },
     {
+      "path": "crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs",
+      "uri": "https://id.registrystack.org/problems/registry-breg/edge/rate-limited",
+      "classification": "fixture",
+      "reason": "This synthetic edge 429 is the retryable submit failure that a cancellation races. The Base Registry Engine emits no edge Problem."
+    },
+    {
+      "path": "products/platform/scripts/service-preview-guardian.test.mjs",
+      "uri": "https://id.registrystack.org/problems/registry-coordinator/other/not-waiting",
+      "classification": "fixture",
+      "reason": "This deliberately wrong type pairs with the real check.not-waiting code to prove the guardian refuses a Coordinator Problem whose type does not match its code."
+    },
+    {
       "glob": "crates/registry-manifest-core/tests/**",
       "classification": "fixture",
       "reason": "Manifest test shapes are local conformance fixtures, not Registry Stack identifier contracts."
