@@ -1610,6 +1610,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
 
     fn page_runtime(run: &Path, origin: &str) -> Value {
         use crate::session_run::{PreviewCallContext, SessionRuntime, SIGN_IN};
+        use registry_platform_config::DatabaseTransport;
 
         crate::issuer::Issuer::create(run).unwrap();
         write_private(
@@ -1640,6 +1641,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             check: base["checkListener"].as_str().unwrap().parse().unwrap(),
             pass: Some(listener),
             webhook: None,
+            store: DatabaseTransport::LoopbackPlaintext,
             person_audience: "urn:registry:people",
             modules: &[],
             scopes: &[],

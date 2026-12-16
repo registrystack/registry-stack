@@ -48,7 +48,9 @@ bundles `web/src/page.ts` into `app.js` and copies `web/public` into the run's
 owned output. It generates `generated/service.ts`, `generated/routes.ts` and
 the server binding inside the run's copy. The page imports the generated
 browser client and same-origin function paths. The session service holds each
-signed-in person's credentials on the server. The gateway checks the request
+signed-in person's credentials on the server, sealed in the run's managed
+database, so a sign-in outlives a restart of the preview. A clean stop removes
+them with the rest of the run's data. The gateway checks the request
 against that person's declared routes. Use a trusted workstation
 or an isolated runner, trusted project code, and synthetic data.
 The numeric loopback listeners are local to the host and reachable by

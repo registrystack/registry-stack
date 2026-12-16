@@ -746,6 +746,9 @@ pub(super) struct ProductRunner<'a> {
     function_connections: BTreeMap<LocalId, super::connections::HostInput>,
     session_service_keys: SessionServiceKeyRefs,
     call_context: Option<session_run::PreviewCallContext>,
+    /// How every Session process of the run reaches the database staged for
+    /// it when the run started.
+    session_store: Option<DatabaseTransport>,
     review_door: Option<PreviewReviewDoor>,
     journey_session: Option<(
         String,
@@ -936,6 +939,7 @@ impl<'a> ProductRunner<'a> {
             function_connections: BTreeMap::new(),
             session_service_keys: SessionServiceKeyRefs::new(),
             call_context: None,
+            session_store: None,
             review_door: None,
             journey_session: None,
             gateway: None,
@@ -1231,7 +1235,7 @@ impl<'a> ProductRunner<'a> {
             self.ensure_active()?;
         }
         self.issuer = Some(issuer.clone());
-        self.stage_session_store(database.as_deref_mut())?;
+        self.session_store = self.stage_session_store(database.as_deref_mut())?;
         if self.input.plan.jwks_uri().is_none() {
             for entry in self
                 .input
@@ -1390,10 +1394,14 @@ impl<'a> ProductRunner<'a> {
     }
 
     /// Session's own database and sealing key, staged once when the run
-    /// starts, so every Session process of the run reuses them.
-    fn stage_session_store(&self, database: Option<&mut Database>) -> Result<()> {
+    /// starts, so every Session process of the run reuses them. Returns how
+    /// Session reaches that database, or nothing for a run without Session.
+    fn stage_session_store(
+        &self,
+        database: Option<&mut Database>,
+    ) -> Result<Option<DatabaseTransport>> {
         if self.input.session_binary.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let urls = database
             .context(NEEDS_DATABASE)?
@@ -1401,8 +1409,14 @@ impl<'a> ProductRunner<'a> {
             .map_err(operational)?;
         self.secret("session-runtime-url", urls.runtime.as_bytes())?;
         self.secret("session-migration-url", urls.migration.as_bytes())?;
-        self.secret("session-sealing-key", random_key_bytes()?.as_slice())?;
-        Ok(())
+        self.secret(session_run::SEALING_KEY, random_key_bytes()?.as_slice())?;
+        Ok(Some(urls.transport))
+    }
+
+    /// For a journey that stages the store files itself instead of `start`.
+    #[cfg(test)]
+    pub(super) fn assume_staged_session_store(&mut self, transport: DatabaseTransport) {
+        self.session_store = Some(transport);
     }
 
     fn singleton_urls(&self, urls: &BTreeMap<String, String>) -> BTreeMap<Product, String> {
@@ -2731,6 +2745,7 @@ impl<'a> ProductRunner<'a> {
             check: check.address,
             pass: pass.as_ref().map(|listener| listener.address),
             webhook: webhook.as_ref().map(|listener| listener.address),
+            store: self.session_store.context("missing Session store")?,
             person_audience: &primary.audience,
             modules: &modules,
             scopes: &scopes,
@@ -5076,6 +5091,26 @@ fn shared_config(
     )
 }
 
+/// The shared database block for the run's `{name}-runtime-url` and
+/// `{name}-migration-url` files under `root`, reached over `transport`.
+pub(super) fn database_config(root: &Path, name: &str, transport: DatabaseTransport) -> Value {
+    let mut database = json!({
+        "runtimeUrlRef": secret_ref(&format!("{name}-runtime-url")),
+        "migrationUrlRef": secret_ref(&format!("{name}-migration-url"))
+    });
+    match transport {
+        DatabaseTransport::LoopbackPlaintext => database["transport"] = json!("loopback-plaintext"),
+        DatabaseTransport::PrivateNetworkPlaintext => {
+            database["transport"] = json!("private-network-plaintext");
+        }
+        DatabaseTransport::VerifiedTls if root.join("postgres-ca").is_file() => {
+            database["caBundleRef"] = json!(secret_ref("postgres-ca"));
+        }
+        DatabaseTransport::VerifiedTls => {}
+    }
+    database
+}
+
 fn shared_project_config(
     plan: &Plan,
     entry: &plan::ProductPlan,
@@ -5115,20 +5150,7 @@ fn shared_project_config(
             |uri| json!({"type": "uri", "uri": uri}),
         )
     });
-    let mut database = json!({
-        "runtimeUrlRef": secret_ref(&format!("{name}-runtime-url")),
-        "migrationUrlRef": secret_ref(&format!("{name}-migration-url"))
-    });
-    match database_transport {
-        DatabaseTransport::LoopbackPlaintext => database["transport"] = json!("loopback-plaintext"),
-        DatabaseTransport::PrivateNetworkPlaintext => {
-            database["transport"] = json!("private-network-plaintext");
-        }
-        DatabaseTransport::VerifiedTls if root.join("postgres-ca").is_file() => {
-            database["caBundleRef"] = json!(secret_ref("postgres-ca"));
-        }
-        DatabaseTransport::VerifiedTls => {}
-    }
+    let database = database_config(root, name, database_transport);
     let audit = json!({
         "hashKeyRef": secret_ref(&format!("{name}-audit-key")),
         "hashKeyCustody": "development-generated",
@@ -8058,6 +8080,7 @@ mod tests {
             check: "127.0.0.1:41003".parse().unwrap(),
             pass: Some("127.0.0.1:41004".parse().unwrap()),
             webhook: None,
+            store: DatabaseTransport::LoopbackPlaintext,
             person_audience: "urn:person",
             modules: &modules,
             scopes: &[],
@@ -11482,6 +11505,8 @@ exit 1
             // before Session, as `prepare_preview_gateway` does.
             runner.call_context =
                 Some(session_run::PreviewCallContext::prepare(run.path(), origin).unwrap());
+            // `start` stages the run's Session store before any Session file.
+            runner.session_store = Some(DatabaseTransport::LoopbackPlaintext);
             let build = &runner.input.preview.as_ref().unwrap().plan;
             let (session, run_config, _) = runner
                 .prepare_preview_session(build, origin, &urls, None)
@@ -11498,6 +11523,11 @@ exit 1
         assert!(run_config.get("webhookCheckOrigin").is_none());
         assert!(document.get("webhookCheckListener").is_none());
         assert!(document["passCheckListener"].is_string());
+        // Session keeps its sessions in the store the run staged.
+        assert_eq!(
+            document["session"]["store"]["database"]["transport"],
+            "loopback-plaintext"
+        );
 
         // A served webhook: its own loopback listener, named to Session and
         // to the gateway.
@@ -12620,7 +12650,8 @@ exit 1
         let staged = runner.stage_session_store(Some(&mut database));
         let pending = database.pending_names();
         let cleanup = database.cleanup();
-        staged.unwrap();
+        // Session reaches it as every product of the run does.
+        assert_eq!(staged.unwrap(), Some(DatabaseTransport::LoopbackPlaintext));
         cleanup.unwrap();
 
         let prefix = format!("rstack_{run_id}_session");
