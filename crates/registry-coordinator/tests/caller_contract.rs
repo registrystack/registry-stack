@@ -585,6 +585,60 @@ fn identity_facts_state_each_profile_client_its_scopes_and_sub() {
     );
 }
 
+fn generated_facts(
+    runtime: &Runtime,
+    issuer: Option<&str>,
+) -> registry_thunderid_tooling::identity_facts::IdentityFacts {
+    let output = runtime.root.path().join("facts.yaml");
+    let result = generate(runtime, &output, issuer);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    registry_thunderid_tooling::identity_facts::read("facts.yaml", &fs::read(output).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn identity_facts_state_an_unavailable_call_context_set_as_not_compared() {
+    let r = Runtime::with_call_context();
+    let facts = generated_facts(&r, None);
+    assert_eq!(
+        facts.call_context,
+        Some(registry_thunderid_tooling::identity_facts::CallContextFacts::NotCompared {})
+    );
+}
+
+#[test]
+fn identity_facts_compare_the_call_context_set_with_every_issuer_entry() {
+    let mut r = Runtime::new(json!([PRIMARY_CLIENT]));
+    r.partner(json!([PARTNER_CLIENT]));
+    r.key("main");
+    r.key("partner");
+    fs::copy(
+        r.root.path().join("partner.json"),
+        r.root.path().join("session-public.json"),
+    )
+    .unwrap();
+    r.document["deployment"]["authentication"]["callContext"] = json!({
+        "trustDomain": "https://session.example.test",
+        "jwksSource": {"type": "static", "documentRef": "secret:file/session-public.json"}
+    });
+    let partner: Value =
+        serde_json::from_slice(&fs::read(r.root.path().join("partner.json")).unwrap()).unwrap();
+    let facts = generated_facts(&r, Some("main"));
+    assert_eq!(
+        facts.call_context,
+        Some(
+            registry_thunderid_tooling::identity_facts::CallContextFacts::Reused {
+                issuer_id: "partner".to_owned(),
+                kid: partner["keys"][0]["kid"].as_str().map(str::to_owned),
+            }
+        )
+    );
+}
+
 #[test]
 fn identity_facts_require_an_issuer_when_two_entries_are_present() {
     let mut r = Runtime::new(json!([PRIMARY_CLIENT]));

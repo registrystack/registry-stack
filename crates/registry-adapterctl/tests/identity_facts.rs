@@ -108,6 +108,42 @@ fn the_only_issuer_is_selected_without_a_flag() {
 }
 
 #[test]
+fn a_runtime_without_a_call_context_verifier_states_no_call_context() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path(), false);
+    let result = generate(root.path(), &[]);
+    assert!(result.status.success(), "{result:?}");
+    let facts = std::fs::read_to_string(root.path().join("facts.yaml")).unwrap();
+    assert!(!facts.contains("callContext"), "{facts}");
+}
+
+/// The verifier's key set is not mounted and the issuer fetches its keys at
+/// run time: the facts state the verifier as not compared, never a refusal.
+#[test]
+fn a_call_context_verifier_whose_keys_are_unavailable_is_not_compared() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path(), false);
+    let runtime = root.path().join("runtime.yaml");
+    let mut text = std::fs::read_to_string(&runtime).unwrap();
+    text.push_str(&format!(
+        "secretProviders:\n  environment: {{}}\n  file:\n    root: '{}'\nauthentication:\n  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/session-call-context-jwks\n",
+        root.path().display()
+    ));
+    std::fs::write(&runtime, text).unwrap();
+    let result = generate(root.path(), &[]);
+    assert!(result.status.success(), "{result:?}");
+    let facts = std::fs::read_to_string(root.path().join("facts.yaml")).unwrap();
+    assert!(
+        facts.ends_with("callContext:\n  issuerKeys: not-compared\n"),
+        "{facts}"
+    );
+    let secrets_root = root.path().display().to_string();
+    for forbidden in ["secret:", "session-call-context", secrets_root.as_str()] {
+        assert!(!facts.contains(forbidden), "{forbidden}: {facts}");
+    }
+}
+
+#[test]
 fn an_existing_output_is_left_untouched() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path(), false);

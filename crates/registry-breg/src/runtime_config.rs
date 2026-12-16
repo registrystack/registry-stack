@@ -2870,6 +2870,12 @@ impl AuthenticationConfig {
         &self.oidc
     }
 
+    /// The `callContext` verifier block, when the runtime configures one.
+    #[must_use]
+    pub fn call_context(&self) -> Option<&CallContextVerifierConfig> {
+        self.call_context.as_ref()
+    }
+
     pub fn authority_claim_config(&self) -> AuthorityClaimConfig {
         self.authority_claims.to_platform_config()
     }
@@ -3204,6 +3210,8 @@ pub struct OidcVerifierConfig {
     max_token_lifetime: Duration,
     jwks_cache: JwksCacheConfig,
     jwks_source: OidcJwksSource,
+    /// The `jwksSource` block as written, for identity facts to compare.
+    jwks_block: JwksSource,
     allow_insecure_http: bool,
     verifier: TokenVerifierConfig,
     declared: DeclaredKinds,
@@ -3329,11 +3337,19 @@ impl OidcVerifierConfig {
             max_token_lifetime,
             jwks_cache,
             jwks_source,
+            jwks_block: core.provider.jwks_source.clone(),
             allow_insecure_http: core.provider.allow_insecure_http,
             verifier,
             declared,
             access_profiles,
         })
+    }
+
+    /// Where this entry's signing keys come from, as the runtime file states
+    /// it.
+    #[must_use]
+    pub fn jwks_source(&self) -> &JwksSource {
+        &self.jwks_block
     }
 
     /// The explicit access profile list, or `None` to use the package's default

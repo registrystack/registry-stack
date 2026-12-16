@@ -29,6 +29,7 @@ registry-cli-api.workspace = true
 registry-platform-audit.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-config.workspace = true
+registry-platform-oidc.workspace = true
 registry-platform-provision = { workspace = true, features = ["cli"] }
 registry-platform-yaml.workspace = true
 registry-scheduling.workspace = true

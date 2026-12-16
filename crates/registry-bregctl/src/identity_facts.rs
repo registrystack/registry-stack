@@ -24,6 +24,8 @@ use registry_breg::model::{
 };
 use registry_breg::runtime_config::{OidcVerifierConfig, RuntimeConfig};
 use registry_breg::CompiledRegistry;
+use registry_platform_config::{CallContextVerifierConfig, SecretResolver};
+use registry_platform_oidc::call_context_facts;
 use registry_thunderid_tooling::identity_facts::{
     self, AccessProfile as FactsProfile, ActorKind as FactsActorKind, Admission, ClaimType,
     IdentityFacts,
@@ -503,6 +505,21 @@ pub(crate) fn facts(
         };
         facts.claims.insert(name, kind);
     }
+    // Every issuer entry is compared, not only the one these facts describe.
+    // Without a resolver no key set is read, so none is compared.
+    let resolver = config
+        .secret_resolver()
+        .unwrap_or_else(|_| SecretResolver::disabled());
+    facts.call_context = call_context_facts(
+        authentication
+            .call_context()
+            .map(CallContextVerifierConfig::document_ref),
+        authentication
+            .oidc()
+            .issuers()
+            .map(|entry| (entry.id(), entry.jwks_source())),
+        &resolver,
+    );
 
     // Read the document back through the facts reader so an invalid document
     // is refused here, not by the generator that consumes it.

@@ -166,6 +166,30 @@ fn the_starter_states_its_issuer_clients_and_profiles_as_golden_facts() {
 }
 
 #[test]
+fn an_unavailable_call_context_key_set_is_stated_as_not_compared() {
+    let temporary = tempfile::tempdir().unwrap();
+    let runtime = starter(temporary.path());
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    let marker = "authentication:\n  oidc:\n";
+    assert!(text.contains(marker));
+    std::fs::write(
+        &runtime,
+        text.replace(
+            marker,
+            "authentication:\n  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/session-public.json\n  oidc:\n",
+        ),
+    )
+    .unwrap();
+    let output = runtime.parent().unwrap().join("facts.yaml");
+    let (ok, report) = generate(&runtime, &output, &[]);
+    assert!(ok, "{report}");
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        format!("{GOLDEN}callContext:\n  issuerKeys: not-compared\n")
+    );
+}
+
+#[test]
 fn an_existing_output_is_refused_and_left_unchanged() {
     let temporary = tempfile::tempdir().unwrap();
     let runtime = starter(temporary.path());

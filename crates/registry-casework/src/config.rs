@@ -508,6 +508,14 @@ pub struct AuthenticationConfig {
     call_context: Option<CallContextVerifierConfig>,
 }
 
+impl AuthenticationConfig {
+    /// Session's signed call context verifier, when configured.
+    #[must_use]
+    pub fn call_context(&self) -> Option<&CallContextVerifierConfig> {
+        self.call_context.as_ref()
+    }
+}
+
 /// The access tokens this runtime accepts: the issuers it trusts, each with
 /// its own keys, rules and clients, and the delegated staff readers.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
