@@ -229,10 +229,13 @@ OPERATION_IDS = {
 # method opens a store round trip: verifying the bearer needs the issuer's key
 # material, and an issuer that cannot be reached is an outage on this side,
 # answered with Retry-After rather than a challenge the caller cannot satisfy.
+# An admitted caller that sends a signed call context the deployment's
+# verifier refuses, or one naming a party, is call-context.invalid.
 EDGE = ["request.body-too-large", "request.method-not-allowed"]
 AUTHENTICATION = [
     "acting-for.unsupported",
     "authentication.refused",
+    "call-context.invalid",
     "platform.task-grant.development-assertion",
     "profile.not-authorized",
 ]
@@ -1224,7 +1227,7 @@ def document(contract: dict) -> dict:
                     "type": "http",
                     "scheme": "bearer",
                     "bearerFormat": "JWT",
-                    "description": "A fresh access token from the configured issuer, for this deployment's audience, signed by a key the issuer published. After authentication, Scheduling rejects either Registry-Acting-For or Registry-Acting-For-Actor with 403 acting-for.unsupported. The configured reads scope admits catalogue, availability, availability preview, and ordinary owned-record reads (scheduling:read by default). An optional distinct availabilityScope admits GET /v1/availability only. The explain path requires its own configured scope (scheduling:explain by default). Source-manager detail accepts appointment.read with the exact retained manager and service/location binding and fresh online status, without a general reads scope. The operational work list demands exactly one explicitly configured operational profile; catalogue scopes and task grants never authorize it. A mutating route demands no scope at all: its authority is the complete task grant the token carries, whose scheduling permissions the service checks against the offering's service and location and the action the route performs (hold.create, hold.release, appointment.create, appointment.reschedule, appointment.cancel, attendance.record). Source-managed creation instead uses hold.create-for or appointment.create-for and always checks fresh online status. A token with partial grant claims is refused rather than half-trusted.",
+                    "description": "A fresh access token from the configured issuer, for this deployment's audience, signed by a key the issuer published. After authentication, Scheduling rejects either Registry-Acting-For or Registry-Acting-For-Actor with 403 acting-for.unsupported. With authentication.callContext configured, an invalid Txn-Token call context, or a signed party without its header, returns 400 call-context.invalid. A context grants no authority. The configured reads scope admits catalogue, availability, availability preview, and ordinary owned-record reads (scheduling:read by default). An optional distinct availabilityScope admits GET /v1/availability only. The explain path requires its own configured scope (scheduling:explain by default). Source-manager detail accepts appointment.read with the exact retained manager and service/location binding and fresh online status, without a general reads scope. The operational work list demands exactly one explicitly configured operational profile; catalogue scopes and task grants never authorize it. A mutating route demands no scope at all: its authority is the complete task grant the token carries, whose scheduling permissions the service checks against the offering's service and location and the action the route performs (hold.create, hold.release, appointment.create, appointment.reschedule, appointment.cancel, attendance.record). Source-managed creation instead uses hold.create-for or appointment.create-for and always checks fresh online status. A token with partial grant claims is refused rather than half-trusted.",
                 },
             },
             "schemas": schemas(entries),
@@ -1551,6 +1554,7 @@ def verify_operation_problems(
             required |= {
                 "acting-for.unsupported",
                 "authentication.refused",
+                "call-context.invalid",
                 "platform.task-grant.development-assertion",
                 "profile.not-authorized",
                 "service.unavailable",
