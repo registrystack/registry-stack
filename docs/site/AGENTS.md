@@ -5,16 +5,22 @@ is English-only (`locale: en`).
 
 ## Writing and evidence
 
-Before drafting, identify the reader’s task. Check where it already lives and what
-the shipped example, generated reference or command help already provides. A new
-feature does not require a new page. Use the [page criteria](docs/style-guide.md#what-belongs-in-the-docs)
-to decide what to keep, combine or retire.
+Start with the [writing guide](docs/style-guide.md) and the route a reader
+would take from the sidebar or a search result. Read the next step too.
+Find the task in an existing guide, shipped example, client or command help
+before adding text. Prefer a link at the point of need. A new page needs a
+distinct task that has no good home. When combining pages, remove repetition
+and keep the decisions, consequences and recovery steps a reader needs.
 
-Read [the style guide](docs/style-guide.md) before editing pages. It owns voice,
-page structure, frontmatter, how a lead addresses its reader, how a page's depth
-follows its sidebar position, claim levels, procedures, diagrams, and the
-technical and writing reviews. Use the live sidebar in `astro.config.mjs` for
-placement.
+Write the common path first. Keep application examples in the native client
+for each language. Read one tab from start to finish with the others closed.
+Follow the same project into the next task. Keep setup that only the test
+runner needs out of the instructions. If a test forces awkward wording, check
+the underlying behaviour instead.
+
+Review the writing separately from the technical checks. Read for clarity
+before looking at test results. Name the place a reader would hesitate and
+what would help. Never change a human review date based on an automated check.
 
 Anchor product-behavior claims in code, tests, fixtures, OpenAPI, or standards.
 Mark missing evidence with a `TODO[evidence]` MDX comment and propose a weaker
@@ -54,8 +60,8 @@ production hostnames. Follow the repository's `SECURITY.md` for suspected vulner
   `openapi/*.openapi.json` are generated. Change their source or generator.
   Identify configuration and API sources through `package.json`, `astro.config.mjs`,
   and the generator before editing.
-- Keep SVG illustrations in `public/images/` with `<title>`, `<desc>`, and
-  `role="img"`. Follow the style guide for captions and nearby text.
+- Keep SVG illustrations in `public/images/` with `<title>`, `<desc>` and
+  `role="img"`. Explain essential labels in the surrounding text.
 
 ## Verification
 
@@ -63,7 +69,7 @@ When retiring a page, update incoming links, navigation, tutorial dependencies a
 CI inputs. Redirect its URL and Markdown equivalent to the surviving task. Test
 the route from the reader’s starting point, including any project they carry forward.
 
-Use the checks in `package.json` that cover the change, then `npm run check` when
-practical. Inspect the applicable tutorial runner before claiming execution
-coverage: a dry run checks extraction or classification, not successful execution.
+Run the checks that cover the change, then `npm test` and `npm run check`.
+Inspect the applicable tutorial runner before claiming execution coverage.
+A dry run checks extraction or classification. It does not run the examples.
 For publication and immutable archive behavior, follow [README.md](README.md).

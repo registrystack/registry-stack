@@ -1,7 +1,5 @@
-// The deployment roles a tutorial can be written for, defined for readers on
-// the homepage (src/content/docs/index.mdx) under "Who does what". A tutorial declares one or more
-// of these in its `persona` frontmatter key so a reader can tell at a glance
-// whether the page is theirs.
+// Optional deployment roles in page metadata. The opening paragraph tells
+// readers what they can do without asking them to identify with a role.
 //
 // This is a different axis from the `audience` key, which names who reads a
 // specification (integrator, maintainer, specification editor, tooling) and is

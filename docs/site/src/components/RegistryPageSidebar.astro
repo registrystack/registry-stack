@@ -1,26 +1,19 @@
 ---
 import MobileTableOfContents from '@astrojs/starlight/components/MobileTableOfContents.astro';
 import TableOfContents from '@astrojs/starlight/components/TableOfContents.astro';
-import { reviewStatusLabel } from '../lib/review-status.mjs';
 
 const { starlightRoute } = Astro.locals;
-const { editUrl } = starlightRoute;
-const reviewedLabel = reviewStatusLabel(starlightRoute.entry.data.last_reviewed);
 ---
 
-<div class="registry-mobile-toc lg:sl-hidden">
-  {starlightRoute.toc && <MobileTableOfContents />}
-</div>
-
-<aside class="registry-page-sidebar sl-hidden lg:sl-block" aria-label="Page tools">
-  {starlightRoute.toc && (
-    <div class="registry-page-sidebar-section">
-      <TableOfContents />
+{starlightRoute.toc && (
+  <>
+    <div class="registry-mobile-toc lg:sl-hidden">
+      <MobileTableOfContents />
     </div>
-  )}
-
-  <div class="registry-page-meta">
-    {editUrl && <a href={editUrl}>Edit this page on GitHub</a>}
-    {reviewedLabel && <p>{reviewedLabel}</p>}
-  </div>
-</aside>
+    <aside class="registry-page-sidebar sl-hidden lg:sl-block" aria-label="Page tools">
+      <div class="registry-page-sidebar-section">
+        <TableOfContents />
+      </div>
+    </aside>
+  </>
+)}

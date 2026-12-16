@@ -28,9 +28,7 @@ const validEvidence = new Set(['aspirational', 'partial', 'verified']);
 // layers, audience the reader roles.
 const validLayer = new Set(['metadata', 'consultation', 'evaluation', 'credential', 'federation', 'administration', 'operations']);
 const validAudience = new Set(['integrator', 'operator', 'maintainer', 'specification editor', 'tooling']);
-// Deployment roles, defined for readers on the homepage. Required on
-// tutorials so a reader can tell whose page it is before starting it, optional
-// elsewhere. Not the same axis as audience; see src/lib/doc-personas.mjs.
+// Validate optional deployment roles separately from the specification audience.
 const validPersona = new Set(DOC_PERSONAS);
 const docIdPattern = /^RS-[A-Z0-9]+(-[A-Z0-9]+)*$/;
 const seenDocIds = new Map();
@@ -113,8 +111,6 @@ for (const file of await files(docsDir)) {
           if (!validPersona.has(value)) errors.push(`${relative('.', file)} has invalid persona "${value}"`);
         }
       }
-    } else if (data.doc_type === 'tutorial') {
-      errors.push(`${relative('.', file)} (tutorial) missing persona`);
     }
     if (data.doc_type === 'specification') {
       const rel = relative('.', file);

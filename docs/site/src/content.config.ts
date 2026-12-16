@@ -44,7 +44,7 @@ const registryLegendFrontmatter = z.object({
   status: z.enum(['draft', 'current', 'historical', 'deprecated']).optional(),
   owner: z.string().min(1).optional(),
   source_repos: z.array(z.string()).optional(),
-  last_reviewed: z.coerce.string().optional(),
+  last_reviewed: z.union([z.string(), z.date()]).optional(),
   doc_type: z
     .enum(['tutorial', 'how-to', 'explanation', 'reference', 'decision', 'specification'])
     .optional(),
@@ -82,10 +82,7 @@ const registryLegendFrontmatter = z.object({
   audience: z
     .array(z.enum(['integrator', 'operator', 'maintainer', 'specification editor', 'tooling']))
     .optional(),
-  // Whose tutorial this is, in the deployment roles the homepage
-  // (src/content/docs/index.mdx) defines. Optional here for the same reason the seven keys above are;
-  // check-doc-frontmatter.mjs requires it for every `doc_type: tutorial` page.
-  // Distinct from `audience`, which is the specification-reader axis.
+  // Optional deployment roles are distinct from a specification's audience.
   // The cast only tells Zod the imported list is non-empty, which a plain JS
   // array cannot state; the values it validates against are the list itself.
   persona: z.array(z.enum(DOC_PERSONAS as [string, ...string[]])).optional(),

@@ -18,12 +18,11 @@ const isReleasedArchiveBuild =
 // defensively and each piece is rendered only when its data exists.
 const route = Astro.locals.starlightRoute;
 const entryData = route.entry?.data as
-  | { title?: string; last_reviewed?: string }
+  | { title?: string; last_reviewed?: string | Date }
   | undefined;
 
-const lastReviewed = entryData?.last_reviewed;
-const reviewLabel = reviewStatusLabel(lastReviewed);
-const editUrl = route.editUrl;
+const reviewLabel = reviewStatusLabel(entryData?.last_reviewed);
+const editUrl = isArchived ? undefined : route.editUrl;
 const pagination = route.pagination;
 const prev = pagination?.prev;
 const next = pagination?.next;
@@ -47,9 +46,8 @@ const issueUrl =
   '&body=' +
   encodeURIComponent(`Page: ${pagePath}\n\n`);
 
-// The meta row is only shown for live docsets and only when at least one of its
-// items has data, so archived pages and bare 404s render no empty row.
-const hasMeta = !isArchived && Boolean(lastReviewed || editUrl);
+// Keep review information available on archived pages without live editing or feedback.
+const hasMeta = Boolean(reviewLabel || editUrl);
 const showFeedback = !isArchived;
 const showPageFooter = hasPagination || hasMeta || showFeedback;
 ---
@@ -86,9 +84,11 @@ const showPageFooter = hasPagination || hasMeta || showFeedback;
               Edit this page
             </a>
           )}
-          <a class="doc-meta-item" href={issueUrl}>
-            Report an issue
-          </a>
+          {!isArchived && (
+            <a class="doc-meta-item" href={issueUrl}>
+              Report an issue
+            </a>
+          )}
         </div>
       )}
 
