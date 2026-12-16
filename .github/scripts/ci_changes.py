@@ -494,6 +494,8 @@ TYPESCRIPT_CLIENT_INPUTS = (
     "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
     "products/render/generated/registry-render.openapi.json",
     "clients/typescript/**",
+    # The job runs the reference host store against its PostgreSQL service.
+    "deploy/examples/business-registration/tests/store-postgres.test.mjs",
     "products/platform/scripts/check-client-assumptions.py",
     "products/platform/scripts/test_check_client_assumptions.py",
     "products/casework/generated/registry-casework.openapi.json",
