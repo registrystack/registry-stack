@@ -19,6 +19,7 @@ use registry_platform_config::{
     session_functions::{
         PageMatch, PassCaps, ProductModule, SessionFunction, SessionFunctionsBlock,
         FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, MAXIMUM_SERVICE_SCOPE_PRODUCTS,
+        WEBHOOK_FUNCTIONS_PREFIX,
     },
     ListenerBind, ListenerNetworkExposure, PrivateListenerConfig,
 };
@@ -153,6 +154,14 @@ impl RuntimeConfig {
             .any(SessionFunction::has_machine_caller)
     }
 
+    /// Whether a function admits a webhook caller, which Session verifies on
+    /// its own check listener.
+    pub(crate) fn has_webhook_door(&self) -> bool {
+        self.functions()
+            .iter()
+            .any(|function| function.callers.webhook.is_some())
+    }
+
     pub(crate) fn is_default_machine_client(&self, client: &str) -> bool {
         client
             .strip_suffix("-functions-caller")
@@ -201,13 +210,19 @@ pub(super) fn function_findings(
         }
         service_identities_findings(config, block, defers, findings);
         machine_findings(config, defers, findings);
-    } else if config.machine_check_listener.is_some()
-        || config
-            .gateway
-            .as_ref()
-            .is_some_and(|gateway| gateway.service.machine_check_port.is_some())
-    {
-        machine_findings(config, defers, findings);
+        webhook_findings(config, defers, findings);
+    } else {
+        let service = config.gateway.as_ref().map(|gateway| &gateway.service);
+        if config.machine_check_listener.is_some()
+            || service.is_some_and(|service| service.machine_check_port.is_some())
+        {
+            machine_findings(config, defers, findings);
+        }
+        if config.webhook_check_listener.is_some()
+            || service.is_some_and(|service| service.webhook_check_port.is_some())
+        {
+            webhook_findings(config, defers, findings);
+        }
     }
     for (index, module) in config.modules.iter().enumerate() {
         let pointer = format!("/modules/{index}/prefix");
@@ -352,6 +367,7 @@ fn internal_door_findings(
         || (same(config.check_listener) && !defers("/checkListener"))
         || (config.pass_check_listener.is_some_and(same) && !defers("/passCheckListener"))
         || (config.machine_check_listener.is_some_and(same) && !defers("/machineCheckListener"))
+        || (config.webhook_check_listener.is_some_and(same) && !defers("/webhookCheckListener"))
         || (config.review_check_listener.is_some_and(same) && !defers("/reviewCheckListener"))
         || host
             .and_then(GatewayAddress::socket_addr)
@@ -419,10 +435,11 @@ fn function_product_not_callable(pointer: &str, product: ModuleProduct) -> Findi
 }
 
 fn requires_call_context_signing_key(config: &RuntimeConfig) -> bool {
-    config
-        .functions()
-        .iter()
-        .any(|function| function.callers.page.is_some() || function.has_machine_caller())
+    config.functions().iter().any(|function| {
+        function.callers.page.is_some()
+            || function.has_machine_caller()
+            || function.callers.webhook.is_some()
+    })
 }
 
 fn one_function(
@@ -618,7 +635,10 @@ fn one_function(
         }
     }
     let Some(page) = &function.callers.page else {
-        if (function.has_machine_caller() || function.is_public()) && function.as_caller.is_empty()
+        if (function.has_machine_caller()
+            || function.is_public()
+            || function.callers.webhook.is_some())
+            && function.as_caller.is_empty()
         {
             return;
         }
@@ -656,7 +676,10 @@ fn public_findings(
     base: &str,
     findings: &mut Vec<Finding>,
 ) {
-    if function.callers.page.is_some() || function.has_machine_caller() {
+    if function.callers.page.is_some()
+        || function.has_machine_caller()
+        || function.callers.webhook.is_some()
+    {
         findings.push(Finding::new(
             "platform.session-runtime.function-public-caller",
             &format!("{base}/callers/public"),
@@ -989,6 +1012,111 @@ fn machine_findings(
     }
 }
 
+/// The webhook check listener and its gateway port go exactly with webhook
+/// callers. The listener is loopback and its own, as the machine door's is:
+/// the gateway hands it each delivery's whole body.
+fn webhook_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
+    const CHECK: &str = "/webhookCheckListener";
+    let enabled = config.has_webhook_door();
+    let check = config.webhook_check_listener;
+    if check.is_some() != enabled {
+        findings.push(Finding::new(
+            "platform.session-runtime.webhook-check-listener-required",
+            CHECK,
+            "webhookCheckListener is required exactly when functions admit webhook callers",
+            "Configure the webhook check listener only with webhook callers.",
+        ));
+    }
+    if let Some(check) = check.filter(|_| !defers(CHECK)) {
+        let socket = check.socket_addr();
+        let occupied = [
+            (Some(config.listener.bind), "/listener/bind"),
+            (Some(config.check_listener), "/checkListener"),
+            (config.pass_check_listener, "/passCheckListener"),
+            (config.machine_check_listener, "/machineCheckListener"),
+            (config.review_check_listener, "/reviewCheckListener"),
+        ]
+        .iter()
+        .any(|(other, pointer)| *other == Some(check) && !defers(pointer))
+            || [
+                (config.internal_door(), "/gateway/internalDoors/functions"),
+                (config.review_door(), "/gateway/internalDoors/review"),
+            ]
+            .iter()
+            .any(|(address, pointer)| {
+                !defers(pointer) && address.and_then(GatewayAddress::socket_addr) == Some(socket)
+            });
+        if !check.ip().is_loopback() || occupied {
+            findings.push(Finding::new(
+                "platform.session-runtime.webhook-check-listener-private",
+                CHECK,
+                "the webhook check listener needs its own loopback address",
+                "Bind a distinct loopback address in the gateway's shared network namespace.",
+            ));
+        }
+    }
+    if let Some(gateway) = &config.gateway {
+        let service = &gateway.service;
+        let port = service.webhook_check_port;
+        if port.is_some() != enabled
+            || port.is_some_and(|port| {
+                port == service.public_port
+                    || port == service.check_port
+                    || [
+                        service.pass_check_port,
+                        service.machine_check_port,
+                        service.review_check_port,
+                    ]
+                    .contains(&Some(port))
+                    || check.is_some_and(|check| {
+                        !defers(CHECK) && u32::from(check.socket_addr().port()) != port.get()
+                    })
+            })
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.webhook-check-port",
+                "/gateway/service/webhookCheckPort",
+                "webhookCheckPort is required for webhook callers and must match the distinct webhookCheckListener port",
+                "Use the webhook check listener's port.",
+            ));
+        }
+    }
+    if enabled {
+        let paths = config
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                (
+                    format!("/modules/{index}/prefix"),
+                    item.prefix.as_str(),
+                    PageMatch::Prefix,
+                )
+            })
+            .chain(config.pages.iter().enumerate().map(|(index, item)| {
+                (
+                    format!("/pages/{index}/prefix"),
+                    item.prefix.as_str(),
+                    item.match_mode,
+                )
+            }));
+        for (pointer, route, mode) in paths {
+            if !defers(&pointer) && mode.overlaps_namespace(route, WEBHOOK_FUNCTIONS_PREFIX) {
+                findings.push(Finding::new(
+                    "platform.session-runtime.webhook-function-prefix-overlap",
+                    &pointer,
+                    "the prefix overlaps the webhook function routes",
+                    "Give the module or page a prefix outside the webhook function routes.",
+                ));
+            }
+        }
+    }
+}
+
 /// `passCheckListener` is required with a function and refused without
 /// one. It binds loopback, in the network namespace the service shares with
 /// the gateway, so a function host never reaches the pass door directly,
@@ -1130,6 +1258,7 @@ fn gateway_findings(
             (Some(config.check_listener), "/checkListener"),
             (config.pass_check_listener, "/passCheckListener"),
             (config.machine_check_listener, "/machineCheckListener"),
+            (config.webhook_check_listener, "/webhookCheckListener"),
             (config.review_check_listener, "/reviewCheckListener"),
         ];
         if listeners.iter().any(|(bind, pointer)| {
@@ -2580,6 +2709,142 @@ roles:
         format!("{text}{}", crate::config::tests::CALL_CONTEXT_BLOCK)
     }
 
+    /// One function with only a standard-webhooks caller, and one with a
+    /// page and a path-token caller.
+    pub(crate) const WEBHOOK_ENTRIES: &str = "    receive:\n      prefix: /api/functions/receive\n      callers:\n        webhook: {scheme: standard-webhooks, secretRef: secret:file/webhook-payments, delivery: inline}\n      timeoutSeconds: 120\n    notify:\n      prefix: /api/functions/notify\n      callers:\n        page: {signIns: [citizen]}\n        webhook: {scheme: path-token, secretRef: secret:file/webhook-notify, delivery: inline}\n";
+
+    /// The machine fixture with the webhook functions and their check
+    /// listener.
+    pub(crate) fn with_webhooks() -> String {
+        let machine = include_str!("../../tests/gateway/runtime-machine.yaml");
+        let text = machine
+            .replace(
+                "machineCheckListener: 127.0.0.1:8123\n",
+                "machineCheckListener: 127.0.0.1:8123\nwebhookCheckListener: 127.0.0.1:8126\n",
+            )
+            .replace(
+                "    machineCheckPort: 8123\n",
+                "    machineCheckPort: 8123\n    webhookCheckPort: 8126\n",
+            )
+            .replace("pages:\n", &format!("{WEBHOOK_ENTRIES}pages:\n"));
+        assert!(
+            text.contains("webhookCheckListener") && text.contains("webhookCheckPort"),
+            "the webhook edits apply"
+        );
+        text
+    }
+
+    /// Webhook callers only: no machine door.
+    fn with_webhook_only() -> String {
+        with_machine_door_entries(WEBHOOK_ENTRIES)
+            .replace(
+                "machineCheckListener: 127.0.0.1:8123\n",
+                "webhookCheckListener: 127.0.0.1:8126\n",
+            )
+            .replace(
+                "    machineCheckPort: 8123\n",
+                "    webhookCheckPort: 8126\n",
+            )
+            .replace(
+                "  machineAudience: urn:registry:service:permits:functions\n",
+                "",
+            )
+    }
+
+    #[test]
+    fn webhook_callers_load_with_their_own_check_listener() {
+        for text in [with_webhooks(), with_webhook_only()] {
+            assert_eq!(findings_of(&text), Vec::<(String, String)>::new());
+            let config = load(&text).expect("webhook runtime loads");
+            assert!(config.has_webhook_door());
+        }
+    }
+
+    #[test]
+    fn the_webhook_check_listener_and_port_go_with_webhook_callers() {
+        let valid = with_webhooks();
+        let listener = "webhookCheckListener: 127.0.0.1:8126\n";
+        let port = "    webhookCheckPort: 8126\n";
+        found(
+            &valid.replace(listener, ""),
+            &code("webhook-check-listener-required"),
+            "/webhookCheckListener",
+        );
+        found(
+            &valid.replace(port, ""),
+            &code("webhook-check-port"),
+            "/gateway/service/webhookCheckPort",
+        );
+        found(
+            &valid.replace(port, "    webhookCheckPort: 8127\n"),
+            &code("webhook-check-port"),
+            "/gateway/service/webhookCheckPort",
+        );
+        for shared in [
+            "webhookCheckListener: 127.0.0.1:8123\n",
+            "webhookCheckListener: 127.0.0.1:8124\n",
+            "webhookCheckListener: 10.0.0.5:8126\n",
+        ] {
+            found(
+                &valid.replace(listener, shared),
+                &code("webhook-check-listener-private"),
+                "/webhookCheckListener",
+            );
+        }
+        let without_webhooks = include_str!("../../tests/gateway/runtime-machine.yaml").replace(
+            "machineCheckListener: 127.0.0.1:8123\n",
+            &format!("machineCheckListener: 127.0.0.1:8123\n{listener}"),
+        );
+        found(
+            &without_webhooks,
+            &code("webhook-check-listener-required"),
+            "/webhookCheckListener",
+        );
+    }
+
+    #[test]
+    fn a_webhook_function_keeps_the_caller_rules() {
+        let valid = with_webhooks();
+        let webhook_only = "      callers:\n        webhook: {scheme: standard-webhooks";
+        // A webhook delivery has no person whose authority a product could
+        // be reached with.
+        refused(
+            &valid.replace(
+                webhook_only,
+                &format!(
+                    "      asCaller: [{{product: permits, module: registry}}]\n{webhook_only}"
+                ),
+            ),
+            &code("function-without-caller"),
+            "/functions/entries/receive/callers",
+        );
+        found(
+            &valid.replace(
+                webhook_only,
+                "      callers:\n        public: {}\n        webhook: {scheme: standard-webhooks",
+            ),
+            &code("function-public-caller"),
+            "/functions/entries/receive/callers/public",
+        );
+        // A page caller keeps the page cap; a webhook-only function the 900 s one.
+        refused(
+            &valid.replace(
+                "        webhook: {scheme: path-token, secretRef: secret:file/webhook-notify, delivery: inline}\n",
+                "        webhook: {scheme: path-token, secretRef: secret:file/webhook-notify, delivery: inline}\n      timeoutSeconds: 61\n",
+            ),
+            "config.out-of-range",
+            "/functions/entries/notify/timeoutSeconds",
+        );
+        found(
+            &valid.replace(
+                "  - id: data\n    prefix: /api/data/\n",
+                "  - id: data\n    prefix: /api/webhooks/\n",
+            ),
+            &code("webhook-function-prefix-overlap"),
+            "/modules/5/prefix",
+        );
+    }
+
     fn with_machine_door_entries(entries_yaml: &str) -> String {
         let machine = include_str!("../../tests/gateway/runtime-machine.yaml");
         let entries_start = machine.find("  entries:\n").expect("entries");
@@ -2626,12 +2891,14 @@ roles:
         );
         let mixed_service_callers =
             without_call_context(include_str!("../../tests/gateway/runtime-machine.yaml"));
+        let webhook_only = without_call_context(&with_webhook_only());
 
         let expected = code("call-context-key-missing");
         for (label, text) in [
             ("page", page_only.as_str()),
             ("machine", machine_only.as_str()),
             ("coordinator", coordinator_only.as_str()),
+            ("webhook", webhook_only.as_str()),
             ("mixed-public-and-page", mixed_public_and_page.as_str()),
             (
                 "mixed-public-and-machine",

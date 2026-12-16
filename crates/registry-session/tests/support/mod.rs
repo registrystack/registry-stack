@@ -1319,7 +1319,18 @@ pub struct Options {
     pub source_reads: bool,
     pub machine: bool,
     pub service_identity: bool,
+    /// Webhook functions and their check listener: `receive` under
+    /// standard-webhooks with [`WEBHOOK_KEY`], `notify` under path-token with
+    /// [`WEBHOOK_PATH_TOKEN`] and a page caller. Needs `functions`.
+    pub webhook: bool,
 }
+
+/// The synthetic Standard Webhooks key the harness gives `receive`.
+pub const WEBHOOK_KEY: [u8; 32] = [0x5a; 32];
+
+/// The synthetic path token the harness gives `notify`: 32 bytes as
+/// base64url without padding.
+pub const WEBHOOK_PATH_TOKEN: &str = "c3ludGhldGljLXBhdGgtdG9rZW4tZml4dHVyZS0wMDE";
 
 impl Default for Options {
     fn default() -> Self {
@@ -1334,6 +1345,7 @@ impl Default for Options {
             source_reads: false,
             machine: false,
             service_identity: false,
+            webhook: false,
         }
     }
 }
@@ -1437,6 +1449,8 @@ pub struct Harness {
     /// The review listener's base URL, when source reads are configured.
     pub review: Option<String>,
     pub machine: Option<String>,
+    /// The webhook check listener's base URL, when webhooks are configured.
+    pub webhook: Option<String>,
     /// Public verifier for signed `Txn-Token` call contexts when configured.
     pub call_context_verifier: Option<CallContextVerifier>,
     pub http: reqwest::Client,
@@ -1549,6 +1563,34 @@ fn with_machine(text: &str, address: std::net::SocketAddr) -> String {
         .replace("pages:\n", "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n    page-only:\n      prefix: /api/functions/page-only\n      callers: {page: {signIns: [citizen]}}\npages:\n")
 }
 
+fn with_webhooks(text: &str, address: std::net::SocketAddr) -> String {
+    assert!(
+        text.contains("passCheckListener:") && text.contains("pages:\n"),
+        "with_webhooks requires the with_function fixture shape"
+    );
+    // With a gateway block, its service names the webhook check's port.
+    let text = match text.find("\ngateway:\n  service: {") {
+        Some(start) => {
+            let close = start + text[start..].find("}\n").expect("the service mapping");
+            format!(
+                "{}, webhookCheckPort: {}{}",
+                &text[..close],
+                address.port(),
+                &text[close..]
+            )
+        }
+        None => text.to_owned(),
+    };
+    text.replace(
+        "passCheckListener:",
+        &format!("webhookCheckListener: \"{address}\"\npassCheckListener:"),
+    )
+    .replace(
+        "pages:\n",
+        "    receive:\n      prefix: /api/functions/receive\n      callers:\n        webhook: {scheme: standard-webhooks, secretRef: secret:file/webhook-receive, delivery: inline}\n      timeoutSeconds: 120\n    notify:\n      prefix: /api/functions/notify\n      callers:\n        page: {signIns: [citizen]}\n        webhook: {scheme: path-token, secretRef: secret:file/webhook-notify, delivery: inline}\npages:\n",
+    )
+}
+
 impl Harness {
     pub fn sign_out_during_next_audit_write(
         &self,
@@ -1650,6 +1692,10 @@ impl Harness {
                 fixtures::ED25519_ROTATED_PRIVATE_JWK.as_bytes(),
             );
         }
+        if options.webhook {
+            write_secret(&secrets, "webhook-receive", &WEBHOOK_KEY);
+            write_secret(&secrets, "webhook-notify", WEBHOOK_PATH_TOKEN.as_bytes());
+        }
         let call_context_public_jwk = if options.functions {
             let key = registry_platform_crypto::generate_private_jwk(
                 registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
@@ -1706,6 +1752,16 @@ impl Harness {
                 .expect("bind");
             let address = listener.local_addr().expect("address");
             text = with_machine(&text, address);
+            Some((listener, address))
+        } else {
+            None
+        };
+        let webhook_check_listener = if options.webhook {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            text = with_webhooks(&text, address);
             Some((listener, address))
         } else {
             None
@@ -1800,6 +1856,18 @@ impl Harness {
             (None, None) => None,
             _ => panic!("the machine listener and the machine router go together"),
         };
+        let webhook = match (webhook_check_listener, service.webhook) {
+            (Some((listener, address)), Some(router)) => {
+                tokio::spawn(registry_session::runtime::serve_until(
+                    listener,
+                    router,
+                    std::future::pending(),
+                ));
+                Some(format!("http://{address}"))
+            }
+            (None, None) => None,
+            _ => panic!("the webhook listener and the webhook router go together"),
+        };
         Self {
             issuer,
             store,
@@ -1809,6 +1877,7 @@ impl Harness {
             pass,
             review,
             machine,
+            webhook,
             call_context_verifier,
             http: browser(),
             directory,

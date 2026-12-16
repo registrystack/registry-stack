@@ -23,14 +23,15 @@ use crate::{
         clean_prefix, gateway_route_name, read_runtime_file, AddressForm, GatewayAddress,
         ModuleConfig, Route, RuntimeConfig, RuntimeConfigError, UpstreamConfig, FLOW_COOKIE,
         FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, RELEASE_PATH, RUNTIME_KIND, SESSION_COOKIE,
-        SESSION_PREFIX,
+        SESSION_PREFIX, WEBHOOK_FUNCTIONS_PREFIX,
     },
     wire::{
         FunctionProblem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE,
         CALL_CONTEXT_UPSTREAM_HEADERS, CALL_HEADERS, CALL_HEADER_PREFIX, CALL_ID_HEADER,
-        CARRIER_STATUS, CHECK_REQUEST_HEADERS, FUNCTION_OUTCOME_HEADER,
-        MACHINE_CHECK_REQUEST_HEADERS, PASS_CHECK_REQUEST_HEADERS, REVIEW_CHECK_REQUEST_HEADERS,
-        SESSION_STATUS_HEADER, SOURCE_AUTHORIZATION_HEADER, TRACEPARENT_HEADER,
+        CALL_WEBHOOK_HEADERS, CARRIER_STATUS, CHECK_REQUEST_HEADERS, FUNCTION_OUTCOME_HEADER,
+        FUNCTION_PROBLEM_TYPE_PREFIX, MACHINE_CHECK_REQUEST_HEADERS, PASS_CHECK_REQUEST_HEADERS,
+        REVIEW_CHECK_REQUEST_HEADERS, SESSION_STATUS_HEADER, SOURCE_AUTHORIZATION_HEADER,
+        TRACEPARENT_HEADER, WEBHOOK_CHECK_REQUEST_HEADERS,
     },
 };
 
@@ -137,6 +138,7 @@ pub(crate) const INTERNAL_LISTENER: &str = "registry-session.internal";
 pub(crate) const REVIEW_LISTENER: &str = "registry-session.review";
 pub(crate) const REVIEW_CLUSTER: &str = "registry-session-review";
 pub(crate) const MACHINE_CLUSTER: &str = "registry-session-machine";
+pub(crate) const WEBHOOK_CLUSTER: &str = "registry-session-webhook";
 
 /// The name of the generated route that sends a path under the functions'
 /// prefix that no function holds to the check.
@@ -151,6 +153,7 @@ const CHECK_FILTER: &str = "registry-session.check";
 const STRIP_FILTER: &str = "registry-session.strip-cookies";
 const PASS_FILTER: &str = "registry-session.pass";
 const MACHINE_FILTER: &str = "registry-session.machine";
+const WEBHOOK_FILTER: &str = "registry-session.webhook";
 
 /// The prefix of the names of the routes the service generates, and of its
 /// filters. A host's own route or filter never carries it.
@@ -211,6 +214,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
                 internal.is_some(),
                 review.is_some(),
                 config.has_machine_door(),
+                config.has_webhook_door(),
                 config.cookie_namespace().is_some(),
                 public_routes,
             ),
@@ -225,13 +229,21 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         },
         GeneratedFile {
             name: "local-reply.yaml",
-            content: local_reply(internal.is_some(), config.has_machine_door()),
+            content: local_reply(
+                internal.is_some(),
+                config.has_machine_door(),
+                config.has_webhook_door(),
+            ),
         },
     ];
     if let Some(internal) = &internal {
         files.push(GeneratedFile {
             name: "access-log.yaml",
-            content: public_access_log(config.has_machine_door(), public_routes),
+            content: public_access_log(
+                config.has_machine_door(),
+                config.has_webhook_door(),
+                public_routes,
+            ),
         });
         files.push(GeneratedFile {
             name: "internal-listener.yaml",
@@ -303,6 +315,7 @@ fn load_gateway_config(
             "/checkListener",
             "/passCheckListener",
             "/machineCheckListener",
+            "/webhookCheckListener",
             "/reviewCheckListener",
         ] {
             require(pointer, file.defers_within(pointer));
@@ -530,6 +543,24 @@ function envoy_on_response(handle)
 end
 "#;
 
+/// After the webhook check, a webhook call's path loses its token segment:
+/// the route's rewrite would otherwise hand it to the host in
+/// `x-envoy-original-path`. The query stays.
+const LUA_WEBHOOK_CALL_ENTRY: &str = r#"
+local before_webhook = envoy_on_request
+function envoy_on_request(handle)
+  local headers = handle:headers()
+  local path = headers:get(":path") or ""
+  if string.sub(path, 1, #webhook_prefix) == webhook_prefix then
+    local id, query = string.match(string.sub(path, #webhook_prefix + 1), "^([^/?]*)/[^?]*(.*)$")
+    if id ~= nil then
+      headers:replace(":path", webhook_prefix .. id .. query)
+    end
+  end
+  before_webhook(handle)
+end
+"#;
+
 const LUA_PUBLIC_CALL_ENTRY: &str = r#"
 local signed_request = envoy_on_request
 function envoy_on_request(handle)
@@ -563,6 +594,9 @@ pub(super) const CHECK_METADATA_NAMESPACE: &str = "envoy.filters.http.ext_authz"
 /// value is then the whole path's.
 pub(super) const PUBLIC_DOOR_PATTERN: &str = "^/api/functions(/.*)$";
 const MACHINE_DOOR_PATTERN: &str = "^/api/machine/functions(/.*)$";
+/// Keeps only the function's id: a path token below it never reaches the
+/// route value.
+const WEBHOOK_DOOR_PATTERN: &str = "^/api/webhooks/functions(/[^/]*)";
 
 /// The Lua pattern that takes the internal door's prefix off a product path:
 /// `/products/<product>`, so the route value is the product's own path. The
@@ -707,20 +741,32 @@ end
 
 /// The head filter's Lua with functions, for the listener whose door's
 /// prefix `door_pattern` takes off a path.
-fn call_strip_source(door_pattern: &str, machine: bool) -> String {
-    // Remember the machine door before the router rewrites its path.
-    let machine_match = if machine {
+fn call_strip_source(door_pattern: &str, machine: bool, webhook: bool) -> String {
+    // Remember a service caller's door before the router rewrites its path:
+    // its failures answer as a service caller's, under the `machine` key.
+    // A webhook call's route rewrites its path into the functions' prefix, so
+    // its access logger reads the door from here.
+    let service_match = |pattern: &str, log_door: &str| {
         format!(
             "  local machine_path = string.match(path, {})\n\
              \x20 if machine_path ~= nil then\n\
              \x20   metadata:set(call_namespace, \"machine\", true)\n\
+             {log_door}\
              \x20   return machine_path\n\
              \x20 end\n",
-            quoted(MACHINE_DOOR_PATTERN)
+            quoted(pattern)
         )
-    } else {
-        String::new()
     };
+    let mut machine_match = String::new();
+    if machine {
+        machine_match.push_str(&service_match(MACHINE_DOOR_PATTERN, ""));
+    }
+    if webhook {
+        machine_match.push_str(&service_match(
+            WEBHOOK_DOOR_PATTERN,
+            "    metadata:set(log_namespace, \"webhook\", true)\n",
+        ));
+    }
     format!(
         "local call_prefix = {}\nlocal source_header = {}\nlocal call_id_header = {}\n\
          local answer_marker = {}\nlocal session_status_header = {}\nlocal call_namespace = {}\n\
@@ -823,7 +869,13 @@ end
 /// functions every call header too, on the listener whose door's prefix
 /// `door_pattern` takes off a path, and the check's carried status from every
 /// answer.
-fn head_filter(out: &mut String, door_pattern: Option<&str>, machine: bool, public_rules: &str) {
+fn head_filter(
+    out: &mut String,
+    door_pattern: Option<&str>,
+    machine: bool,
+    webhook: bool,
+    public_rules: &str,
+) {
     out.push_str(&format!(
         "- name: {}\n\
          \x20 typed_config:\n\
@@ -834,7 +886,7 @@ fn head_filter(out: &mut String, door_pattern: Option<&str>, machine: bool, publ
         quoted(SOURCE_STRIP_FILTER)
     ));
     if let Some(door_pattern) = door_pattern {
-        lua_lines(out, &call_strip_source(door_pattern, machine));
+        lua_lines(out, &call_strip_source(door_pattern, machine, webhook));
         lua_lines(out, public_rules);
     } else {
         out.push_str(&format!(
@@ -868,6 +920,7 @@ fn http_filters(
     functions: bool,
     review: bool,
     machine: bool,
+    webhook: bool,
     namespaced_cookies: bool,
     public_routes: bool,
 ) -> String {
@@ -879,6 +932,7 @@ fn http_filters(
         &mut out,
         (functions || review || public_routes).then_some(PUBLIC_DOOR_PATTERN),
         machine,
+        webhook,
         if public_routes { PUBLIC_ROUTE_LUA } else { "" },
     );
     out.push_str(&format!(
@@ -952,6 +1006,9 @@ fn http_filters(
     if machine {
         machine_filter(&mut out, check_timeout_milliseconds);
     }
+    if webhook {
+        webhook_filter(&mut out, check_timeout_milliseconds);
+    }
     out.push_str(&format!(
         "- name: {}\n\
          \x20 typed_config:\n\
@@ -962,6 +1019,15 @@ fn http_filters(
         quoted(STRIP_FILTER)
     ));
     lua_lines(&mut out, &lua_source(functions, namespaced_cookies));
+    if webhook {
+        lua_lines(
+            &mut out,
+            &format!(
+                "local webhook_prefix = {}\n{LUA_WEBHOOK_CALL_ENTRY}",
+                quoted(WEBHOOK_FUNCTIONS_PREFIX)
+            ),
+        );
+    }
     if functions && public_routes {
         lua_lines(
             &mut out,
@@ -1006,6 +1072,39 @@ fn machine_filter(out: &mut String, timeout: u64) {
     out.push_str("    disallowed_headers:\n      patterns:\n        - exact: \"cookie\"\n");
 }
 
+/// The webhook check: it sends only the provider's Standard Webhooks headers,
+/// and each webhook function route turns on sending the exact body.
+fn webhook_filter(out: &mut String, timeout: u64) {
+    out.push_str(&format!(
+        "- name: {name}\n  disabled: true\n  typed_config:\n    \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n    failure_mode_allow: false\n    status_on_error:\n      code: ServiceUnavailable\n    http_service:\n      server_uri:\n        uri: {uri}\n        cluster: {cluster}\n        timeout: {timeout}\n      path_prefix: {prefix}\n      authorization_response:\n        allowed_upstream_headers:\n          patterns:\n",
+        name = quoted(WEBHOOK_FILTER),
+        uri = quoted(&format!("http://{WEBHOOK_CLUSTER}")),
+        cluster = quoted(WEBHOOK_CLUSTER),
+        timeout = quoted(&duration_milliseconds(timeout)),
+        prefix = quoted(crate::check::webhook_door::WEBHOOK_CHECK_PREFIX),
+    ));
+    for name in CALL_HEADERS.into_iter().chain(CALL_WEBHOOK_HEADERS) {
+        out.push_str(&format!("            - exact: {}\n", quoted(name)));
+    }
+    out.push_str("        allowed_client_headers:\n          patterns:\n");
+    for name in [
+        "content-type",
+        "cache-control",
+        "retry-after",
+        "allow",
+        ANSWER_MARKER_HEADER,
+        SESSION_STATUS_HEADER,
+        CALL_ID_HEADER,
+    ] {
+        out.push_str(&format!("            - exact: {}\n", quoted(name)));
+    }
+    out.push_str("    allowed_headers:\n      patterns:\n");
+    for name in WEBHOOK_CHECK_REQUEST_HEADERS {
+        out.push_str(&format!("        - exact: {}\n", quoted(name)));
+    }
+    out.push_str("    disallowed_headers:\n      patterns:\n        - exact: \"cookie\"\n");
+}
+
 /// What a guarded route leads to.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Guarded {
@@ -1022,11 +1121,19 @@ enum Guarded {
     /// direct 404, is never reached.
     UnknownFunction,
     UnknownMachine,
+    /// Function reached by a webhook delivery on the separate webhook
+    /// check, which reads the delivery's exact body.
+    Webhook,
+    UnknownWebhook,
 }
 
 impl Guarded {
     fn is_machine(self) -> bool {
         matches!(self, Self::Machine | Self::UnknownMachine)
+    }
+
+    fn is_webhook(self) -> bool {
+        matches!(self, Self::Webhook | Self::UnknownWebhook)
     }
 }
 
@@ -1159,12 +1266,43 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         keep_host_filters: Vec::new(),
         log_module: None,
     });
+    let webhook = config
+        .functions()
+        .iter()
+        .filter(|function| function.callers.webhook.is_some())
+        .map(|function| GuardedRoute {
+            name: format!("webhook-function-{}", function.id.as_str()),
+            prefix: format!("{WEBHOOK_FUNCTIONS_PREFIX}{}", function.id.as_str()),
+            match_mode: PageMatch::Prefix,
+            kind: Guarded::Webhook,
+            public: false,
+            cluster: FUNCTIONS_CLUSTER,
+            prefix_rewrite: Some(function.prefix.as_str()),
+            timeout_seconds: function.timeout_seconds.get(),
+            keep_host_filters: Vec::new(),
+            log_module: None,
+        });
+    // Without its closing /, so the bare prefix is the check's 404 too.
+    let unknown_webhook = config.has_webhook_door().then(|| GuardedRoute {
+        name: "registry-session.unknown-webhook-function".to_owned(),
+        prefix: WEBHOOK_FUNCTIONS_PREFIX.trim_end_matches('/').to_owned(),
+        match_mode: PageMatch::Prefix,
+        kind: Guarded::UnknownWebhook,
+        public: false,
+        cluster: "",
+        prefix_rewrite: None,
+        timeout_seconds: 0,
+        keep_host_filters: Vec::new(),
+        log_module: None,
+    });
     let mut routes: Vec<GuardedRoute<'_>> = modules
         .chain(pages)
         .chain(functions)
         .chain(unknown)
         .chain(machine)
         .chain(unknown_machine)
+        .chain(webhook)
+        .chain(unknown_webhook)
         .collect();
     routes.sort_by(|left, right| {
         right
@@ -1334,7 +1472,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             &format!("{}: {}", route.match_field(), quoted(&route.prefix)),
         );
         match route.kind {
-            Guarded::UnknownFunction | Guarded::UnknownMachine => {
+            Guarded::UnknownFunction | Guarded::UnknownMachine | Guarded::UnknownWebhook => {
                 out.push_str("  direct_response:\n    status: 404\n")
             }
             kind => {
@@ -1342,10 +1480,22 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                     "  route:\n    cluster: {}\n",
                     quoted(route.cluster)
                 ));
-                if let Some(rewrite) = route.prefix_rewrite {
-                    out.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
+                match (route.prefix_rewrite, kind) {
+                    // The whole path becomes the function's own, so a path
+                    // token below it never reaches the host.
+                    (Some(rewrite), Guarded::Webhook) => out.push_str(&format!(
+                        "    regex_rewrite:\n      pattern:\n        regex: \"^.*$\"\n      substitution: {}\n",
+                        quoted(rewrite)
+                    )),
+                    (Some(rewrite), _) => {
+                        out.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
+                    }
+                    (None, _) => {}
                 }
-                if matches!(kind, Guarded::Function | Guarded::Machine) {
+                if matches!(
+                    kind,
+                    Guarded::Function | Guarded::Machine | Guarded::Webhook
+                ) {
                     // Two seconds past the host's own deadline, so the host's
                     // timeout answer is the one the page reads. A function
                     // call may act, so it is never sent twice.
@@ -1371,7 +1521,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
         if matches!(route.kind, Guarded::Module | Guarded::Page) {
             out.push_str(&format!("    - {}\n", quoted(SOURCE_AUTHORIZATION_HEADER)));
         }
-        if route.kind.is_machine() {
+        if route.kind.is_machine() || route.kind.is_webhook() {
             for name in crate::wire::RUN_HEADERS {
                 out.push_str(&format!("    - {}\n", quoted(name)));
             }
@@ -1387,7 +1537,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             (Guarded::Page, false) => response_header_lines(&mut out, "cache-control", "no-cache"),
             // A function's host answers with what it computed for the person:
             // a browser never reads it as another type.
-            (Guarded::Function | Guarded::Machine, _) => {
+            (Guarded::Function | Guarded::Machine | Guarded::Webhook, _) => {
                 response_header_lines(&mut out, "x-content-type-options", "nosniff");
                 out.push_str(&format!(
                     "\x20   - header:\n\
@@ -1398,7 +1548,13 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                     quoted("private, no-store")
                 ));
             }
-            (Guarded::Module | Guarded::UnknownFunction | Guarded::UnknownMachine, _) => {}
+            (
+                Guarded::Module
+                | Guarded::UnknownFunction
+                | Guarded::UnknownMachine
+                | Guarded::UnknownWebhook,
+                _,
+            ) => {}
         }
         // A function's own cookies pass; the strip filter removes only the
         // service's.
@@ -1421,6 +1577,21 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
         out.push_str("  typed_per_filter_config:\n");
         if route.kind.is_machine() {
             check_on(&mut out, MACHINE_FILTER);
+        } else if route.kind == Guarded::Webhook {
+            // Session verifies the exact bytes, so the check waits for the
+            // whole body, up to the delivery limit, and refuses a larger one.
+            out.push_str(&format!(
+                "    {}:\n\
+                 \x20     \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n\
+                 \x20     check_settings:\n\
+                 \x20       with_request_body:\n\
+                 \x20         max_request_bytes: {}\n\
+                 \x20         allow_partial_message: false\n",
+                quoted(WEBHOOK_FILTER),
+                registry_platform_crypto::delivery_signature::MAX_BODY_BYTES,
+            ));
+        } else if route.kind == Guarded::UnknownWebhook {
+            check_on(&mut out, WEBHOOK_FILTER);
         } else {
             // Session checks the exact origin for public functions and counts refusals.
             if !(route.public && route.kind == Guarded::Function) {
@@ -1543,6 +1714,17 @@ fn clusters(
                 port.get(),
             );
         }
+        if let Some((listen, port)) = config
+            .webhook_check_listener
+            .zip(service.webhook_check_port)
+        {
+            cluster(
+                &mut out,
+                WEBHOOK_CLUSTER,
+                &listen.ip().to_string(),
+                port.get(),
+            );
+        }
     }
     out
 }
@@ -1607,16 +1789,19 @@ const INTERNAL_DOOR: &str = "pass";
 /// the functions' prefix. With a function, no module or page holds it, so
 /// these are the function routes and the route for a function that does not
 /// exist.
-fn public_access_log(machine: bool, public_routes: bool) -> String {
+fn public_access_log(machine: bool, webhook: bool, public_routes: bool) -> String {
     let mut out = header(
         "access log, to add to the access_log of the host's HTTP connection manager that \
          holds the generated routes",
     );
+    // A webhook call reaches the host under the functions' prefix too: the
+    // page callers' logger leaves it to the webhook logger.
     out.push_str(&access_log(
         PUBLIC_DOOR,
         Some(FUNCTIONS_PREFIX),
         false,
         public_routes,
+        webhook.then_some(false),
     ));
     if machine {
         out.push_str(&access_log(
@@ -1624,6 +1809,16 @@ fn public_access_log(machine: bool, public_routes: bool) -> String {
             Some(MACHINE_FUNCTIONS_PREFIX),
             false,
             public_routes,
+            None,
+        ));
+    }
+    if webhook {
+        out.push_str(&access_log(
+            "webhook",
+            None,
+            false,
+            public_routes,
+            Some(true),
         ));
     }
     out
@@ -1636,24 +1831,46 @@ fn public_access_log(machine: bool, public_routes: bool) -> String {
 /// what the head filter keeps in [`LOG_NAMESPACE`]: the route value, never
 /// the path or its query, the call id and the check's status when the check
 /// answered. No field reads a request or answer header but the method, so
-/// none can copy a credential. A field with no value is left out.
-fn access_log(door: &str, path_prefix: Option<&str>, module: bool, public_routes: bool) -> String {
+/// none can copy a credential. A field with no value is left out. With
+/// `webhook`, it logs only the calls the head filter saw at the webhook door,
+/// or none of them: a webhook route rewrites the path before Envoy logs it.
+fn access_log(
+    door: &str,
+    path_prefix: Option<&str>,
+    module: bool,
+    public_routes: bool,
+    webhook: Option<bool>,
+) -> String {
     let mut out = format!("- name: {}\n", quoted(&format!("{OWN_PREFIX}access-log")));
-    if public_routes {
-        let signed = serde_json::json!({"metadata_filter": {
-            "matcher": {
-                "filter": LOG_NAMESPACE,
-                "path": [{"key": "public"}],
-                "value": {"bool_match": false},
-            },
-            "match_if_key_not_found": false,
-        }});
-        let filter = match path_prefix {
-            Some(prefix) => serde_json::json!({"and_filter": {"filters": [
-                {"header_filter": {"header": {"name": ":path", "string_match": {"prefix": prefix}}}},
-                signed,
-            ]}}),
-            None => signed,
+    if public_routes || webhook.is_some() {
+        let mut filters = Vec::new();
+        if let Some(prefix) = path_prefix {
+            filters.push(serde_json::json!({"header_filter": {"header": {
+                "name": ":path", "string_match": {"prefix": prefix}}}}));
+        }
+        if public_routes {
+            filters.push(serde_json::json!({"metadata_filter": {
+                "matcher": {
+                    "filter": LOG_NAMESPACE,
+                    "path": [{"key": "public"}],
+                    "value": {"bool_match": false},
+                },
+                "match_if_key_not_found": false,
+            }}));
+        }
+        if let Some(webhook) = webhook {
+            filters.push(serde_json::json!({"metadata_filter": {
+                "matcher": {
+                    "filter": LOG_NAMESPACE,
+                    "path": [{"key": "webhook"}],
+                    "value": {"bool_match": webhook},
+                },
+                "match_if_key_not_found": !webhook,
+            }}));
+        }
+        let filter = match <[Value; 1]>::try_from(filters) {
+            Ok([only]) => only,
+            Err(filters) => serde_json::json!({"and_filter": {"filters": filters}}),
         };
         out.push_str(&format!("  filter: {filter}\n"));
     } else if let Some(prefix) = path_prefix {
@@ -1912,6 +2129,7 @@ fn internal_listener(
         &mut filters,
         Some(INTERNAL_DOOR_PATTERN),
         false,
+        false,
         &public_rules,
     );
     filters.push_str(&format!(
@@ -2044,7 +2262,7 @@ fn review_listener(review: &Review<'_>, check_timeout_milliseconds: u64) -> Stri
     }
     out.push_str("          http_filters:\n");
     let mut filters = String::new();
-    head_filter(&mut filters, Some("^/source(/.*)$"), false, "");
+    head_filter(&mut filters, Some("^/source(/.*)$"), false, false, "");
     filters.push_str(&format!(
         "- name: {name}\n\
          \x20 typed_config:\n\
@@ -2136,7 +2354,7 @@ fn door_manager(
         out.push_str(&format!("          {line}\n"));
     }
     out.push_str("          access_log:\n");
-    for line in access_log(door, None, true, public_functions).lines() {
+    for line in access_log(door, None, true, public_functions, None).lines() {
         out.push_str(&format!("            {line}\n"));
     }
     out.push_str(&format!(
@@ -2174,12 +2392,19 @@ const FUNCTION_SENT_FLAGS: [&str; 4] = ["UR", "UC", "URX", "LR"];
 const FUNCTION_TIMEOUT_FLAGS: [&str; 4] = ["UT", "SI", "DT", "UMSDR"];
 
 /// The local replies for failed checks and unreachable service routes or function hosts.
-fn local_reply(functions: bool, machine: bool) -> String {
-    let mut order = "local reply configuration, to splice into the host's HTTP connection manager \
-                     as its first mappers, in this order: the check's own 503 given back, then the \
-                     answer when the check itself fails, then the answer when the service's own \
-                     routes under /session/ cannot reach it"
-        .to_owned();
+fn local_reply(functions: bool, machine: bool, webhook: bool) -> String {
+    let webhook_first = if webhook {
+        "on the webhook routes, an unreachable webhook check and a body over the delivery \
+         limit, then "
+    } else {
+        ""
+    };
+    let mut order = format!(
+        "local reply configuration, to splice into the host's HTTP connection manager as its \
+         first mappers, in this order: {webhook_first}the check's own 503 given back, then the \
+         answer when the check itself fails, then the answer when the service's own routes \
+         under /session/ cannot reach it"
+    );
     if functions {
         order.push_str(
             ", then the answers when a function's host cannot be reached: before the call is \
@@ -2188,8 +2413,11 @@ fn local_reply(functions: bool, machine: bool) -> String {
     }
     let mut out = header(&order);
     out.push_str("local_reply_config:\n  mappers:\n");
+    if webhook {
+        webhook_mappers(&mut out);
+    }
     check_mappers(&mut out);
-    if functions || machine {
+    if functions || machine || webhook {
         mapper_filter(
             &mut out,
             CARRIER_STATUS,
@@ -2208,13 +2436,57 @@ fn local_reply(functions: bool, machine: bool) -> String {
         Some(&path_prefix_filter(SESSION_PREFIX)),
         &[],
     );
-    if machine {
+    if machine || webhook {
         function_mappers(&mut out, true);
     }
     if functions {
         function_mappers(&mut out, false);
     }
     out
+}
+
+/// A provider retries a delivery only when told when, and reads a body over
+/// the limit as the function's own `function.body-too-large`. The check's
+/// own answers, which carry the marker, pass unchanged.
+fn webhook_mappers(out: &mut String) {
+    let webhooks = path_prefix_filter(WEBHOOK_FUNCTIONS_PREFIX);
+    problem_mapper(
+        out,
+        ProblemKind::Unavailable,
+        503,
+        &["UAEX"],
+        Some(&format!(
+            "{webhooks}{}",
+            answer_filter(&format!("!('{ANSWER_MARKER_HEADER}' in response.headers)"))
+        )),
+        &[("retry-after", "1")],
+    );
+    // The check refuses to buffer past the limit before Session sees a byte.
+    out.push_str(&format!(
+        "\x20   - filter:\n\
+         \x20       and_filter:\n\
+         \x20         filters:\n\
+         \x20           - status_code_filter:\n\
+         \x20               comparison:\n\
+         \x20                 op: EQ\n\
+         \x20                 value:\n\
+         \x20                   default_value: 413\n\
+         \x20                   runtime_key: {LOCAL_REPLY_RUNTIME_KEY}\n\
+         {webhooks}\
+         \x20     headers_to_add:\n\
+         \x20       - header:\n\
+         \x20           key: cache-control\n\
+         \x20           value: \"no-store\"\n\
+         \x20         append_action: OVERWRITE_IF_EXISTS_OR_ADD\n\
+         \x20     body_format_override:\n\
+         \x20       json_format:\n\
+         \x20         type: {problem_type}\n\
+         \x20         title: \"Request body too large\"\n\
+         \x20         status: 413\n\
+         \x20         code: \"function.body-too-large\"\n\
+         \x20       content_type: application/problem+json\n",
+        problem_type = quoted(&format!("{FUNCTION_PROBLEM_TYPE_PREFIX}body-too-large")),
+    ));
 }
 
 /// The gateway's replies on a function route use the binding's
@@ -3594,7 +3866,7 @@ end
     #[test]
     #[ignore = "requires Lua 5.2 or later"]
     fn public_gateway_filters_drop_visitor_context_and_hide_internal_answers() {
-        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false);
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false, false);
         script.push_str(PUBLIC_ROUTE_LUA);
         script.push_str(HEADERS_DRIVER);
         script.push_str(
@@ -3679,10 +3951,324 @@ run("response", {
     }
 
     #[test]
+    fn the_webhook_gateway_checks_each_delivery_with_its_exact_body() {
+        let config = crate::config::tests::load(&crate::config::functions_tests::with_webhooks())
+            .expect("the webhook fixture loads");
+        let generated = files(&config);
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        let named = |name: &str| {
+            routes
+                .iter()
+                .find(|route| route["name"] == name)
+                .unwrap_or_else(|| panic!("a route named {name}"))
+        };
+        for (id, timeout) in [("receive", "122s"), ("notify", "12s")] {
+            let route = named(&format!("webhook-function-{id}"));
+            assert_eq!(
+                route["match"],
+                json!({"path_separated_prefix": format!("/api/webhooks/functions/{id}")})
+            );
+            // The host sees the function's own path: never the token.
+            assert_eq!(
+                route["route"]["regex_rewrite"],
+                json!({"pattern": {"regex": "^.*$"}, "substitution": format!("/api/functions/{id}")})
+            );
+            assert!(route["route"].get("prefix_rewrite").is_none());
+            assert_eq!(route["route"]["cluster"], FUNCTIONS_CLUSTER);
+            assert_eq!(route["route"]["timeout"], timeout);
+            assert_eq!(route["route"]["retry_policy"], json!({"num_retries": 0}));
+            let per_filter = route["typed_per_filter_config"]
+                .as_object()
+                .expect("per-filter configuration");
+            assert_eq!(
+                per_filter["registry-session.webhook"]["check_settings"],
+                json!({"with_request_body": {"max_request_bytes": 1_048_576, "allow_partial_message": false}})
+            );
+            assert!(!per_filter.contains_key("registry-session.check"));
+            assert!(!per_filter.contains_key("registry-session.machine"));
+            assert!(!per_filter.contains_key("envoy.filters.http.csrf"));
+            let removed = route["request_headers_to_remove"]
+                .as_array()
+                .expect("removals");
+            for name in [
+                "cookie",
+                "authorization",
+                "registry-run-id",
+                "registry-run-timeout",
+            ] {
+                assert!(removed.contains(&json!(name)), "{id}: {name}");
+            }
+        }
+        // The rest of the prefix reaches the check without its body, so the
+        // check's 404 is the answer.
+        let unknown = named("registry-session.unknown-webhook-function");
+        assert_eq!(
+            unknown["match"],
+            json!({"path_separated_prefix": "/api/webhooks/functions"})
+        );
+        assert_eq!(unknown["direct_response"], json!({"status": 404}));
+        assert_eq!(
+            unknown["typed_per_filter_config"]["registry-session.webhook"]["check_settings"],
+            json!({})
+        );
+
+        let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+        let filter = &filters
+            .iter()
+            .find(|f| f["name"] == "registry-session.webhook")
+            .expect("a webhook check")["typed_config"];
+        assert_eq!(filter["http_service"]["path_prefix"], "/webhook");
+        assert_eq!(
+            filter["http_service"]["server_uri"]["cluster"],
+            "registry-session-webhook"
+        );
+        assert_eq!(
+            filter["allowed_headers"]["patterns"],
+            json!([{"exact": "webhook-id"}, {"exact": "webhook-timestamp"}, {"exact": "webhook-signature"}])
+        );
+        assert_eq!(
+            filter["disallowed_headers"]["patterns"],
+            json!([{"exact": "cookie"}])
+        );
+        let exact = |pointer: &str| -> Vec<String> {
+            filter
+                .pointer(pointer)
+                .and_then(Value::as_array)
+                .expect("header patterns")
+                .iter()
+                .map(|pattern| pattern["exact"].as_str().expect("exact").to_owned())
+                .collect()
+        };
+        assert_eq!(
+            exact("/http_service/authorization_response/allowed_upstream_headers/patterns"),
+            CALL_HEADERS
+                .iter()
+                .chain(&crate::wire::CALL_WEBHOOK_HEADERS)
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        );
+        let client = exact("/http_service/authorization_response/allowed_client_headers/patterns");
+        for name in [
+            "content-type",
+            "cache-control",
+            "retry-after",
+            "allow",
+            ANSWER_MARKER_HEADER,
+            SESSION_STATUS_HEADER,
+            CALL_ID_HEADER,
+        ] {
+            assert!(client.contains(&name.to_owned()), "{name}");
+        }
+        assert!(!client.contains(&"www-authenticate".to_owned()));
+
+        let clusters = file(&generated, "clusters.yaml");
+        assert!(clusters.contains("registry-session-webhook"));
+        assert!(clusters.contains("port_value: 8126"));
+        let log = file(&generated, "access-log.yaml");
+        assert!(
+            log.contains("\"door\": \"webhook\"") || log.contains("door: \"webhook\""),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn webhook_gateway_failures_tell_the_provider_when_to_retry() {
+        let config = crate::config::tests::load(&crate::config::functions_tests::with_webhooks())
+            .expect("the webhook fixture loads");
+        let document = fragment_of(&files(&config), "local-reply.yaml");
+        let mappers = document["local_reply_config"]["mappers"]
+            .as_array()
+            .expect("mappers");
+        let on_webhooks = |mapper: &Value| {
+            mapper["filter"]["and_filter"]["filters"]
+                .as_array()
+                .is_some_and(|filters| {
+                    filters.iter().any(|filter| {
+                        filter.pointer("/header_filter/header/string_match/prefix")
+                            == Some(&json!("/api/webhooks/functions/"))
+                    })
+                })
+        };
+        let retry = |mapper: &Value| {
+            mapper["headers_to_add"].as_array().is_some_and(|headers| {
+                headers
+                    .iter()
+                    .any(|header| header["header"] == json!({"key": "retry-after", "value": "1"}))
+            })
+        };
+        // An unreachable check comes before the general unavailable answer.
+        let unreachable = mappers
+            .iter()
+            .position(|mapper| {
+                on_webhooks(mapper)
+                    && mapper.pointer("/filter/and_filter/filters/0/status_code_filter/comparison/value/default_value")
+                        == Some(&json!(503))
+            })
+            .expect("an unreachable-check mapper for webhooks");
+        assert!(retry(&mappers[unreachable]));
+        assert_eq!(
+            mappers[unreachable]["body_format_override"]["json_format"]["code"],
+            "session.unavailable"
+        );
+        let general = mappers
+            .iter()
+            .position(|mapper| {
+                !on_webhooks(mapper)
+                    && mapper["body_format_override"]["json_format"]["code"]
+                        == "session.unavailable"
+            })
+            .expect("the general unavailable mapper");
+        assert!(unreachable < general);
+        let too_large = mappers
+            .iter()
+            .find(|mapper| {
+                on_webhooks(mapper)
+                    && mapper.pointer("/filter/and_filter/filters/0/status_code_filter/comparison/value/default_value")
+                        == Some(&json!(413))
+            })
+            .expect("a body-too-large mapper for webhooks");
+        assert_eq!(
+            too_large["body_format_override"]["json_format"]["code"],
+            "function.body-too-large"
+        );
+        assert_eq!(
+            too_large["body_format_override"]["json_format"]["status"],
+            413
+        );
+        // A webhook route's host failures answer as a service caller's.
+        assert!(mappers.iter().any(|mapper| {
+            mapper["filter"]["and_filter"]["filters"]
+                .as_array()
+                .is_some_and(|filters| {
+                    filters.iter().any(|filter| {
+                        filter.pointer("/metadata_filter/matcher/path")
+                            == Some(&json!([{"key": "machine"}]))
+                    })
+                })
+                && retry(mapper)
+        }));
+    }
+
+    #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
+    fn webhook_access_logs_name_the_function_and_never_the_token() {
+        let config = crate::config::tests::load(&crate::config::functions_tests::with_webhooks())
+            .expect("the webhook fixture loads");
+        let filters = fragment_of(&files(&config), "http-filters.yaml");
+        let mut script = filters[0]["typed_config"]["default_source_code"]["inline_string"]
+            .as_str()
+            .expect("Lua")
+            .to_owned();
+        script.push_str(HEADERS_DRIVER);
+        for path in [
+            "/api/webhooks/functions/notify/c3ludGhldGljLXRva2Vu?omit=yes",
+            "/api/webhooks/functions/receive",
+        ] {
+            script.push_str(&format!("run('request', {{{{':path', '{path}'}}}})\n"));
+        }
+        let lines = run_lua(&lua(), &script);
+        // The line echoes the request's own path; what the log writes is the
+        // metadata after it.
+        for (line, route) in lines.iter().zip(["/notify", "/receive"]) {
+            let logged = line.rsplit_once(" | ").expect("log metadata").1;
+            assert_eq!(
+                logged,
+                format!(
+                    "{CALL_NAMESPACE}.machine=true; {LOG_NAMESPACE}.route={route}; \
+                     {LOG_NAMESPACE}.webhook=true"
+                )
+            );
+            assert!(!logged.contains("c3ludGhldGlj"));
+        }
+    }
+
+    /// A webhook call's route rewrites its path into the functions' prefix
+    /// before Envoy logs it: the webhook logger takes the door the head
+    /// filter saw, and the page callers' logger leaves those calls out.
+    #[test]
+    fn webhook_calls_are_logged_once_under_their_own_door() {
+        let config = crate::config::tests::load(&crate::config::functions_tests::with_webhooks())
+            .expect("the webhook fixture loads");
+        let loggers = sequence(fragment_of(&files(&config), "access-log.yaml"));
+        let door = |name: &str| {
+            loggers
+                .iter()
+                .find(|logger| logger["typed_config"]["log_format"]["json_format"]["door"] == name)
+                .unwrap_or_else(|| panic!("the {name} logger"))
+        };
+        let flag = |value: bool, if_absent: bool| {
+            json!({"metadata_filter": {
+                "matcher": {"filter": LOG_NAMESPACE, "path": [{"key": "webhook"}],
+                            "value": {"bool_match": value}},
+                "match_if_key_not_found": if_absent,
+            }})
+        };
+        assert_eq!(door("webhook")["filter"], flag(true, false));
+        assert_eq!(
+            door(PUBLIC_DOOR)["filter"],
+            json!({"and_filter": {"filters": [
+                {"header_filter": {"header": {"name": ":path",
+                                              "string_match": {"prefix": FUNCTIONS_PREFIX}}}},
+                flag(false, true),
+            ]}})
+        );
+        // Without webhook functions the page callers' logger is unchanged.
+        let config = crate::config::tests::load(MACHINE_FIXTURE).expect("machine fixture");
+        let loggers = sequence(fragment_of(&files(&config), "access-log.yaml"));
+        assert_eq!(
+            loggers[0]["filter"],
+            json!({"header_filter": {"header": {"name": ":path",
+                                                "string_match": {"prefix": FUNCTIONS_PREFIX}}}})
+        );
+    }
+
+    /// Envoy writes the path before a route's rewrite into
+    /// `x-envoy-original-path` for the host: the strip after the webhook
+    /// check takes the token out first.
+    #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
+    fn the_strip_after_the_webhook_check_takes_the_token_out_of_the_path() {
+        let config = crate::config::tests::load(&crate::config::functions_tests::with_webhooks())
+            .expect("the webhook fixture loads");
+        let filters = fragment_of(&files(&config), "http-filters.yaml");
+        let strip = sequence(filters.clone())
+            .into_iter()
+            .find(|filter| text(filter, "name") == Some(STRIP_FILTER))
+            .expect("the strip");
+        let mut script = strip["typed_config"]["default_source_code"]["inline_string"]
+            .as_str()
+            .expect("Lua")
+            .to_owned();
+        script.push_str(HEADERS_DRIVER);
+        for path in [
+            "/api/webhooks/functions/notify/c3ludGhldGljLXRva2Vu?omit=yes",
+            "/api/webhooks/functions/notify/c3ludGhldGljLXRva2Vu",
+            "/api/webhooks/functions/receive?x=1",
+            "/api/functions/renew/rest",
+        ] {
+            script.push_str(&format!("run('request', {{{{':path', '{path}'}}}})\n"));
+        }
+        let lines = run_lua(&lua(), &script);
+        assert_eq!(
+            lines,
+            [
+                "request :path=/api/webhooks/functions/notify?omit=yes",
+                "request :path=/api/webhooks/functions/notify",
+                "request :path=/api/webhooks/functions/receive?x=1",
+                "request :path=/api/functions/renew/rest",
+            ]
+        );
+        // Without webhook functions the strip leaves every path alone.
+        let config = crate::config::tests::load(MACHINE_FIXTURE).expect("machine fixture");
+        let filters = fragment_of(&files(&config), "http-filters.yaml");
+        assert!(!filters.to_string().contains(WEBHOOK_FUNCTIONS_PREFIX));
+    }
+
+    #[test]
     fn machine_gateway_transport_failures_are_retryable() {
         let document = parse_fragment(&GeneratedFile {
             name: "local-reply.yaml",
-            content: local_reply(true, true),
+            content: local_reply(true, true, false),
         })
         .expect("valid YAML");
         let mappers = document["local_reply_config"]["mappers"]
@@ -3730,7 +4316,7 @@ run("response", {
     fn the_machine_gateway_restores_the_coordinators_504() {
         let machine = GeneratedFile {
             name: "local-reply.yaml",
-            content: local_reply(true, true),
+            content: local_reply(true, true, false),
         };
         let document = parse_fragment(&machine).expect("valid YAML");
         assert!(document["local_reply_config"]["mappers"]
@@ -3744,9 +4330,9 @@ run("response", {
                     && mapper.pointer("/filter/and_filter/filters/2/extension_filter/typed_config/expression") == Some(&json!("response.headers['registry-session-status'] == '504'"))
                     && mapper.get("body_format_override").is_none()
             }));
-        assert!(local_reply(true, false)
+        assert!(local_reply(true, false, false)
             .contains("response.headers['registry-session-status'] == '504'"));
-        assert!(!local_reply(false, false)
+        assert!(!local_reply(false, false, false)
             .contains("response.headers['registry-session-status'] == '504'"));
     }
 
@@ -4454,7 +5040,7 @@ run("response", {
     #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_head_filter_removes_every_call_header_and_the_source_authorization_when_run() {
         let lua = lua();
-        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false);
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(
             "run('request', {{'registry-call-pass', 'rcp_x'}, {'Registry-Call-Id', 'c'}, \
@@ -4482,7 +5068,7 @@ run("response", {
         let lua = lua();
         let id = "0123456789abcdef".repeat(2);
         let other = "fedcba9876543210".repeat(2);
-        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false);
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "local id = '{id}'\nlocal other = '{other}'\nlocal call = {{['{CALL_NAMESPACE}'] = {{id = id}}}}\n\
@@ -4600,7 +5186,7 @@ run("response", {
             }
         }
         for door in [PUBLIC_DOOR_PATTERN, INTERNAL_DOOR_PATTERN] {
-            let mut script = call_strip_source(door, false);
+            let mut script = call_strip_source(door, false, false);
             for path in &paths {
                 script.push_str(&format!("print(route_value([==[{path}]==]))\n"));
             }
@@ -4626,7 +5212,7 @@ run("response", {
         let lua = lua();
         let id = "0123456789abcdef".repeat(2);
         let log = LOG_NAMESPACE;
-        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false);
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "run('request', {{{{':path', '/api/functions/renew/bn-20261/step?q=a1b2'}}}})\n\
@@ -4660,7 +5246,7 @@ run("response", {
                 "response :status=200".to_owned(),
             ]
         );
-        let mut script = call_strip_source(INTERNAL_DOOR_PATTERN, false);
+        let mut script = call_strip_source(INTERNAL_DOOR_PATTERN, false, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "run('request', {{{{':path', '/products/permits/v1/records/bn-20261?x=1'}}}})\n\
@@ -5281,7 +5867,7 @@ end
         for (functions, machine) in [(false, false), (true, false), (true, true)] {
             let document = parse_fragment(&GeneratedFile {
                 name: "local-reply.yaml",
-                content: local_reply(functions, machine),
+                content: local_reply(functions, machine, false),
             })
             .expect("valid YAML");
             for mapper in document["local_reply_config"]["mappers"]

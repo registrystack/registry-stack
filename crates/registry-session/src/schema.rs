@@ -157,6 +157,21 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                 "gateway": {"properties": {"service": {"not": {"required": ["machineCheckPort"]}}}}
             }}
         },
+        // A webhook caller needs the webhook check listener and its port;
+        // without one both are refused.
+        {
+            "if": {"required": ["functions"], "properties": {"functions": {"properties": {
+                "entries": {"not": {"additionalProperties": {"properties": {
+                    "callers": {"not": {"required": ["webhook"]}}
+                }}}}
+            }}}},
+            "then": {"required": ["webhookCheckListener"], "properties": {
+                "gateway": {"properties": {"service": {"required": ["webhookCheckPort"]}}}
+            }},
+            "else": {"not": {"required": ["webhookCheckListener"]}, "properties": {
+                "gateway": {"properties": {"service": {"not": {"required": ["webhookCheckPort"]}}}}
+            }}
+        },
         {
             "if": {
                 "required": ["modules"],
@@ -198,7 +213,10 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                                     "additionalProperties": {
                                         "properties": {
                                             "callers": {
-                                                "not": {"required": ["page"]},
+                                                "not": {"anyOf": [
+                                                    {"required": ["page"]},
+                                                    {"required": ["webhook"]}
+                                                ]},
                                                 "properties": {
                                                     "machine": {"maxItems": 0},
                                                     "coordinator": {"maxItems": 0}
@@ -273,7 +291,7 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                     "asCaller": {"maxItems": 0},
                     "asService": {"properties": {"products": {"minItems": 1}}},
                     "callers": {
-                        "not": {"required": ["page"]},
+                        "not": {"anyOf": [{"required": ["page"]}, {"required": ["webhook"]}]},
                         "properties": {
                             "machine": {"maxItems": 0},
                             "coordinator": {"maxItems": 0}
@@ -866,6 +884,59 @@ mod tests {
         );
         assert!(!reader_accepts(&lone));
         assert!(!validator.is_valid(&as_json(&lone)));
+    }
+
+    #[test]
+    fn webhook_callers_are_judged_alike_by_schema_and_reader() {
+        use crate::config::{functions_tests::with_webhooks, tests::without_call_context};
+
+        let validator = validator();
+        let webhooks = with_webhooks();
+        let webhook_only = "      callers:\n        webhook: {scheme: standard-webhooks";
+        for (label, text, accepted) in [
+            ("webhook callers", webhooks.clone(), true),
+            (
+                "without the webhook check listener",
+                webhooks.replace("webhookCheckListener: 127.0.0.1:8126\n", ""),
+                false,
+            ),
+            (
+                "without the webhook check port",
+                webhooks.replace("    webhookCheckPort: 8126\n", ""),
+                false,
+            ),
+            (
+                "a webhook check listener without webhook callers",
+                include_str!("../tests/gateway/runtime-machine.yaml").replace(
+                    "machineCheckListener: 127.0.0.1:8123\n",
+                    "machineCheckListener: 127.0.0.1:8123\nwebhookCheckListener: 127.0.0.1:8126\n",
+                ),
+                false,
+            ),
+            (
+                "a public webhook function",
+                webhooks.replace(
+                    webhook_only,
+                    "      asService: {role: lookup, products: [{product: permits, module: registry}]}\n      callers:\n        public: {}\n        webhook: {scheme: standard-webhooks",
+                ).replace(
+                    "  entries:\n",
+                    "  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n  entries:\n",
+                ),
+                false,
+            ),
+            (
+                "webhook callers without callContext",
+                without_call_context(&webhooks),
+                false,
+            ),
+        ] {
+            assert_eq!(reader_accepts(&text), accepted, "reader: {label}");
+            assert_eq!(
+                validator.is_valid(&as_json(&text)),
+                accepted,
+                "schema: {label}"
+            );
+        }
     }
 
     #[test]

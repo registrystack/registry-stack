@@ -329,8 +329,17 @@
                     },
                     "callers": {
                       "not": {
-                        "required": [
-                          "page"
+                        "anyOf": [
+                          {
+                            "required": [
+                              "page"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "webhook"
+                            ]
+                          }
                         ]
                       },
                       "properties": {
@@ -531,6 +540,13 @@
         },
         "reviewCheckPort": {
           "description": "The port of the service's review check listener.",
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "webhookCheckPort": {
+          "description": "The port of the webhook check listener.",
           "format": "uint32",
           "maximum": 65535,
           "minimum": 1,
@@ -1675,6 +1691,70 @@
       "else": {
         "not": {
           "required": [
+            "webhookCheckListener"
+          ]
+        },
+        "properties": {
+          "gateway": {
+            "properties": {
+              "service": {
+                "not": {
+                  "required": [
+                    "webhookCheckPort"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "functions": {
+            "properties": {
+              "entries": {
+                "not": {
+                  "additionalProperties": {
+                    "properties": {
+                      "callers": {
+                        "not": {
+                          "required": [
+                            "webhook"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "properties": {
+          "gateway": {
+            "properties": {
+              "service": {
+                "required": [
+                  "webhookCheckPort"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "webhookCheckListener"
+        ]
+      }
+    },
+    {
+      "else": {
+        "not": {
+          "required": [
             "reviewCheckListener"
           ]
         },
@@ -1765,8 +1845,17 @@
                     "properties": {
                       "callers": {
                         "not": {
-                          "required": [
-                            "page"
+                          "anyOf": [
+                            {
+                              "required": [
+                                "page"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "webhook"
+                              ]
+                            }
                           ]
                         },
                         "properties": {
@@ -2065,6 +2154,10 @@
         "description": "The kind's name, the key it is written under."
       },
       "type": "object"
+    },
+    "webhookCheckListener": {
+      "$ref": "#/$defs/ListenerBind",
+      "description": "Loopback check that verifies each webhook delivery, body included."
     }
   },
   "required": [

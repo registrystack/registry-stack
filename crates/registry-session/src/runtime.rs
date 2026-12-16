@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::call_ends::LiveCalls;
 use crate::check::machine_door::machine_router;
+use crate::check::webhook_door::{webhook_router, WebhookKeys};
 use crate::check::{carry_server_error, check_router, pass_router, review_router, Checker};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{describe_secret_failure, RateLimitConfig, RuntimeConfig};
@@ -57,6 +58,7 @@ pub struct Service {
     pub pass: Option<Router>,
     pub review: Option<Router>,
     pub machine: Option<Router>,
+    pub webhook: Option<Router>,
     /// The session store both routers share.
     pub store: Arc<Store>,
     /// The function calls' passes, ended when the service stops.
@@ -224,6 +226,7 @@ impl Service {
             .transpose()?;
         let service_tokens =
             crate::service_tokens::ServiceTokens::load(&config, &secrets, peer, &key_owners)?;
+        let webhook_keys = WebhookKeys::load(&config, &secrets)?;
         let (ended, revoker) = revoker::channel(revoker::QUEUE_CAPACITY);
         let issuer = Arc::new(issuer.with_ended_sessions(ended.clone()));
 
@@ -299,6 +302,11 @@ impl Service {
                 .layer(map_response(carry_server_error))
                 .layer(posture_mark(posture))
         });
+        let webhook = webhook_keys.map(|keys| {
+            webhook_router(checker.clone(), Arc::new(keys))
+                .layer(map_response(carry_server_error))
+                .layer(posture_mark(posture))
+        });
         let calls = checker.live_calls();
         if let Some(public_calls) = calls.public_calls.clone() {
             tokio::spawn(async move {
@@ -330,6 +338,7 @@ impl Service {
             pass,
             review,
             machine,
+            webhook,
             store,
             calls,
         })
@@ -358,6 +367,7 @@ pub async fn serve(
     pass: Option<tokio::net::TcpListener>,
     review: Option<tokio::net::TcpListener>,
     machine: Option<tokio::net::TcpListener>,
+    webhook: Option<tokio::net::TcpListener>,
     service: Service,
 ) -> std::io::Result<()> {
     let pass = match (pass, service.pass) {
@@ -384,6 +394,15 @@ pub async fn serve(
         _ => {
             return Err(std::io::Error::other(
                 "the machine check listener and machine callers must be configured together",
+            ))
+        }
+    };
+    let webhook = match (webhook, service.webhook) {
+        (Some(listener), Some(router)) => Some((listener, router)),
+        (None, None) => None,
+        _ => {
+            return Err(std::io::Error::other(
+                "the webhook check listener and webhook callers must be configured together",
             ))
         }
     };
@@ -420,12 +439,13 @@ pub async fn serve(
             }
         }
     };
-    let (public_result, check_result, pass_result, review_result, machine_result) = tokio::join!(
+    let (public_result, check_result, pass_result, review_result, machine_result, webhook_result) = tokio::join!(
         serve_until(public, service.public, until(stopped.clone())),
         serve_until(check, service.check, until(stopped.clone())),
         optional(pass),
         optional(review),
         optional(machine),
+        optional(webhook),
     );
     service.calls.end_all(CALL_ENDS_GRACE).await;
     public_result?;
@@ -433,6 +453,7 @@ pub async fn serve(
     pass_result?;
     review_result?;
     machine_result?;
+    webhook_result?;
     match fault.try_recv() {
         Ok(error) => Err(error),
         Err(_) => Ok(()),

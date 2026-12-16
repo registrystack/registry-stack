@@ -377,6 +377,40 @@ any function name. After authenticating the bearer, Session returns 404
 `session.not-found` for an unknown function or one without a declared machine
 or Coordinator caller.
 
+### Webhook functions
+
+A function with `callers.webhook` takes inline deliveries at
+`/api/webhooks/functions/<id>` (`scheme: standard-webhooks`) or
+`/api/webhooks/functions/<id>/<token>` (`scheme: path-token`). The gateway
+sends each delivery, body included, to the separate loopback
+`webhookCheckListener`, reached at `gateway.service.webhookCheckPort`, and
+Session verifies it before it admits the call:
+
+- `standard-webhooks`: exactly one `webhook-id`, `webhook-timestamp` and
+  `webhook-signature`, an HMAC-SHA256 signature over the exact body bytes
+  under the `secretRef` key (32 to 64 raw bytes), and a timestamp no more than
+  300 seconds from Session's clock. The call id is the `webhook-id`.
+- `path-token`: the path's last segment, 43 base64url characters, equal in
+  constant time to the 32-byte `secretRef` value. Session gives the call its
+  own id.
+
+A delivery that fails verification receives 401 `session.refused` and is
+neither journaled nor forwarded. Session logs the function, the reason code
+and a refusal count. A path no webhook function holds, or a path shaped for
+the other scheme, receives 404 `session.not-found`. A method other than
+`POST` receives 405 `session.method-not-allowed` with `Allow: POST`. A body
+over 1 MiB receives 413 `function.body-too-large` before Session reads it.
+When the check cannot answer, at capacity or with the journal down, the
+provider receives 503 with `Retry-After: 1`. The same delivery may arrive
+again: Session admits each verified copy, and the host receives
+`registry-call-key: webhook:<id>` to recognise repeats.
+
+The host receives the call at the function's own prefix, never the token,
+with `registry-call-webhook-event` and `registry-call-webhook-received-at`
+beside the call headers. A webhook call is a service caller: its pass swaps
+only under the function's `asService` role, and its call context names the
+service function's subject and the delivery's event id.
+
 An entry can declare an `asService` role and the products it reaches with that
 role. Each role names a `functions.serviceIdentities` entry whose
 `signingKeyRef` Session resolves at startup. Session uses private-key JWT
@@ -614,6 +648,7 @@ counts under `registry-session-public-audit/v1` instead, described below):
 | `acting-for-set` | For each choice of a party, `ok`, written before the choice takes effect. `refused` if the session ended first. |
 | `acting-for-cleared` | For each clear, `ok`, written after it takes effect. Never refused for the journal: one the journal refuses is logged. |
 | `function-admit` | For a signed function call (page, machine or Coordinator), admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
+| `webhook-admit` | For a verified webhook delivery, admitted (`ok`) or refused at capacity (`busy`), before the check answers. A delivery that fails verification writes nothing. |
 | `function-swap` | For each swap presented with a live signed pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
 | `function-end` | Once per signed pass, when the service lets the pass go: at its deadline, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
 | `service-token` | When Session first uses a distinct token for a service role and audience. Not awaited. The record carries `serviceRole`, `audience` and `expiresAt`, a UTC RFC 3339 timestamp like the journal's `time`. |
@@ -636,9 +671,11 @@ choice ends with the session. Records for a signed-in person name the
 | `reason` | admit, swap | When `outcome` is not `ok`: the suffix of the problem code the caller got, such as `refused` or `busy`. |
 | `credentialWithheldFor` | function or source swap | Correlation of the authorized swap if its pass or session stopped being live before the check could release the credential. A separate refusal carries this field. |
 | `function`, `callId` | all three | The function's id, and the call id the page and the host were given. |
-| `door` | all three | `cookie` for page admissions and ends, `machine` for machine and Coordinator admissions and ends, and `pass` for swaps. |
+| `door` | all three | `cookie` for page admissions and ends, `machine` for machine and Coordinator admissions and ends, `webhook` for webhook admissions and ends, and `pass` for swaps. |
+| `delivery` | webhook admit | `inline`. |
+| `webhookEvent` | webhook admit, swap and end | The delivery's event id: its `webhook-id`, or the call id for a path token. |
 | `callerKind` | all three | `person` or `service`. |
-| `via` | admit, machine end | `page`, `machine` or `coordinator`. |
+| `via` | admit, machine end, webhook swap and end | `page`, `machine`, `coordinator` or `webhook`. |
 | `callerRole` | admit | The caller's declared machine role, when present. |
 | `serviceRole` | swap | The declared role used under service authority. |
 | `runId`, `runStep`, `runAttempt` | Coordinator admit and end | The caller's validated run fields, when present. |
@@ -762,8 +799,8 @@ and every `registry-*` header (including `Registry-Call-Id` and
 (plus `X-Content-Type-Options: nosniff` on public function routes).
 
 The gateway writes an access log line, one JSON object on its standard
-output, for each signed request under `/api/functions/` and
-`/api/machine/functions/` (the `access-log.yaml`
+output, for each signed request under `/api/functions/`,
+`/api/machine/functions/` and `/api/webhooks/functions/` (the `access-log.yaml`
 fragment, which the host adds to the `access_log` of the connection manager
 that holds the generated routes) and each signed request to the internal door
 (the generated internal listener holds its own). When any public page or public

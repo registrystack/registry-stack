@@ -268,6 +268,10 @@ async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), Str
         .config
         .machine_check_listener
         .map(registry_platform_config::ListenerBind::socket_addr);
+    let webhook_bind = loaded
+        .config
+        .webhook_check_listener
+        .map(registry_platform_config::ListenerBind::socket_addr);
     let service = Service::build(loaded, None)
         .await
         .map_err(|error| error.to_string())?;
@@ -301,15 +305,24 @@ async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), Str
         ),
         None => None,
     };
+    let webhook = match webhook_bind {
+        Some(bind) => Some(
+            tokio::net::TcpListener::bind(bind)
+                .await
+                .map_err(|error| format!("could not listen on {bind}: {error}"))?,
+        ),
+        None => None,
+    };
     tracing::info!(
         %public_bind,
         %check_bind,
         pass_bind = pass_bind.map(tracing::field::display),
         review_bind = review_bind.map(tracing::field::display),
         machine_bind = machine_bind.map(tracing::field::display),
+        webhook_bind = webhook_bind.map(tracing::field::display),
         "the session service is listening"
     );
-    serve(public, check, pass, review, machine, service)
+    serve(public, check, pass, review, machine, webhook, service)
         .await
         .map_err(|error| format!("the session service stopped: {error}"))?;
     tracing::info!("the session service stopped");

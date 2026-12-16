@@ -149,6 +149,7 @@ pub struct CallHeaders {
     /// [`crate::wire::TRACEPARENT_HEADER`]'s value.
     traceparent: String,
     machine: Option<machine_door::MachineHeaders>,
+    webhook: Option<webhook_door::WebhookHeaders>,
     public: bool,
 }
 
@@ -166,7 +167,10 @@ impl std::fmt::Debug for CallHeaders {
 }
 
 fn header_value(value: &str) -> HeaderValue {
-    HeaderValue::from_str(value).expect("a call header value is base64url, hex or digits")
+    HeaderValue::from_str(value).expect(
+        "a call header value is base64url, hex, digits, a timestamp or a verified webhook id, \
+         all visible ASCII",
+    )
 }
 
 /// The Envoy `ext_authz` response header naming request headers to strip before
@@ -352,7 +356,7 @@ impl Decision {
                 // person's token, the browser's bearer or Session's cookies.
                 set_removed_headers(
                     headers,
-                    if call.machine.is_some() {
+                    if call.machine.is_some() || call.webhook.is_some() {
                         &MACHINE_CALL_REMOVES
                     } else if call.public {
                         &PUBLIC_CALL_REMOVES
@@ -362,6 +366,9 @@ impl Decision {
                 );
                 if let Some(machine) = &call.machine {
                     machine.attach(headers);
+                }
+                if let Some(webhook) = &call.webhook {
+                    webhook.attach(headers);
                 }
                 for (name, value) in [
                     (CALL_PASS_HEADER, header_value(call.pass.expose())),
@@ -898,6 +905,7 @@ impl<G: Grants> Checker<G> {
             timeout_milliseconds: remaining,
             traceparent,
             machine: None,
+            webhook: None,
             public: false,
         }))
     }
@@ -965,6 +973,7 @@ impl<G: Grants> Checker<G> {
             caller: URL_SAFE_NO_PAD.encode(br#"{"kind":"public","via":"public"}"#),
             timeout_milliseconds: remaining,
             machine: None,
+            webhook: None,
             public: true,
         }))
     }
@@ -1679,6 +1688,7 @@ pub mod pass_door;
 pub use pass_door::{pass_router, PASS_CHECK_PREFIX, PRODUCTS_PREFIX};
 pub(crate) mod machine_door;
 mod review_door;
+pub(crate) mod webhook_door;
 pub use review_door::{review_router, REVIEW_CHECK_PREFIX, SOURCE_PREFIX};
 #[cfg(test)]
 #[path = "check/review_door_tests.rs"]
@@ -5011,6 +5021,7 @@ pub(crate) mod tests {
                 timeout_milliseconds: 10,
                 traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
                 machine: None,
+                webhook: None,
                 public: false,
             })),
             Decision::Busy,
