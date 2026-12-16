@@ -310,8 +310,10 @@ export interface SchedulingOutcome<T> { kind: 'complete'; value: T; traceId: str
 /** The closed catalogue: the client answers any other code as a protocol failure. */
 export type SchedulingProblemCode =
   | 'access-profile.ambiguous'
+  | 'acting-for.unsupported'
   | 'authentication.refused'
   | 'booking.duplicate-active'
+  | 'call-context.invalid'
   | 'cancellation.cutoff-passed'
   | 'capability.unmatched'
   | 'capacity.exhausted'
