@@ -331,13 +331,7 @@ impl FunctionReport {
             match output.format {
                 OutputFormat::Human => self.script = Some(render_function_script(service, names)),
                 OutputFormat::Json => {
-                    // The listing covers a declared store's database without --store.
-                    let mut listed = names.to_vec();
-                    if store && !listed.contains(&FunctionPlan::STORE) {
-                        listed.push(FunctionPlan::STORE);
-                        listed.sort_unstable();
-                    }
-                    self.databases = listed
+                    self.databases = names
                         .iter()
                         .map(|&name| {
                             FunctionDatabaseReport::from(ConnectionOutcome {
@@ -346,7 +340,20 @@ impl FunctionReport {
                                 reached: Vec::new(),
                             })
                         })
-                        .collect()
+                        .collect();
+                    // Backups need the declared store's name even without --store.
+                    // Only build a SQL plan for databases the operator requested.
+                    if store && !names.contains(&FunctionPlan::STORE) {
+                        let (database, role) = postgres_names(service, FunctionPlan::STORE);
+                        self.databases.push(FunctionDatabaseReport {
+                            connection: FunctionPlan::STORE.to_owned(),
+                            database,
+                            role,
+                            statements: Vec::new(),
+                        });
+                        self.databases
+                            .sort_unstable_by(|a, b| a.connection.cmp(&b.connection));
+                    }
                 }
             }
         }
@@ -905,6 +912,10 @@ mod tests {
         let (store_database, _) = postgres_names("register-business", "_store");
         let (report, _) = provisioned(with_store(), &["--print-sql"], 0);
         assert!(report["databases"][0]["database"] == *store_database);
+        assert_eq!(report["databases"][0]["statements"], json!([]));
+
+        let (requested, _) = provisioned(with_store(), &["--store", "--print-sql"], 0);
+        assert!(requested["databases"][0]["statements"][0]["sql"].is_string());
 
         // Listing the store creates no credential file for it.
         let dir = tempfile::tempdir().unwrap();
@@ -920,6 +931,8 @@ mod tests {
             0,
         );
         assert_eq!(report["databases"].as_array().unwrap().len(), 2);
+        assert_eq!(report["databases"][0]["statements"], json!([]));
+        assert!(report["databases"][1]["statements"][0]["sql"].is_string());
         assert!(dir.path().join("connection-ledger").exists());
         assert!(!dir.path().join("service-store").exists());
         assert!(!err.contains("service-store"));
