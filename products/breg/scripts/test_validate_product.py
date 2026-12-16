@@ -345,6 +345,13 @@ class BRegProductCatalogTests(unittest.TestCase):
                 commands,
             )
 
+    def test_mandate_checks_postgres_target_is_owned_by_gate(self) -> None:
+        self.assertIn(
+            "cargo test --locked -p registry-breg "
+            "--features postgres-test,tooling,schema --test mandate_checks",
+            set(VALIDATOR.POSTGRES_TEST_COMMANDS),
+        )
+
     def test_postgres_constraint_races_follow_partial_unique_in_the_owned_gate(
         self,
     ) -> None:

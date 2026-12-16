@@ -163,6 +163,7 @@ postgres_targets=(
   postgres_evidence_source_patterns
   postgres_logical_sql_names
   schema_fingerprint_rehearsal
+  mandate_checks
 )
 immediate_action_targets=(
   postgres_immediate_actions
