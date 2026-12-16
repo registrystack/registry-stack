@@ -2212,15 +2212,58 @@ impl RuntimeConfigValueName {
     }
 }
 
+/// Where a product `*ctl` binary answers its CFG-CLI-4 deployment status query.
+#[derive(Clone, Copy)]
+enum DeploymentStatus {
+    /// `status`, beside the `plan` and `apply` that record activations.
+    Status,
+    /// `status` over Evidence's target-authority activation ledger, which has
+    /// no `plan` and `apply`.
+    StatusWithoutPlanApply,
+    /// `deployment-status`, beside `plan` and `apply`, because Coordinator
+    /// reserves `status` for workflow run progress. Its `--runtime-config` is
+    /// the root's global option, accepted before or after the command, and
+    /// the command refuses its omission when it runs (`runtime-config-required`).
+    DeploymentStatus,
+}
+
+impl DeploymentStatus {
+    const fn subcommand(self) -> &'static str {
+        match self {
+            Self::Status | Self::StatusWithoutPlanApply => "status",
+            Self::DeploymentStatus => "deployment-status",
+        }
+    }
+
+    const fn requires_plan_apply(self) -> bool {
+        !matches!(self, Self::StatusWithoutPlanApply)
+    }
+
+    const fn global_runtime_config(self) -> bool {
+        matches!(self, Self::DeploymentStatus)
+    }
+}
+
 /// Check CFG-CLI-4 deployment `status --runtime-config` grammar on a product
 /// CLI that records package activations (`plan` and `apply`), pinning the exact
 /// declared value name (`FILE` or `ABSOLUTE_FILE`).
 fn check_item_4_deployment_status(
+    command: Command,
+    expected_runtime_config: RuntimeConfigValueName,
+) -> Vec<String> {
+    check_item_4_deployment_status_at(command, expected_runtime_config, DeploymentStatus::Status)
+}
+
+/// Check CFG-CLI-4 deployment status grammar at the subcommand `location`
+/// names, with its value name pinned as in [`check_item_4_deployment_status`].
+fn check_item_4_deployment_status_at(
     mut command: Command,
     expected_runtime_config: RuntimeConfigValueName,
+    location: DeploymentStatus,
 ) -> Vec<String> {
     command.build();
     let root_name = command.get_name().to_owned();
+    let subcommand = location.subcommand();
     let expected_value_name = expected_runtime_config.as_str();
     let sample_path = expected_runtime_config.sample_path();
     let mut violations = Vec::new();
@@ -2235,25 +2278,36 @@ fn check_item_4_deployment_status(
         match current.get_name() {
             "plan" => has_plan = true,
             "apply" => has_apply = true,
-            "status" => {
+            name if name == subcommand => {
                 seen_status = true;
                 if current.is_hide_set() {
-                    violations.push(format!("{invocation}: status subcommand must be visible"));
+                    violations.push(format!(
+                        "{invocation}: {subcommand} subcommand must be visible"
+                    ));
                 }
                 let actual_positionals = positional_value_names(current);
                 if !actual_positionals.is_empty() {
                     violations.push(format!(
-                        "{invocation}: status must take no positionals, got {actual_positionals:?}"
+                        "{invocation}: {subcommand} must take no positionals, got {actual_positionals:?}"
                     ));
                 }
+                let global = location.global_runtime_config();
                 check_exact_long_arg(
                     current,
                     invocation,
                     "runtime-config",
-                    true,
+                    !global,
                     false,
                     &mut violations,
                 );
+                let is_global = current.get_arguments().any(|argument| {
+                    argument.get_long() == Some("runtime-config") && argument.is_global_set()
+                });
+                if global && !is_global {
+                    violations.push(format!(
+                        "{invocation}: --runtime-config must be the root's global option"
+                    ));
+                }
                 let has_expected_value_name = current
                     .get_arguments()
                     .find(|argument| argument.get_long() == Some("runtime-config"))
@@ -2267,41 +2321,68 @@ fn check_item_4_deployment_status(
                 }
                 let accept_message =
                     format!("--runtime-config {expected_value_name} must be accepted");
-                probe_command(
-                    current,
-                    invocation,
-                    &[
-                        (
-                            &[],
-                            Some(ErrorKind::MissingRequiredArgument),
-                            "omitting --runtime-config must fail",
-                        ),
-                        (&["--runtime-config", sample_path], None, &accept_message),
-                        (
-                            &[sample_path],
-                            Some(ErrorKind::UnknownArgument),
-                            "positional runtime file must be refused",
-                        ),
-                        (
-                            &["--runtime", sample_path],
-                            Some(ErrorKind::UnknownArgument),
-                            "retired --runtime flag must be refused",
-                        ),
-                    ],
-                    &mut violations,
-                );
+                let mut probes: Vec<(&[&str], Option<ErrorKind>, &str)> = Vec::new();
+                // A global option cannot be required of one command, which
+                // refuses the omission when it runs instead.
+                if !global {
+                    probes.push((
+                        &[],
+                        Some(ErrorKind::MissingRequiredArgument),
+                        "omitting --runtime-config must fail",
+                    ));
+                }
+                let accepted = ["--runtime-config", sample_path];
+                let positional = [sample_path];
+                let retired = ["--runtime", sample_path];
+                probes.extend([
+                    (&accepted[..], None, accept_message.as_str()),
+                    (
+                        &positional[..],
+                        Some(ErrorKind::UnknownArgument),
+                        "positional runtime file must be refused",
+                    ),
+                    (
+                        &retired[..],
+                        Some(ErrorKind::UnknownArgument),
+                        "retired --runtime flag must be refused",
+                    ),
+                ]);
+                probe_command(current, invocation, &probes, &mut violations);
+                if global {
+                    let before = format!(
+                        "--runtime-config {expected_value_name} must be accepted before {subcommand}"
+                    );
+                    let after = format!(
+                        "--runtime-config {expected_value_name} must be accepted after {subcommand}"
+                    );
+                    probe_command(
+                        &command,
+                        invocation,
+                        &[
+                            (
+                                &["--runtime-config", sample_path, subcommand],
+                                None,
+                                &before,
+                            ),
+                            (&[subcommand, "--runtime-config", sample_path], None, &after),
+                        ],
+                        &mut violations,
+                    );
+                }
             }
             _ => {}
         }
     });
 
-    if !has_plan || !has_apply {
+    if location.requires_plan_apply() && (!has_plan || !has_apply) {
         violations.push(format!(
-            "{root_name}: expected plan and apply subcommands alongside status"
+            "{root_name}: expected plan and apply subcommands alongside {subcommand}"
         ));
     }
     if !seen_status {
-        violations.push(format!("{root_name} status: missing expected subcommand"));
+        violations.push(format!(
+            "{root_name} {subcommand}: missing expected subcommand"
+        ));
     }
 
     violations
@@ -3332,8 +3413,6 @@ fn no_ctl_or_rstack_command_accepts_a_project_or_starter_flag() {
 /// and `rstack`, so each named exception is matched against the binary it names.
 #[test]
 fn every_ctl_and_rstack_follows_the_preview_and_status_grammar() {
-    use RuntimeConfigValueName::{AbsoluteFile, File};
-
     let mut violations = Vec::new();
     for root in ctl_and_rstack_roots() {
         let name = root.get_name().to_owned();
@@ -3347,28 +3426,140 @@ fn every_ctl_and_rstack_follows_the_preview_and_status_grammar() {
             _ => &[],
         };
         violations.extend(check_item_6_preview_and_commit(root.clone(), dry_run));
-        violations.extend(match name.as_str() {
-            "bregctl" | "messagingctl" => check_item_4_deployment_status(root, AbsoluteFile),
-            "caseworkctl" | "documentsctl" | "schedulingctl" => {
-                check_item_4_deployment_status(root, File)
-            }
-            // Evidence records target-authority activations without `plan`
-            // and `apply`, and still reports them through `status`.
-            "evidencectl" => check_item_4_deployment_status(root, File)
-                .into_iter()
-                .filter(|line| {
-                    line != "evidencectl: expected plan and apply subcommands alongside status"
-                })
-                .collect(),
-            // CFG-CLI-4 exception: `status` is workflow run progress, so the
-            // activation query is `coordinatorctl deployment-status`.
-            "coordinatorctl" => Vec::new(),
-            _ => check_item_4_no_deployment_status(root),
-        });
+        violations.extend(item_4_violations(root));
     }
     assert!(
         violations.is_empty(),
         "preview and status grammar violations:\n{}",
         violations.join("\n")
+    );
+}
+
+/// CFG-CLI-4 for one product `*ctl` binary or `rstack`, by root name.
+fn item_4_violations(root: Command) -> Vec<String> {
+    use RuntimeConfigValueName::{AbsoluteFile, File};
+
+    match root.get_name() {
+        "bregctl" | "messagingctl" => check_item_4_deployment_status(root, AbsoluteFile),
+        "caseworkctl" | "documentsctl" | "schedulingctl" => {
+            check_item_4_deployment_status(root, File)
+        }
+        "evidencectl" => {
+            check_item_4_deployment_status_at(root, File, DeploymentStatus::StatusWithoutPlanApply)
+        }
+        "coordinatorctl" => {
+            check_item_4_deployment_status_at(root, File, DeploymentStatus::DeploymentStatus)
+        }
+        _ => check_item_4_no_deployment_status(root),
+    }
+}
+
+/// The CFG-CLI-4 Coordinator and Evidence exceptions change where deployment
+/// status lives, not whether it is checked.
+#[test]
+fn item_4_holds_the_coordinator_and_evidence_exceptions_to_the_status_grammar() {
+    let runtime_config = || {
+        Arg::new("runtime_config")
+            .long("runtime-config")
+            .required(true)
+            .value_name("FILE")
+    };
+    // Coordinator takes `--runtime-config` once, as the root's global option.
+    let global_runtime_config = || {
+        Arg::new("runtime_config")
+            .long("runtime-config")
+            .global(true)
+            .value_name("FILE")
+    };
+    // `coordinatorctl status` reports workflow run progress, never deployment.
+    let run_progress = || Command::new("status").arg(Arg::new("run").long("run").required(true));
+    let coordinatorctl = |runtime_config: Option<Arg>, deployment_status: Command| {
+        let root = Command::new("coordinatorctl")
+            .subcommand(Command::new("plan"))
+            .subcommand(Command::new("apply"))
+            .subcommand(run_progress())
+            .subcommand(deployment_status);
+        match runtime_config {
+            Some(runtime_config) => root.arg(runtime_config),
+            None => root,
+        }
+    };
+    let assert_caught = |violations: Vec<String>, needles: &[&str]| {
+        for needle in needles {
+            assert!(
+                violations.iter().any(|line| line.contains(needle)),
+                "expected `{needle}`, got {violations:?}"
+            );
+        }
+    };
+
+    assert!(
+        item_4_violations(coordinatorctl(
+            Some(global_runtime_config()),
+            Command::new("deployment-status")
+        ))
+        .is_empty(),
+        "deployment-status under a global --runtime-config FILE beside status --run should pass"
+    );
+    assert_caught(
+        item_4_violations(coordinatorctl(
+            None,
+            Command::new("deployment-status").arg(Arg::new("target").value_name("TARGET")),
+        )),
+        &[
+            "coordinatorctl deployment-status: deployment-status must take no positionals",
+            "coordinatorctl deployment-status: missing expected --runtime-config option",
+            "coordinatorctl deployment-status: --runtime-config FILE must be accepted before deployment-status",
+            "coordinatorctl deployment-status: --runtime-config FILE must be accepted after deployment-status",
+        ],
+    );
+    assert_caught(
+        item_4_violations(coordinatorctl(
+            None,
+            Command::new("deployment-status").arg(runtime_config()),
+        )),
+        &[
+            "coordinatorctl deployment-status: --runtime-config must be the root's global option",
+            "coordinatorctl deployment-status: --runtime-config must be a visible optional value option with no aliases",
+            "coordinatorctl deployment-status: --runtime-config FILE must be accepted before deployment-status",
+        ],
+    );
+    assert_caught(
+        item_4_violations(coordinatorctl(
+            Some(global_runtime_config().alias("runtime")),
+            Command::new("deployment-status"),
+        )),
+        &[
+            "coordinatorctl deployment-status: --runtime-config must be a visible optional value option with no aliases",
+            "coordinatorctl deployment-status: retired --runtime flag must be refused",
+        ],
+    );
+    let missing = item_4_violations(
+        Command::new("coordinatorctl")
+            .subcommand(Command::new("plan"))
+            .subcommand(Command::new("apply"))
+            .subcommand(Command::new("status").arg(runtime_config())),
+    );
+    assert!(
+        missing
+            .iter()
+            .any(|line| line
+                .contains("coordinatorctl deployment-status: missing expected subcommand")),
+        "expected missing deployment-status, got {missing:?}"
+    );
+
+    let evidencectl = |status: Command| Command::new("evidencectl").subcommand(status);
+    assert!(
+        item_4_violations(evidencectl(Command::new("status").arg(runtime_config()))).is_empty(),
+        "Evidence status --runtime-config FILE without plan and apply should pass"
+    );
+    let hidden = item_4_violations(evidencectl(
+        Command::new("status").hide(true).arg(runtime_config()),
+    ));
+    assert!(
+        hidden
+            .iter()
+            .any(|line| line.contains("evidencectl status: status subcommand must be visible")),
+        "expected hidden Evidence status, got {hidden:?}"
     );
 }
