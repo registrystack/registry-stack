@@ -38,7 +38,7 @@ for the checks each listener performs.
 {/* Evidence: crates/registry-adapter/src/facade.rs, probe_routes;
     crates/registry-adapter/src/payments/http.rs, run_only;
     crates/registry-adapter-job/src/hook_ingress.rs, HookIngressPlan::bind;
-    crates/registry-adapter/tests/postgres_journal_retention_served.rs, payments_only_probes_follow_the_payment_store;
+    crates/registry-adapter/tests/postgres_runtime_grants_served.rs, payments_only_probes_follow_the_payment_store;
     crates/registry-adapter-job/tests/hook_ingress_postgres.rs, hook_listener_probes_follow_the_read_only_job_store_checks. */}
 
 ## Source access
@@ -57,9 +57,18 @@ TLS certificate.
 
 ## Audit and refusal monitoring
 
-The facade's PostgreSQL journal records exchanges with caller and operation metadata and excludes
-request and response bodies. A required journal write that fails blocks normal response release.
-Monitor journal failures and keep journal access restricted to the identities that operate it.
+The facade's audit journal records exchanges through the platform audit writer, with operation
+metadata and keyed caller references. It excludes request and response bodies, field values,
+filled query strings, tokens and secrets. Each exchange writes a durable request entry before any source
+I/O. When the journal cannot take an entry, the call is refused and the source is never contacted.
+A write commits its custody in PostgreSQL before its final entry, so a crash between the two leaves
+the exchange with no `completed` entry. The journal never records a write custody did not commit.
+Monitor `adapter_journal_write_failures_total` and readiness.
+
+The journal is a file the Adapter process owns, or its standard output. Keep the file's directory
+owner-only and back it up with the rest of your audit evidence. Only the identities that review it
+should read it. Keep the `audit.hashKeyRef` secret as long as you keep the journal. It keys the
+caller references, and an auditor needs it to match a caller to its entries.
 
 Review the separate PostgreSQL stores for retained payloads. The
 [idempotency store](../../configure/adapter/#response-custody) holds exact write responses for the
@@ -75,7 +84,10 @@ A build with the `job-hook` feature exposes `adapter_job_request_refusals_total`
 Configured hook ingress increments it for credential and rate-limit refusals. The separate
 `adapter_job_hook_refusals_total` also counts hook refusals such as an oversized body.
 
-{/* Evidence: crates/registry-adapter/src/facade.rs, journal_failure, append_all;
+{/* Evidence: crates/registry-adapter/src/facade.rs, audit_failure, record_audit, begin_audit;
+    crates/registry-adapter/src/audit.rs, FacadeAudit;
+    crates/registry-adapter/tests/read_only_audit_served.rs, an_unwritable_audit_destination_refuses_the_call_before_any_source_io;
+    crates/registry-adapter/tests/postgres_served_write.rs, an_audit_failure_after_custody_commits_is_replayed_after_restart_without_a_fresh_send;
     crates/registry-adapter/tests/postgres_security_boundaries.rs, assert_no_markers;
     crates/registry-mcp/tests/native_adapter.rs, journal_failure_precedes_native_source_disclosure;
     crates/registry-adapter/src/idempotent.rs, finish_with_client, sweep_expired;
