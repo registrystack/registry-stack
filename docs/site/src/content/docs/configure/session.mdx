@@ -130,7 +130,8 @@ The first deployment signs everyone out once. Later restarts preserve sessions a
 Function passes stay in memory and expire on restart.
 
 1. Create a dedicated PostgreSQL database with a migration role that owns it and a separate runtime role.
-   Put their connection URLs and the database CA certificate in the three files named under `database`.
+   Put the connection URLs in the files named by `migrationUrlRef` and `runtimeUrlRef`.
+   If the system already trusts the database certificate, omit `caBundleRef`. Otherwise, put the CA certificate in the file it names.
    At startup Session creates the tables and grants the runtime role access. The runtime pool has a fixed limit of 16 connections.
 2. Put 32 random bytes in the file named by `sealingKeys.current.keyRef`. Keep it separate from database backups.
    Keep the same key and version across restarts.

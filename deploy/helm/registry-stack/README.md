@@ -508,7 +508,7 @@ runtime file and `gateway envoy --verify-assembled` accepts the gateway file.
 | --- | --- | --- |
 | `session.runtimeConfig.configMapName` and `.key` | Session runtime file | `/etc/registry-session/runtime.yaml` |
 | `session.gateway.config.configMapName` and `.key` | Generated `envoy.json` | `/etc/registry-gateway/envoy.json` |
-| `session.runtimeSecrets.secretName` | Client secrets, audit hash key, call-context signing key, store database URLs, database CA, sealing key and optional CA bundle | `/run/session-secrets/*` |
+| `session.runtimeSecrets.secretName` | Client secrets, audit hash key, call-context signing key, store database URLs, optional database CA, sealing key and optional CA bundle | `/run/session-secrets/*` |
 | `session.gateway.tls.secretName` | Optional gateway certificate and key | `/run/tls/*` |
 | `session.audit.existingClaim` | Retained audit claim | `/var/lib/session` read-write |
 | `application.publicOrigin` | Public origin matching Session | `REGISTRY_FUNCTIONS_PUBLIC_ORIGIN` |
@@ -516,7 +516,7 @@ runtime file and `gateway envoy --verify-assembled` accepts the gateway file.
 
 Session keeps sessions and sign-ins in progress in its own PostgreSQL
 database. The runtime file's `session.store` block names the two database
-URLs (`migrationUrlRef` and `runtimeUrlRef`), the database CA
+URLs (`migrationUrlRef` and `runtimeUrlRef`), the optional database CA
 (`caBundleRef`) and the sealing key (`sealingKeys.current.keyRef`, 32 random
 raw bytes) as `secret:file/` references. Put those files in
 `session.runtimeSecrets.secretName`. The chart adds no value for them and
@@ -525,9 +525,9 @@ runtime role that may only connect. Session applies its own migrations at
 start and grants the runtime role its tables. The Session Pod carries the
 `registrystack.org/database-client` label. Add the database to
 `session.networkPolicy.dependencyEgress`, as for the other products. Back up
-the database with your other product databases, and keep the sealing key
-with every backup: rows sealed under a key Session no longer has do not
-open, and those people sign in again.
+the database with your other product databases. Keep the sealing keys
+separate from database backups. Restore the keys that sealed the rows in
+that backup or affected people must sign in again.
 
 A function with a webhook caller names a secret in its `service.yaml`. Only
 Session receives it: put it in `session.runtimeSecrets.secretName` under the
