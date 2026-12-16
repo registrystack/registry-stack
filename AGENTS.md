@@ -359,10 +359,10 @@ source access reaches (record-level authorization is planned, not built). Its au
 journal records no values.
 
 **Platform** also owns `registry-session`, a supporting service beside an
-Envoy gateway. It holds a person's tokens in memory and answers the gateway's
-per-call check. For Casework live source reads, a private review check swaps
-the person's Casework bearer for a BReg bearer on a profile-bound route to
-BReg. A page's call to a
+Envoy gateway. It stores a person's tokens in sealed PostgreSQL rows and
+answers the gateway's per-call check. For Casework live source reads, a
+private review check swaps the person's Casework bearer for a BReg bearer
+on a profile-bound route to BReg. A page's call to a
 declared service function gets a short-lived call pass instead of a token:
 the function's host reaches the products the function declares only through
 the gateway's internal listener, where a private pass listener swaps the

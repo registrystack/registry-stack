@@ -1261,7 +1261,7 @@ databases, the issuer's keys and the audit files describe the same moment.
 | ThunderID's signing and encryption material | `issuer-certs` and `issuer-secrets` volumes | Yes |
 | Audit files | `audit/` directories under `REFERENCE_CONFIG` | Yes, from the same stop as the databases |
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
-| Session sign-ins | Session's `session` database, sealed with `session/secrets/sealing-key` | Yes, in the volume and configuration archives. Keep the key with the database: rows sealed under a key Session no longer has do not open, and those people sign in again |
+| Session sign-ins | Session's `session` database, sealed with `session/secrets/sealing-key` | Yes. Store the configuration archive containing the key separately from the database backup. Restore the matching key or affected people must sign in again |
 | Relay sockets | `relay/`, `products-relay/`, `functions/` and the directories under `doors/` | The backup keeps the empty directories and their owners. Services recreate the sockets at start |
 | Checked gateway file | `gateway-checked/` | Recreated at start |
 | The preview bundle and the executables | `REGISTRY_FUNCTIONS_BUNDLE` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts both |
@@ -1308,6 +1308,10 @@ sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "
 sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
 "${compose[@]}" up --detach --wait --no-build
 ```
+
+The commands stage the archives together. Move `reference-config.tgz` to
+separate protected storage and bring it back to the backup directory for
+the restore.
 
 To restore, start from no instance, an empty `REFERENCE_CONFIG` at the same
 path, the same `REFERENCE_UID` and `REFERENCE_GID`, and this recipe from the

@@ -193,6 +193,8 @@
   start without the store's mapping. A store needs the
   `connections-admin/admin-database-url` file even in a service without
   provided connections, and the renderer refuses to render until it exists.
+  The Helm chart's provisioning Job stages the `service-store` credential
+  and passes `--store` when the manifest declares a store.
   A secret may not be named `service-store` in a service that declares a
   store.
 
