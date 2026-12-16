@@ -1433,14 +1433,49 @@ fn membership_lock_statements(statements: &[DdlStatement]) -> Vec<&DdlStatement>
         .collect()
 }
 
-fn assert_v058_function_drops_guarded_and_plan_rebuilt(successor: &PreparedPackage) {
+fn is_top_level_drop(sql: &str) -> bool {
+    sql.split_ascii_whitespace()
+        .next()
+        .is_some_and(|token| token.eq_ignore_ascii_case("DROP"))
+}
+
+fn top_level_drop_has_if_exists(sql: &str) -> bool {
+    let tokens = sql.split_ascii_whitespace().collect::<Vec<_>>();
+    let target = match tokens.as_slice() {
+        [drop, first, second, if_kw, exists_kw, target, ..]
+            if drop.eq_ignore_ascii_case("DROP")
+                && ((first.eq_ignore_ascii_case("INDEX")
+                    && second.eq_ignore_ascii_case("CONCURRENTLY"))
+                    || (first.eq_ignore_ascii_case("MATERIALIZED")
+                        && second.eq_ignore_ascii_case("VIEW")))
+                && if_kw.eq_ignore_ascii_case("IF")
+                && exists_kw.eq_ignore_ascii_case("EXISTS") =>
+        {
+            target
+        }
+        [drop, kind, if_kw, exists_kw, target, ..]
+            if drop.eq_ignore_ascii_case("DROP")
+                && kind.bytes().all(|b| b.is_ascii_alphabetic())
+                && !kind.eq_ignore_ascii_case("IF")
+                && if_kw.eq_ignore_ascii_case("IF")
+                && exists_kw.eq_ignore_ascii_case("EXISTS") =>
+        {
+            target
+        }
+        _ => return false,
+    };
+    !target.starts_with("--") && !target.starts_with("/*") && *target != ";"
+}
+
+fn assert_top_level_drops_guarded_and_plan_rebuilt(successor: &PreparedPackage) {
     let plan = &successor.manifest().migration_plan;
     for statement in &plan.statements {
-        if statement.sql.starts_with("DROP FUNCTION ") {
+        if is_top_level_drop(&statement.sql) {
             assert!(
-                statement.sql.starts_with("DROP FUNCTION IF EXISTS "),
-                "unguarded function drop: {}",
-                statement.id
+                top_level_drop_has_if_exists(&statement.sql),
+                "unguarded top-level drop: {} ({})",
+                statement.id,
+                statement.sql
             );
         }
     }
@@ -1453,7 +1488,7 @@ fn assert_v058_function_drops_guarded_and_plan_rebuilt(successor: &PreparedPacka
 }
 
 fn assert_v058_membership_refresh(successor: &PreparedPackage) -> &DdlStatement {
-    assert_v058_function_drops_guarded_and_plan_rebuilt(successor);
+    assert_top_level_drops_guarded_and_plan_rebuilt(successor);
 
     let plan = &successor.manifest().migration_plan;
     let lock = crate::membership::lock_function_name("clerk", "membership");
@@ -1734,7 +1769,45 @@ fn v058_without_apply_guards_retiring_the_absent_membership_lock() {
             quote_identifier(&lock)
         )
     );
-    assert_v058_function_drops_guarded_and_plan_rebuilt(&successor);
+    assert_top_level_drops_guarded_and_plan_rebuilt(&successor);
+}
+
+#[test]
+fn v058_with_top_level_drop_guard_requires_syntactic_if_exists() {
+    for guarded in [
+        r#"DROP FUNCTION IF EXISTS registry_context."membership_lock_a"(uuid)"#,
+        r#"DROP VIEW IF EXISTS registry_source."asset", registry_source."site" RESTRICT"#,
+        r#"DROP POLICY IF EXISTS "registry_rls_select_a" ON registry_data."breg_e_a""#,
+        r#"DROP INDEX IF EXISTS registry_data."breg_i_a""#,
+        r#"DROP INDEX CONCURRENTLY IF EXISTS registry_data."breg_i_a""#,
+        r#"DROP MATERIALIZED VIEW IF EXISTS registry_derived."v""#,
+        r#"DROP TABLE IF EXISTS registry_data."breg_e_a""#,
+    ] {
+        assert!(is_top_level_drop(guarded), "{guarded}");
+        assert!(top_level_drop_has_if_exists(guarded), "{guarded}");
+    }
+    for unguarded in [
+        r#"DROP FUNCTION registry_context."membership_lock_a"(uuid)"#,
+        r#"DROP VIEW registry_source."asset" RESTRICT"#,
+        r#"DROP VIEW registry_source."asset" RESTRICT -- IF EXISTS"#,
+        r#"DROP FUNCTION registry_context."IF EXISTS"(uuid)"#,
+        r#"DROP INDEX registry_data."if_exists_idx""#,
+        r#"DROP POLICY "p" ON registry_data."t" /* IF EXISTS */"#,
+        r#"DROP TABLE foo IF EXISTS"#,
+        r#"DROP IF EXISTS registry_data."t""#,
+        r#"DROP FUNCTION IF EXISTS"#,
+        r#"DROP FUNCTION IF EXISTS -- comment"#,
+    ] {
+        assert!(is_top_level_drop(unguarded), "{unguarded}");
+        assert!(!top_level_drop_has_if_exists(unguarded), "{unguarded}");
+    }
+    for non_top_level in [
+        r#"ALTER TABLE registry_data."breg_e_a" DROP CONSTRAINT "breg_ar_site""#,
+        r#"ALTER TABLE registry_data."breg_e_a" DROP COLUMN "breg_ref_lifecycle""#,
+        r#"DO $breg_length$ BEGIN EXECUTE 'ALTER TABLE registry_data."t" DROP CONSTRAINT "c"'; END $breg_length$"#,
+    ] {
+        assert!(!is_top_level_drop(non_top_level), "{non_top_level}");
+    }
 }
 
 #[test]

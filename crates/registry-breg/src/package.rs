@@ -2869,7 +2869,7 @@ fn additive_migration_plan(
                 id: format!("{}.drop", function.id),
                 kind: DdlStatementKind::Function,
                 sql: format!(
-                    "DROP FUNCTION registry_context.{}({})",
+                    "DROP FUNCTION IF EXISTS registry_context.{}({})",
                     quote_identifier(&function.name),
                     function.arguments
                 ),
@@ -3307,7 +3307,7 @@ fn additive_migration_plan(
         removed_dependency_statements.push(DdlStatement {
             id: "registry.read-views.drop".to_owned(),
             kind: DdlStatementKind::View,
-            sql: format!("DROP VIEW {} RESTRICT", prior_views.join(", ")),
+            sql: format!("DROP VIEW IF EXISTS {} RESTRICT", prior_views.join(", ")),
         });
         for statement in &candidate.ddl().statements {
             if statement.kind == DdlStatementKind::View

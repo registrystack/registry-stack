@@ -1168,7 +1168,7 @@ fn reordered_fields_preserve_storage_statements_and_rebuild_read_views() {
             "entity.site.source-view",
         ]
     );
-    assert!(views[0].sql.starts_with("DROP VIEW "));
+    assert!(views[0].sql.starts_with("DROP VIEW IF EXISTS "));
     assert!(views[0].sql.ends_with(" RESTRICT"));
     assert!(views[1..]
         .iter()
