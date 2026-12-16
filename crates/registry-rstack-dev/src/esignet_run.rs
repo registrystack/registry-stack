@@ -132,8 +132,8 @@ pub(super) fn prepare_external_sign_ins(
 
     let mut material_kinds = BTreeMap::new();
     for setting in RETAINED_SETTINGS {
-        if let Some(value) = authored_object.get(*setting) {
-            collect_secret_references(value, &mut material_kinds, false)?;
+        if let Some(value) = retained_setting(authored_object, setting) {
+            collect_secret_references(&value, &mut material_kinds, false)?;
         }
     }
     let mut secret_references = BTreeMap::new();
@@ -513,6 +513,19 @@ fn required_text(object: &Map<String, Value>, name: &str, kind: &str) -> Result<
         .with_context(|| format!("sign-in kind {kind} has no {name}"))
 }
 
+/// One authored setting the run keeps. The authored `session.store` names the
+/// deployment's own database and sealing keys, so the run's store takes its
+/// place and none of its references reaches the run.
+fn retained_setting(authored: &Map<String, Value>, setting: &str) -> Option<Value> {
+    let mut value = authored.get(setting)?.clone();
+    if setting == "session" {
+        if let Some(session) = value.as_object_mut() {
+            session.remove("store");
+        }
+    }
+    Some(value)
+}
+
 fn collect_secret_references(
     value: &Value,
     references: &mut BTreeMap<String, MaterialKind>,
@@ -782,15 +795,18 @@ pub(super) fn project(
     );
 
     let generated_functions = development.get("functions").cloned();
+    let generated_store = development
+        .get("session")
+        .and_then(|session| session.get("store"))
+        .cloned();
     check_preview_review_source(
         authored.get("modules"),
         development.contains_key("reviewCheckListener"),
     )?;
     let mut used_references = BTreeSet::new();
     for setting in RETAINED_SETTINGS {
-        match authored.get(*setting) {
-            Some(value) => {
-                let mut value = value.clone();
+        match retained_setting(authored, setting) {
+            Some(mut value) => {
                 replace_secret_references(
                     &mut value,
                     secret_references,
@@ -811,6 +827,14 @@ pub(super) fn project(
                 development.remove(*setting);
             }
         }
+    }
+    if let Some(store) = generated_store {
+        development
+            .entry("session")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .context("the Session file must declare session as a mapping")?
+            .insert("store".to_owned(), store);
     }
     ensure!(
         used_references.len() == secret_references.len()
@@ -1291,6 +1315,78 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             projection["signIns"]["resident"]["identityProvider"]["id"],
             second.provider_bindings["resident"].issuer
         );
+    }
+
+    #[test]
+    fn the_runs_session_store_replaces_the_authored_store_and_keeps_its_lifetimes() {
+        let root = tempfile::tempdir().unwrap();
+        let authored_store = [
+            "secret:file/authored-store-runtime-url",
+            "secret:file/authored-store-migration-url",
+            "secret:file/authored-store-ca",
+            "secret:file/authored-sealing-key-2",
+            "secret:file/authored-sealing-key-1",
+        ];
+        let with_store = AUTHORED.replace(
+            "session: {absoluteLifetimeSeconds: 7200}\n",
+            &format!(
+                "session:\n  absoluteLifetimeSeconds: 7200\n  store:\n    database: {{runtimeUrlRef: {}, migrationUrlRef: {}, caBundleRef: {}}}\n    sealingKeys:\n      current: {{version: 2, keyRef: {}}}\n      previous: {{version: 1, keyRef: {}}}\n",
+                authored_store[0], authored_store[1], authored_store[2], authored_store[3], authored_store[4],
+            ),
+        );
+        assert_ne!(with_store, AUTHORED);
+        let generated = json!({
+            "database": {
+                "runtimeUrlRef": "secret:file/session-runtime-url",
+                "migrationUrlRef": "secret:file/session-migration-url",
+                "transport": "loopback-plaintext",
+            },
+            "sealingKeys": {"current": {"version": 1, "keyRef": "secret:file/session-sealing-key"}},
+        });
+        let mut development = development();
+        development["session"] = json!({"store": generated});
+
+        // The authored store is the deployment's own: no run material is
+        // generated for it, and nothing of it reaches the run's file.
+        let stored = authored(root.path(), &with_store);
+        let run = root.path().join("run");
+        let prepared = prepared(&stored, &run, &root.path().join("retained"));
+        assert_eq!(prepared.secret_references.len(), 4);
+        for reference in authored_store {
+            assert!(!prepared.secret_references.contains_key(reference));
+        }
+        let projection = project(
+            &stored,
+            None,
+            DEPLOYMENT_DECLARATION_DIGEST,
+            development.clone(),
+            &prepared.provider_bindings,
+            &prepared.secret_references,
+        )
+        .unwrap();
+        assert_eq!(
+            projection["session"],
+            json!({"absoluteLifetimeSeconds": 7200, "store": generated})
+        );
+        for reference in authored_store {
+            assert!(!projection.to_string().contains(reference), "{reference}");
+        }
+
+        // A file that sets no session member still keeps the run's store.
+        let without_session = authored(
+            root.path(),
+            &AUTHORED.replace("session: {absoluteLifetimeSeconds: 7200}\n", ""),
+        );
+        let projection = project(
+            &without_session,
+            None,
+            DEPLOYMENT_DECLARATION_DIGEST,
+            development,
+            &prepared.provider_bindings,
+            &prepared.secret_references,
+        )
+        .unwrap();
+        assert_eq!(projection["session"], json!({"store": generated}));
     }
 
     #[test]
