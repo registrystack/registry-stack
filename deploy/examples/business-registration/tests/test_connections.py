@@ -492,6 +492,31 @@ class ConnectionsTest(unittest.TestCase):
         self.assertEqual({name: after[name] for name in before}, before)
         self.assertEqual(len(after), 3)
 
+    def test_writes_a_mapping_only_through_a_temporary_it_created(self):
+        renderer = load_renderer()
+        document = b'{"kind": "tcp"}'
+        name = f"connection-x.{hashlib.sha256(document).hexdigest()}.json"
+        self.mapping_directory.mkdir(mode=0o700)
+        partial = self.mapping_directory / f".{name}.{'0' * 16}"
+        with mock.patch.object(renderer.secrets, "token_hex", return_value="0" * 16):
+            # Another writer's file under the same temporary name stays untouched.
+            partial.write_bytes(b"not ours")
+            with self.assertRaises(renderer.InvalidInput) as taken:
+                renderer.write_mappings(self.mapping_directory, {name: document})
+            self.assertEqual(str(taken.exception),
+                             f"Cannot write {name}. Check the connection mapping directory and its permissions.")
+            self.assertEqual(self.mapping_files(self.mapping_directory), {partial.name: b"not ours"})
+            partial.unlink()
+            # A failure after creating the temporary still removes it.
+            with mock.patch.object(renderer.os, "link", side_effect=OSError("synthetic")):
+                with self.assertRaises(renderer.InvalidInput) as failed:
+                    renderer.write_mappings(self.mapping_directory, {name: document})
+            self.assertEqual(str(failed.exception),
+                             f"Cannot write {name}. Check the connection mapping directory and its permissions.")
+            self.assertEqual(self.mapping_files(self.mapping_directory), {})
+            renderer.write_mappings(self.mapping_directory, {name: document})
+        self.assertEqual(self.mapping_files(self.mapping_directory), {name: document})
+
     def test_mapping_directory_defaults_to_the_deployment_root(self):
         with self.subTest(case="exported"), tempfile.TemporaryDirectory() as tmp:
             reference = Path(tmp) / "reference"
@@ -512,15 +537,18 @@ class ConnectionsTest(unittest.TestCase):
                              config / "connection-mappings")
 
         # A credential directory in a shared parent such as /tmp names no deployment root.
-        with self.subTest(case="shared-parent"), tempfile.TemporaryDirectory() as tmp:
-            shared = Path(tmp) / "shared"
-            shared.mkdir()
-            shared.chmod(0o1777)
-            result = self.render(MAPPINGS, credential_directory=shared / "creds", mapping_directory=None)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stdout, "")
-            self.assertEqual(result.stderr, f"render-connections: {MAPPING_REFUSAL}\n")
-            self.assertEqual(list(shared.iterdir()), [])
+        # The guide keeps REFERENCE_CONFIG at 0700, so a parent its group can write is no
+        # deployment root either.
+        for label, mode in (("shared-parent", 0o1777), ("group-writable-parent", 0o770)):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                shared = Path(tmp) / "shared"
+                shared.mkdir()
+                shared.chmod(mode)
+                result = self.render(MAPPINGS, credential_directory=shared / "creds", mapping_directory=None)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, f"render-connections: {MAPPING_REFUSAL}\n")
+                self.assertEqual(list(shared.iterdir()), [])
 
     def test_refuses_an_unsafe_mapping_directory_or_file(self):
         def refused(result, message):
@@ -538,7 +566,7 @@ class ConnectionsTest(unittest.TestCase):
                         "Keep the connection mapping files out of the credential directory.")
             self.assertFalse(cred_dir.exists())
 
-        unsafe = "The connection mapping directory must be a directory you own that others cannot write, not a link."
+        unsafe = "The connection mapping directory must be a directory you own that only you can write, not a link."
         with self.subTest(case="link"), tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "target"
             target.mkdir()
@@ -546,12 +574,27 @@ class ConnectionsTest(unittest.TestCase):
             refused(self.render(MAPPINGS, mapping_directory=Path(tmp) / "link"), unsafe)
             self.assertEqual(list(target.iterdir()), [])
 
-        with self.subTest(case="shared"), tempfile.TemporaryDirectory() as tmp:
-            shared = Path(tmp) / "mappings"
-            shared.mkdir()
-            shared.chmod(0o777)
-            refused(self.render(MAPPINGS, mapping_directory=shared), unsafe)
-            self.assertEqual(list(shared.iterdir()), [])
+        for label, mode in (("shared", 0o777), ("group-writable", 0o770)):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                shared = Path(tmp) / "mappings"
+                shared.mkdir()
+                shared.chmod(mode)
+                refused(self.render(MAPPINGS, mapping_directory=shared), unsafe)
+                self.assertEqual(list(shared.iterdir()), [])
+
+        # An existing directory the renderer cannot list is refused before any file is written.
+        for label, mode in (("unreadable", 0o000), ("write-only", 0o300)):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                closed = Path(tmp) / "mappings"
+                closed.mkdir(mode=0o700)
+                closed.chmod(mode)
+                try:
+                    refused(self.render(MAPPINGS, mapping_directory=closed),
+                            "Cannot open the connection mapping directory. Check its permissions.")
+                    self.assertEqual(stat.S_IMODE(closed.lstat().st_mode), mode)
+                finally:
+                    closed.chmod(0o700)
+                self.assertEqual(list(closed.iterdir()), [])
 
         first = self.render(MAPPINGS)
         self.assertEqual(first.returncode, 0, first.stderr)

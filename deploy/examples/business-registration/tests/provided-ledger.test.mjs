@@ -2780,7 +2780,8 @@ test('rendering the last mapping against the sibling keeps the provided inputs a
   fs.writeFileSync(join(inputs.bundle, 'migrations/ledger', name), bytes)
   const exported = join(inputs.bundle, 'manifest.json')
   fs.writeFileSync(exported, JSON.stringify({ ...manifest, functions: [{ connections: [{ name: 'ledger', kind: 'postgres' }] }] }))
-  fs.mkdirSync(input)
+  // A REFERENCE_CONFIG stand-in as the guide makes it, whatever the umask.
+  fs.mkdirSync(input, { mode: 0o700 })
   fs.writeFileSync(mapping, JSON.stringify({
     apiVersion: 'id.registrystack.org/formats/platform/connections/v1alpha1',
     kind: 'PlatformConnectionsConfig', connections: { ledger: { provided: true } },

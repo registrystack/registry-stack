@@ -1,6 +1,7 @@
 """Render the business registration recipe's Compose connection overlay."""
 
 import argparse
+import errno
 import hashlib
 import ipaddress
 import json
@@ -369,15 +370,16 @@ def mapping_placement(explicit, credential_directory):
     elif os.environ.get("REFERENCE_CONFIG"):
         directory = Path(os.environ["REFERENCE_CONFIG"]) / MAPPING_DIRECTORY
     else:
-        # The documented layout keeps the credential directory in REFERENCE_CONFIG.
-        # A shared parent such as /tmp, or this recipe, is no deployment root.
+        # The documented layout keeps the credential directory in REFERENCE_CONFIG,
+        # which only its owner can write. A parent its group or others can write,
+        # such as /tmp, or this recipe, is no deployment root.
         root = credential_directory.parent if credential_directory is not None else None
         try:
             info = root.stat() if root is not None else None
         except OSError:
             info = None
         if (info is None or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & (stat.S_IWOTH | stat.S_ISVTX) or root.resolve() == RECIPE or RECIPE in root.resolve().parents):
+                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH | stat.S_ISVTX) or root.resolve() == RECIPE or RECIPE in root.resolve().parents):
             raise InvalidInput(refusal)
         directory = root / MAPPING_DIRECTORY
     if not directory.is_absolute():
@@ -390,7 +392,7 @@ def mapping_placement(explicit, credential_directory):
 def write_mappings(directory, documents):
     # Content-addressed names: a rerender adds files and never rewrites one a
     # running deployment mounts. Nothing here follows a link.
-    unsafe = "The connection mapping directory must be a directory you own that others cannot write, not a link."
+    unsafe = "The connection mapping directory must be a directory you own that only you can write, not a link."
     try:
         os.mkdir(directory, 0o700)
     except FileExistsError:
@@ -399,11 +401,13 @@ def write_mappings(directory, documents):
         raise InvalidInput("Cannot create the connection mapping directory. Check its parent and permissions.") from None
     try:
         handle = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        raise InvalidInput(unsafe) from None
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise InvalidInput(unsafe) from None
+        raise InvalidInput("Cannot open the connection mapping directory. Check its permissions.") from None
     try:
         info = os.fstat(handle)
-        if info.st_uid != os.geteuid() or info.st_mode & stat.S_IWOTH:
+        if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise InvalidInput(unsafe)
         for name, document in documents.items():
             conflict = f"Cannot keep {name}: the connection mapping directory holds other content under that name."
@@ -418,10 +422,15 @@ def write_mappings(directory, documents):
                     if not stat.S_ISREG(os.fstat(source.fileno()).st_mode) or source.read(len(document) + 1) != document:
                         raise InvalidInput(conflict)
                 continue
-            # Publish a complete file under its final name, never a partial one.
+            # Publish a complete file under its final name, never a partial one,
+            # and remove only a temporary this render created.
+            cannot = f"Cannot write {name}. Check the connection mapping directory and its permissions."
             partial = f".{name}.{secrets.token_hex(8)}"
             try:
                 output = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=handle)
+            except OSError:
+                raise InvalidInput(cannot) from None
+            try:
                 with os.fdopen(output, "wb") as target:
                     target.write(document)
                     os.fchmod(target.fileno(), 0o644)
@@ -429,7 +438,7 @@ def write_mappings(directory, documents):
             except FileExistsError:
                 raise InvalidInput(conflict) from None
             except OSError:
-                raise InvalidInput(f"Cannot write {name}. Check the connection mapping directory and its permissions.") from None
+                raise InvalidInput(cannot) from None
             finally:
                 try:
                     os.unlink(partial, dir_fd=handle)
