@@ -343,6 +343,27 @@ fn install_facts_constraints(schema: &mut Value) {
         "/properties/assertionIssuers",
         json!({"maxItems": facts::MAXIMUM_ASSERTION_ISSUERS}),
     );
+    // The call context member and the `reused` result's key id are omitted or
+    // present, never null, as the reader accepts; the key id is bounded
+    // printable ASCII.
+    if let Some(call_context) = schema
+        .pointer_mut("/properties/callContext")
+        .and_then(Value::as_object_mut)
+    {
+        call_context.remove("anyOf");
+        call_context.insert("$ref".to_owned(), json!("#/$defs/CallContextFacts"));
+    }
+    if let Some(kid) = schema
+        .pointer_mut("/$defs/CallContextFacts/oneOf/2/properties/kid")
+        .and_then(Value::as_object_mut)
+    {
+        kid.remove("default");
+    }
+    install_bounds(
+        schema,
+        "/$defs/CallContextFacts/oneOf/2/properties/kid",
+        json!({"type": "string", "maxLength": facts::MAXIMUM_NAME_BYTES, "pattern": "^[!-~]+$"}),
+    );
     install_bounds(
         schema,
         "/properties/delegatingClients",
@@ -1023,6 +1044,93 @@ mod tests {
             (json!([1]), false),
         ] {
             facts_judged("/allowedClients", value, accepted);
+        }
+    }
+
+    #[test]
+    fn the_call_context_member_is_judged_alike_by_schema_and_reader() {
+        let longest = "k".repeat(crate::identity_facts::MAXIMUM_NAME_BYTES);
+        let too_long = "k".repeat(crate::identity_facts::MAXIMUM_NAME_BYTES + 1);
+        let omitted = identity_example("identity-facts.yaml");
+        assert!(omitted.get("callContext").is_none(), "the example omits it");
+        identity_judged_alike(
+            IDENTITY_FACTS_SCHEMA_FILE,
+            reads_facts,
+            &omitted,
+            true,
+            "no call context verifier",
+        );
+        for (member, accepted) in [
+            (json!({"issuerKeys": "compared-clean"}), true),
+            (json!({"issuerKeys": "not-compared"}), true),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": "office-2026"}),
+                true,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office"}),
+                true,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": longest}),
+                true,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": null}),
+                false,
+            ),
+            (Value::Null, false),
+            (json!({}), false),
+            (json!({"issuerKeys": "fetched"}), false),
+            (json!({"issuerKeys": "reused"}), false),
+            (json!({"issuerKeys": "reused", "kid": "office-2026"}), false),
+            (
+                json!({"issuerKeys": "compared-clean", "issuerId": "farm-office"}),
+                false,
+            ),
+            (
+                json!({"issuerKeys": "not-compared", "kid": "office-2026"}),
+                false,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "verifier": "secret:file/call-context.jwks.json"}),
+                false,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "Farm Office"}),
+                false,
+            ),
+            (json!({"issuerKeys": "reused", "issuerId": ""}), false),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": "office 2026"}),
+                false,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": ""}),
+                false,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": "clé"}),
+                false,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": too_long}),
+                false,
+            ),
+            (
+                json!({"issuerKeys": "reused", "issuerId": "farm-office", "kid": 7}),
+                false,
+            ),
+        ] {
+            let mut document = omitted.clone();
+            document["callContext"] = member.clone();
+            identity_judged_alike(
+                IDENTITY_FACTS_SCHEMA_FILE,
+                reads_facts,
+                &document,
+                accepted,
+                &member.to_string(),
+            );
         }
     }
 

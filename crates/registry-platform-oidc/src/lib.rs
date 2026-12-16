@@ -11,6 +11,8 @@ pub mod call_context;
 mod caller_issuer;
 mod caller_kind;
 mod diagnostics;
+mod identity_facts;
+pub use identity_facts::call_context_facts;
 mod issuer_set;
 pub mod mandate;
 mod static_jwks;
