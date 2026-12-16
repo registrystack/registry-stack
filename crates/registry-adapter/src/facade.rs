@@ -60,6 +60,7 @@ use crate::engine::route::{
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_PATH};
 use registry_platform_metrics::ScrapeDeadline;
 
+use crate::audit::{AuditEvent, FacadeAudit};
 use crate::govstack::consultation::{CAPABILITIES_PATH, MOUNT_PATH};
 use crate::govstack::correlation::RequestCorrelation;
 use crate::idempotent::{
@@ -67,7 +68,6 @@ use crate::idempotent::{
     StatusLookupRequest, StoredResponse, TerminalOutcome, VerifiedCallerIdentity,
     MAX_STORED_RESPONSE_BYTES,
 };
-use crate::journal::{self, JournalEvent};
 use crate::serve::{Authenticator, Caller, CallerRefusal, RequestRefusal, Requirements};
 use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote};
 use registry_platform_oidc::call_context::VerifiedCallContext;
@@ -90,7 +90,11 @@ pub struct FacadeState {
     pub(crate) readiness_requirements: Requirements,
     pub effective_contract: EffectiveContract,
     pub authenticator: Authenticator,
-    pub journal: Pool,
+    /// The audit journal every exchange is recorded in.
+    pub audit: FacadeAudit,
+    /// The PostgreSQL pool, present only when the deployment keeps state: a
+    /// served write's custody or the payment module.
+    pub database: Option<Pool>,
     /// Present only when this deployment explicitly configures exact write
     /// response retention and serves at least one write operation.
     pub idempotency: Option<PostgresIdempotencyStore>,
@@ -399,7 +403,7 @@ fn dispatch(
 
 /// Run one call to completion on its own task: a caller that disconnects
 /// drops this future but cannot cancel an exchange part way, so the source
-/// call and its journal rows always finish together.
+/// call and its audit entries always finish together.
 async fn handle(
     state: Arc<FacadeState>,
     index: usize,
@@ -411,7 +415,7 @@ async fn handle(
 ) -> Response {
     let fallback = Arc::clone(&state);
     // The id is minted before the task starts, so the fallback answer
-    // carries the same request id the journal rows would have.
+    // carries the same request id the audit entries would have.
     let request_id = correlation
         .as_ref()
         .map_or_else(new_id, |value| value.request_id().to_owned());
@@ -668,11 +672,11 @@ async fn answer_async_status(
     }
     let event = |kind: &'static str, detail: Option<Value>, at: SystemTime| {
         (
-            JournalEvent {
+            AuditEvent {
                 event_kind: kind,
                 exchange_id: physical_request_id.clone(),
                 operation: operation.operation.clone(),
-                caller_ref: state.authenticator.journal_reference(&caller),
+                caller_ref: state.audit.caller_reference(&caller),
                 route_id: operation
                     .async_completion
                     .as_ref()
@@ -695,7 +699,7 @@ async fn answer_async_status(
             TerminalOutcome::Failed => "exchangeFailed",
         };
         let events = vec![created, event(terminal_kind, None, SystemTime::now())];
-        if let Err(fault) = append_all(state, events).await {
+        if let Err(fault) = record_audit(state, events).await {
             tracing::error!(%fault, "the terminal status replay could not be journaled");
             return facade_problem(
                 profile,
@@ -722,7 +726,7 @@ async fn answer_async_status(
         );
     };
     let Ok(_permit) = Arc::clone(semaphore).try_acquire_owned() else {
-        if let Err(fault) = append_all(state, vec![created]).await {
+        if let Err(fault) = record_audit(state, vec![created]).await {
             tracing::error!(%fault, "the audit journal could not record a busy status lookup");
             return facade_problem(
                 profile,
@@ -754,7 +758,7 @@ async fn answer_async_status(
             if matches!(lease, RecoveryLease::Quarantined) {
                 warn_held_async_write(&operation.binding);
             }
-            if let Err(fault) = append_all(state, vec![created]).await {
+            if let Err(fault) = record_audit(state, vec![created]).await {
                 tracing::error!(%fault, "the audit journal could not record a leased status lookup");
                 return facade_problem(
                     profile,
@@ -819,7 +823,7 @@ async fn answer_async_status(
                     );
                 }
             };
-            if let Err(fault) = append_all(state, events).await {
+            if let Err(fault) = record_audit(state, events).await {
                 tracing::error!(%fault, "the status replay after a lost lease could not be journaled");
                 return facade_problem(
                     profile,
@@ -852,6 +856,25 @@ async fn answer_async_status(
             &physical_request_id,
         );
     };
+    // The status poll calls the source, so its `request` entry is durable
+    // first, or the lease is released and the poll refused.
+    let source_id = source_id.to_owned();
+    let _exchange_audit = match begin_audit(state, created).await {
+        Ok(request) => request,
+        Err(fault) => {
+            tracing::error!(%fault, "the audit journal could not record the status poll");
+            if let Err(error) = store.release_recovery(recovery).await {
+                tracing::error!(%error, "the asynchronous status lease could not be released");
+            }
+            return facade_problem(
+                profile,
+                ErrorClass::Facade,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                metadata.record_type(),
+                &physical_request_id,
+            );
+        }
+    };
     let poll_started = tokio::time::Instant::now();
     let context = RouteContext {
         endpoints: &state.loaded.endpoints,
@@ -868,12 +891,12 @@ async fn answer_async_status(
         &state.loaded.profile,
         operation,
         AsyncStatusPollKind::Primary,
-        source_id,
+        &source_id,
         &physical_request_id,
         absolute_deadline,
     )
     .await;
-    let mut events = vec![created];
+    let mut events = Vec::new();
     for route_event in polled.events {
         events.push(event(
             route_event.kind,
@@ -1015,17 +1038,30 @@ pub(crate) fn probe_routes(ready: MethodRouter) -> Router {
 }
 
 /// Bound the whole probe, including pool checkout, and refuse during shutdown.
+/// The audit journal must accept entries and, when the deployment keeps
+/// state, the store must hold every grant it requires.
 pub(crate) async fn readiness_response(
     posture: &serde_json::Map<String, Value>,
     shutdown: &watch::Receiver<bool>,
-    pool: &Pool,
-    check_journal: bool,
+    pool: Option<&Pool>,
+    audit: Option<&FacadeAudit>,
     requirements: &Requirements,
 ) -> Response {
     if *shutdown.borrow() {
         return probe_response(StatusCode::SERVICE_UNAVAILABLE, NOT_READY_BODY);
     }
-    let ready = readiness_store(pool, check_journal, requirements).await;
+    let audit_ready = match audit {
+        Some(audit) => audit.ready().await,
+        None => true,
+    };
+    if !audit_ready {
+        tracing::error!("the readiness probe found the audit journal refusing entries");
+        return probe_response(StatusCode::SERVICE_UNAVAILABLE, NOT_READY_BODY);
+    }
+    let ready = match pool {
+        Some(pool) => readiness_store(pool, requirements).await,
+        None => true,
+    };
     if ready && !*shutdown.borrow() {
         let mut body = posture.clone();
         body.insert("status".to_owned(), serde_json::json!("ready"));
@@ -1038,21 +1074,16 @@ pub(crate) async fn readiness_response(
     }
 }
 
-/// The journal and configured payment capabilities share one checkout.
-/// This touches no source and appends no journal event.
-async fn readiness_store(pool: &Pool, check_journal: bool, requirements: &Requirements) -> bool {
+/// The configured store capabilities share one checkout. This touches no
+/// source and records no audit entry.
+async fn readiness_store(pool: &Pool, requirements: &Requirements) -> bool {
     let start = Instant::now();
     let deadline = tokio::time::Instant::from_std(start + READINESS_TIMEOUT);
     let budget = ScrapeDeadline::with_budget(start, READINESS_READ_BUDGET);
     let Ok(Ok(mut client)) = tokio::time::timeout_at(deadline, pool.get()).await else {
         return false;
     };
-    match tokio::time::timeout_at(
-        deadline,
-        check_store(&mut client, budget, check_journal, requirements),
-    )
-    .await
-    {
+    match tokio::time::timeout_at(deadline, check_store(&mut client, budget, requirements)).await {
         Ok(Ok(ready)) => ready,
         _ => {
             // A transaction that could not finish must not return to the serving pool.
@@ -1065,15 +1096,10 @@ async fn readiness_store(pool: &Pool, check_journal: bool, requirements: &Requir
 async fn check_store(
     client: &mut Object,
     budget: ScrapeDeadline,
-    check_journal: bool,
     requirements: &Requirements,
 ) -> Result<bool, tokio_postgres::Error> {
     let transaction = client.build_transaction().read_only(true).start().await?;
-    let journal_ready = !check_journal
-        || (set_statement_budget(&transaction, budget).await?
-            && journal::schema_current(&transaction).await.unwrap_or(false));
-    let ready = journal_ready
-        && set_statement_budget(&transaction, budget).await?
+    let ready = set_statement_budget(&transaction, budget).await?
         && requirements.held_by(&transaction).await;
     transaction.rollback().await?;
     Ok(ready)
@@ -1096,28 +1122,23 @@ async fn readiness(state: Arc<FacadeState>) -> Response {
     readiness_response(
         &state.readiness_posture,
         &state.shutdown,
-        &state.journal,
-        true,
+        state.database.as_ref(),
+        Some(&state.audit),
         &state.readiness_requirements,
     )
     .await
 }
 
 /// Return the immutable startup contract only to an authenticated machine
-/// caller and only while the live journal migration set is exactly the set
-/// this binary supports. This readiness check deliberately does not touch an
-/// upstream source.
+/// caller and only while the audit journal accepts entries. This readiness
+/// check deliberately does not touch an upstream source.
 async fn runtime_contract(state: Arc<FacadeState>, headers: HeaderMap) -> Response {
     let request_id = new_id();
     if let Err(response) = authenticate(&state, &headers, &request_id, None).await {
         return response;
     }
-    let journal_ready = match state.journal.get().await {
-        Ok(client) => journal::ready(&client).await.unwrap_or(false),
-        Err(_) => false,
-    };
-    if !journal_ready {
-        tracing::error!("the effective contract journal readiness check failed");
+    if !state.audit.ready().await {
+        tracing::error!("the effective contract audit journal readiness check failed");
         return contract_unavailable(&request_id);
     }
     match serde_json::to_value(RuntimeContractResponse::ready(&state.effective_contract)) {
@@ -1153,12 +1174,8 @@ async fn caller_capabilities(
         )
         .await;
     }
-    let journal_ready = match state.journal.get().await {
-        Ok(client) => journal::ready(&client).await.unwrap_or(false),
-        Err(_) => false,
-    };
-    if !journal_ready {
-        tracing::error!("the Consultation capability journal readiness check failed");
+    if !state.audit.ready().await {
+        tracing::error!("the Consultation capability audit journal readiness check failed");
         return consultation_unavailable(&request_id);
     }
     let document = match crate::govstack::consultation::caller_capabilities(
@@ -1193,11 +1210,11 @@ async fn caller_capabilities(
     .into_iter()
     .map(|(event_kind, detail)| {
         (
-            JournalEvent {
+            AuditEvent {
                 event_kind,
                 exchange_id: request_id.clone(),
                 operation: "getCallerCapabilities".to_owned(),
-                caller_ref: state.authenticator.journal_reference(&caller),
+                caller_ref: state.audit.caller_reference(&caller),
                 route_id: "consultation-capabilities".to_owned(),
                 detail: detail.map(|value| value.to_string()),
             },
@@ -1205,7 +1222,7 @@ async fn caller_capabilities(
         )
     })
     .collect();
-    if let Err(fault) = append_all(&state, audit).await {
+    if let Err(fault) = record_audit(&state, audit).await {
         tracing::error!(%fault, "the capability discovery audit row could not commit");
         return facade_problem(
             state.loaded.problems(),
@@ -1243,15 +1260,15 @@ async fn journal_capability_refusal(
     class: ErrorClass,
     status: StatusCode,
 ) -> Response {
-    let event = JournalEvent {
+    let event = AuditEvent {
         event_kind: "callRefused",
         exchange_id: request_id.to_owned(),
         operation: "getCallerCapabilities".to_owned(),
-        caller_ref: state.authenticator.journal_reference(caller),
+        caller_ref: state.audit.caller_reference(caller),
         route_id: "consultation-capabilities".to_owned(),
         detail: Some(json!({"class": class.class(), "status": status.as_u16()}).to_string()),
     };
-    if let Err(fault) = append_all(state, vec![(event, SystemTime::now())]).await {
+    if let Err(fault) = record_audit(state, vec![(event, SystemTime::now())]).await {
         tracing::error!(%fault, "the capability discovery refusal could not be journaled");
         return facade_problem(
             state.loaded.problems(),
@@ -1934,30 +1951,39 @@ async fn answer(
     exchange
         .message
         .set_header("recordId", Value::String(record_id.clone()));
-    let journal_event = |kind: &'static str, detail: Option<Value>| JournalEvent {
+    let journal_event = |kind: &'static str, detail: Option<Value>| AuditEvent {
         event_kind: kind,
         exchange_id: request_id.clone(),
         operation: operation.operation.clone(),
-        caller_ref: state.authenticator.journal_reference(&caller),
+        caller_ref: state.audit.caller_reference(&caller),
         route_id: operation.route_id.clone(),
         detail: detail.map(|value| value.to_string()),
     };
-    // The exchange is on record before the source is called: a call that
-    // never completes still leaves its `exchangeCreated` behind.
-    let created = vec![(
-        journal_event("exchangeCreated", created_detail),
-        SystemTime::now(),
-    )];
-    if let Err(fault) = append_all(state, created).await {
-        tracing::error!(%fault, "the audit journal could not record the exchange");
-        return facade_problem(
-            profile,
-            ErrorClass::Facade,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &record_type,
-            &request_id,
-        );
-    }
+    // The exchange is on record before the source is called: its `request`
+    // entry is durable first, or the call is refused with no source I/O. The
+    // handle owes the `response` entry; an exchange that ends without one,
+    // such as a write whose custody did not commit, is recorded `unfinished`.
+    let _exchange_audit = match begin_audit(
+        state,
+        (
+            journal_event("exchangeCreated", created_detail),
+            SystemTime::now(),
+        ),
+    )
+    .await
+    {
+        Ok(request) => request,
+        Err(fault) => {
+            tracing::error!(%fault, "the audit journal could not record the exchange");
+            return facade_problem(
+                profile,
+                ErrorClass::Facade,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &record_type,
+                &request_id,
+            );
+        }
+    };
     let mut events = Vec::new();
 
     let context = RouteContext {
@@ -2021,7 +2047,7 @@ async fn answer(
             ),
             SystemTime::now(),
         ));
-        if let Err(fault) = append_all(state, events).await {
+        if let Err(fault) = record_audit(state, events).await {
             tracing::error!(%fault, "the uncertain-effect journal could not commit");
             return facade_problem(
                 profile,
@@ -2581,7 +2607,7 @@ async fn answer(
         (Some((context, terminal)), Some(stored)) => {
             append_all_with_write(state, events, context, terminal, stored).await
         }
-        _ => append_all(state, events).await,
+        _ => record_audit(state, events).await,
     };
     if let Err(fault) = committed {
         tracing::error!(%fault, "the audit journal and response custody could not commit");
@@ -2655,112 +2681,104 @@ enum Finished {
     FacadeProblem(ErrorClass, StatusCode),
 }
 
-/// Append `events` in one transaction, each stamped with its own instant.
-/// The error is a fixed account of the fault (the SQLSTATE where the driver
-/// reports one), never the driver's text, which can repeat server detail.
-async fn append_all(
+/// Record `events` of one exchange in the audit journal, each stamped with
+/// its own instant. A refused entry is counted and answered with a fixed
+/// account; the caller then answers an internal error.
+async fn record_audit(
     state: &FacadeState,
-    events: Vec<(JournalEvent, SystemTime)>,
+    events: Vec<(AuditEvent, SystemTime)>,
 ) -> Result<(), String> {
-    let pool = &state.journal;
-    let result: Result<(), String> = async {
-        let mut client = pool.get().await.map_err(|_| {
-            journal_failure(
-                &state.metrics,
-                "the journal connection pool gave no connection".to_owned(),
-            )
-        })?;
-        let transaction = client
-            .transaction()
-            .await
-            .map_err(|error| journal_failure(&state.metrics, journal_fault(&error)))?;
-        for (event, occurred_at) in events {
-            journal::append_in_posture(
-                &transaction,
-                event,
-                occurred_at,
-                state.loaded.posture.posture(),
-            )
-            .await
-            .map_err(|error| {
-                journal_failure(
-                    &state.metrics,
-                    match error {
-                        journal::JournalError::Query(error) => journal_fault(&error),
-                        _ => "the journal write failed".to_owned(),
-                    },
-                )
-            })?;
-        }
-        transaction
-            .commit()
-            .await
-            .map_err(|error| journal_failure(&state.metrics, journal_fault(&error)))
-    }
-    .await;
-    result
+    state
+        .audit
+        .record(events)
+        .await
+        .map_err(|_| audit_failure(&state.metrics))
 }
 
-/// Commit the exact terminal response and the route's terminal journal rows
-/// on one PostgreSQL transaction. Neither table can claim a terminal outcome
-/// while the other remains non-terminal.
+/// Open the exchange `created` names in the audit journal before any source
+/// I/O. The returned handle owes the exchange's `response` entry: hold it
+/// until the exchange answers, and a drop without one records it
+/// `unfinished`.
+async fn begin_audit(
+    state: &FacadeState,
+    created: (AuditEvent, SystemTime),
+) -> Result<registry_platform_audit::AuditRequest, String> {
+    state
+        .audit
+        .begin(created)
+        .await
+        .map_err(|_| audit_failure(&state.metrics))
+}
+
+/// Count one refused audit entry and hand back its fixed account. The writer
+/// names no entry content in its refusal.
+fn audit_failure(metrics: &crate::metrics::Metrics) -> String {
+    metrics.record_journal_write_failure();
+    "the audit journal refused the entry".to_owned()
+}
+
+/// The pool a stateful path runs on. A served write or payment cannot start
+/// without one, so its absence here is an internal fault.
+fn database(state: &FacadeState) -> Result<&Pool, String> {
+    state
+        .database
+        .as_ref()
+        .ok_or_else(|| "the deployment has no database for write custody".to_owned())
+}
+
+/// The fixed account of a custody fault: the SQLSTATE where the driver
+/// reports one, never the driver's text, which can repeat server detail.
+fn custody_fault(error: &tokio_postgres::Error) -> String {
+    match error.code() {
+        Some(code) => format!(
+            "the custody transaction failed with SQLSTATE {}",
+            code.code()
+        ),
+        None => "the custody transaction failed without a SQLSTATE".to_owned(),
+    }
+}
+
+/// Commit the exact terminal response in custody, then record the route's
+/// terminal events. The audit entry is written only after custody commits,
+/// so it never records a write as completed or failed that custody does not
+/// hold. A process that stops between the two leaves the exchange's
+/// `unfinished` response, and a retry under the same key replays the stored
+/// answer.
 async fn append_all_with_write(
     state: &FacadeState,
-    events: Vec<(JournalEvent, SystemTime)>,
+    events: Vec<(AuditEvent, SystemTime)>,
     context: &WriteExecutionContext,
     outcome: TerminalOutcome,
     response: StoredResponse,
 ) -> Result<(), String> {
-    let pool = &state.journal;
-    let result: Result<(), String> = async {
-        let mut client = pool.get().await.map_err(|_| {
-            journal_failure(
-                &state.metrics,
-                "the journal connection pool gave no connection".to_owned(),
-            )
-        })?;
-        let transaction = client
-            .transaction()
-            .await
-            .map_err(|error| journal_failure(&state.metrics, journal_fault(&error)))?;
-        context
-            .finish_with_client(&transaction, outcome, response)
-            .await
-            .map_err(|error| error.to_string())?;
-        for (event, occurred_at) in events {
-            journal::append_in_posture(
-                &transaction,
-                event,
-                occurred_at,
-                state.loaded.posture.posture(),
-            )
-            .await
-            .map_err(|error| {
-                journal_failure(
-                    &state.metrics,
-                    match error {
-                        journal::JournalError::Query(error) => journal_fault(&error),
-                        _ => "the journal write failed".to_owned(),
-                    },
-                )
-            })?;
-        }
-        transaction
-            .commit()
-            .await
-            .map_err(|error| journal_failure(&state.metrics, journal_fault(&error)))
-    }
-    .await;
-    result
+    let mut client = database(state)?
+        .get()
+        .await
+        .map_err(|_| "the custody connection pool gave no connection".to_owned())?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|error| custody_fault(&error))?;
+    context
+        .finish_with_client(&transaction, outcome, response)
+        .await
+        .map_err(|error| error.to_string())?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| custody_fault(&error))?;
+    record_audit(state, events).await
 }
 
-/// Render and atomically commit one profile-owned 202 with the route events
-/// that preceded it and the value-free `exchangeAccepted` event.
+/// Render and commit one profile-owned 202 in custody, then record the
+/// route events that preceded it and the value-free `exchangeAccepted`
+/// event. The audit entry follows the commit, so an acceptance custody does
+/// not hold is never recorded as accepted.
 #[allow(clippy::too_many_arguments)]
 async fn append_all_with_acceptance(
     state: &FacadeState,
-    events: Vec<(JournalEvent, SystemTime)>,
-    mut acceptance_event: JournalEvent,
+    events: Vec<(AuditEvent, SystemTime)>,
+    mut acceptance_event: AuditEvent,
     context: &WriteExecutionContext,
     operation: &ServedOperation,
     profile_contract: &ProfileAsyncCompletion,
@@ -2770,90 +2788,74 @@ async fn append_all_with_acceptance(
     retention: Duration,
     mode: &'static str,
 ) -> Result<CommittedAcceptance, String> {
-    let pool = &state.journal;
-    let result: Result<CommittedAcceptance, String> = async {
-        let mut client = pool.get().await.map_err(|_| {
-            journal_failure(
-                &state.metrics,
-                "the journal connection pool gave no connection".to_owned(),
-            )
-        })?;
+    let accepted_at = SystemTime::now();
+    let expires_at = accepted_at
+        .checked_add(retention)
+        .ok_or_else(|| "adapter.async-expiry: retention instant is invalid".to_owned())?;
+    let expires_text = OffsetDateTime::from(expires_at)
+        .format(&Rfc3339)
+        .map_err(|_| "adapter.async-expiry: timestamp could not be formatted".to_owned())?;
+    let declared = operation
+        .async_completion
+        .as_ref()
+        .ok_or_else(|| "adapter.async-acceptance: compiled contract is absent".to_owned())?;
+    let status_link = profile_contract
+        .status_path
+        .as_str()
+        .replace("{statusId}", request_id);
+    let mut slots = BTreeMap::new();
+    slots.insert("statusLink", Value::String(status_link));
+    slots.insert("statusExpiresAt", Value::String(expires_text.clone()));
+    slots.insert("requestId", Value::String(request_id.to_owned()));
+    let envelope = CompiledEnvelope::compile(
+        profile_contract.accepted_envelope.text(),
+        parameterized_parts,
+    )?;
+    let body = envelope.render(&slots)?;
+    let response = json_response(StatusCode::ACCEPTED, &body);
+    let (response, stored) = prepare_write_response(response, request_id).await?;
+    let stored = stored.ok_or_else(|| "adapter.async-acceptance: custody is absent".to_owned())?;
+    {
+        let mut client = database(state)?
+            .get()
+            .await
+            .map_err(|_| "the custody connection pool gave no connection".to_owned())?;
         let transaction = client
             .transaction()
             .await
-            .map_err(|error| journal_failure(&state.metrics, journal_fault(&error)))?;
-        let accepted_at = SystemTime::now();
-        let expires_at = accepted_at
-            .checked_add(retention)
-            .ok_or_else(|| "adapter.async-expiry: retention instant is invalid".to_owned())?;
-        let expires_text = OffsetDateTime::from(expires_at)
-            .format(&Rfc3339)
-            .map_err(|_| "adapter.async-expiry: timestamp could not be formatted".to_owned())?;
-        let declared = operation
-            .async_completion
-            .as_ref()
-            .ok_or_else(|| "adapter.async-acceptance: compiled contract is absent".to_owned())?;
-        let status_link = profile_contract
-            .status_path
-            .as_str()
-            .replace("{statusId}", request_id);
-        let mut slots = BTreeMap::new();
-        slots.insert("statusLink", Value::String(status_link));
-        slots.insert("statusExpiresAt", Value::String(expires_text.clone()));
-        slots.insert("requestId", Value::String(request_id.to_owned()));
-        let envelope = CompiledEnvelope::compile(
-            profile_contract.accepted_envelope.text(),
-            parameterized_parts,
-        )?;
-        let body = envelope.render(&slots)?;
-        let response = json_response(StatusCode::ACCEPTED, &body);
-        let (response, stored) = prepare_write_response(response, request_id).await?;
-        let stored =
-            stored.ok_or_else(|| "adapter.async-acceptance: custody is absent".to_owned())?;
+            .map_err(|error| custody_fault(&error))?;
         context
             .accept_with_client(&transaction, source_id, stored.clone(), accepted_at)
             .await
             .map_err(|error| error.to_string())?;
-        acceptance_event.detail = Some(
-            json!({
-                "mode": mode,
-                "profileOperation": operation.operation,
-                "statusRoute": declared.status.route_id,
-                "recoveryExpiry": expires_text,
-            })
-            .to_string(),
-        );
-        for (event, occurred_at) in events.into_iter().chain([(acceptance_event, accepted_at)]) {
-            journal::append_in_posture(
-                &transaction,
-                event,
-                occurred_at,
-                state.loaded.posture.posture(),
-            )
-            .await
-            .map_err(|error| {
-                journal_failure(
-                    &state.metrics,
-                    match error {
-                        journal::JournalError::Query(error) => journal_fault(&error),
-                        _ => "the journal write failed".to_owned(),
-                    },
-                )
-            })?;
-        }
         transaction
             .commit()
             .await
-            .map_err(|error| journal_failure(&state.metrics, journal_fault(&error)))?;
-        Ok(CommittedAcceptance {
-            response,
-            stored,
-            accepted_at,
-            expires_at,
-        })
+            .map_err(|error| custody_fault(&error))?;
     }
-    .await;
-    result
+    acceptance_event.detail = Some(
+        json!({
+            "mode": mode,
+            "profileOperation": operation.operation,
+            "statusRoute": declared.status.route_id,
+            "recoveryExpiry": expires_text,
+        })
+        .to_string(),
+    );
+    record_audit(
+        state,
+        events
+            .into_iter()
+            .chain([(acceptance_event, accepted_at)])
+            .collect(),
+    )
+    .await?;
+    Ok(CommittedAcceptance {
+        response,
+        stored,
+        accepted_at,
+        expires_at,
+    })
 }
 
 struct CommittedAcceptance {
@@ -3001,11 +3003,11 @@ async fn run_bounded_wait(
     let source_id = source_id.to_owned();
     let event = |kind: &'static str, detail: Option<Value>, at: SystemTime| {
         (
-            JournalEvent {
+            AuditEvent {
                 event_kind: kind,
                 exchange_id: request_id.clone(),
                 operation: operation.operation.clone(),
-                caller_ref: state.authenticator.journal_reference(caller),
+                caller_ref: state.audit.caller_reference(caller),
                 route_id: operation
                     .async_completion
                     .as_ref()
@@ -3076,7 +3078,7 @@ async fn run_bounded_wait(
                     )
                     .await;
                 }
-                if let Err(fault) = append_all(state, events).await {
+                if let Err(fault) = record_audit(state, events).await {
                     tracing::error!(%fault, "the bounded-wait journal could not commit");
                     return facade_problem(
                         profile,
@@ -3201,7 +3203,7 @@ struct UncertaintyRecoveryRequest<'a> {
     operation: &'a ServedOperation,
     caller: &'a Caller,
     write: &'a Arc<WriteExecutionContext>,
-    events: Vec<(JournalEvent, SystemTime)>,
+    events: Vec<(AuditEvent, SystemTime)>,
     physical_request_id: &'a str,
     absolute_deadline: tokio::time::Instant,
     deadline_wall: SystemTime,
@@ -3242,11 +3244,11 @@ async fn run_uncertainty_recovery(
     };
     let recovery_event = |kind: &'static str, detail: Option<Value>, at: SystemTime| {
         (
-            JournalEvent {
+            AuditEvent {
                 event_kind: kind,
                 exchange_id: physical_request_id.to_owned(),
                 operation: operation.operation.clone(),
-                caller_ref: state.authenticator.journal_reference(caller),
+                caller_ref: state.audit.caller_reference(caller),
                 route_id: operation
                     .async_completion
                     .as_ref()
@@ -3260,13 +3262,13 @@ async fn run_uncertainty_recovery(
             at,
         )
     };
-    let conflict = |mut events: Vec<(JournalEvent, SystemTime)>| {
+    let conflict = |mut events: Vec<(AuditEvent, SystemTime)>| {
         events.push((
-            JournalEvent {
+            AuditEvent {
                 event_kind: "exchangeFailed",
                 exchange_id: physical_request_id.to_owned(),
                 operation: operation.operation.clone(),
-                caller_ref: state.authenticator.journal_reference(caller),
+                caller_ref: state.audit.caller_reference(caller),
                 route_id: operation.route_id.clone(),
                 detail: Some(
                     exchange_failure_detail(profile, ErrorClass::FacadeConflict).to_string(),
@@ -3277,7 +3279,7 @@ async fn run_uncertainty_recovery(
         events
     };
     let Ok(_permit) = Arc::clone(semaphore).try_acquire_owned() else {
-        if let Err(fault) = append_all(state, conflict(events)).await {
+        if let Err(fault) = record_audit(state, conflict(events)).await {
             tracing::error!(%fault, "the uncertain-effect journal could not commit");
             return facade_problem(
                 profile,
@@ -3304,7 +3306,7 @@ async fn run_uncertainty_recovery(
             if matches!(lease, RecoveryLease::Quarantined) {
                 warn_held_async_write(&operation.binding);
             }
-            if let Err(fault) = append_all(state, conflict(events)).await {
+            if let Err(fault) = record_audit(state, conflict(events)).await {
                 tracing::error!(%fault, "the uncertain-effect journal could not commit");
                 return facade_problem(
                     profile,
@@ -3453,7 +3455,7 @@ async fn run_uncertainty_recovery(
             ));
         }
     }
-    if let Err(fault) = append_all(state, conflict(events)).await {
+    if let Err(fault) = record_audit(state, conflict(events)).await {
         tracing::error!(%fault, "the uncertain-effect journal could not commit");
         return facade_problem(
             profile,
@@ -3486,12 +3488,12 @@ async fn finish_nonterminal_poll(
     state: &FacadeState,
     store: &PostgresIdempotencyStore,
     recovery: Box<crate::idempotent::RecoveryExecution>,
-    events: Vec<(JournalEvent, SystemTime)>,
+    events: Vec<(AuditEvent, SystemTime)>,
     accepted_response: StoredResponse,
     record_type: &str,
     physical_request_id: &str,
 ) -> Response {
-    if let Err(fault) = append_all(state, events).await {
+    if let Err(fault) = record_audit(state, events).await {
         tracing::error!(%fault, "the asynchronous status journal could not commit");
         return facade_problem(
             state.loaded.problems(),
@@ -3520,72 +3522,34 @@ async fn append_all_with_recovery(
     recovery: Box<crate::idempotent::RecoveryExecution>,
     outcome: TerminalOutcome,
     response: Response,
-    events: Vec<(JournalEvent, SystemTime)>,
+    events: Vec<(AuditEvent, SystemTime)>,
 ) -> Result<Response, String> {
-    let pool = &state.journal;
-    let result: Result<Response, String> = async {
-        let response_request_id = recovery.response_request_id().to_owned();
-        let (mut response, stored) = prepare_write_response(response, &response_request_id).await?;
-        let stored =
-            stored.ok_or_else(|| "adapter.async-recovery: custody is absent".to_owned())?;
-        let mut client = pool.get().await.map_err(|_| {
-            journal_failure(
-                &state.metrics,
-                "the journal connection pool gave no connection".to_owned(),
-            )
-        })?;
+    let response_request_id = recovery.response_request_id().to_owned();
+    let (mut response, stored) = prepare_write_response(response, &response_request_id).await?;
+    let stored = stored.ok_or_else(|| "adapter.async-recovery: custody is absent".to_owned())?;
+    {
+        let mut client = database(state)?
+            .get()
+            .await
+            .map_err(|_| "the custody connection pool gave no connection".to_owned())?;
         let transaction = client
             .transaction()
             .await
-            .map_err(|error| journal_failure(&state.metrics, journal_fault(&error)))?;
+            .map_err(|error| custody_fault(&error))?;
         store
             .finish_recovery_with_client(&transaction, recovery, outcome, stored, SystemTime::now())
             .await
             .map_err(|error| error.to_string())?;
-        for (event, occurred_at) in events {
-            journal::append_in_posture(
-                &transaction,
-                event,
-                occurred_at,
-                state.loaded.posture.posture(),
-            )
-            .await
-            .map_err(|error| {
-                journal_failure(
-                    &state.metrics,
-                    match error {
-                        journal::JournalError::Query(error) => journal_fault(&error),
-                        _ => "the journal write failed".to_owned(),
-                    },
-                )
-            })?;
-        }
         transaction
             .commit()
             .await
-            .map_err(|error| journal_failure(&state.metrics, journal_fault(&error)))?;
-        response
-            .extensions_mut()
-            .insert(ReplayedResponseRequestId(response_request_id));
-        Ok(response)
+            .map_err(|error| custody_fault(&error))?;
     }
-    .await;
-    result
-}
-
-/// Count one failed journal write and hand its fixed account back. Only the
-/// journal's own connection, transaction, append and commit steps pass through
-/// here, so a failure to render or store a response is not counted as one.
-fn journal_failure(metrics: &crate::metrics::Metrics, message: String) -> String {
-    metrics.record_journal_write_failure();
-    message
-}
-
-fn journal_fault(error: &tokio_postgres::Error) -> String {
-    match error.code() {
-        Some(code) => format!("the journal write failed with SQLSTATE {}", code.code()),
-        None => "the journal write failed without a SQLSTATE".to_owned(),
-    }
+    record_audit(state, events).await?;
+    response
+        .extensions_mut()
+        .insert(ReplayedResponseRequestId(response_request_id));
+    Ok(response)
 }
 
 async fn authenticate(
@@ -4604,7 +4568,7 @@ fn govstack_problem_at(
     response
 }
 
-fn stamp_terminal_problem(events: &mut [(JournalEvent, SystemTime)], response: &Response) {
+fn stamp_terminal_problem(events: &mut [(AuditEvent, SystemTime)], response: &Response) {
     let Some(code) = crate::govstack::correlation::problem_type(response) else {
         return;
     };
@@ -4625,11 +4589,11 @@ fn stamp_terminal_problem(events: &mut [(JournalEvent, SystemTime)], response: &
 
 async fn audited_internal_failure(
     state: &FacadeState,
-    events: Vec<(JournalEvent, SystemTime)>,
+    events: Vec<(AuditEvent, SystemTime)>,
     record_type: &str,
     request_id: &str,
 ) -> Response {
-    if let Err(fault) = append_all(state, events).await {
+    if let Err(fault) = record_audit(state, events).await {
         tracing::error!(%fault, "the invalid source guard journal could not commit");
     }
     facade_problem(
@@ -4961,15 +4925,15 @@ async fn refuse_call(
         status = status.as_u16(),
         "a verified caller's call was refused"
     );
-    let event = JournalEvent {
+    let event = AuditEvent {
         event_kind: "callRefused",
         exchange_id: request_id.to_owned(),
         operation: operation.operation.clone(),
-        caller_ref: state.authenticator.journal_reference(caller),
+        caller_ref: state.audit.caller_reference(caller),
         route_id: operation.route_id.clone(),
         detail: Some(json!({ "class": class.class(), "status": status.as_u16() }).to_string()),
     };
-    if let Err(fault) = append_all(state, vec![(event, SystemTime::now())]).await {
+    if let Err(fault) = record_audit(state, vec![(event, SystemTime::now())]).await {
         tracing::error!(%fault, "the audit journal could not record the refusal");
         return facade_problem(
             profile,
@@ -5001,11 +4965,11 @@ async fn refuse_contract_pin(
         status = StatusCode::PRECONDITION_FAILED.as_u16(),
         "a verified caller's effective contract pin was refused"
     );
-    let event = JournalEvent {
+    let event = AuditEvent {
         event_kind: "callRefused",
         exchange_id: request_id.to_owned(),
         operation: operation.operation.clone(),
-        caller_ref: state.authenticator.journal_reference(caller),
+        caller_ref: state.audit.caller_reference(caller),
         route_id: operation.route_id.clone(),
         detail: Some(
             json!({
@@ -5015,7 +4979,7 @@ async fn refuse_contract_pin(
             .to_string(),
         ),
     };
-    if let Err(fault) = append_all(state, vec![(event, SystemTime::now())]).await {
+    if let Err(fault) = record_audit(state, vec![(event, SystemTime::now())]).await {
         tracing::error!(%fault, "the audit journal could not record the contract refusal");
         return contract_unavailable(request_id);
     }
@@ -5119,11 +5083,11 @@ async fn answer_stale_condition(
     };
     let event = |kind: &'static str, detail: Option<Value>| {
         (
-            JournalEvent {
+            AuditEvent {
                 event_kind: kind,
                 exchange_id: request_id.to_owned(),
                 operation: operation.operation.clone(),
-                caller_ref: state.authenticator.journal_reference(caller),
+                caller_ref: state.audit.caller_reference(caller),
                 route_id: operation.route_id.clone(),
                 detail: detail.map(|value| value.to_string()),
             },
@@ -5146,7 +5110,7 @@ async fn answer_stale_condition(
     if failure == Some(ErrorClass::FacadeConflict) {
         response = retryable_conflict(response);
     }
-    if let Err(fault) = append_all(state, events).await {
+    if let Err(fault) = record_audit(state, events).await {
         tracing::error!(%fault, "the audit journal could not record the stale-guard answer");
         return facade_problem(
             profile,
@@ -5176,11 +5140,11 @@ async fn refuse_request(
     let profile = state.loaded.problems();
     let event = |kind: &'static str, detail: Option<Value>| {
         (
-            JournalEvent {
+            AuditEvent {
                 event_kind: kind,
                 exchange_id: request_id.to_owned(),
                 operation: operation.operation.clone(),
-                caller_ref: state.authenticator.journal_reference(caller),
+                caller_ref: state.audit.caller_reference(caller),
                 route_id: operation.route_id.clone(),
                 detail: detail.map(|value| value.to_string()),
             },
@@ -5204,7 +5168,7 @@ async fn refuse_request(
         event("exchangeCreated", created_detail),
         event("exchangeFailed", Some(failure)),
     ];
-    if let Err(fault) = append_all(state, events).await {
+    if let Err(fault) = record_audit(state, events).await {
         tracing::error!(%fault, "the audit journal could not record the refusal");
         return facade_problem(
             profile,
@@ -5892,7 +5856,7 @@ mod tests {
             StatusCode::PRECONDITION_FAILED,
             "0123456789abcdef0123456789abcdef",
         );
-        let mut events = vec![(JournalEvent {
+        let mut events = vec![(AuditEvent {
             event_kind: "exchangeFailed", exchange_id: "attempt".to_owned(), operation: "update".to_owned(),
             caller_ref: "caller".to_owned(), route_id: "route".to_owned(),
             detail: Some(json!({"class": "outcome.conflict", "problemCode": "old-profile-code", "auth": {"kind": "verified"}}).to_string()),
@@ -6766,7 +6730,7 @@ mod tests {
                 "allowedClients": ["coordinator"]
             }}},
             "allowedPrivateCidrs": ["10.0.0.0/8"],
-            "audit": {"retentionDays": 90}
+            "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
         }));
         let authenticator = Arc::new(
             crate::serve::authenticator(&runtime, &resolver)

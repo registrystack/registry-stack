@@ -34,7 +34,8 @@ oidc:
       allowedClients: [test]
 allowedPrivateCidrs: [192.168.0.0/16]
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/AUDIT_KEY
+  destination: stdout
 "#,
     )
     .unwrap();

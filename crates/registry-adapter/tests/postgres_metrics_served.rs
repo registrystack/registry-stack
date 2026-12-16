@@ -94,13 +94,11 @@ async fn requests_upstream_failures_and_journal_failures_are_counted() {
         "no path or identifier becomes a label"
     );
 
-    served
-        .execute_sql("ALTER TABLE adapter_journal_events RENAME TO adapter_journal_broken")
-        .await;
+    served.break_audit();
     let (status, _, _) = served.get("/v1/records/person/EeBJ3Sn9uLg", Some(&token));
     assert_eq!(
         status, 500,
-        "an exchange whose journal write fails answers 500"
+        "an exchange whose audit entry fails answers 500"
     );
     let (_, body) = scrape(metrics_port);
     assert!(

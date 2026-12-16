@@ -151,7 +151,8 @@ oidc:
       allowedClients: [synthetic-client]
 allowedPrivateCidrs: [192.168.0.0/16]
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/AUDIT_KEY
+  destination: stdout
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/CONTRACT_TEST_CURSOR_KEY

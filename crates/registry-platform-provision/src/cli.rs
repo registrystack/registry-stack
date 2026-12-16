@@ -1033,6 +1033,71 @@ fn server_backend(
     }
 }
 
+/// Reports that a runtime file keeps no state in PostgreSQL, so `provision`
+/// has nothing to do. Connects to nothing and reads no administrator URL. A
+/// human reader sees `reason`; the JSON report is complete, names `product`,
+/// and lists no statement. Exits 0, or 3 when the output cannot be written.
+pub fn report_nothing_to_provision(
+    product: &'static str,
+    reason: &str,
+    version: &'static str,
+    format: OutputFormat,
+    declared: DeclaredPosture,
+) -> ExitCode {
+    ExitCode::from(nothing_to_provision_with(
+        product,
+        reason,
+        version,
+        format,
+        declared,
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+    ))
+}
+
+fn nothing_to_provision_with(
+    product: &'static str,
+    reason: &str,
+    version: &'static str,
+    format: OutputFormat,
+    declared: DeclaredPosture,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
+    let mut output = Output {
+        format,
+        version,
+        declared,
+        stdout,
+        stderr,
+    };
+    let report = PlatformCliDatabaseProvisionReport {
+        ok: true,
+        command: "provision".to_owned(),
+        status: ReportStatus::Complete,
+        api_version: REPORT_API_VERSION.to_owned(),
+        kind: REPORT_KIND.to_owned(),
+        version: version.to_owned(),
+        posture: ProvisionPosture {
+            value: declared.posture.as_str(),
+            source: declared.source.as_str(),
+        },
+        product: Some(product.to_owned()),
+        executed: false,
+        role_mode: None,
+        database: None,
+        migration_role: None,
+        runtime_role: None,
+        statements: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let written = match output.format {
+        OutputFormat::Json => output.json(&report),
+        OutputFormat::Human => writeln!(output.stdout, "{reason}").is_ok(),
+    };
+    output.write_failed(written)
+}
+
 /// Runs `<tool> provision`. `version` is the tool's own build version and goes
 /// into the report. The exit code is 0 on success, 1 for a refusal, 2 for a
 /// usage error and 3 for an operational failure.
@@ -1573,6 +1638,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn nothing_to_provision_reports_a_complete_run_with_no_statement() {
+        let declared = registry_cli_report::declared_from(None, None).unwrap();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = nothing_to_provision_with(
+            "adapter",
+            "nothing to provision",
+            "1.2.3-test",
+            OutputFormat::Json,
+            declared,
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 0);
+        assert!(stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["status"], "complete");
+        assert_eq!(report["command"], "provision");
+        assert_eq!(report["kind"], REPORT_KIND);
+        assert_eq!(report["product"], "adapter");
+        assert_eq!(report["executed"], false);
+        assert_eq!(report["statements"], serde_json::json!([]));
+        assert_eq!(report["diagnostics"], serde_json::json!([]));
+        assert!(report.get("database").is_none(), "{report}");
+
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = nothing_to_provision_with(
+            "adapter",
+            "nothing to provision",
+            "1.2.3-test",
+            OutputFormat::Human,
+            declared,
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 0);
+        assert_eq!(String::from_utf8(stdout).unwrap(), "nothing to provision\n");
+        assert!(stderr.is_empty());
     }
 
     #[test]

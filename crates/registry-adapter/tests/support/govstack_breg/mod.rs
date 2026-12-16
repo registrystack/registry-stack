@@ -463,7 +463,8 @@ oidc:
       allowedClients: [{CLIENT_ID}]
 allowedPrivateCidrs: [192.168.0.0/16]
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/AUDIT_KEY
+  destination: stdout
 idempotency:
   responseRetentionSeconds: {response_retention_seconds}
 cursorKeyRef: secret:env/TEST_ADAPTER_CURSOR_KEY
@@ -483,6 +484,7 @@ cursorKeyRef: secret:env/TEST_ADAPTER_CURSOR_KEY
             .env("TEST_ADAPTER_DB_URL", database)
             .env("TEST_ADAPTER_JWKS", jwks)
             .env("TEST_ADAPTER_CURSOR_KEY", CURSOR_KEY)
+            .env("AUDIT_KEY", "synthetic-audit-hash-key-0123456789abcdef")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()

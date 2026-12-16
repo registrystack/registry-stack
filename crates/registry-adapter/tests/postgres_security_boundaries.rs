@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Served security negatives. Every case crosses the real facade router and a disposable
-//! PostgreSQL journal; the source remains a loopback synthetic double.
+//! Served security negatives. Every case crosses the real facade router, its audit file and
+//! disposable PostgreSQL custody; the source remains a loopback synthetic double.
 #![cfg(feature = "postgres-test")]
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,24 +21,9 @@ const SEARCH_PATH: &str = "/govstack/registries/v1/collections/people/search";
 const INVALID_CURSOR_PROBLEM: &str =
     "https://govstack.global/problems/digital-registries/invalid-cursor";
 
-/// Every journal column, not only the intentionally small `detail` member.
+/// Every audit journal entry, not only the intentionally small `detail` member.
 async fn journal_rows(served: &Served) -> String {
-    let (client, connection) = tokio_postgres::connect(&served.database, tokio_postgres::NoTls)
-        .await
-        .expect("connect the served journal schema");
-    tokio::spawn(connection);
-    client
-        .query(
-            "SELECT to_jsonb(e)::text FROM adapter_journal_events AS e \
-             ORDER BY occurred_at, event_id",
-            &[],
-        )
-        .await
-        .expect("read every journal column")
-        .iter()
-        .map(|row| row.get::<_, String>(0))
-        .collect::<Vec<_>>()
-        .join("\n")
+    served.journal_text().await
 }
 
 fn assert_no_markers(text: &str, surface: &str) {

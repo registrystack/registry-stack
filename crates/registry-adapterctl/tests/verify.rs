@@ -145,7 +145,8 @@ fn workspace(base_url: &str, user_var: &str, pass_var: &str) -> (tempfile::TempD
                audience: verify-demo\n      \
                allowedClients: [verify-client]\n\
          audit:\n  \
-           retentionDays: 90\n"
+           hashKeyRef: secret:env/VERIFY_LIVE_AUDIT_KEY\n  \
+           destination: stdout\n"
     );
     std::fs::write(copy.join("runtime.yaml"), runtime).unwrap();
     let project = copy.join("project.yaml").to_str().unwrap().to_owned();

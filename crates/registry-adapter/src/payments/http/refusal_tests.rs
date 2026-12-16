@@ -66,7 +66,7 @@ fn runtime() -> AdapterRuntimeConfig {
             "allowedClients": ["coordinator", "other"]
         }}},
         "allowedPrivateCidrs": ["10.0.0.0/8"],
-        "audit": {"retentionDays": 90}
+        "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
     }))
 }
 

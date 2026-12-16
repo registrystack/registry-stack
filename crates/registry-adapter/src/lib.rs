@@ -7,11 +7,12 @@
 //! journal. One execution per
 //! facade call validates the request against the declared model, resolves
 //! the operation binding, interprets the bound plan step by step, and
-//! journals the exchange before answering: its creation before the source
-//! is called, then each send, redelivery, failure handling and the
-//! completion or failure as one transaction. A verified caller's refused
-//! call (403, or a record type the operation does not serve) is journaled
-//! as `callRefused`; an unauthenticated call is logged and not journaled.
+//! audits the exchange through the platform audit writer before answering:
+//! a durable `request` entry before the source is called, then a `response`
+//! entry with each send, redelivery, failure handling and the completion or
+//! failure. A verified caller's refused call (403, or a record type the
+//! operation does not serve) is audited as `callRefused`; an unauthenticated
+//! call is logged and not audited.
 //!
 //! The upstream transport reuses `registry-platform-httputil`'s fixed
 //! destination policy and destination scripts, and configuration and
@@ -35,13 +36,13 @@
 //! issuance the refused send carried. Every fault maps to an error
 //! class, and the journal keeps only value-free auth events.
 
+pub mod audit;
 pub mod cli;
 pub mod custody;
 pub use registry_adapter_engine as engine;
 pub mod facade;
 pub mod govstack;
 pub mod idempotent;
-pub mod journal;
 pub mod metrics;
 pub mod notifier;
 pub mod payments;

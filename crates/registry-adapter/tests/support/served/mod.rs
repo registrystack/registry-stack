@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The served-binary harness: one running `adapter` process over its own
-//! journal schema, the token signer for it, and the committed DHIS2
-//! Tracker fixtures. Needs `ADAPTER_TEST_DATABASE_URL`.
+//! audit journal file and, unless a test starts it without one, its own
+//! PostgreSQL schema, the token signer for it, and the committed DHIS2
+//! Tracker fixtures. A process with a database needs
+//! `ADAPTER_TEST_DATABASE_URL`.
 
 #[path = "../upstream/mod.rs"]
 pub mod upstream;
@@ -32,6 +34,8 @@ pub const USERNAME: &str = "synthetic-reader";
 pub const PASSWORD: &str = "synthetic-password";
 /// Exactly 32 bytes, the cursor key length.
 const CURSOR_KEY: &str = "synthetic-cursor-key-0123456789!";
+/// The audit hash key: at least the 32 bytes the writer's key needs.
+pub const AUDIT_KEY: &str = "synthetic-audit-hash-key-0123456789abcdef";
 const DEFAULT_RUNTIME_ID: &str = "dhis2-tracker-test";
 /// The subject the default token carries.
 pub const SUBJECT: &str = "synthetic-caller";
@@ -51,6 +55,27 @@ const BASIC_CREDENTIAL: &str = "      type: basic
 pub const STDERR_WAIT: Duration = Duration::from_secs(10);
 
 static NEXT_SCHEMA: AtomicU32 = AtomicU32::new(0);
+
+/// The PostgreSQL store a served process runs over.
+#[derive(Clone, Copy, Debug)]
+pub enum Store<'a> {
+    /// A fresh schema of its own.
+    Fresh,
+    /// An existing schema another deployment already wrote.
+    Shared(&'a str),
+    /// No `database` block at all: a deployment that keeps no state.
+    Absent,
+}
+
+/// Where a served process writes its audit journal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuditSink {
+    /// A durable file in the process's private directory.
+    File,
+    /// Standard output, whose reading end the harness closes at once, so
+    /// every audit write fails.
+    ClosedStdout,
+}
 
 /// The committed fixture directory for the DHIS2 Tracker pack. A fixture is
 /// test data, not configuration, so it is read without a config envelope.
@@ -229,13 +254,16 @@ fn listener_announcement(line: &str) -> Option<(Listener, u16)> {
     Some((listener, address.port()))
 }
 
-/// One running `adapter` process over its own journal schema, with the
-/// token signer for it.
+/// One running `adapter` process over its own audit journal and schema,
+/// with the token signer for it.
 pub struct Served {
     child: Child,
     /// The bound port, known once the adapter reports that it is listening.
     pub port: u16,
+    /// The PostgreSQL URL, empty for a process started without a database.
     pub database: String,
+    /// The active audit journal file.
+    pub audit_path: std::path::PathBuf,
     key: registry_platform_crypto::PrivateJwk,
     stderr: StderrLog,
     _directory: tempfile::TempDir,
@@ -269,6 +297,16 @@ pub(super) async fn schema_url() -> String {
     let url = format!("{base}{separator}options=-csearch_path%3D{schema}");
     tokio_postgres::Config::from_str(&url).expect("the scoped url parses");
     url
+}
+
+/// Every line of the audit journal at `path`, parsed; none before the file
+/// exists.
+pub fn audit_entries(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
+        .collect()
 }
 
 fn private_directory() -> tempfile::TempDir {
@@ -345,10 +383,11 @@ impl Served {
             credential,
             86_400,
             DEFAULT_RUNTIME_ID,
-            None,
+            Store::Fresh,
             posture,
             access_token_test_key(jsonwebtoken::Algorithm::ES256),
             None,
+            AuditSink::File,
         )
         .await;
         served.wait_until_listening();
@@ -742,10 +781,11 @@ authentication:
             credential,
             response_retention_seconds,
             runtime_id,
-            database,
+            database.map_or(Store::Fresh, Store::Shared),
             None,
             access_token_test_key(jsonwebtoken::Algorithm::ES256),
             None,
+            AuditSink::File,
         )
         .await
     }
@@ -790,10 +830,11 @@ authentication:
             BASIC_CREDENTIAL,
             86_400,
             DEFAULT_RUNTIME_ID,
-            None,
+            Store::Fresh,
             posture,
             key,
             None,
+            AuditSink::File,
         )
         .await;
         served.wait_until_listening();
@@ -808,11 +849,137 @@ authentication:
             upstream_url, &Self::example_project(), None, "tracker", CURSOR_KEY, &[],
             "cursorKeyRef: secret:env/TEST_CURSOR_KEY\n",
             "      type: basic\n      usernameRef: secret:env/TEST_UPSTREAM_USERNAME\n      passwordRef: secret:env/TEST_UPSTREAM_PASSWORD\n",
-            86_400, DEFAULT_RUNTIME_ID, None, Some("development"),
+            86_400, DEFAULT_RUNTIME_ID, Store::Fresh, Some("development"),
             access_token_test_key(jsonwebtoken::Algorithm::ES256), Some(partner),
+            AuditSink::File,
         ).await;
         served.wait_until_listening();
         served
+    }
+
+    /// Start over an explicit pack with no `database` block: a deployment
+    /// that serves only reads and keeps no state.
+    pub async fn start_without_database(
+        upstream_url: &str,
+        project: &Path,
+        pack: &Path,
+        endpoint: &str,
+        credential: &str,
+    ) -> Self {
+        let mut served = Self::spawn_stateless(
+            upstream_url,
+            project,
+            pack,
+            endpoint,
+            credential,
+            AuditSink::File,
+        )
+        .await;
+        served.wait_until_listening();
+        served
+    }
+
+    /// As [`Self::start_without_database`], auditing to a standard output
+    /// whose reading end is already closed.
+    pub async fn start_without_database_auditing_to_closed_stdout(
+        upstream_url: &str,
+        project: &Path,
+        pack: &Path,
+        endpoint: &str,
+        credential: &str,
+    ) -> Self {
+        let mut served = Self::spawn_stateless(
+            upstream_url,
+            project,
+            pack,
+            endpoint,
+            credential,
+            AuditSink::ClosedStdout,
+        )
+        .await;
+        served.wait_until_listening();
+        served
+    }
+
+    /// Start the read-only `project` with no `database` block, auditing to a
+    /// standard output whose reading end is already closed: the journal
+    /// reads ready until its first entry fails.
+    pub async fn start_with_project_auditing_to_closed_stdout(
+        upstream_url: &str,
+        project: &Path,
+    ) -> Self {
+        let mut served = Self::spawn_in_posture(
+            upstream_url,
+            project,
+            None,
+            "tracker",
+            CURSOR_KEY,
+            &[],
+            "cursorKeyRef: secret:env/TEST_CURSOR_KEY\n",
+            BASIC_CREDENTIAL,
+            86_400,
+            DEFAULT_RUNTIME_ID,
+            Store::Absent,
+            None,
+            access_token_test_key(jsonwebtoken::Algorithm::ES256),
+            None,
+            AuditSink::ClosedStdout,
+        )
+        .await;
+        served.wait_until_listening();
+        served
+    }
+
+    /// Start `project` with no `database` block and return the stderr of an
+    /// adapter that refuses to start.
+    pub async fn refusal_without_database(upstream_url: &str, project: &Path) -> String {
+        let mut served = Self::spawn_in_posture(
+            upstream_url,
+            project,
+            None,
+            "tracker",
+            CURSOR_KEY,
+            &[],
+            "cursorKeyRef: secret:env/TEST_CURSOR_KEY\n",
+            BASIC_CREDENTIAL,
+            86_400,
+            DEFAULT_RUNTIME_ID,
+            Store::Absent,
+            None,
+            access_token_test_key(jsonwebtoken::Algorithm::ES256),
+            None,
+            AuditSink::File,
+        )
+        .await;
+        served.await_refusal()
+    }
+
+    async fn spawn_stateless(
+        upstream_url: &str,
+        project: &Path,
+        pack: &Path,
+        endpoint: &str,
+        credential: &str,
+        sink: AuditSink,
+    ) -> Self {
+        Self::spawn_in_posture(
+            upstream_url,
+            project,
+            Some(pack),
+            endpoint,
+            CURSOR_KEY,
+            &[],
+            "cursorKeyRef: secret:env/TEST_CURSOR_KEY\n",
+            credential,
+            86_400,
+            DEFAULT_RUNTIME_ID,
+            Store::Absent,
+            None,
+            access_token_test_key(jsonwebtoken::Algorithm::ES256),
+            None,
+            sink,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -827,14 +994,16 @@ authentication:
         credential: &str,
         response_retention_seconds: u64,
         runtime_id: &str,
-        database: Option<&str>,
+        store: Store<'_>,
         posture: Option<&str>,
         key: registry_platform_crypto::PrivateJwk,
         partner: Option<&registry_platform_crypto::PrivateJwk>,
+        sink: AuditSink,
     ) -> Self {
-        let database = match database {
-            Some(database) => database.to_owned(),
-            None => schema_url().await,
+        let database = match store {
+            Store::Shared(database) => database.to_owned(),
+            Store::Fresh => schema_url().await,
+            Store::Absent => String::new(),
         };
         let jwks = jwks_from_private_jwk(&key).to_string();
         let insecure_issuer = if posture == Some("development") {
@@ -847,6 +1016,29 @@ authentication:
         ));
         let directory = private_directory();
         let runtime = directory.path().join("runtime.yaml");
+        let audit_directory = directory.path().join("audit");
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&audit_directory)
+                .expect("create the private audit directory");
+        }
+        let audit_path = audit_directory.join("audit.jsonl");
+        let store_lines = if database.is_empty() {
+            String::new()
+        } else {
+            "database:\n  runtimeUrlRef: secret:env/TEST_DB_URL\n  migrationUrlRef: secret:env/TEST_DB_URL\n  transport: loopback-plaintext\n".to_owned()
+        };
+        let idempotency_lines = if database.is_empty() {
+            String::new()
+        } else {
+            format!("idempotency:\n  responseRetentionSeconds: {response_retention_seconds}\n")
+        };
+        let audit_lines = match sink {
+            AuditSink::File => format!("  path: {}\n", audit_path.display()),
+            AuditSink::ClosedStdout => "  destination: stdout\n".to_owned(),
+        };
         std::fs::write(
             &runtime,
             format!(
@@ -859,11 +1051,7 @@ endpoints:
     credential:
 {credential}listener:
   bind: 127.0.0.1:0
-database:
-  runtimeUrlRef: secret:env/TEST_DB_URL
-  migrationUrlRef: secret:env/TEST_DB_URL
-  transport: loopback-plaintext
-oidc:
+{store_lines}oidc:
   issuers:
     primary:
       issuer: {ISSUER}
@@ -877,10 +1065,8 @@ oidc:
 {partner_entry}allowedPrivateCidrs:
   - 192.168.0.0/16
 audit:
-  retentionDays: 90
-idempotency:
-  responseRetentionSeconds: {response_retention_seconds}
-{cursor_lines}"#
+  hashKeyRef: secret:env/TEST_AUDIT_KEY
+{audit_lines}{idempotency_lines}{cursor_lines}"#
             ),
         )
         .expect("write the runtime config");
@@ -927,17 +1113,24 @@ idempotency:
             .env("TEST_DB_URL", &database)
             .env("TEST_JWKS", &jwks)
             .env("TEST_CURSOR_KEY", cursor_key)
-            .stdout(Stdio::null())
+            .env("TEST_AUDIT_KEY", AUDIT_KEY)
+            .stdout(match sink {
+                AuditSink::File => Stdio::null(),
+                AuditSink::ClosedStdout => Stdio::piped(),
+            })
             .stderr(Stdio::piped());
         for name in omitted_env {
             command.env_remove(name);
         }
         let mut child = command.spawn().expect("the adapter binary starts");
+        // Closing the reading end makes every write to standard output fail.
+        drop(child.stdout.take());
         let stderr = StderrLog::drain(&mut child);
         Self {
             child,
             port: 0,
             database,
+            audit_path,
             key,
             stderr,
             _directory: directory,
@@ -984,65 +1177,68 @@ idempotency:
         self.stderr.wait_for(needle, within)
     }
 
-    /// Run `sql` against the adapter's journal schema.
+    /// Run `sql` against the adapter's schema.
     pub async fn execute_sql(&self, sql: &str) {
         let (client, connection) = tokio_postgres::connect(&self.database, tokio_postgres::NoTls)
             .await
-            .expect("connect the journal schema");
+            .expect("connect the adapter schema");
         tokio::spawn(connection);
         client.batch_execute(sql).await.expect("run the statement");
     }
 
-    /// The `kind` of every journal event written so far, sorted by kind.
-    pub async fn journal_kinds(&self) -> Vec<String> {
-        let (client, connection) = tokio_postgres::connect(&self.database, tokio_postgres::NoTls)
-            .await
-            .expect("connect the journal schema");
-        tokio::spawn(connection);
-        client
-            .query(
-                "SELECT event_kind FROM adapter_journal_events ORDER BY 1",
-                &[],
-            )
-            .await
-            .expect("read the journal")
+    /// Move the active audit file aside. The writer holds the file it opened
+    /// and refuses to append once its path names something else, so every
+    /// later entry fails and the writer stays stopped until a restart.
+    pub fn break_audit(&self) {
+        std::fs::rename(
+            &self.audit_path,
+            self.audit_path.with_extension("jsonl.moved"),
+        )
+        .expect("move the audit file aside");
+    }
+
+    /// Every audit journal entry written so far, in file order.
+    pub fn audit_entries(&self) -> Vec<Value> {
+        audit_entries(&self.audit_path)
+    }
+
+    /// Every event the audit journal holds so far, in file order: each
+    /// entry's `record.events`, flattened.
+    pub fn audit_events(&self) -> Vec<Value> {
+        self.audit_entries()
             .iter()
-            .map(|row| row.get::<_, String>(0))
+            .flat_map(|entry| {
+                entry["record"]["events"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
             .collect()
     }
 
-    /// Every journal event's detail, as one text.
-    pub async fn journal_text(&self) -> String {
-        let (client, connection) = tokio_postgres::connect(&self.database, tokio_postgres::NoTls)
-            .await
-            .expect("connect the journal schema");
-        tokio::spawn(connection);
-        client
-            .query("SELECT detail::text FROM adapter_journal_events", &[])
-            .await
-            .expect("read the journal")
+    /// The `kind` of every audit journal event written so far, sorted by kind.
+    pub async fn journal_kinds(&self) -> Vec<String> {
+        let mut kinds: Vec<String> = self
+            .audit_events()
             .iter()
-            .map(|row| row.get::<_, String>(0))
-            .collect::<Vec<_>>()
-            .join("\n")
+            .map(|event| event["kind"].as_str().expect("an event kind").to_owned())
+            .collect();
+        kinds.sort();
+        kinds
     }
 
-    /// The `detail` of every journal event of `kind`, oldest first.
+    /// The whole audit journal, as one text.
+    pub async fn journal_text(&self) -> String {
+        std::fs::read_to_string(&self.audit_path).unwrap_or_default()
+    }
+
+    /// The `detail` of every audit journal event of `kind`, oldest first; an
+    /// event with no detail reads as an empty object.
     pub async fn journal_details(&self, kind: &str) -> Vec<Value> {
-        let (client, connection) = tokio_postgres::connect(&self.database, tokio_postgres::NoTls)
-            .await
-            .expect("connect the journal schema");
-        tokio::spawn(connection);
-        client
-            .query(
-                "SELECT detail::text FROM adapter_journal_events \
-                 WHERE event_kind = $1 ORDER BY occurred_at",
-                &[&kind],
-            )
-            .await
-            .expect("read the journal")
-            .iter()
-            .map(|row| serde_json::from_str(&row.get::<_, String>(0)).expect("detail is JSON"))
+        self.audit_events()
+            .into_iter()
+            .filter(|event| event["kind"] == kind)
+            .map(|event| event.get("detail").cloned().unwrap_or_else(|| json!({})))
             .collect()
     }
 

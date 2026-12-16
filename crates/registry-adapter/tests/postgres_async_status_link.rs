@@ -366,6 +366,10 @@ async fn a_linear_write_restarts_at_the_first_unfinished_native_effect() {
     first
         .execute_sql("UPDATE adapter_idempotency_resumes SET lease_until = CURRENT_TIMESTAMP")
         .await;
+    // Each process keeps its own audit file, so the journal of the logical
+    // deployment is the first process's entries followed by the restart's.
+    let mut kinds = first.journal_kinds().await;
+    let mut checkpoints = first.journal_details("resumeStepCheckpointed").await;
     let database = first.database.clone();
     drop(first);
     let restarted = Served::start_for_deployment_endpoint(
@@ -421,7 +425,8 @@ async fn a_linear_write_restarts_at_the_first_unfinished_native_effect() {
         json!({"command":"finalize"}),
         "the retried body is reconstructed from governed constants, not stored source bytes"
     );
-    let kinds = restarted.journal_kinds().await;
+    kinds.extend(restarted.journal_kinds().await);
+    checkpoints.extend(restarted.journal_details("resumeStepCheckpointed").await);
     assert_eq!(
         kinds
             .iter()
@@ -438,7 +443,7 @@ async fn a_linear_write_restarts_at_the_first_unfinished_native_effect() {
         1,
         "only the successful non-final step advances the durable ordinal"
     );
-    for detail in restarted.journal_details("resumeStepCheckpointed").await {
+    for detail in checkpoints {
         let encoded = detail.to_string();
         assert!(!encoded.contains("source-17"));
         assert!(!encoded.contains("Example Person"));
@@ -1381,7 +1386,7 @@ async fn an_expired_status_link_is_hidden_and_the_write_key_stays_spent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_acceptance_journal_fault_commits_neither_202_nor_false_acceptance() {
+async fn an_acceptance_custody_fault_commits_neither_202_nor_false_acceptance() {
     let upstream = UpstreamDouble::start();
     upstream.respond_with(vec![Response::json(
         202,
@@ -1413,7 +1418,9 @@ async fn an_acceptance_journal_fault_commits_neither_202_nor_false_acceptance() 
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     served
-        .execute_sql("ALTER TABLE adapter_journal_events RENAME TO adapter_journal_broken")
+        .execute_sql(
+            "ALTER TABLE adapter_idempotency_entries RENAME TO adapter_idempotency_entries_broken",
+        )
         .await;
     let first = first.await.expect("the first caller completes");
     assert_eq!(
@@ -1423,7 +1430,9 @@ async fn an_acceptance_journal_fault_commits_neither_202_nor_false_acceptance() 
         String::from_utf8_lossy(&first.body)
     );
     served
-        .execute_sql("ALTER TABLE adapter_journal_broken RENAME TO adapter_journal_events")
+        .execute_sql(
+            "ALTER TABLE adapter_idempotency_entries_broken RENAME TO adapter_idempotency_entries",
+        )
         .await;
 
     // Age the effect mark past the exchange deadline: the attempt that
@@ -1462,7 +1471,7 @@ async fn an_acceptance_journal_fault_commits_neither_202_nor_false_acceptance() 
             .await
             .iter()
             .all(|kind| kind != "exchangeAccepted"),
-        "the rolled-back acceptance transaction leaves no false journal event"
+        "the rolled-back acceptance transaction leaves no false acceptance entry"
     );
 }
 

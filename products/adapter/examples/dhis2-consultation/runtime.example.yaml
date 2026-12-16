@@ -19,9 +19,6 @@ outboundTls:
       caBundleFile: /etc/registry-adapter/trust/dhis2-private-ca.pem
 listener:
   bind: 127.0.0.1:8080
-database:
-  runtimeUrlRef: secret:env/ADAPTER_DB_RUNTIME
-  migrationUrlRef: secret:env/ADAPTER_DB_MIGRATION
 oidc:
   issuers:
     primary:
@@ -32,5 +29,8 @@ oidc:
 allowedPrivateCidrs:
   - 10.0.0.0/8
 audit:
-  retentionDays: 90
+  # The audit journal: the key its keyed caller references use and the
+  # owner-only directory the durable, rotated JSON Lines file lives in.
+  hashKeyRef: secret:env/ADAPTER_AUDIT_HASH_KEY
+  path: /var/lib/registry-adapter/audit/audit.jsonl
 cursorKeyRef: secret:env/ADAPTER_CURSOR_KEY

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The served process: the OIDC authenticator, the journal's PostgreSQL
-//! pool, and the listener. The server refuses to start without OIDC and
-//! without PostgreSQL; there is no open mode.
+//! The served process: the OIDC authenticator, the audit journal, the
+//! PostgreSQL pool a stateful deployment needs, and the listener. The server
+//! refuses to start without OIDC, without a writable audit destination, and,
+//! when it serves a write or payments, without PostgreSQL; there is no open
+//! mode.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -36,6 +38,7 @@ use tokio::sync::{watch, Semaphore};
 use tokio_postgres::Config as PgConfig;
 use zeroize::Zeroizing;
 
+use crate::audit::FacadeAudit;
 use crate::engine::component::rest::continuation::{ContinuationCodec, CursorKey, CursorTtl};
 use crate::engine::effective_contract::EffectiveContract;
 use crate::engine::load::{LoadError, Loaded};
@@ -43,7 +46,6 @@ use crate::facade::{router, FacadeState};
 use crate::idempotent::{
     self, PostgresIdempotencyStore, MAX_CALLER_IDENTITY_BYTES, MAX_CALLER_ISSUER_BYTES,
 };
-use crate::journal;
 use crate::metrics::Metrics;
 
 #[derive(Debug, Error)]
@@ -110,7 +112,7 @@ impl CallerRefusal {
     }
 }
 
-/// The longest subject the journal's caller reference column holds.
+/// The longest subject a verified caller may carry.
 const MAXIMUM_SUBJECT_BYTES: usize = 256;
 
 #[derive(Debug)]
@@ -158,22 +160,6 @@ impl Authenticator {
             call_context: self.call_context,
         }
     }
-    /// The journal keeps the original subject for a single issuer. With
-    /// multiple issuers the digest binds the verified issuer and subject.
-    pub(crate) fn journal_reference(&self, caller: &Caller) -> String {
-        if self.issuer_facts.len() > 1 {
-            // Both verified members exclude NUL. The digest fits the
-            // existing journal bound.
-            let principal = format!(
-                "adapter-journal-caller-v1\0{}\0{}",
-                caller.issuer, caller.reference
-            );
-            registry_platform_config::sha256_uri(principal.as_bytes())
-        } else {
-            caller.reference.clone()
-        }
-    }
-
     pub async fn authenticate(&self, token: &str) -> Result<Caller, CallerRefusal> {
         self.verify_bearer(token).await.map(|(caller, _)| caller)
     }
@@ -662,39 +648,6 @@ async fn sweep_idempotency_responses(
     .await
 }
 
-/// Delete journal events older than `audit.retentionDays`, one bounded batch
-/// per cadence. Every deployment sweeps, read-only ones included, so the
-/// journal never keeps an event past its retention window.
-async fn sweep_journal_events(
-    pool: Pool,
-    retention: Duration,
-    metrics: Arc<Metrics>,
-    shutdown: watch::Receiver<bool>,
-) -> Result<(), ServeError> {
-    sweep_on_cadence(
-        "journal",
-        retention_cadence(retention),
-        u64::from(journal::MAX_RETENTION_BATCH),
-        metrics,
-        shutdown,
-        || {
-            let pool = pool.clone();
-            async move {
-                let cutoff = SystemTime::now().checked_sub(retention).ok_or_else(|| {
-                    "the retention window reaches before the clock's epoch".to_owned()
-                })?;
-                let client = pool.get().await.map_err(|error| {
-                    format!("the journal connection pool gave no connection: {error}")
-                })?;
-                journal::delete_expired(&client, cutoff)
-                    .await
-                    .map_err(|error| error.to_string())
-            }
-        },
-    )
-    .await
-}
-
 fn retention_cadence(retention: Duration) -> Duration {
     (retention / 2).clamp(Duration::from_secs(1), Duration::from_secs(60))
 }
@@ -708,11 +661,6 @@ fn source_replay_window_seconds(support: &registry_adapter_core::SourceWriteSupp
             replay_window_seconds,
         } => replay_window_seconds.get(),
     }
-}
-
-/// The journal retention window `audit.retentionDays` names.
-fn journal_retention(retention_days: u32) -> Duration {
-    Duration::from_secs(u64::from(retention_days) * 24 * 60 * 60)
 }
 
 fn loaded_artifact_digest(deployment: &str) -> Result<[u8; 32], ServeError> {
@@ -781,7 +729,8 @@ fn async_recovery_admission(
     Ok(admission)
 }
 
-/// Load the deployment, migrate the journal, and serve until a stop signal.
+/// Load the deployment, open its audit journal, migrate its store when it
+/// keeps state, and serve until a stop signal.
 pub async fn run(
     project_directory: &std::path::Path,
     profile_path: Option<&std::path::Path>,
@@ -837,19 +786,16 @@ pub async fn run_configured(
 }
 
 /// The table privileges the runtime role needs for a deployment, by table:
-/// the journal and the migration ledger always, idempotency state when it
-/// serves a write, the artifact fence when it declares an asynchronous or
-/// resumable write, and the checkpoint bindings when it declares a resumable
-/// write. Startup grants those the runtime role lacks and then checks them all.
+/// idempotency state when it serves a write, the artifact fence when it
+/// declares an asynchronous or resumable write, and the checkpoint bindings
+/// when it declares a resumable write. Startup grants those the runtime role
+/// lacks and then checks them all.
 fn runtime_requirements(
     serves_write: bool,
     declares_recovery: bool,
     declares_resume: bool,
 ) -> Vec<(&'static str, &'static [&'static str])> {
-    let mut required: Vec<(&'static str, &'static [&'static str])> = vec![
-        ("adapter_journal_events", &journal::RUNTIME_PRIVILEGES),
-        ("adapter_schema_migrations", &["SELECT"]),
-    ];
+    let mut required: Vec<(&'static str, &'static [&'static str])> = Vec::new();
     if serves_write {
         required.extend(idempotent::WRITE_RUNTIME_GRANTS);
     }
@@ -862,6 +808,32 @@ fn runtime_requirements(
     required
 }
 
+/// The PostgreSQL connections a deployment needs. A deployment keeps state,
+/// and needs them, when it serves a write (idempotency custody, asynchronous
+/// and resumable writes) or hosts payments. One that serves only reads needs
+/// none, and a `database` block it declares anyway is used as declared.
+///
+/// # Errors
+///
+/// A deployment that keeps state without a `database` block, named with the
+/// reason it needs one.
+pub(crate) fn required_database(
+    runtime: &AdapterRuntimeConfig,
+    serves_write: bool,
+    hosts_payments: bool,
+) -> Result<Option<&DatabaseConfig>, ServeError> {
+    match (&runtime.database, serves_write, hosts_payments) {
+        (Some(database), _, _) => Ok(Some(database)),
+        (None, false, false) => Ok(None),
+        (None, true, _) => Err(ServeError::Configuration(
+            "database is required: this deployment serves a write, and a write keeps idempotency custody, asynchronous and resumable progress in PostgreSQL; add a database block to the runtime configuration".to_owned(),
+        )),
+        (None, false, true) => Err(ServeError::Configuration(
+            "database is required: the payment module keeps payment state in PostgreSQL; add a database block to the runtime configuration".to_owned(),
+        )),
+    }
+}
+
 /// Everything a runtime role must hold for a deployment: table privileges, by
 /// table, and USAGE on sequences. Startup grants what the role lacks, then
 /// checks it.
@@ -871,9 +843,10 @@ pub(crate) struct Requirements {
 }
 
 impl Requirements {
-    fn journal() -> Self {
+    /// Nothing beyond what the deployment's own capabilities add.
+    fn none() -> Self {
         Self {
-            tables: vec![("adapter_journal_events", &journal::RUNTIME_PRIVILEGES)],
+            tables: Vec::new(),
             sequences: Vec::new(),
         }
     }
@@ -1319,6 +1292,183 @@ pub(crate) fn load_serve_configuration(
     Ok((runtime, payments, readiness_posture))
 }
 
+/// What a deployment's store holds, beyond the payment module.
+#[derive(Clone, Copy)]
+struct StoreNeeds {
+    serves_write: bool,
+    declares_recovery: bool,
+    declares_resume: bool,
+}
+
+/// An opened PostgreSQL store: the runtime pool and, when a write is served,
+/// the idempotency store with its response retention.
+struct OpenedStore {
+    runtime: Pool,
+    idempotency: Option<(PostgresIdempotencyStore, Duration)>,
+}
+
+/// Migrate the store, grant and check the runtime role's privileges, open
+/// the idempotency store and the artifact fence, and build the payment
+/// routes. Every privilege the deployment uses is checked here, not at its
+/// first write claim or retention tick.
+async fn open_store(
+    loaded: &Loaded,
+    database: &DatabaseConfig,
+    payments: Option<crate::payments::http::PreparedPayments>,
+    response_retention_seconds: Option<u64>,
+    needs: StoreNeeds,
+    readiness_requirements: &mut Requirements,
+) -> Result<(OpenedStore, Option<axum::Router>), ServeError> {
+    let StoreNeeds {
+        serves_write,
+        declares_recovery,
+        declares_resume,
+    } = needs;
+    let migration = pool(
+        database,
+        &loaded.resolver,
+        true,
+        loaded.development.as_ref(),
+    )?;
+    let runtime = pool(
+        database,
+        &loaded.resolver,
+        false,
+        loaded.development.as_ref(),
+    )?;
+    // Whether the grant step found the runtime role holding everything the
+    // deployment requires in the schema the migrations ran in.
+    let grants_verified;
+    {
+        let mut client = migration
+            .get()
+            .await
+            .map_err(|error| ServeError::Configuration(format!("database: {error}")))?;
+        idempotent::migrate(&mut client).await.map_err(|error| {
+            ServeError::Configuration(format!("idempotency migration: {error}"))
+        })?;
+        if payments.is_some() {
+            crate::payments::http::PreparedPayments::migrate(&mut client).await?;
+        }
+        let mut required = Requirements {
+            tables: runtime_requirements(serves_write, declares_recovery, declares_resume),
+            sequences: Vec::new(),
+        };
+        if let Some(payments) = &payments {
+            required.extend(payments.requirements());
+        }
+        // A deployment that serves only reads uses no table, so its runtime
+        // role is granted nothing, not even USAGE on the schema.
+        grants_verified = if required.tables.is_empty() && required.sequences.is_empty() {
+            false
+        } else {
+            grant_when_split(&mut client, &runtime, &required).await?
+        };
+    }
+    {
+        // A runtime role that lacks a grant this deployment uses is refused
+        // here, not at its first write claim or retention tick.
+        let client = runtime
+            .get()
+            .await
+            .map_err(|error| ServeError::Configuration(format!("database runtime: {error}")))?;
+        let required = runtime_requirements(serves_write, declares_recovery, declares_resume);
+        let mut lacking = Vec::new();
+        for (table, privileges) in required {
+            let missing = missing_table_privileges(&client, table, privileges)
+                .await
+                .map_err(|error| {
+                    ServeError::Configuration(format!("runtime privileges: {error}"))
+                })?;
+            if !missing.is_empty() {
+                lacking.push(format!("{} on {table}", missing.join(", ")));
+            }
+        }
+        if !lacking.is_empty() {
+            let remedy = if grants_verified {
+                "the role holds them in the schema the migrations ran in, so the runtime session's search path most likely resolves a different schema; point the runtime database URL's search path at the migration schema"
+            } else {
+                "grant them to the runtime role"
+            };
+            return Err(ServeError::Configuration(format!(
+                "database: the runtime role lacks {}; {remedy} (https://docs.registrystack.org/operate/adapter/#grant-the-runtime-database-role lists every grant)",
+                lacking.join("; lacks "),
+            )));
+        }
+    }
+    let idempotency = response_retention_seconds
+        .map(|seconds| {
+            PostgresIdempotencyStore::new(runtime.clone(), Duration::from_secs(seconds))
+                .map(|store| (store, Duration::from_secs(seconds)))
+                .map_err(|error| ServeError::Configuration(format!("idempotency: {error}")))
+        })
+        .transpose()?;
+    let artifact_digest = loaded_artifact_digest(&loaded.deployment)?;
+    // Only a deployment that declares an asynchronous or resumable write
+    // touches the durable artifact fence. Activation advances it and is
+    // refused while another artifact still owns unfinished recovery work for
+    // this deployment. A synchronous or read-only successor leaves the fence
+    // alone: it mints no recovery authority, and it answers an older
+    // artifact's status links as unknown because each row is bound to its
+    // own artifact digest.
+    if let (true, Some((store, _))) = (declares_recovery, idempotency.as_ref()) {
+        store
+            .ensure_async_artifact_compatible(
+                loaded.runtime.id.as_str(),
+                artifact_digest,
+                SystemTime::now(),
+            )
+            .await
+            .map_err(|error| {
+                ServeError::Configuration(format!("asynchronous artifact custody: {error}"))
+            })?;
+    }
+    // Readiness holds the runtime role to the custody privileges its writes
+    // use, as startup did.
+    readiness_requirements.extend(Requirements {
+        tables: runtime_requirements(serves_write, declares_recovery, declares_resume),
+        sequences: Vec::new(),
+    });
+    let payments_router = match payments {
+        Some(payments) => {
+            readiness_requirements.extend(payments.requirements());
+            Some(payments.into_router(runtime.clone()).await?)
+        }
+        None => None,
+    };
+    Ok((
+        OpenedStore {
+            runtime,
+            idempotency,
+        },
+        payments_router,
+    ))
+}
+
+/// The `privileges` the active role lacks on `table`, in the given order;
+/// all of them when the table is not in the search path.
+pub(crate) async fn missing_table_privileges(
+    client: &impl deadpool_postgres::GenericClient,
+    table: &str,
+    privileges: &[&'static str],
+) -> Result<Vec<&'static str>, tokio_postgres::Error> {
+    let names = privileges.to_vec();
+    let held = client
+        .query(
+            "SELECT coalesce(has_table_privilege(current_user, to_regclass($1), privilege), false) \
+             FROM unnest($2::text[]) WITH ORDINALITY AS wanted(privilege, position) \
+             ORDER BY position",
+            &[&table, &names],
+        )
+        .await?;
+    Ok(privileges
+        .iter()
+        .zip(held.iter())
+        .filter(|(_, row)| !row.get::<_, bool>(0))
+        .map(|(privilege, _)| *privilege)
+        .collect())
+}
+
 async fn run_facade(
     project_directory: &std::path::Path,
     profile_path: Option<&std::path::Path>,
@@ -1398,6 +1548,7 @@ async fn run_facade(
     let declares_resume = loaded.served.iter().any(|served| served.resume.is_some());
     // A configuration this refuses grants nothing: it settles before any
     // database work.
+    let database = required_database(&loaded.runtime, serves_write, payments.is_some())?.cloned();
     let response_retention_seconds = if serves_write {
         let retention = loaded.runtime.idempotency.ok_or_else(|| {
             ServeError::Configuration(
@@ -1434,116 +1585,36 @@ async fn run_facade(
         ),
         None => None,
     };
+    // The audit journal opens before any database work and before the
+    // listener binds: a destination the writer cannot open refuses startup.
+    let audit =
+        FacadeAudit::open(&loaded.runtime, &loaded.resolver, loaded.posture.posture()).await?;
     let shutdown = shutdown_signal()?;
-    let migration = pool(
-        &loaded.runtime.database,
-        &loaded.resolver,
-        true,
-        loaded.development.as_ref(),
-    )?;
-    let journal = pool(
-        &loaded.runtime.database,
-        &loaded.resolver,
-        false,
-        loaded.development.as_ref(),
-    )?;
-    // Whether the grant step found the runtime role holding everything the
-    // deployment requires in the schema the migrations ran in.
-    let grants_verified;
-    {
-        let mut client = migration
-            .get()
-            .await
-            .map_err(|error| ServeError::Configuration(format!("database: {error}")))?;
-        journal::migrate(&mut client)
-            .await
-            .map_err(|error| ServeError::Configuration(format!("journal migration: {error}")))?;
-        idempotent::migrate(&mut client).await.map_err(|error| {
-            ServeError::Configuration(format!("idempotency migration: {error}"))
-        })?;
-        if payments.is_some() {
-            crate::payments::http::PreparedPayments::migrate(&mut client).await?;
-        }
-        let mut required = Requirements {
-            tables: runtime_requirements(serves_write, declares_recovery, declares_resume),
-            sequences: Vec::new(),
-        };
-        if let Some(payments) = &payments {
-            required.extend(payments.requirements());
-        }
-        grants_verified = grant_when_split(&mut client, &journal, &required).await?;
-    }
-    {
-        // A runtime role that lacks a grant this deployment uses is refused
-        // here, not at its first journal write, write claim or retention tick.
-        let client = journal
-            .get()
-            .await
-            .map_err(|error| ServeError::Configuration(format!("database runtime: {error}")))?;
-        let required = runtime_requirements(serves_write, declares_recovery, declares_resume);
-        let mut lacking = Vec::new();
-        for (table, privileges) in required {
-            let missing = journal::missing_table_privileges(&client, table, privileges)
-                .await
-                .map_err(|error| {
-                    ServeError::Configuration(format!("runtime privileges: {error}"))
-                })?;
-            if !missing.is_empty() {
-                lacking.push(format!("{} on {table}", missing.join(", ")));
-            }
-        }
-        if !lacking.is_empty() {
-            let remedy = if grants_verified {
-                "the role holds them in the schema the migrations ran in, so the runtime session's search path most likely resolves a different schema; point the runtime database URL's search path at the migration schema"
-            } else {
-                "grant them to the runtime role"
-            };
-            return Err(ServeError::Configuration(format!(
-                "database: the runtime role lacks {}; {remedy} (https://docs.registrystack.org/operate/adapter/#grant-the-runtime-database-role lists every grant)",
-                lacking.join("; lacks "),
-            )));
-        }
-    }
-    let journal_window = journal_retention(loaded.runtime.audit.retention_days.get());
-    let journal_sweep_pool = journal.clone();
-    let idempotency = response_retention_seconds
-        .map(|seconds| {
-            PostgresIdempotencyStore::new(journal.clone(), Duration::from_secs(seconds))
-                .map(|store| (store, Duration::from_secs(seconds)))
-                .map_err(|error| ServeError::Configuration(format!("idempotency: {error}")))
-        })
-        .transpose()?;
-    let artifact_digest = loaded_artifact_digest(&loaded.deployment)?;
-    // Only a deployment that declares an asynchronous or resumable write
-    // touches the durable artifact fence. Activation advances it and is
-    // refused while another artifact still owns unfinished recovery work for
-    // this deployment. A synchronous or read-only successor leaves the fence
-    // alone: it mints no recovery authority, and it answers an older
-    // artifact's status links as unknown because each row is bound to its
-    // own artifact digest.
-    if let (true, Some((store, _))) = (declares_recovery, idempotency.as_ref()) {
-        store
-            .ensure_async_artifact_compatible(
-                loaded.runtime.id.as_str(),
-                artifact_digest,
-                SystemTime::now(),
+    let mut readiness_requirements = Requirements::none();
+    let (store, payments_router) = match &database {
+        Some(database) => {
+            let (store, payments_router) = open_store(
+                &loaded,
+                database,
+                payments,
+                response_retention_seconds,
+                StoreNeeds {
+                    serves_write,
+                    declares_recovery,
+                    declares_resume,
+                },
+                &mut readiness_requirements,
             )
-            .await
-            .map_err(|error| {
-                ServeError::Configuration(format!("asynchronous artifact custody: {error}"))
-            })?;
-    }
+            .await?;
+            (Some(store), payments_router)
+        }
+        None => (None, None),
+    };
+    let artifact_digest = loaded_artifact_digest(&loaded.deployment)?;
     let async_recovery = async_recovery_admission(&loaded)?;
+    let idempotency = store.as_ref().and_then(|store| store.idempotency.clone());
     let async_retention = idempotency.as_ref().map(|(_, retention)| *retention);
     let facade_idempotency = idempotency.as_ref().map(|(store, _)| store.clone());
-    let mut readiness_requirements = Requirements::journal();
-    let payments_router = match payments {
-        Some(payments) => {
-            readiness_requirements.extend(payments.requirements());
-            Some(payments.into_router(journal.clone()).await?)
-        }
-        None => None,
-    };
     let address: SocketAddr = loaded.runtime.listener.bind.0;
     let listener = TcpListener::bind(address)
         .await
@@ -1591,7 +1662,8 @@ async fn run_facade(
         readiness_requirements,
         effective_contract,
         authenticator,
-        journal,
+        audit,
+        database: store.map(|store| store.runtime),
         idempotency: facade_idempotency,
         artifact_digest,
         async_retention,
@@ -1627,25 +1699,28 @@ async fn run_facade(
     };
     let metrics_serving = async move { tolerate_metrics_shutdown_timeout(metrics_serving.await) };
     let server = async move { tokio::try_join!(serving, metrics_serving).map(|_| ()) };
-    let journal_sweep = sweep_journal_events(
-        journal_sweep_pool,
-        journal_window,
-        Arc::clone(&metrics),
-        shutdown_receiver.clone(),
-    );
     let sweeper = async move {
         match idempotency {
-            Some((store, retention)) => tokio::try_join!(
-                journal_sweep,
+            Some((store, retention)) => {
                 sweep_idempotency_responses(
                     store,
                     retention_cadence(retention),
                     Arc::clone(&metrics),
                     shutdown_receiver,
-                ),
-            )
-            .map(|_| ()),
-            None => journal_sweep.await,
+                )
+                .await
+            }
+            // A deployment with nothing to sweep still supervises until
+            // shutdown, so its end never reads as a stopped sweep.
+            None => {
+                let mut stopping = shutdown_receiver;
+                while !*stopping.borrow() {
+                    if stopping.changed().await.is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            }
         }
     };
     tokio::pin!(server);
@@ -1848,7 +1923,7 @@ pub(crate) mod tests {
                 }
             }},
             "allowedPrivateCidrs": ["10.0.0.0/8"],
-            "audit": {"retentionDays": 90}
+            "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
         });
         runtime["oidc"]["issuers"][staff_id]
             .as_object_mut()
@@ -2195,7 +2270,7 @@ endpoints: []
 listener: {bind: '127.0.0.1:8080'}
 database: {runtimeUrlRef: 'secret:env/DB', migrationUrlRef: 'secret:env/DB'}
 allowedPrivateCidrs: ['10.0.0.0/8']
-audit: {retentionDays: 90}
+audit: {hashKeyRef: 'secret:env/AUDIT_KEY', destination: stdout}
 ";
 
     fn startup_runtime(oidc: &str) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -2307,43 +2382,6 @@ authentication:
             source: registry_platform_config::PostureSource::Flag,
         };
         assert!(load_serve_configuration(&file, None, declared).is_ok());
-    }
-
-    #[tokio::test]
-    async fn journal_caller_reference_keeps_the_single_issuer_subject() {
-        let (auth, staff, _) = issuer_fixture(serde_json::json!({}), false).await;
-        let token = issuer_token(&staff, "at+jwt", STAFF_ISSUER, serde_json::json!({}));
-        let caller = auth.authenticate(&token).await.unwrap();
-        assert_eq!(auth.journal_reference(&caller), "subject");
-    }
-
-    #[tokio::test]
-    async fn journal_caller_references_depend_on_issuer_urls_instead_of_entry_ids() {
-        use serde_json::json;
-
-        let (auth, staff, partner) = issuer_fixture(json!({}), true).await;
-        let staff_token = issuer_token(&staff, "at+jwt", STAFF_ISSUER, json!({}));
-        let partner_token = issuer_token(
-            &partner,
-            "at+jwt",
-            PARTNER_ISSUER,
-            json!({"scp": "records.read"}),
-        );
-        async fn references(auth: &Authenticator, first: &str, second: &str) -> [String; 2] {
-            [
-                auth.journal_reference(&auth.authenticate(first).await.unwrap()),
-                auth.journal_reference(&auth.authenticate(second).await.unwrap()),
-            ]
-        }
-        let original = references(&auth, &staff_token, &partner_token).await;
-        assert_ne!(original[0], original[1]);
-
-        let renamed =
-            issuer_fixture_with_ids(json!({}), true, ["alpha", "zulu"], [&staff, &partner]).await;
-        assert_eq!(
-            references(&renamed, &staff_token, &partner_token).await,
-            original
-        );
     }
 
     #[test]
@@ -2485,7 +2523,7 @@ authentication:
                 "allowedClients": ["coordinator"]
             }}},
             "allowedPrivateCidrs": ["10.0.0.0/8"],
-            "audit": {"retentionDays": 90}
+            "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
         }))
     }
 
@@ -2506,10 +2544,10 @@ authentication:
     fn loopback_database_transport_refuses_a_tls_only_url() {
         use registry_platform_config::{DatabaseMember, DatabaseTransport, Gated};
         let mut runtime = static_key_runtime();
-        runtime.database.transport =
+        runtime.database.as_mut().unwrap().transport =
             Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap());
         let error = driver_config(
-            &runtime.database,
+            runtime.database.as_ref().unwrap(),
             "postgresql://test@127.0.0.1/registry?sslmode=require",
             None,
             DatabaseMember::RuntimeUrl,
@@ -2535,13 +2573,13 @@ authentication:
         let resolver =
             SecretResolver::new([registry_platform_config::SecretProvider::File], root).unwrap();
         let mut runtime = static_key_runtime();
-        runtime.database.transport = Some(
+        runtime.database.as_mut().unwrap().transport = Some(
             registry_platform_config::Gated::everywhere(
                 registry_platform_config::DatabaseTransport::LoopbackPlaintext,
             )
             .unwrap(),
         );
-        let error = pool(&runtime.database, &resolver, false, None)
+        let error = pool(runtime.database.as_ref().unwrap(), &resolver, false, None)
             .expect_err("loopback plaintext must refuse the private host");
         assert!(
             error
@@ -2553,7 +2591,7 @@ authentication:
 
     #[test]
     fn verify_full_reaches_the_verified_tls_pool() {
-        let config = static_key_runtime().database;
+        let config = static_key_runtime().database.unwrap();
         let (postgres, tls) = driver_config(
             &config,
             "postgresql://app@db.example/registry?sslmode=verify-full",
@@ -2581,14 +2619,14 @@ authentication:
             ])
         };
         let mut runtime = static_key_runtime();
-        runtime.database.transport = Some(
+        runtime.database.as_mut().unwrap().transport = Some(
             registry_platform_config::Gated::everywhere(
                 registry_platform_config::DatabaseTransport::LoopbackPlaintext,
             )
             .unwrap(),
         );
         let (postgres, verified_tls) = driver_config(
-            &runtime.database,
+            runtime.database.as_ref().unwrap(),
             "postgresql://app@localhost:5433/adapter",
             None,
             registry_platform_config::DatabaseMember::RuntimeUrl,
@@ -2832,9 +2870,6 @@ authentication:
 
     #[test]
     fn runtime_requirements_follow_the_deployment_feature_set() {
-        const JOURNAL: (&str, &[&str]) =
-            ("adapter_journal_events", &["INSERT", "SELECT", "DELETE"]);
-        const LEDGER: (&str, &[&str]) = ("adapter_schema_migrations", &["SELECT"]);
         const ENTRIES: (&str, &[&str]) = (
             "adapter_idempotency_entries",
             &["SELECT", "INSERT", "UPDATE", "DELETE"],
@@ -2849,18 +2884,15 @@ authentication:
         );
         const BINDINGS: (&str, &[&str]) =
             ("adapter_idempotency_resume_bindings", &["SELECT", "INSERT"]);
-        assert_eq!(runtime_requirements(false, false, false), [JOURNAL, LEDGER]);
-        assert_eq!(
-            runtime_requirements(true, false, false),
-            [JOURNAL, LEDGER, ENTRIES, RESUMES]
-        );
+        assert!(runtime_requirements(false, false, false).is_empty());
+        assert_eq!(runtime_requirements(true, false, false), [ENTRIES, RESUMES]);
         assert_eq!(
             runtime_requirements(true, true, false),
-            [JOURNAL, LEDGER, ENTRIES, RESUMES, ARTIFACTS]
+            [ENTRIES, RESUMES, ARTIFACTS]
         );
         assert_eq!(
             runtime_requirements(true, true, true),
-            [JOURNAL, LEDGER, ENTRIES, RESUMES, ARTIFACTS, BINDINGS]
+            [ENTRIES, RESUMES, ARTIFACTS, BINDINGS]
         );
         assert!(runtime_requirements(true, true, true)
             .iter()
@@ -3064,7 +3096,7 @@ authentication:
         let sweep_metrics = Arc::new(Metrics::default());
         let sweeping = tokio::spawn(
             sweep_on_cadence(
-                "journal",
+                "idempotency response",
                 cadence,
                 10,
                 Arc::clone(&sweep_metrics),
@@ -3108,7 +3140,8 @@ authentication:
             sweep_metrics
                 .render()
                 .lines()
-                .any(|line| line == "adapter_retention_sweep_failures_total{store=\"journal\"} 2"),
+                .any(|line| line
+                    == "adapter_retention_sweep_failures_total{store=\"idempotency\"} 2"),
             "the two failed batches are counted by store"
         );
         let logged = String::from_utf8(log.0.lock().expect("the log is not poisoned").clone())
@@ -3118,28 +3151,11 @@ authentication:
             .filter(|line| {
                 line.contains("ERROR")
                     && line.contains("retention sweep failed; retrying at the next tick")
-                    && line.contains("store=\"journal\"")
+                    && line.contains("store=\"idempotency response\"")
                     && line.contains("connection refused")
             })
             .count();
         assert_eq!(failures, 2, "{logged}");
-    }
-
-    #[test]
-    fn audit_retention_days_become_the_journal_retention_window() {
-        assert_eq!(journal_retention(1), Duration::from_secs(24 * 60 * 60));
-        assert_eq!(
-            journal_retention(90),
-            Duration::from_secs(90 * 24 * 60 * 60)
-        );
-        assert_eq!(
-            journal_retention(3_650),
-            Duration::from_secs(3_650 * 24 * 60 * 60)
-        );
-        assert_eq!(
-            retention_cadence(journal_retention(1)),
-            Duration::from_secs(60)
-        );
     }
 
     #[test]

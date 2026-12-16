@@ -532,20 +532,12 @@ pub async fn run_only(
         provider_pack_paths,
     )
     .await?;
-    let pool = crate::serve::pool(
-        &runtime.database,
-        &resolver,
-        false,
-        loaded.development.as_ref(),
-    )?;
+    let database = crate::serve::required_database(&runtime, false, true)?
+        .ok_or_else(|| refused("the payment module requires a database"))?;
+    let pool = crate::serve::pool(database, &resolver, false, loaded.development.as_ref())?;
     let requirements = Arc::new(prepared.requirements());
     {
-        let migration = crate::serve::pool(
-            &runtime.database,
-            &resolver,
-            true,
-            loaded.development.as_ref(),
-        )?;
+        let migration = crate::serve::pool(database, &resolver, true, loaded.development.as_ref())?;
         let mut client = migration
             .get()
             .await
@@ -564,7 +556,8 @@ pub async fn run_only(
         let posture = Arc::clone(&posture);
         let stopped = stopped.clone();
         async move {
-            crate::facade::readiness_response(&posture, &stopped, &pool, false, &requirements).await
+            crate::facade::readiness_response(&posture, &stopped, Some(&pool), None, &requirements)
+                .await
         }
     }));
     let router = prepared
@@ -1614,7 +1607,7 @@ mod tests {
                 "allowedClients": ["coordinator"]
             }}},
             "allowedPrivateCidrs": ["10.0.0.0/8"],
-            "audit": {"retentionDays": 90}
+            "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
         }));
         crate::serve::authenticator(&runtime, &resolver)
             .await

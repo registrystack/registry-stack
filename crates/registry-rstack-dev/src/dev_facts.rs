@@ -808,7 +808,7 @@ fn runtime_for_facts(
                 "apiVersion": version, "kind": kind, "id": "dev-facts", "endpoints": endpoints,
                 "allowedPrivateCidrs": ["10.0.0.1/32"], "listener": {"bind": "127.0.0.1:1"},
                 "database": database, "secretProviders": secret_providers, "oidc": issuer_set(oidc),
-                "audit": {"retentionDays": 1}, "idempotency": {"responseRetentionSeconds": 3600},
+                "audit": audit, "idempotency": {"responseRetentionSeconds": 3600},
                 "cursorKeyRef": "secret:file/cursor-key",
             }));
         }
@@ -1577,6 +1577,33 @@ mod tests {
         );
         plan.people.get_mut("worker").unwrap().subject = "unlisted".to_owned();
         assert!(coordinator_profiles_for_run(&runtime, &plan).is_err());
+    }
+
+    #[test]
+    fn adapter_facts_audit_through_the_shared_writer_block() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("runtime.example.yaml"), "endpoints: []\n").unwrap();
+        let plan: ProductPlan = serde_json::from_value(json!({
+            "product": "adapter", "project": ".", "audience": "urn:adapter",
+        }))
+        .unwrap();
+        let config = runtime_for_facts(
+            &plan,
+            root.path(),
+            root.path(),
+            &root.path().join("package"),
+            "https://issuer.example.test",
+            &BTreeSet::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            config["audit"]["hashKeyRef"], "secret:file/audit-key",
+            "{config}"
+        );
+        assert_eq!(config["audit"]["destination"], "file", "{config}");
+        assert!(config["audit"]["path"].is_string(), "{config}");
+        assert!(config["audit"].get("retentionDays").is_none(), "{config}");
     }
 
     #[test]

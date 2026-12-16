@@ -15,10 +15,14 @@
 
 use crate::auth::{CredentialPlacement, MtlsIdentity, RuntimeCredential};
 use crate::job::MAXIMUM_JOB_RESPONSE_BYTES;
+use registry_platform_audit::{
+    AuditDestination, AuditDestinationError, AuditDestinationKind, MAX_AUDIT_RETAIN_DAYS,
+    MIN_AUDIT_ROTATE_BYTES,
+};
 use registry_platform_config::{
-    CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientList,
-    DatabaseConfig, ListenerConfig, MetricsListenerConfig, RemovedKey, SecretProvidersConfig,
-    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
+    AuditKeyConfig, CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
+    ClientList, DatabaseConfig, ListenerConfig, MetricsListenerConfig, RemovedKey,
+    SecretProvidersConfig, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 use registry_platform_yaml::{
     BoundedU64, ExternalId, LocalId, SecretReference, UniqueIdList, UniqueList, Url,
@@ -366,13 +370,50 @@ pub struct AdapterAuthentication {
     pub call_context: CallContextVerifierConfig,
 }
 
-/// The audit journal's retention, bounded by the platform access-log window.
+/// The audit journal: where the platform audit writer appends its entries
+/// and the key its keyed references use. The members and their meaning are
+/// the ones every Registry Stack runtime writes under `audit`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AuditRetention {
-    /// Days a journal row is retained.
-    pub retention_days: registry_platform_yaml::BoundedU32<1, 3_650>,
+pub struct AdapterAudit {
+    /// The secret keying the audit journal's references, `hashKeyRef`.
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/audit-key"))]
+    #[cfg_attr(feature = "schema", schemars(flatten))]
+    pub key: AuditKeyConfig,
+    /// `file` (the default) writes a durable, rotated JSON Lines file at
+    /// `path`; `stdout` writes one JSON line per entry to standard output.
+    #[serde(default)]
+    pub destination: AuditDestinationKind,
+    /// Absolute path of the active audit file. Required for, and accepted
+    /// only with, the `file` destination; omitted with `stdout`.
+    #[serde(default)]
+    pub path: Option<std::path::PathBuf>,
+    /// Size in bytes at which the active file rotates, accepted only with the
+    /// `file` destination. Omitted, the file rotates at 100 MiB.
+    #[serde(default)]
+    pub rotate_bytes: Option<BoundedU64<{ MIN_AUDIT_ROTATE_BYTES }, { u32::MAX as u64 }>>,
+    /// Days a rotated file is retained, accepted only with the `file`
+    /// destination. Omitted, a rotated file is retained for 90 days.
+    #[serde(default)]
+    pub retention_days: Option<registry_platform_yaml::BoundedU32<1, { MAX_AUDIT_RETAIN_DAYS }>>,
+}
+
+impl AdapterAudit {
+    /// The destination these settings name, with the shared defaults.
+    ///
+    /// # Errors
+    ///
+    /// The shared destination refusals: a `file` destination without an
+    /// absolute `path`, or a file-only member beside `stdout`.
+    pub fn destination(&self) -> Result<AuditDestination, AuditDestinationError> {
+        AuditDestination::from_settings(
+            self.destination,
+            self.path.clone(),
+            self.rotate_bytes.map(|bytes| bytes.get()),
+            self.retention_days.map(|days| days.get()),
+        )
+    }
 }
 
 /// Exact write-response custody in the idempotency store.
@@ -452,16 +493,20 @@ pub struct AdapterRuntimeConfig {
         deserialize_with = "checked_metrics_listener"
     )]
     pub metrics_listener: Option<MetricsListenerConfig>,
-    /// The PostgreSQL connections, from the platform shared block.
-    pub database: DatabaseConfig,
+    /// The PostgreSQL connections, from the platform shared block. Required
+    /// only when the deployment keeps state: a served write's idempotency
+    /// custody, asynchronous and resumable writes, or the payment module. A
+    /// project that serves only reads omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<DatabaseConfig>,
     /// The OIDC issuer set that authenticates facade and payment callers.
     /// All entries name the audience the effective contract publishes.
     pub oidc: AdapterOidc,
     /// Omit this block when no Session call context verifier is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication: Option<AdapterAuthentication>,
-    /// The journal retention.
-    pub audit: AuditRetention,
+    /// The audit journal's destination and key.
+    pub audit: AdapterAudit,
     /// Exact write-response custody. A read-only deployment may omit this;
     /// startup refuses a served write without an explicit operator choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -723,6 +768,16 @@ fn removed_key_tables_partition_shared_job_and_facade_keys() {
 }
 
 #[cfg(test)]
+pub(crate) fn test_audit() -> AdapterAudit {
+    serde_json::from_value(serde_json::json!({
+        "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" },
+        "path": "/var/lib/registry-adapter/audit.jsonl",
+        "retentionDays": 90
+    }))
+    .expect("audit")
+}
+
+#[cfg(test)]
 pub(crate) fn test_oidc(issuer: &str) -> AdapterOidc {
     serde_json::from_value(serde_json::json!({
         "registry-platform-yaml/shared-block/oidc-issuers": {
@@ -925,10 +980,7 @@ mod tests {
             .expect("database"),
             oidc: test_oidc("https://issuer.example.invalid"),
             authentication: None,
-            audit: AuditRetention {
-                retention_days: registry_platform_yaml::BoundedU32::<1, 3_650>::new(90)
-                    .expect("retention"),
-            },
+            audit: test_audit(),
             idempotency: Some(IdempotencyRetention {
                 response_retention_seconds:
                     registry_platform_yaml::BoundedU64::<1, 31_536_000>::new(86_400)
@@ -962,7 +1014,7 @@ mod tests {
                     "migrationUrlRef": "secret:env/DB_MIGRATION"
                 }},
                 "oidc": {{"registry-platform-yaml/shared-block/oidc-issuers": {{"issuers": {{"primary": {{"registry-platform-yaml/shared-block/oidc-issuer-core": {{"registry-platform-yaml/shared-block/oidc-issuer": {{"issuer": "https://issuer.example.invalid", "audience": "case-api"}}, "allowedClients": ["case-portal"]}}}}}}}}}},
-                "audit": {{ "retentionDays": 90 }},
+                "audit": {{ "registry-platform-yaml/shared-block/audit-key": {{ "hashKeyRef": "secret:env/AUDIT_KEY" }}, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }},
                 "idempotency": {{ "responseRetentionSeconds": 86400 }}
             }}"#,
             serde_json::to_string(&binding()).expect("binding json"),
@@ -1075,7 +1127,7 @@ authentication:
                 "migrationUrlRef": "secret:env/DB_MIGRATION"
             },
             "oidc": {"registry-platform-yaml/shared-block/oidc-issuers": {"issuers": {"primary": {"registry-platform-yaml/shared-block/oidc-issuer-core": {"registry-platform-yaml/shared-block/oidc-issuer": {"issuer": "https://issuer.example.invalid", "audience": "case-api"}, "allowedClients": ["case-portal"]}}}}},
-            "audit": { "retentionDays": 90 }
+            "audit": { "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" }, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }
         });
 
         let omitted: AdapterRuntimeConfig =
@@ -1105,20 +1157,70 @@ authentication:
                 "migrationUrlRef": "secret:env/DB_MIGRATION"
             },
             "oidc": {"registry-platform-yaml/shared-block/oidc-issuers": {"issuers": {"primary": {"registry-platform-yaml/shared-block/oidc-issuer-core": {"registry-platform-yaml/shared-block/oidc-issuer": {"issuer": "https://issuer.example.invalid", "audience": "case-api"}, "allowedClients": ["case-portal"]}}}}},
-            "audit": { "retentionDays": 90 }
+            "audit": { "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" }, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }
         }"#;
         let read = serde_json::from_str::<AdapterRuntimeConfig>(base).expect("read-only config");
         assert!(read.idempotency.is_none());
 
         for seconds in [0_u64, 31_536_001] {
             let with_retention = base.replace(
-                r#""audit": { "retentionDays": 90 }"#,
+                r#""audit": { "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" }, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }"#,
                 &format!(
-                    r#""audit": {{ "retentionDays": 90 }}, "idempotency": {{ "responseRetentionSeconds": {seconds} }}"#
+                    r#""audit": {{ "registry-platform-yaml/shared-block/audit-key": {{ "hashKeyRef": "secret:env/AUDIT_KEY" }}, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }}, "idempotency": {{ "responseRetentionSeconds": {seconds} }}"#
                 ),
             );
             assert!(serde_json::from_str::<AdapterRuntimeConfig>(&with_retention).is_err());
         }
+    }
+
+    #[test]
+    fn a_read_only_deployment_omits_the_database_and_names_its_audit_destination() {
+        let mut base = serde_json::json!({
+            "id": "case-deployment",
+            "endpoints": [],
+            "allowedPrivateCidrs": ["10.0.0.0/8"],
+            "listener": { "bind": "127.0.0.1:8080" },
+            "oidc": {"registry-platform-yaml/shared-block/oidc-issuers": {"issuers": {"primary": {"registry-platform-yaml/shared-block/oidc-issuer-core": {"registry-platform-yaml/shared-block/oidc-issuer": {"issuer": "https://issuer.example.invalid", "audience": "case-api"}, "allowedClients": ["case-portal"]}}}}},
+            "audit": {
+                "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" },
+                "path": "/var/lib/registry-adapter/audit.jsonl"
+            }
+        });
+        let read: AdapterRuntimeConfig =
+            serde_json::from_value(base.clone()).expect("a read-only deployment needs no database");
+        assert!(read.database.is_none());
+        let AuditDestination::File(file) = read.audit.destination().expect("file destination")
+        else {
+            panic!("the default destination is a file");
+        };
+        assert_eq!(
+            file.path(),
+            std::path::Path::new("/var/lib/registry-adapter/audit.jsonl")
+        );
+        assert_eq!(file.retain_days(), 90);
+
+        base["audit"] = serde_json::json!({
+            "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" },
+            "destination": "stdout"
+        });
+        let read: AdapterRuntimeConfig = serde_json::from_value(base.clone()).expect("stdout");
+        assert!(matches!(
+            read.audit.destination(),
+            Ok(AuditDestination::Stdout)
+        ));
+
+        // A file-only member beside stdout, a file without a path, and an
+        // audit block without its key are each refused.
+        base["audit"]["retentionDays"] = serde_json::json!(30);
+        let read: AdapterRuntimeConfig = serde_json::from_value(base.clone()).expect("read");
+        assert!(read.audit.destination().is_err());
+        base["audit"] = serde_json::json!({
+            "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" }
+        });
+        let read: AdapterRuntimeConfig = serde_json::from_value(base.clone()).expect("read");
+        assert!(read.audit.destination().is_err());
+        base["audit"] = serde_json::json!({ "retentionDays": 90 });
+        assert!(serde_json::from_value::<AdapterRuntimeConfig>(base).is_err());
     }
 
     /// A trust profile is keyed by a local identifier: a key outside the
@@ -1140,7 +1242,7 @@ authentication:
                     "migrationUrlRef": "secret:env/DB_MIGRATION"
                 },
                 "oidc": {"registry-platform-yaml/shared-block/oidc-issuers": {"issuers": {"primary": {"registry-platform-yaml/shared-block/oidc-issuer-core": {"registry-platform-yaml/shared-block/oidc-issuer": {"issuer": "https://issuer.example.invalid", "audience": "case-api"}, "allowedClients": ["case-portal"]}}}}},
-                "audit": { "retentionDays": 90 }
+                "audit": { "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" }, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }
             }"#;
         assert!(serde_json::from_str::<AdapterRuntimeConfig>(json).is_err());
     }
@@ -1166,7 +1268,7 @@ authentication:
                     "migrationUrlRef": "secret:env/DB_MIGRATION"
                 },
                 "oidc": {"registry-platform-yaml/shared-block/oidc-issuers": {"issuers": {"primary": {"registry-platform-yaml/shared-block/oidc-issuer-core": {"registry-platform-yaml/shared-block/oidc-issuer": {"issuer": "https://issuer.example.invalid", "audience": "case-api"}, "allowedClients": ["case-portal"]}}}}},
-                "audit": { "retentionDays": 90 }
+                "audit": { "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" }, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }
             }"#;
         let json = |cidrs: &str| {
             head.replace(
@@ -1248,7 +1350,7 @@ authentication:
             r#""database": { "runtimeUrlRef": "secret:env/DB_RUNTIME", "migrationUrlRef": "secret:env/DB_MIGRATION" }"#,
             r#""oidc": { "issuer": "https://issuer.example.invalid", "audience": "case-api" }"#,
             r#""allowedClients": ["case-portal"]"#,
-            r#""audit": { "retentionDays": 90 }"#,
+            r#""audit": { "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" }, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }"#,
             r#""idempotency": { "responseRetentionSeconds": 86400 }"#,
             r#""cursorKeyRef": "secret:env/CURSOR_KEY""#,
         ];
@@ -1279,7 +1381,7 @@ authentication:
                     "migrationUrlRef": "secret:env/DB_MIGRATION"
                 },
                 "oidc": {"registry-platform-yaml/shared-block/oidc-issuers": {"issuers": {"primary": {"registry-platform-yaml/shared-block/oidc-issuer-core": {"registry-platform-yaml/shared-block/oidc-issuer": {"issuer": "https://issuer.example.invalid", "audience": "case-api"}, "allowedClients": ["case-portal"]}}}}},
-                "audit": { "retentionDays": 90 }
+                "audit": { "registry-platform-yaml/shared-block/audit-key": { "hashKeyRef": "secret:env/AUDIT_KEY" }, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }
             }"#;
         let alone = r#"{
                 "id": "case-deployment",
@@ -1387,7 +1489,7 @@ authentication:
                         "migrationUrlRef": "secret:env/DB_MIGRATION"
                     }},
                     "oidc": {{"registry-platform-yaml/shared-block/oidc-issuers": {{"issuers": {{"primary": {{"registry-platform-yaml/shared-block/oidc-issuer-core": {{"registry-platform-yaml/shared-block/oidc-issuer": {{"issuer": "https://issuer.example.invalid", "audience": "case-api"}}, "allowedClients": ["case-portal"]}}}}}}}}}},
-                    "audit": {{ "retentionDays": 90 }}
+                    "audit": {{ "registry-platform-yaml/shared-block/audit-key": {{ "hashKeyRef": "secret:env/AUDIT_KEY" }}, "path": "/var/lib/registry-adapter/audit.jsonl", "retentionDays": 90 }}
                 }}"#
             )
         };

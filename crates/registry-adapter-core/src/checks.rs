@@ -7338,8 +7338,8 @@ mod tests {
         ToParameters, ToStep, ValidateStep, When,
     };
     use crate::runtime::{
-        AdapterRuntimeConfig, AuditRetention, Cidr, EndpointBinding, IdempotencyRetention,
-        OutboundTls, TrustProfile,
+        AdapterRuntimeConfig, Cidr, EndpointBinding, IdempotencyRetention, OutboundTls,
+        TrustProfile,
     };
     use registry_platform_yaml::Url;
     use registry_platform_yaml::{
@@ -13879,9 +13879,7 @@ mod tests {
             .expect("database"),
             oidc: crate::runtime::test_oidc("https://issuer.example.invalid"),
             authentication: None,
-            audit: AuditRetention {
-                retention_days: BoundedU32::<1, 3_650>::new(90).expect("retention"),
-            },
+            audit: crate::runtime::test_audit(),
             cursor_key_ref: None,
             previous_cursor_key_ref: None,
             cursor_ttl_seconds: None,
@@ -14237,7 +14235,7 @@ oidc:
   issuers:
     primary: {{issuer: 'http://127.0.0.1:8082', audience: case-api, allowedClients: [portal]}}
 allowedPrivateCidrs: [10.0.0.0/8]
-audit: {{retentionDays: 90}}
+audit: {{hashKeyRef: 'secret:env/AUDIT_KEY', path: /var/lib/registry-adapter/audit/audit.jsonl}}
 ",
             envelope.api_version, envelope.kind
         );

@@ -2030,7 +2030,7 @@ database:
 oidc:
   issuers:
     primary: {issuer: 'https://issuer.example.invalid', audience: case-api, allowedClients: [case-portal]}
-audit: {retentionDays: 90}
+audit: {hashKeyRef: 'secret:env/AUDIT_KEY', path: /var/lib/registry-adapter/audit/audit.jsonl}
 sources: {file: {}}
 "#;
         let loader = registry_platform_config::RuntimeConfigLoader::new(

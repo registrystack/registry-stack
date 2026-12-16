@@ -139,21 +139,21 @@ fn partial_upstream_response() -> Response {
     )
 }
 
-async fn journal_exchange_ids(served: &Served) -> Vec<String> {
-    let (client, connection) = tokio_postgres::connect(&served.database, tokio_postgres::NoTls)
-        .await
-        .expect("connect to the served journal schema");
-    tokio::spawn(connection);
-    client
-        .query(
-            "SELECT DISTINCT exchange_id FROM adapter_journal_events ORDER BY exchange_id",
-            &[],
-        )
-        .await
-        .expect("read physical journal attempt ids")
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect()
+/// Every exchange id the audit journal holds, sorted and deduplicated.
+fn journal_exchange_ids(served: &Served) -> Vec<String> {
+    let mut ids: Vec<String> = served
+        .audit_entries()
+        .iter()
+        .map(|entry| {
+            entry["correlation"]
+                .as_str()
+                .expect("a correlation")
+                .to_owned()
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 async fn idempotency_rows(served: &Served) -> Vec<(String, bool)> {
@@ -341,7 +341,7 @@ async fn replay_preserves_one_response_id_across_header_and_custom_body() {
         2,
         "the two replays make no additional source effects"
     );
-    let journal_ids = journal_exchange_ids(&served).await;
+    let journal_ids = journal_exchange_ids(&served);
     assert_eq!(journal_ids.len(), 4, "each physical attempt has a fresh id");
     assert!(journal_ids.contains(&success.request_id));
     assert!(journal_ids.contains(&problem.request_id));
@@ -519,7 +519,7 @@ async fn a_failure_after_the_source_send_is_recorded_and_replayed_without_a_fres
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_terminal_transaction_failure_records_no_false_completion_and_never_reexecutes() {
+async fn a_custody_commit_failure_records_no_false_completion_and_never_reexecutes() {
     let upstream = UpstreamDouble::start();
     upstream.respond_with(vec![accepted_upstream_response()]);
     upstream.delay_answers(Duration::from_millis(700));
@@ -543,13 +543,19 @@ async fn a_terminal_transaction_failure_records_no_false_completion_and_never_re
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // The response custody table disappears while the source answers, so
+    // the terminal custody transaction cannot commit.
     served
-        .execute_sql("ALTER TABLE adapter_journal_events RENAME TO adapter_journal_broken")
+        .execute_sql(
+            "ALTER TABLE adapter_idempotency_entries RENAME TO adapter_idempotency_entries_broken",
+        )
         .await;
     let first = first.await.expect("first caller completes");
     assert_eq!(first.0, 500, "{}", String::from_utf8_lossy(&first.1));
     served
-        .execute_sql("ALTER TABLE adapter_journal_broken RENAME TO adapter_journal_events")
+        .execute_sql(
+            "ALTER TABLE adapter_idempotency_entries_broken RENAME TO adapter_idempotency_entries",
+        )
         .await;
 
     let early = raw_post_response(
@@ -608,6 +614,87 @@ async fn a_terminal_transaction_failure_records_no_false_completion_and_never_re
             .iter()
             .all(|kind| kind != "exchangeCompleted"),
         "a rolled-back terminal transaction leaves no false completion"
+    );
+    // The attempt whose custody did not commit is answered `unfinished`.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let unfinished = served.audit_entries().iter().any(|entry| {
+            entry["phase"] == "response" && entry["record"]["outcome"] == "unfinished"
+        });
+        if unfinished {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the failed attempt was never answered unfinished: {:#?}",
+            served.audit_entries()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The stored response commits before the final audit entry. An audit
+/// failure between the two answers the caller 500 and leaves the attempt
+/// without a completion entry, as a crash there would. The committed
+/// response still holds the key: a restarted Adapter replays it and never
+/// sends again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audit_failure_after_custody_commits_is_replayed_after_restart_without_a_fresh_send() {
+    let upstream = UpstreamDouble::start();
+    upstream.respond_with(vec![accepted_upstream_response()]);
+    upstream.delay_answers(Duration::from_millis(700));
+    let served = std::sync::Arc::new(Served::start(&upstream.url("")).await);
+    let token = served.token("records.write");
+    let request = accepted_record("2026-03-01T12:00:00.000");
+
+    let first = {
+        let served = std::sync::Arc::clone(&served);
+        let token = token.clone();
+        let request = request.clone();
+        tokio::task::spawn_blocking(move || {
+            raw_post(&served, &token, "create-person-audit-failure", &request)
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while upstream.request_count() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the write never reached the source"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    served.break_audit();
+    let first = first.await.expect("first caller completes");
+    assert_eq!(first.0, 500, "{}", String::from_utf8_lossy(&first.1));
+    assert_eq!(
+        idempotency_rows(&served).await,
+        vec![("completed".to_owned(), false)],
+        "custody committed the stored response before the audit entry failed"
+    );
+    let moved = served.audit_path.with_extension("jsonl.moved");
+    let recorded = std::fs::read_to_string(&moved).expect("read the moved audit file");
+    assert!(recorded.contains("\"phase\":\"request\""), "{recorded}");
+    assert!(
+        !recorded.contains("exchangeCompleted"),
+        "no completion entry reached the journal: {recorded}"
+    );
+
+    let database = served.database.clone();
+    drop(served);
+    let restarted = Served::start_for_deployment(
+        &upstream.url(""),
+        &Served::example_project(),
+        "dhis2-tracker-test",
+        Some(&database),
+    )
+    .await;
+    let token = restarted.token("records.write");
+    let replay = raw_post(&restarted, &token, "create-person-audit-failure", &request);
+    assert_eq!(replay.0, 201, "{}", String::from_utf8_lossy(&replay.1));
+    assert_eq!(
+        upstream.request_count(),
+        1,
+        "the committed response replays without a fresh send"
     );
 }
 

@@ -17,7 +17,7 @@ fn fixture(directory: &Path, second: bool) {
     std::fs::write(
         directory.join("runtime.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1\nkind: AdapterRuntimeConfig\nid: facts-test\nendpoints: []\nlistener: {{bind: '127.0.0.1:8080'}}\ndatabase: {{runtimeUrlRef: 'secret:env/DB', migrationUrlRef: 'secret:env/DB'}}\nallowedPrivateCidrs: ['10.0.0.0/8']\naudit: {{retentionDays: 90}}\noidc:\n  issuers:\n    primary: {{issuer: 'https://primary.example.test', audience: urn:registry:adapter-api, allowedClients: [coordinator-payments], scopeClaim: adapter_scopes}}\n{entries}"
+            "apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1\nkind: AdapterRuntimeConfig\nid: facts-test\nendpoints: []\nlistener: {{bind: '127.0.0.1:8080'}}\ndatabase: {{runtimeUrlRef: 'secret:env/DB', migrationUrlRef: 'secret:env/DB'}}\nallowedPrivateCidrs: ['10.0.0.0/8']\naudit: {{hashKeyRef: 'secret:env/AUDIT_KEY', destination: stdout}}\noidc:\n  issuers:\n    primary: {{issuer: 'https://primary.example.test', audience: urn:registry:adapter-api, allowedClients: [coordinator-payments], scopeClaim: adapter_scopes}}\n{entries}"
         ),
     )
     .unwrap();

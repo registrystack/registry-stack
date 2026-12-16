@@ -189,7 +189,7 @@ rows:
 - concept: Event Notifier
   reference: '`manual/event-notifier.html`'
   form: The audit journal's event kinds
-  divergence: Synchronous, value-free, before the response
+  divergence: Synchronous and value-free, through the shared platform audit writer. A durable request entry precedes any source call, and a response entry precedes the response
   inc: 1
 - concept: '`file` (job source) `[ingestion]`'
   reference: '`components/next/file-component.html`'

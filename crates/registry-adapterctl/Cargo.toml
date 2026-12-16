@@ -40,6 +40,7 @@ registry-adapter = { workspace = true, features = ["job-file", "job-postgres", "
 registry-adapter-core = { workspace = true, features = ["schema"] }
 registry-cli-report.workspace = true
 registry-payment-mifos-connector.workspace = true
+registry-platform-audit.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-config = { workspace = true, features = ["schema"] }
 registry-platform-httputil.workspace = true

@@ -402,7 +402,8 @@ oidc:
       allowedClients: [{allowed_clients}]
 allowedPrivateCidrs: [10.0.0.0/8]
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/AUDIT_KEY
+  destination: stdout
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/CLOSURE_TEST_CURSOR_KEY

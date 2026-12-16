@@ -320,7 +320,8 @@ oidc:
 allowedPrivateCidrs:
   - 192.168.0.0/16
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/AUDIT_KEY
+  destination: stdout
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/EXPERIMENT_CURSOR_KEY
@@ -335,6 +336,10 @@ cursorKeyRef: secret:env/EXPERIMENT_CURSOR_KEY
             ("EXPERIMENT_DB_URL".to_owned(), database),
             ("EXPERIMENT_JWKS".to_owned(), jwks),
             ("EXPERIMENT_CURSOR_KEY".to_owned(), CURSOR_KEY.to_owned()),
+            (
+                "AUDIT_KEY".to_owned(),
+                "synthetic-audit-hash-key-0123456789abcdef".to_owned(),
+            ),
             (
                 "EXPERIMENT_OAUTH_CLIENT_ID".to_owned(),
                 OAUTH_CLIENT_ID.to_owned(),

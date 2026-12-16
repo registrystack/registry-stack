@@ -16,4 +16,7 @@ oidc:
       allowedClients: [coordinator-payments]
 allowedPrivateCidrs: [127.0.0.0/8]
 audit:
-  retentionDays: 90
+  # The audit journal: the key its keyed caller references use and the
+  # owner-only directory the durable, rotated JSON Lines file lives in.
+  hashKeyRef: secret:env/ADAPTER_AUDIT_HASH_KEY
+  path: /var/lib/registry-adapter/audit/audit.jsonl

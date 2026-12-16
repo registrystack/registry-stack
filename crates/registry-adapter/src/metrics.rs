@@ -68,7 +68,7 @@ const UPSTREAM_CLASSES: [ErrorClass; 11] = [
 
 /// The retention stores a sweep runs for, the closed label of
 /// `adapter_retention_sweep_failures_total`.
-const SWEEP_STORES: [&str; 3] = ["journal", "idempotency", "other"];
+const SWEEP_STORES: [&str; 2] = ["idempotency", "other"];
 
 /// The process's refusal recorder: one counter and one log budget for every
 /// listener of this process, the facade and the payment routes alike.
@@ -119,7 +119,7 @@ impl Default for Metrics {
             .expect(DECLARATION),
             journal_write_failures: CounterVec::new(
                 "adapter_journal_write_failures_total",
-                "Audit journal writes that failed, so the exchange answered an internal error.",
+                "Audit journal entries the writer refused, so the exchange answered an internal error.",
                 LabelSpace::closed_zero_filled(&[], &[&[]]).expect(DECLARATION),
             )
             .expect(DECLARATION),
@@ -156,7 +156,7 @@ impl Metrics {
         }
     }
 
-    /// Count one failed audit journal write.
+    /// Count one audit journal entry the writer refused.
     pub fn record_journal_write_failure(&self) {
         count(&self.journal_write_failures, &[]);
     }
@@ -164,7 +164,6 @@ impl Metrics {
     /// Count one failed retention sweep batch.
     pub fn record_sweep_failure(&self, store: &str) {
         let store = match store {
-            "journal" => "journal",
             "idempotency response" => "idempotency",
             _ => "other",
         };
@@ -399,16 +398,11 @@ mod tests {
         assert!(text_has(&metrics, "adapter_journal_write_failures_total 0"));
         metrics.record_journal_write_failure();
         metrics.record_sweep_failure("idempotency response");
-        metrics.record_sweep_failure("journal");
         metrics.record_sweep_failure("test");
         assert!(text_has(&metrics, "adapter_journal_write_failures_total 1"));
         assert!(text_has(
             &metrics,
             "adapter_retention_sweep_failures_total{store=\"idempotency\"} 1"
-        ));
-        assert!(text_has(
-            &metrics,
-            "adapter_retention_sweep_failures_total{store=\"journal\"} 1"
         ));
         assert!(text_has(
             &metrics,

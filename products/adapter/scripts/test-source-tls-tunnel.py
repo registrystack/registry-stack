@@ -162,7 +162,8 @@ oidc:
       audience: verify-demo
       allowedClients: [verify-client]
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/AUDIT_KEY
+  destination: stdout
 """)
     result = subprocess.run(
         [
