@@ -452,8 +452,10 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
         for code in [
             crate::problem::ProblemCode::RequestInvalid,
             crate::problem::ProblemCode::AccessProfileAmbiguous,
+            crate::problem::ProblemCode::CallContextInvalid,
             crate::problem::ProblemCode::RequestActingForInvalid,
             crate::problem::ProblemCode::RequestActingForNotApplicable,
+            crate::problem::ProblemCode::RequestActingForStatementNotAccepted,
         ] {
             assert_eq!(
                 bad_request[code.code()]["value"]["detail"],
@@ -466,12 +468,24 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
             bad_request.get("request.access-reason-required").is_none(),
             "{path} omits unreachable request.access-reason-required"
         );
+        assert!(
+            bad_request
+                .get("request.acting-for-statement-required")
+                .is_none(),
+            "{path} omits unreachable request.acting-for-statement-required"
+        );
+        assert!(
+            bad_request.get("call-context.required").is_none(),
+            "{path} omits unreachable call-context.required"
+        );
         assert_narrowed_problem_codes(
             &openapi["paths"][path]["post"]["responses"]["400"],
             &[
                 "access-profile.ambiguous",
+                "call-context.invalid",
                 "request.acting-for-invalid",
                 "request.acting-for-not-applicable",
+                "request.acting-for-statement-not-accepted",
                 "request.invalid",
             ],
             &format!("{path} 400 narrows code.enum"),
@@ -1524,8 +1538,10 @@ fn immediate_action_422_examples_and_schema_follow_declared_refusals() {
             "400",
             &[
                 "access-profile.ambiguous",
+                "call-context.invalid",
                 "request.acting-for-invalid",
                 "request.acting-for-not-applicable",
+                "request.acting-for-statement-not-accepted",
                 "request.invalid",
             ][..],
         ),

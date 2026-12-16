@@ -2294,8 +2294,10 @@ fn immediate_action_400_and_503_examples_cover_middleware_and_handler_outcomes()
 
     let expected_400 = [
         ProblemCode::AccessProfileAmbiguous,
+        ProblemCode::CallContextInvalid,
         ProblemCode::RequestActingForInvalid,
         ProblemCode::RequestActingForNotApplicable,
+        ProblemCode::RequestActingForStatementNotAccepted,
         ProblemCode::RequestInvalid,
     ];
 
@@ -2478,15 +2480,19 @@ fn availability_400_documents_access_reason_required_only_when_reachable() {
 
     let base_400 = [
         ProblemCode::AccessProfileAmbiguous,
+        ProblemCode::CallContextInvalid,
         ProblemCode::RequestActingForInvalid,
         ProblemCode::RequestActingForNotApplicable,
+        ProblemCode::RequestActingForStatementNotAccepted,
         ProblemCode::RequestInvalid,
     ];
     let with_reason_400 = [
         ProblemCode::AccessProfileAmbiguous,
+        ProblemCode::CallContextInvalid,
         ProblemCode::RequestAccessReasonRequired,
         ProblemCode::RequestActingForInvalid,
         ProblemCode::RequestActingForNotApplicable,
+        ProblemCode::RequestActingForStatementNotAccepted,
         ProblemCode::RequestInvalid,
     ];
     let get_grant = |principal_claim: &str, readable_fields: Value| {
@@ -2702,8 +2708,10 @@ fn availability_400_documents_access_reason_required_only_when_reachable() {
 
 const BASE_400: &[crate::problem::ProblemCode] = &[
     crate::problem::ProblemCode::AccessProfileAmbiguous,
+    crate::problem::ProblemCode::CallContextInvalid,
     crate::problem::ProblemCode::RequestActingForInvalid,
     crate::problem::ProblemCode::RequestActingForNotApplicable,
+    crate::problem::ProblemCode::RequestActingForStatementNotAccepted,
     crate::problem::ProblemCode::RequestInvalid,
 ];
 const BASE_403: &[crate::problem::ProblemCode] =
@@ -2762,9 +2770,11 @@ const WITH_ENCRYPTION_503: &[crate::problem::ProblemCode] = &[
 ];
 const WITH_ACCESS_REASON_400: &[crate::problem::ProblemCode] = &[
     crate::problem::ProblemCode::AccessProfileAmbiguous,
+    crate::problem::ProblemCode::CallContextInvalid,
     crate::problem::ProblemCode::RequestAccessReasonRequired,
     crate::problem::ProblemCode::RequestActingForInvalid,
     crate::problem::ProblemCode::RequestActingForNotApplicable,
+    crate::problem::ProblemCode::RequestActingForStatementNotAccepted,
     crate::problem::ProblemCode::RequestInvalid,
 ];
 

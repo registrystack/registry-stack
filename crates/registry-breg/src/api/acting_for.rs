@@ -1489,14 +1489,6 @@ mod tests {
         statement: ABSENT,
         ordinary: P_CLOSED_PARTY,
     };
-    // Ingestion-run routes are attached to the served runtime OpenAPI when PostgreSQL
-    // mutations are configured, not in the static generated/openapi.json artifact.
-    const VIEWS_INGESTION: ViewExpectations = ViewExpectations {
-        unfiltered: ABSENT,
-        dual_unselected: P_CLOSED,
-        statement: ABSENT,
-        ordinary: P_CLOSED,
-    };
     const VIEWS_CLOSED_ALL: ViewExpectations = ViewExpectations {
         unfiltered: P_CLOSED,
         dual_unselected: P_CLOSED,
@@ -1527,6 +1519,11 @@ mod tests {
             VIEWS_STMT,
         ),
         ("post", "/v1/actions/file-application", VIEWS_STMT),
+        (
+            "post",
+            "/v1/actions/file-application/target-conditions",
+            VIEWS_STMT,
+        ),
         ("post", "/v1/proposals/{proposal_id}/cancel", VIEWS_STMT),
         // Row 2: mixed statement and ordinary grants (Record, Attachment, Action, Proposal).
         (
@@ -1553,6 +1550,11 @@ mod tests {
         ("post", "/v1/actions/submit-application", VIEWS_MIXED),
         (
             "post",
+            "/v1/actions/submit-application/target-conditions",
+            VIEWS_MIXED,
+        ),
+        (
+            "post",
             "/v1/actions/propose-application/proposals",
             VIEWS_MIXED,
         ),
@@ -1571,6 +1573,11 @@ mod tests {
             VIEWS_ORD_NO_PARTY,
         ),
         ("post", "/v1/actions/direct-application", VIEWS_ORD),
+        (
+            "post",
+            "/v1/actions/direct-application/target-conditions",
+            VIEWS_ORD,
+        ),
         ("post", "/v1/proposals/{proposal_id}/edit", VIEWS_ORD),
         // Row 4: operations closed to statements (Amendment 9 S1/S2 + party list).
         (
@@ -1592,12 +1599,12 @@ mod tests {
         (
             "post",
             "/v1/records/benefit-applications/ingestion-runs",
-            VIEWS_INGESTION,
+            VIEWS_ORD_NO_PARTY,
         ),
         (
             "get",
             "/v1/records/benefit-applications/ingestion-runs",
-            VIEWS_INGESTION,
+            VIEWS_ORD_NO_PARTY,
         ),
         // Closed route still advertised to authenticated callers carries no party/actor/run headers.
         ("get", "/v1/acting-for/parties", VIEWS_CLOSED_ALL),
@@ -1785,6 +1792,16 @@ mod tests {
         use std::time::Duration;
 
         let mut project = household_head_project(&["coordinator", "service-ordinary"]);
+        project
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == "household")
+            .unwrap()
+            .fields
+            .iter_mut()
+            .find(|field| field.id == "address")
+            .unwrap()
+            .encrypted = true;
         let headship_index = project
             .entities
             .iter()
@@ -1866,6 +1883,22 @@ mod tests {
             action.execution = ActionExecutionSource::Immediate {
                 concurrency: ActionConcurrency::default(),
             };
+            action.commit_guards.targets.push(
+                serde_json::from_value(serde_json::json!({
+                    "input": "household",
+                    "revision": "unchanged"
+                }))
+                .unwrap(),
+            );
+            action.commit_guards.targets.push(
+                serde_json::from_value(serde_json::json!({
+                    "input": "household",
+                    "field": "household-code",
+                    "equals": "HH-001",
+                    "reason": "wrong-household"
+                }))
+                .unwrap(),
+            );
             project.actions.push(action);
         }
 
@@ -2337,6 +2370,126 @@ mod tests {
             }
         }
         assert!(saw_success, "{context}: expected at least one 2xx response");
+        if operation["x-registry-operation"] == "invoke" {
+            let ordinary = matches!(expected, ORD | MIXED | CLOSED_PARTY);
+            let check = |status: &str, code: ProblemCode| {
+                let content =
+                    &operation["responses"][status]["content"]["application/problem+json"];
+                let codes = content["schema"]["allOf"][1]["properties"]["code"]["enum"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{context}: missing {status} problem codes"));
+                assert_eq!(
+                    codes.iter().any(|value| value == code.code()),
+                    ordinary,
+                    "{context}: {} reachability",
+                    code.code()
+                );
+                assert_eq!(
+                    content["examples"].get(code.code()).is_some(),
+                    ordinary,
+                    "{context}: {} example",
+                    code.code()
+                );
+            };
+            // Only ordinary grants can check availability or observe a failed field guard.
+            match operation["x-registry-routeKind"].as_str() {
+                Some("availability") => {
+                    check("403", ProblemCode::ActingForNotHeld);
+                    check("503", ProblemCode::RuntimeFieldEncryptionUnavailable);
+                }
+                Some("invoke") => check("412", ProblemCode::ActionGuardFailed),
+                _ => {}
+            }
+            assert_immediate_action_400_refusals(operation, expected, &context);
+        }
+    }
+
+    fn assert_immediate_action_400_refusals(
+        operation: &serde_json::Value,
+        expected: ExpectedStatementRow,
+        context: &str,
+    ) {
+        let route_kind = operation["x-registry-routeKind"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{context}: missing x-registry-routeKind"));
+        let expect_statement_required = matches!(
+            expected,
+            ExpectedStatementRow::StatementOnly | ExpectedStatementRow::Mixed
+        ) && route_kind != "availability";
+        let mut expected_codes = vec![
+            ProblemCode::AccessProfileAmbiguous,
+            ProblemCode::CallContextInvalid,
+            ProblemCode::RequestActingForInvalid,
+            ProblemCode::RequestActingForNotApplicable,
+            ProblemCode::RequestActingForStatementNotAccepted,
+        ];
+        if expect_statement_required {
+            expected_codes.push(ProblemCode::RequestActingForStatementRequired);
+        }
+        expected_codes.push(ProblemCode::RequestInvalid);
+
+        let expected_wire_codes = expected_codes
+            .iter()
+            .map(|code| code.code())
+            .collect::<Vec<_>>();
+        let content = &operation["responses"]["400"]["content"]["application/problem+json"];
+        assert_eq!(
+            content["schema"],
+            serde_json::json!({
+                "allOf": [
+                    {"$ref": "#/components/schemas/Problem"},
+                    {
+                        "type": "object",
+                        "properties": {
+                            "code": {"enum": expected_wire_codes}
+                        }
+                    }
+                ]
+            }),
+            "{context}: 400 schema must narrow to actual immediate action refusals"
+        );
+        let examples = content["examples"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{context}: missing 400 examples"));
+        let actual_keys = examples
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let expected_keys = expected_wire_codes
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(actual_keys, expected_keys, "{context}: 400 examples");
+        for unreachable in [
+            ProblemCode::CallContextRequired.code(),
+            ProblemCode::RequestAccessReasonRequired.code(),
+        ] {
+            assert!(
+                examples.get(unreachable).is_none(),
+                "{context}: 400 must omit unreachable {unreachable}"
+            );
+        }
+        if !expect_statement_required {
+            assert!(
+                examples
+                    .get(ProblemCode::RequestActingForStatementRequired.code())
+                    .is_none(),
+                "{context}: 400 must omit unreachable request.acting-for-statement-required"
+            );
+        }
+        for code in expected_codes {
+            let body = &examples[code.code()]["value"];
+            assert_eq!(body["status"], 400, "{context}: {}", code.code());
+            assert_eq!(body["code"], code.code(), "{context}: {}", code.code());
+            assert_eq!(body["title"], code.title(), "{context}: {}", code.code());
+            assert_eq!(
+                body["detail"],
+                code.description(),
+                "{context}: {}",
+                code.code()
+            );
+            assert_eq!(body["type"], code.type_uri(), "{context}: {}", code.code());
+        }
     }
 
     fn assert_operation_absent(doc: &serde_json::Value, doc_label: &str, path: &str, method: &str) {
@@ -2488,6 +2641,7 @@ mod tests {
                 "get",
             ),
             ("/v1/actions/submit-application", "post"),
+            ("/v1/actions/submit-application/target-conditions", "post"),
             ("/v1/proposals/{proposal_id}/submit", "post"),
         ] {
             assert_eq!(
