@@ -1951,6 +1951,65 @@ mod tests {
         )
     }
 
+    /// [`stream_text`] with `productCalls`: the pass works for 30 seconds.
+    fn product_calls_text() -> String {
+        let stream = "stream: {idleSeconds: 5, maximumSeconds: 30}";
+        let text = stream_text();
+        assert!(text.contains(stream));
+        text.replace(
+            stream,
+            "stream: {idleSeconds: 5, maximumSeconds: 30, productCalls: true}",
+        )
+    }
+
+    /// With `productCalls`, swaps work past `timeoutSeconds` until
+    /// `maximumSeconds`. After it a swap is an ended call, counted as refused
+    /// while Session holds the call, and not recorded once it lets it go.
+    #[tokio::test]
+    async fn swap_after_max_seconds_is_call_ended() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&product_calls_text(), &lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        harness.clock.advance(Duration::from_millis(29_999));
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.authorization().is_some());
+
+        harness.clock.advance(Duration::from_millis(1));
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.code(), "session.call-ended");
+        assert_eq!(reply.authorization(), None);
+        harness.store.reap().await;
+        harness.ends_settled().await;
+        assert!(lines.responses("function-end").is_empty());
+
+        harness.clock.advance(Duration::from_secs(2));
+        harness.store.reap().await;
+        let end = the_end(&harness, &lines).await;
+        assert_eq!(end["ended"], "deadline");
+        assert_eq!(end["swaps"], json!({"breg": {"ok": 1, "refused": 1}}));
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.code(), "session.call-ended");
+        assert_eq!(lines.responses("function-swap").len(), 1);
+        assert_eq!(lines.responses("function-end").len(), 1);
+    }
+
+    /// A long pass still stops at once when its session ends.
+    #[tokio::test]
+    async fn long_pass_swap_after_session_end_is_session_expired() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&product_calls_text(), &lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        harness.clock.advance(Duration::from_secs(15));
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        harness.end(&cookie).expect("signed out");
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.code(), "session.expired");
+        assert_eq!(reply.authorization(), None);
+    }
+
     /// A swap after a stream's pass stopped working is refused as an ended
     /// call and counted, and nothing new is journaled for it. The call is
     /// held until its release, which is recorded and ends it at once.
@@ -4293,6 +4352,43 @@ mod tests {
                     .advance(Duration::from_millis(expire_ms));
                 session.assert_expired_swap_refused(label).await;
             }
+        }
+    }
+
+    /// A pass that lives for `maximumSeconds` still signs each swap's context
+    /// for at most 60 seconds, and for no longer than the pass has left.
+    #[tokio::test]
+    async fn long_pass_swap_context_expires_within_60_seconds() {
+        let runtime = product_calls_text().replace(
+            "maximumSeconds: 30, productCalls: true",
+            "maximumSeconds: 300, productCalls: true",
+        );
+        assert!(runtime.contains("maximumSeconds: 300"));
+        let (signer, verifier) = signed_swap_keys();
+
+        // (label, advance_s, expected_secs)
+        let cases = [
+            ("at-admission", 0, 60),
+            ("past-timeout-seconds", 200, 60),
+            ("20s-left", 280, 20),
+        ];
+        for (label, advance_s, expected_secs) in cases {
+            let lines = AuditLines::default();
+            let advance = Duration::from_secs(advance_s);
+            let target_wall = wall_time(SYNTHETIC_WALL_SECS, 0);
+            let session = SignedSwapSession::start(
+                &runtime,
+                &lines,
+                signer.clone(),
+                verifier.clone(),
+                target_wall - advance,
+                None,
+            )
+            .await;
+            session.harness.clock.advance(advance);
+            session
+                .swap_and_verify(label, SYNTHETIC_WALL_SECS, expected_secs, None)
+                .await;
         }
     }
 

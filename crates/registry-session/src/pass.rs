@@ -271,7 +271,8 @@ const RELEASE_MARGIN: Duration = Duration::from_secs(2);
 pub(crate) struct CallTimes {
     /// When the answer's first byte is due: `timeoutSeconds` after admission.
     pub first_byte: Instant,
-    /// When the pass stops working.
+    /// When the pass stops working: at the first byte's time, or at
+    /// `maximumSeconds` for a stream with `productCalls`.
     pub deadline: Instant,
     /// When Session stops waiting for the host's release.
     pub bound: Instant,
@@ -281,13 +282,23 @@ impl CallTimes {
     /// The times of a call to `function` admitted at `admitted`.
     pub(crate) fn of(function: &crate::config::FunctionConfig, admitted: Instant) -> Self {
         let first_byte = admitted + Duration::from_secs(u64::from(function.timeout_seconds.get()));
-        let bound = function.stream.map_or(first_byte, |stream| {
-            admitted + Duration::from_secs(u64::from(stream.maximum_seconds.get())) + RELEASE_MARGIN
-        });
+        let Some(stream) = function.stream else {
+            return Self {
+                first_byte,
+                deadline: first_byte,
+                bound: first_byte,
+            };
+        };
+        let maximum = admitted + Duration::from_secs(u64::from(stream.maximum_seconds.get()));
         Self {
             first_byte,
-            deadline: first_byte,
-            bound,
+            // With `productCalls` the pass works for the whole stream.
+            deadline: if stream.product_calls {
+                maximum
+            } else {
+                first_byte
+            },
+            bound: maximum + RELEASE_MARGIN,
         }
     }
 
@@ -1133,6 +1144,34 @@ pub(crate) mod tests {
                 bound: four
             }
         );
+    }
+
+    /// With `productCalls`, the pass works for the whole stream, while the
+    /// first byte stays due at `timeoutSeconds`.
+    #[test]
+    fn product_calls_pass_lives_to_max_seconds() {
+        let admitted = Instant::now();
+        let times = CallTimes::of(
+            &stream_function(Some(
+                serde_json::json!({"maximumSeconds": 300, "productCalls": true}),
+            )),
+            admitted,
+        );
+        assert_eq!(
+            times,
+            CallTimes {
+                first_byte: admitted + Duration::from_secs(10),
+                deadline: admitted + Duration::from_secs(300),
+                bound: admitted + Duration::from_secs(302),
+            }
+        );
+        let without = CallTimes::of(
+            &stream_function(Some(
+                serde_json::json!({"maximumSeconds": 300, "productCalls": false}),
+            )),
+            admitted,
+        );
+        assert_eq!(without.deadline, admitted + Duration::from_secs(10));
     }
 
     #[test]
