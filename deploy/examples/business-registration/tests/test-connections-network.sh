@@ -44,12 +44,28 @@ model=$(REFERENCE_CONFIG="$scratch" REFERENCE_ARTIFACTS="$scratch" \
   REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)" REGISTRY_FUNCTIONS_BUNDLE="$scratch" \
   REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused \
   docker compose --env-file /dev/null -f "$recipe/compose.yaml" -f "$scratch/overlay.json" config --format json)
-tcp_config=$(jq -er '.services["connection-ledger"].command[2]' <<<"$model")
+tcp_config=$(jq -er '.services["connection-ledger"].command as $c | $c[($c | index("--config-yaml")) + 1]' <<<"$model")
 tcp_image=$(jq -er '.services["connection-ledger"].image' <<<"$model")
 tcp_ip=$(jq -er '.services["connection-ledger"].networks["function-egress"].ipv4_address' <<<"$model")
 pg_image=$(jq -er '.services.postgres.image' <<<"$model")
 proxy_image=$(jq -er '.services.egress.image' <<<"$model")
 node_image=$(jq -er '.services["issuer-ready"].image' <<<"$model")
+
+# Each relay must start as Compose runs it: Envoy parses the merged entrypoint
+# and command and validates the configuration without opening a listener.
+relays=0
+while IFS= read -r relay; do
+  invocation=()
+  while IFS= read -r argument; do invocation+=("$argument"); done < <(printf '%s' "$model" |
+    jq -r --arg relay "$relay" '.services[$relay] | (.entrypoint + .command)[]')
+  if ! docker run --rm --network none --user 1000:1000 --entrypoint "${invocation[0]}" "$tcp_image" \
+    "${invocation[@]:1}" --mode validate >/dev/null 2>&1; then
+    printf 'The rendered relay %s does not start.\n' "$relay" >&2
+    exit 1
+  fi
+  relays=$((relays + 1))
+done < <(printf '%s' "$model" | jq -r '.services | keys[] | select(startswith("connection-"))')
+((relays == 2))
 
 docker network create --internal --subnet 172.30.51.0/28 \
   --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$name-front" >/dev/null
