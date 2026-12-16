@@ -192,7 +192,7 @@ fn explicit_starter_requires_the_local_profile_before_writing() {
     let workspace = TempDir::new().expect("temporary directory");
     let project = workspace.path().join("project");
     let starter = write_local_starter(workspace.path());
-    let output = evidencectl(&["init", path(&project), "--starter", path(&starter)]);
+    let output = evidencectl(&["init", path(&project), "--template-dir", path(&starter)]);
 
     assert_safe_usage_failure(&output);
     assert!(!project.exists());
@@ -242,14 +242,14 @@ fn managed_init_sqlite_extract_names_check_and_test() {
 #[test]
 fn managed_init_starter_with_a_source_names_check_and_test() {
     let starter = standalone_example();
-    assert_managed_init_hints(["--starter", path(&starter)], &["check", "test"]);
+    assert_managed_init_hints(["--template-dir", path(&starter)], &["check", "test"]);
 }
 
 #[test]
 fn managed_init_starter_without_a_source_names_check_and_test() {
     let workspace = TempDir::new().expect("temporary directory");
     let starter = write_sourceless_starter(workspace.path());
-    assert_managed_init_hints(["--starter", path(&starter)], &["check", "test"]);
+    assert_managed_init_hints(["--template-dir", path(&starter)], &["check", "test"]);
 }
 
 #[test]

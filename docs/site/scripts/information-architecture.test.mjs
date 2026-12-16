@@ -977,7 +977,7 @@ test('points existing Evidence projects to the starter README for their own regi
   assert.ok(page.includes(path + '#use-your-own-register'));
   const source = readFileSync(resolve(siteRoot, '../../' + path), 'utf8')
     .split('## Use your own register')[1].split('\n## ')[0];
-  for (const key of ['sourceMocks', 'askOnStart', '--starter', 'serve-source.py']) {
+  for (const key of ['sourceMocks', 'askOnStart', '--template-dir', 'serve-source.py']) {
     assert.ok(source.includes(key), key);
   }
 });

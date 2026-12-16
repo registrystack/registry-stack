@@ -65,7 +65,7 @@ problem and start again.
 If your project already uses its own register, keep running it separately.
 Updating the tools does not add the test register (`sourceMocks`) or the
 automatic question (`askOnStart`) to an existing `dev.yaml`.
-With an older standalone example, `--starter` does not copy `serve-source.py`
+When copying an older standalone example, `init --template-dir` leaves out `serve-source.py`
 even if the copied README refers to it.
 
 Before switching to your own register, review `askOnStart` and every journey
@@ -100,7 +100,7 @@ rstack evidence types . --language typescript --output .generated/evidence.ts
 
 In a separate copy of the starter, set `journeyFile: dev-discovery-journeys.yaml`
 in `dev.yaml` and remove both `askOnStart` and `sourceMocks` from that copy.
-The default `init` includes the discovery file. If you used `init --starter`,
+The default `init` includes the discovery file. If you used `init --template-dir`,
 copy it from the standalone example. Run `rstack dev start` in the copy.
 `Journey discover-definitions passed` means the authorized caller received its
 available Evidence request definitions from `GET /v1/evidence-definitions`.
@@ -123,7 +123,7 @@ runtime_config="$(jq -r .runtimeConfigs.evidence run.json)"
 headers_for() {
   rstack dev token "$run_id" --as "$1" | awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
 }
-rstack evidence request prepare adult-status --posture development \
+rstack evidence request prepare --definition adult-status --posture development \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \

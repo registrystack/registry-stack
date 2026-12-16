@@ -242,7 +242,7 @@ Keep the header files and prepared request directories private because they cont
 Try to prepare a request for `residence-check`.
 
 ```sh test-exit="1"
-rstack evidence request prepare adult-status \
+rstack evidence request prepare --definition adult-status \
   --evidence-url "<evidence-url>" --header "@<age-headers>" \
   --runtime-config "<runtime-file>" \
   --purpose residence-check \
@@ -272,7 +272,7 @@ Prepare a fresh region request using the second file path.
 Preparation saves the request locally with a [new nonce](../../configure/verify-an-evidence-answer/#send-a-new-request-nonce-with-every-request).
 
 ```sh
-rstack evidence request prepare residence-region \
+rstack evidence request prepare --definition residence-region \
   --evidence-url "<evidence-url>" --header "@<region-headers>" \
   --runtime-config "<runtime-file>" \
   --purpose residence-check \

@@ -125,7 +125,7 @@ This step saves the provider's keys and the checks for the test record `adult`.
 Keep the `@` before the path.
 
 ```sh
-rstack evidence request prepare adult-status \
+rstack evidence request prepare --definition adult-status \
   --evidence-url "<evidence-url>" --header "@<age-headers>" \
   --runtime-config "<runtime-file>" \
   --purpose age-check --subject subject:record-id=adult \

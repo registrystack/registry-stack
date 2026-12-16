@@ -71,7 +71,7 @@ pub struct NewArgs {
     #[arg(long, value_name = "DIR", conflicts_with_all = ["openapi", "transport"])]
     pub template_dir: Option<PathBuf>,
 
-    /// Pass --profile local with --openapi, --transport or --starter.
+    /// Pass --profile local with --openapi, --transport or --template-dir.
     #[arg(long, value_enum, requires = "authoring_source")]
     pub profile: Option<AuthoringProfile>,
 }
@@ -94,7 +94,7 @@ fn create(
     let source = match (
         args.openapi.as_deref(),
         args.transport,
-        args.starter.as_deref(),
+        args.template_dir.as_deref(),
     ) {
         (Some(openapi), None, None) => Some(AuthoringSource::OpenApi(openapi)),
         (None, Some(AuthoringTransport::SqliteExtract), None) => {
@@ -102,8 +102,11 @@ fn create(
         }
         (None, None, Some(starter)) => Some(AuthoringSource::Starter(starter)),
         (None, None, None) => None,
-        _ => bail!("--openapi, --transport, and --starter cannot be used together"),
+        _ => bail!("--openapi, --transport, and --template-dir cannot be used together"),
     };
+    if source.is_none() && args.profile.is_some() {
+        bail!("--profile requires --openapi, --transport or --template-dir");
+    }
     if let (Some(source), None) = (source, &args.profile) {
         bail!(
             "{} authoring requires the explicit development profile `--profile local`",
