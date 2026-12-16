@@ -32,6 +32,7 @@ use crate::journal::{Journal, OpenWriter};
 use crate::public::{self, App};
 use crate::revoker;
 use crate::store::Store;
+use crate::store_postgres::Postgres;
 
 /// Why the service could not start. The text names the member at fault and
 /// never a value.
@@ -47,6 +48,8 @@ pub enum RuntimeError {
     Audit(String),
     #[error("rateLimits could not be configured")]
     Limits,
+    #[error("{0}")]
+    Store(String),
 }
 
 /// The routers of a running service: the public listener's, the gateway
@@ -177,25 +180,45 @@ fn audit_reopener(destination: AuditDestination, posture: Posture) -> Option<Ope
     }))
 }
 
+/// Where the service keeps its sessions.
+enum Backend {
+    /// The database `session.store` names.
+    Postgres,
+    /// Memory, for tests: a restart loses every session.
+    Memory(Arc<dyn Clock>),
+}
+
 impl Service {
-    /// Resolve the secrets, open the audit journal and build both routers. A
-    /// `writer` replaces the configured audit destination, for tests, and is
-    /// never reopened.
+    /// Resolve the secrets, open the session store and the audit journal,
+    /// and build the routers. The store is the database `session.store`
+    /// names: its schema is migrated and its runtime role granted what it
+    /// lacks before anything is served. A `writer` replaces the configured
+    /// audit destination, for tests, and is never reopened.
     pub async fn build(
         loaded: LoadedRuntimeConfig<RuntimeConfig>,
         writer: Option<AuditWriter>,
     ) -> Result<Self, RuntimeError> {
-        Self::build_with_clock(loaded, writer, Arc::new(SystemClock)).await
+        Self::assemble(loaded, writer, Backend::Postgres).await
     }
 
-    /// [`Service::build`] with every expiry read from `clock`.
+    /// [`Service::build`] with its sessions kept in memory and every expiry
+    /// read from `clock`, for tests. Nothing survives a restart.
     pub async fn build_with_clock(
         loaded: LoadedRuntimeConfig<RuntimeConfig>,
         writer: Option<AuditWriter>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, RuntimeError> {
+        Self::assemble(loaded, writer, Backend::Memory(clock)).await
+    }
+
+    async fn assemble(
+        loaded: LoadedRuntimeConfig<RuntimeConfig>,
+        writer: Option<AuditWriter>,
+        backend: Backend,
+    ) -> Result<Self, RuntimeError> {
         let posture = loaded.posture.posture();
         let secrets = secret_resolver(&loaded)?;
+        let development = loaded.development;
         let config = loaded.config;
         let audit_reference = config.audit.key.hash_key_ref.as_str();
         let audit_key = secrets.resolve(audit_reference).map_err(|error| {
@@ -227,6 +250,19 @@ impl Service {
         let service_tokens =
             crate::service_tokens::ServiceTokens::load(&config, &secrets, peer, &key_owners)?;
         let webhook_keys = WebhookKeys::load(&config, &secrets)?;
+        // The store opens once every key above is known good, so a refused
+        // key never reaches the database or its migrations.
+        let (clock, postgres): (Arc<dyn Clock>, _) = match backend {
+            Backend::Postgres => (
+                Arc::new(SystemClock),
+                Some(
+                    Postgres::open(&config.session.store, &secrets, development.as_ref())
+                        .await
+                        .map_err(RuntimeError::Store)?,
+                ),
+            ),
+            Backend::Memory(clock) => (clock, None),
+        };
         let (ended, revoker) = revoker::channel(revoker::QUEUE_CAPACITY);
         let issuer = Arc::new(issuer.with_ended_sessions(ended.clone()));
 
@@ -260,18 +296,21 @@ impl Service {
 
         let config = Arc::new(config);
         tokio::spawn(revoker.run(issuer.clone()));
+        let (sessions, pending) = (config.session.sessions(), config.session.pending_sign_ins());
+        let store = match postgres {
+            Some(postgres) => Store::postgres(clock, postgres, sessions, pending),
+            None => Store::new(clock, sessions, pending),
+        };
         let store = Arc::new(
-            Store::new(
-                clock,
-                config.session.sessions(),
-                config.session.pending_sign_ins(),
-            )
-            .with_review_audience(config.review_audience())
-            .with_idle_lifetime(Duration::from_secs(config.session.idle_lifetime_seconds()))
-            .with_ended_sessions(ended)
-            .with_expiry_journal(journal.clone()),
+            store
+                .with_review_audience(config.review_audience())
+                .with_idle_lifetime(Duration::from_secs(config.session.idle_lifetime_seconds()))
+                .with_ended_sessions(ended)
+                .with_expiry_journal(journal.clone()),
         );
         let reaper = store.clone();
+        // A store failure is logged at the store's edge; the next tick tries
+        // again.
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(REAP_INTERVAL);
             loop {
@@ -609,7 +648,8 @@ mod tests {
         let loaded = RuntimeConfig::load(&config_path, TEST_PRODUCTION)
             .expect("startup fixture configuration loads");
         let writer = AuditWriter::from_line_sink_without_posture(Box::new(io::sink()));
-        Service::build(loaded, Some(writer)).await
+        // These startup checks are about keys, not the store.
+        Service::build_with_clock(loaded, Some(writer), Arc::new(SystemClock)).await
     }
 
     fn assert_value_free_diagnostic(

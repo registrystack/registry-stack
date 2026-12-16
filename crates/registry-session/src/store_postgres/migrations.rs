@@ -70,6 +70,7 @@ pub(crate) enum MigrationError {
 /// Ensures `session_schema_migrations` exists in the caller's current schema
 /// and applies every pending migration from `migrations` in one
 /// `READ COMMITTED` transaction under a per-schema two-argument advisory lock.
+#[cfg(all(test, feature = "postgres-test"))]
 pub(crate) async fn migrate(
     client: &mut Client,
     migrations: &[(i64, &str)],
@@ -291,7 +292,7 @@ fn emit_unconfigured_key_version(table: &'static str, version: u32, count: u64) 
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 mod tests {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};

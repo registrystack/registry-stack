@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sign-ins in progress in the PostgreSQL backend, not yet wired.
+//! Sign-ins in progress in the PostgreSQL backend.
 //!
 //! A `pending_sign_ins` row is keyed by the SHA-256 of the flow cookie, its
 //! `flow_key`. Its payload is sealed for that row of that table, and its
@@ -214,7 +214,7 @@ fn opened(keys: &SealingKeys, flow_key: &[u8; 32], row: &Row) -> Option<PendingS
     PendingSignInPayload::decode(&plaintext).ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 pub(super) mod tests {
     use std::time::Duration;
 

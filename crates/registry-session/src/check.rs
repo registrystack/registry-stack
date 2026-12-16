@@ -423,7 +423,7 @@ impl Decision {
 
 /// How many renewals may be in flight at the issuer at once, across all
 /// sessions. A check that finds none free allows with its unexpired token.
-const MAXIMUM_CONCURRENT_REFRESHES: usize = 32;
+const MAXIMUM_CONCURRENT_REFRESHES: usize = crate::store::RENEWAL_LIMIT;
 
 struct Inner<G> {
     config: Arc<RuntimeConfig>,
@@ -1703,15 +1703,19 @@ pub fn check_router<G: Grants>(checker: Checker<G>) -> Router {
         .with_state(checker)
 }
 
+/// Marks the readiness answer, which a probe reads, not Envoy.
+#[derive(Clone, Copy)]
+struct Readiness;
+
 /// The check and pass listeners' answers as they leave: a 5xx goes out as
 /// [`CARRIER_STATUS`] with its real status in [`SESSION_STATUS_HEADER`],
 /// its body and other headers untouched, since Envoy's HTTP check client
-/// drops a 5xx answer whole. Every other answer passes unchanged. Applied
-/// with `axum::middleware::map_response` where the service builds the two
-/// routers.
+/// drops a 5xx answer whole. Every other answer passes unchanged, and so
+/// does readiness. Applied with `axum::middleware::map_response` where the
+/// service builds the two routers.
 pub async fn carry_server_error(mut response: Response) -> Response {
     let status = response.status();
-    if status.is_server_error() {
+    if status.is_server_error() && response.extensions().get::<Readiness>().is_none() {
         *response.status_mut() =
             StatusCode::from_u16(CARRIER_STATUS).expect("the carrier status is a valid status");
         response.headers_mut().insert(
@@ -1730,20 +1734,34 @@ async fn healthy() -> Response {
     response
 }
 
-/// Readiness stays 200, so a journal fault never takes the gateway out with
-/// the service. Its body names the journal's state: `unavailable` while a
-/// fault refuses function calls and swaps.
+/// Readiness fails with `503` only while the store cannot be reached, so a
+/// journal fault never takes the gateway out with the service. Its body
+/// names the journal's state, `unavailable` while a fault refuses function
+/// calls and swaps, and the store's.
 pub(crate) async fn readiness<G: Grants>(State(checker): State<Checker<G>>) -> Response {
     let journal = match &checker.inner.journal {
         Some(journal) => journal.state().await,
         None => "unavailable",
     };
-    let mut response = axum::response::IntoResponse::into_response(axum::Json(
-        serde_json::json!({"ready": true, "journal": journal}),
+    // Without its store the service serves no request that needs a session,
+    // so readiness fails. A journal fault only shows in the body.
+    let store = checker.inner.store.ready().await;
+    let mut response = axum::response::IntoResponse::into_response((
+        if store {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        axum::Json(serde_json::json!({
+            "ready": store,
+            "journal": journal,
+            "store": if store { "ready" } else { "unavailable" },
+        })),
     ));
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.extensions_mut().insert(Readiness);
     response
 }
 

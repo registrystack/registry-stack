@@ -630,7 +630,9 @@ async fn the_two_listeners_serve_only_their_own_routes() {
 #[tokio::test]
 async fn five_parallel_checks_in_the_renewal_window_make_one_refresh_and_later_renewals_work() {
     let harness = Harness::start_with(Options {
-        extra_document: "session:\n  renewBeforeSeconds: 10\n".to_owned(),
+        edit: Box::new(|document| {
+            document.replace("\nsession:\n", "\nsession:\n  renewBeforeSeconds: 10\n")
+        }),
         ..Options::default()
     })
     .await;

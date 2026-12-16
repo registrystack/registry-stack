@@ -256,7 +256,6 @@ pub struct RuntimeConfig {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<SignInConfig>")
     )]
     pub sign_ins: Vec<SignInConfig>,
-    #[serde(default)]
     pub session: SessionConfig,
     #[serde(default, rename = "me")]
     pub who_am_i: WhoAmIConfig,
@@ -868,10 +867,13 @@ fn default_global_public() -> RateLimitConfig {
     rate(900, 300)
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionConfig {
+    /// Where sessions and sign-ins in progress are kept, sealed, so a
+    /// restart keeps them.
+    pub store: StoreConfig,
     /// The most signed-in sessions the service holds at once. Default: 10000.
     #[serde(default = "default_store_entries")]
     pub maximum_sessions: BoundedU32<1, MAXIMUM_STORE_ENTRIES>,
@@ -928,19 +930,6 @@ impl SessionConfig {
     pub fn pending_sign_ins(&self) -> usize {
         usize::try_from(self.maximum_pending_sign_ins.get())
             .expect("the pending sign-in bound fits usize")
-    }
-}
-
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self {
-            maximum_sessions: default_store_entries(),
-            maximum_pending_sign_ins: default_store_entries(),
-            absolute_lifetime_seconds: default_absolute_lifetime(),
-            renew_before_seconds: default_renew_before(),
-            sign_in_lifetime_seconds: default_sign_in_lifetime(),
-            idle_lifetime: None,
-        }
     }
 }
 
@@ -1149,6 +1138,7 @@ checked_text!(
 mod address;
 mod functions;
 mod source_reads;
+mod store;
 pub(crate) use address::door_sockets_overlap;
 pub use address::{AddressForm, GatewayAddress};
 #[cfg(test)]
@@ -1163,6 +1153,7 @@ pub(crate) use registry_platform_config::session_functions::{
     MACHINE_FUNCTIONS_PREFIX, WEBHOOK_FUNCTIONS_PREFIX,
 };
 pub use source_reads::SourceReadsConfig;
+pub use store::{SealingKeyConfig, SealingKeysConfig, StoreConfig};
 
 fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':')
@@ -1794,6 +1785,34 @@ fn sign_in_authentication_findings(
     }
 }
 
+/// The refusals of `session.store`: references the providers cannot resolve,
+/// a sealing key outside a secret file, and two keys of one version.
+fn store_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+    let store = &config.session.store;
+    findings.extend(
+        store
+            .check_references(&config.secret_providers)
+            .iter()
+            .map(block_finding),
+    );
+    for field in store.sealing_keys.references_outside_files() {
+        findings.push(Finding::new(
+            "platform.session-runtime.sealing-key-file-required",
+            &pointer_of(field),
+            "a sealing key must be a file secret",
+            "Use a secret:file/ reference to a file holding 32 random bytes.",
+        ));
+    }
+    if !store.sealing_keys.versions_are_distinct() {
+        findings.push(Finding::new(
+            "platform.session-runtime.sealing-key-versions-repeat",
+            "/session/store/sealingKeys/previous/version",
+            "the previous sealing key has the version of the current one",
+            "Give each sealing key its own version.",
+        ));
+    }
+}
+
 fn product_token_scope_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
     for sign_in in &config.sign_ins {
         let Some(tokens) = &sign_in.product_tokens else {
@@ -1865,6 +1884,7 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
             .filter_map(|result| result.as_ref().err())
             .map(block_finding),
     );
+    store_findings(config, &mut findings);
     sign_in_authentication_findings(config, defers, &mut findings);
     if !deferred_module_audiences(config, defers) {
         product_token_scope_findings(config, &mut findings);
@@ -2748,11 +2768,29 @@ signIns:
     clientId: staff-app
     clientSecretRef: secret:file/staff-secret
     scopes: [registry:read, casework:work]
+session:
+  store:
+    database:
+      runtimeUrlRef: secret:file/session-store-runtime-url
+      migrationUrlRef: secret:file/session-store-migration-url
+    sealingKeys:
+      current:
+        version: 1
+        keyRef: secret:file/session-sealing-key
 audit:
   hashKeyRef: secret:env/SESSION_AUDIT_KEY
   path: /var/lib/session/audit.jsonl
 "
         .to_owned()
+    }
+
+    /// `text` with `members` added to its `session` block.
+    pub(crate) fn with_session(text: &str, members: &str) -> String {
+        assert!(
+            text.contains("\nsession:\n"),
+            "the document has a session block"
+        );
+        text.replacen("\nsession:\n", &format!("\nsession:\n{members}"), 1)
     }
 
     /// The development variant of [`document`]: loopback endpoints under
@@ -3508,6 +3546,18 @@ audit:
             [
                 (
                     code("undeclared-secret-provider"),
+                    "/session/store/database/runtimeUrlRef".to_owned()
+                ),
+                (
+                    code("undeclared-secret-provider"),
+                    "/session/store/database/migrationUrlRef".to_owned()
+                ),
+                (
+                    code("undeclared-secret-provider"),
+                    "/session/store/sealingKeys/current/keyRef".to_owned()
+                ),
+                (
+                    code("undeclared-secret-provider"),
                     "/signIns/citizen/clientSecretRef".to_owned()
                 ),
                 (
@@ -3627,26 +3677,77 @@ audit:
                 "/session/signInLifetimeSeconds",
             ),
         ] {
-            refused(
-                &format!("{}{extra}", document()),
-                "config.out-of-range",
-                path,
-            );
+            let text = match extra.strip_prefix("session:\n") {
+                Some(members) => with_session(&document(), members),
+                None => format!("{}{extra}", document()),
+            };
+            refused(&text, "config.out-of-range", path);
         }
-        let bounds = format!(
-            "{}session:\n  absoluteLifetimeSeconds: 300\n  renewBeforeSeconds: 240\n",
-            document()
+        let bounds = with_session(
+            &document(),
+            "  absoluteLifetimeSeconds: 300\n  renewBeforeSeconds: 240\n",
         );
         load(&bounds).expect("the bounds themselves are accepted");
+    }
+
+    #[test]
+    fn the_session_store_is_required() {
+        let store = "  store:\n    database:\n      runtimeUrlRef: secret:file/session-store-runtime-url\n      migrationUrlRef: secret:file/session-store-migration-url\n    sealingKeys:\n      current:\n        version: 1\n        keyRef: secret:file/session-sealing-key\n";
+        assert!(document().contains(&format!("\nsession:\n{store}audit:")));
+        // A missing key is reported at the mapping that lacks it.
+        refused(
+            &document().replace(&format!("session:\n{store}"), ""),
+            "config.missing-key",
+            "",
+        );
+        let without_store = document().replace(store, "  idleLifetimeSeconds: 900\n");
+        refused(&without_store, "config.missing-key", "/session");
+        let error = load(&without_store).expect_err("a session block without a store");
+        assert!(error.to_string().contains("store"), "{error}");
+    }
+
+    #[test]
+    fn a_sealing_key_must_be_a_file_secret_of_its_own_version() {
+        refused(
+            &document().replace(
+                "keyRef: secret:file/session-sealing-key",
+                "keyRef: secret:env/SESSION_SEALING_KEY",
+            ),
+            &code("sealing-key-file-required"),
+            "/session/store/sealingKeys/current/keyRef",
+        );
+        let previous = |version: u32| {
+            document().replace(
+                "        keyRef: secret:file/session-sealing-key\n",
+                &format!("        keyRef: secret:file/session-sealing-key\n      previous:\n        version: {version}\n        keyRef: secret:file/session-sealing-key-old\n"),
+            )
+        };
+        refused(
+            &previous(1),
+            &code("sealing-key-versions-repeat"),
+            "/session/store/sealingKeys/previous/version",
+        );
+        load(&previous(0)).expect("two keys of different versions");
+        let error = load(&document().replace(
+            "runtimeUrlRef: secret:file/session-store-runtime-url",
+            "runtimeUrlRef: secret:vault/session-store-runtime-url",
+        ))
+        .expect_err("a reference to a provider that is not declared");
+        assert!(
+            !error.to_string().contains("session-store-runtime-url"),
+            "{error}"
+        );
     }
 
     #[test]
     fn the_global_sign_in_cap_cannot_fill_the_pending_store() {
         let with = |pending: u32| {
             format!(
-                "{}rateLimits:\n  globalSignIn: {{ requestsPerMinute: 600, burst: 120 }}\n\
-                 session:\n  maximumPendingSignIns: {pending}\n  signInLifetimeSeconds: 600\n",
-                document()
+                "{}rateLimits:\n  globalSignIn: {{ requestsPerMinute: 600, burst: 120 }}\n",
+                with_session(
+                    &document(),
+                    &format!("  maximumPendingSignIns: {pending}\n  signInLifetimeSeconds: 600\n")
+                )
             )
         };
         refused(
@@ -3985,12 +4086,12 @@ audit:
     fn the_idle_lifetime_has_a_default_and_stays_within_the_absolute_lifetime() {
         let config = load(&document()).expect("valid document");
         assert_eq!(config.session.idle_lifetime_seconds(), 1800);
-        let short = format!("{}session:\n  absoluteLifetimeSeconds: 600\n", document());
+        let short = with_session(&document(), "  absoluteLifetimeSeconds: 600\n");
         assert_eq!(
             load(&short).expect("valid").session.idle_lifetime_seconds(),
             600
         );
-        let explicit = format!("{}session:\n  idleLifetimeSeconds: 900\n", document());
+        let explicit = with_session(&document(), "  idleLifetimeSeconds: 900\n");
         assert_eq!(
             load(&explicit)
                 .expect("valid")
@@ -3999,14 +4100,14 @@ audit:
             900
         );
         refused(
-            &format!("{}session:\n  idleLifetimeSeconds: 299\n", document()),
+            &with_session(&document(), "  idleLifetimeSeconds: 299\n"),
             "config.out-of-range",
             "/session/idleLifetimeSeconds",
         );
         refused(
-            &format!(
-                "{}session:\n  absoluteLifetimeSeconds: 3600\n  idleLifetimeSeconds: 7200\n",
-                document()
+            &with_session(
+                &document(),
+                "  absoluteLifetimeSeconds: 3600\n  idleLifetimeSeconds: 7200\n",
             ),
             &code("idle-lifetime-exceeds-absolute"),
             "/session/idleLifetimeSeconds",
@@ -4262,9 +4363,9 @@ audit:
                 "audience: person\n    signIns: [citizen, staff]\n",
             )
             .replace(
-                "audit:\n",
-                "  orphan:\n    clientId: orphan-app\n    clientSecretRef: secret:file/orphan-secret\n    \
-                 scopes: []\naudit:\n",
+                "\nsession:\n",
+                "\n  orphan:\n    clientId: orphan-app\n    clientSecretRef: secret:file/orphan-secret\n    \
+                 scopes: []\nsession:\n",
             );
         refused(&text, &code("unreachable-sign-in-kind"), "/signIns/orphan");
         // A page of its own kind is enough to reach.
@@ -4828,24 +4929,43 @@ audit:
             "/callContext/signingKeyRef",
         );
 
+        // The sealing key is always a file secret, so without the file
+        // provider it is refused too, and the context key beside it.
         let env_only_base = base
             .replace("  file:\n    root: /run/secrets\n", "")
             .replace("secret:file/citizen-secret", "secret:env/CITIZEN_SECRET")
-            .replace("secret:file/staff-secret", "secret:env/STAFF_SECRET");
+            .replace("secret:file/staff-secret", "secret:env/STAFF_SECRET")
+            .replace(
+                "secret:file/session-store-runtime-url",
+                "secret:env/SESSION_STORE_RUNTIME_URL",
+            )
+            .replace(
+                "secret:file/session-store-migration-url",
+                "secret:env/SESSION_STORE_MIGRATION_URL",
+            );
+        let sealing_key = (
+            code("undeclared-secret-provider"),
+            "/session/store/sealingKeys/current/keyRef".to_owned(),
+        );
         assert_eq!(
             offline_findings_of(&env_only_base),
-            Vec::<(String, String)>::new()
+            std::slice::from_ref(&sealing_key)
         );
         let undeclared_file = with_call_context(
             &env_only_base,
             "  signingKeyRef: secret:file/call-context-key\n",
         );
-        assert_production_refused(
-            "undeclared file provider",
-            &undeclared_file,
-            &code("undeclared-secret-provider"),
-            "/callContext/signingKeyRef",
-        );
+        let expected = [
+            sealing_key,
+            (
+                code("undeclared-secret-provider"),
+                "/callContext/signingKeyRef".to_owned(),
+            ),
+        ];
+        assert_eq!(findings_of(&undeclared_file), expected);
+        assert_eq!(offline_findings_of(&undeclared_file), expected);
+        let (_directory, path) = written(&undeclared_file);
+        assert!(RuntimeConfig::load(&path, TEST_PRODUCTION).is_err());
     }
 
     #[test]

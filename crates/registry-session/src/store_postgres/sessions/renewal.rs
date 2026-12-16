@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Grant renewal in the PostgreSQL session store, not yet wired.
+//! Grant renewal in the PostgreSQL session store.
 //!
 //! `apply_renewed` goes through the backend's single sealed-row rewrite step:
 //! lock the session row (`SELECT ... FOR UPDATE`), open its seal, replace the
@@ -59,8 +59,10 @@ pub(crate) enum ApplyRenewed {
     /// `ended` carries the session if this call ended an over row, so its
     /// tokens can be revoked too.
     Rejected {
+        #[cfg_attr(not(all(test, feature = "postgres-test")), allow(dead_code))]
         renewed: RenewedGrant,
         ended: Option<Box<SweptSession>>,
+        #[cfg_attr(not(all(test, feature = "postgres-test")), allow(dead_code))]
         unreadable: usize,
     },
 }
@@ -70,6 +72,7 @@ pub(crate) enum ApplyRenewed {
 /// session already read before a refused removal commit.
 #[derive(Debug)]
 pub(crate) struct ApplyRenewedError {
+    #[cfg_attr(not(all(test, feature = "postgres-test")), allow(dead_code))]
     pub(crate) renewed: RenewedGrant,
     pub(crate) ended: Option<Box<SweptSession>>,
 }
@@ -162,7 +165,7 @@ pub(crate) async fn apply_renewed(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 mod tests {
     use std::time::{Duration, SystemTime};
 

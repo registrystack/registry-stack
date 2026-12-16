@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Session admission in the PostgreSQL session store, not yet wired.
+//! Session admission in the PostgreSQL session store.
 //!
 //! Both the per-person limit (`MAXIMUM_SESSIONS_PER_PERSON`) and the store's
 //! `maximum_sessions` cap count only live rows on the database's
@@ -61,6 +61,7 @@ pub(crate) enum SessionInsert {
         replaced: Vec<SweptSession>,
         /// How many evicted rows did not open or decode. Nothing else of them
         /// is kept.
+        #[cfg_attr(not(all(test, feature = "postgres-test")), allow(dead_code))]
         unreadable: usize,
     },
     /// The session was not admitted: the store holds `maximum_sessions` live
@@ -208,7 +209,7 @@ pub(crate) async fn insert_session(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-test"))]
 pub(in crate::store_postgres) mod tests {
     use std::time::SystemTime;
 

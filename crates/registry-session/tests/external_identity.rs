@@ -267,8 +267,12 @@ async fn the_external_session_still_honors_idle_and_absolute_deadlines() {
     let clock = TestClock::new();
     let (harness, _) = setup(Options {
         clock: Some(clock.clone()),
-        extra_document: "session:\n  absoluteLifetimeSeconds: 700\n  idleLifetimeSeconds: 300\n"
-            .to_owned(),
+        edit: Box::new(|document| {
+            document.replace(
+                "\nsession:\n",
+                "\nsession:\n  absoluteLifetimeSeconds: 700\n  idleLifetimeSeconds: 300\n",
+            )
+        }),
         ..Options::default()
     })
     .await;
