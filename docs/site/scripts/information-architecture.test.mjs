@@ -955,6 +955,28 @@ test('one product runs from an installed starter through the first read and stop
   ], 'local register');
   assert.doesNotMatch(commands, /path\/to\/registry-stack|\b(?:awk|jq)\b/);
   assert.match(first, /--clean/);
+  assertOrdered(first, [
+    'rstack dev status .', 'rstack dev status <run-id>', 'rstack dev token <run-id>',
+  ], 'find the URL and credential file for that run');
+});
+
+test('Scheduling distinguishes a spent key from proof of an appointment', () => {
+  const docs = resolve(siteRoot, 'src/content/docs/reference');
+  const scheduling = readFileSync(resolve(docs, 'apis/registry-scheduling.mdx'), 'utf8');
+  const client = readFileSync(resolve(docs, 'client-api.mdx'), 'utf8');
+  assert.match(client, /apis\/registry-scheduling\/#recover-an-unknown-outcome/);
+  const grants = scheduling.split('## Task grants')[1].split('\n## ')[0];
+  assert.match(grants, /403\s+`?profile\.not-authorized/);
+  const recovery = scheduling.split('## Recover an unknown outcome')[1].split('\n## ')[0];
+  for (const token of ['410', 'idempotency.expired', '409', 'receipt.unresolved', 'externalReferenceIdentifier']) {
+    assert.ok(recovery.includes(token), token);
+  }
+});
+
+test('the BReg email example points to recovery with the original prepared request', () => {
+  const tutorial = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/query-breg-client.mdx'), 'utf8');
+  const change = tutorial.split('## Change an email with an Action')[1].split('\n## ')[0];
+  assert.match(change, /breg-client-capabilities\/#recovery-after-a-restart/);
 });
 
 test('the shared installer guide authenticates assets and previews exact updates before activation', () => {
@@ -1115,6 +1137,27 @@ test('keeps operating requirements in each product Deploy group, not in Start', 
     /'\/start\/evaluate-breg\/': internalRedirect\('\/operate\/breg\/'\)/,
   );
   assert.equal(bregRewriteRedirects((path) => path)['/operate/breg-requirements/'], '/operate/breg/');
+});
+
+test('both specimen verification pages lead to instructions for checking a PDF with its test root', () => {
+  const render = readFileSync(resolve(siteRoot, 'src/content/docs/operate/registry-render.mdx'), 'utf8');
+  for (const file of ['verify.astro', 'verify.md.ts']) {
+    const source = readFileSync(resolve(siteRoot, 'src/pages/examples/population-extract', file), 'utf8');
+    const anchor = source.match(/operate\/registry-render\/#([\w-]+)/)?.[1];
+    assert.ok(anchor && headingSlugs(render).has(anchor), file + ' links to ' + anchor);
+  }
+  assert.match(render, /validate-seal\.py[^`]*--pdf \S+ --trust-root \S+test-root\.pem/);
+});
+
+test('operator installations offer publisher verification before executing downloaded files', () => {
+  for (const name of ['adapter', 'breg', 'casework', 'coordinator', 'documents', 'messaging', 'scheduling']) {
+    const page = readFileSync(resolve(siteRoot, 'src/content/docs/operate', name + '.mdx'), 'utf8');
+    const firstInstall = page.search(/^[ \t]*(?:curl .*\| bash|(?:\w+_ASSET_DIR=\S+ )?bash .*install\.sh)/m);
+    assert.ok(firstInstall > 0, name + ' installer');
+    assert.match(page.slice(0, firstInstall), /\/release\/VERIFY\.md/, name);
+    assert.ok(page.includes(name.toUpperCase() + '_ASSET_DIR="$PWD" bash ' + name + '-install.sh'),
+      name + ' can use verified local assets');
+  }
 });
 
 test('links from client guides and product contracts reach their sections', () => {

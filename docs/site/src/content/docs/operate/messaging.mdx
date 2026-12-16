@@ -37,23 +37,24 @@ recipient delivery or legal service.
 
 Releases from v0.44.0 publish `messaging` and `messagingctl` for Linux amd64, Linux arm64, and
 macOS arm64, plus `ghcr.io/registrystack/messaging:<tag>` (`linux/amd64`, UID/GID 65532, runs
-`messaging --runtime-config /etc/registry-messaging/runtime.yaml serve`). Verify your chosen
-[numbered release](https://github.com/registrystack/registry-stack/releases/latest) tag with
-[Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-and install into `~/.local/bin` (`MESSAGING_INSTALL_DIR` overrides):
+`messaging --runtime-config /etc/registry-messaging/runtime.yaml serve`).
+Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
+Run these commands in the verified directory.
 
 ```sh test-skip="installs release assets; the runner serves the binaries under test"
-tag="vX.Y.Z"
-bash "messaging-${tag:?set tag to the release tag}-install.sh"
-"${MESSAGING_INSTALL_DIR:-$HOME/.local/bin}/messaging" --version
-"${MESSAGING_INSTALL_DIR:-$HOME/.local/bin}/messagingctl" --version
+MESSAGING_ASSET_DIR="$PWD" bash messaging-install.sh
+messaging --version
+messagingctl --version
 ```
+
+The installer places both binaries into `MESSAGING_INSTALL_DIR` (default `~/.local/bin`). If your
+shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
 
 Deploy the container image by digest, mounting package, runtime file, and secrets read-only and
 the audit path writable.
 
 {/* Evidence: release/scripts/release_roster.py; crates/registry-messaging/install.sh;
-    release/docker/Dockerfile.messaging; crates/registry-messaging-client-node;
+    release/VERIFY.md; release/docker/Dockerfile.messaging; crates/registry-messaging-client-node;
     crates/registry-messaging-client-py. */}
 
 ## Declare the deployment posture

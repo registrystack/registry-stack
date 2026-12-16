@@ -158,10 +158,36 @@ contextProviders:
       service-status: casework-review-status
 ```
 
-Create a shared `dev.yaml` beside `facility` and `review-local` following [Native review handoff](../../configure/run-a-project-with-rstack-dev/#native-review-handoff), with `journeyFile: facility/dev-journeys.yaml` and these bindings:
+Copy `facility/service.yaml` and `facility/dev.yaml` beside `facility` and `review-local`.
+Keeping both files preserves every facility role and person that `facility/dev-journeys.yaml` and `facility/tests/journeys.yaml` require.
+In the shared `service.yaml`, add the Casework roles (`requester`, `administrator`, `staff`) from `review-local/service.yaml` and a service role for BReg's `casework-review-status` profile:
+
+```yaml title="service.yaml"
+roles:
+  casework-review-status:
+    actorKind: service
+    accessProfiles:
+      breg: [casework-review-status]
+```
+
+`rstack dev` derives actor kind, scope (`registry:proposal:review-status`) and purpose (`facility-review`) from the role and BReg's identity facts.
+List only holder claims such as `jurisdiction` under `claims`, because `rstack dev` refuses reserved claims (`registry_actor_kind`, `registry_purpose`, `registry_scopes`).
+
+In the shared `dev.yaml`, keep `apiVersion`, `kind` and every person from `facility/dev.yaml`.
+Update the top-level fields following [Native review handoff](../../configure/run-a-project-with-rstack-dev/#native-review-handoff) and append these four people alongside the facility people:
 
 ```yaml title="dev.yaml"
 issuer: run
+products:
+  breg:
+    projects:
+      breg:
+        path: facility
+  casework:
+    path: review-local
+audiences:
+  breg: "urn:example:facility-registry"
+  casework: "urn:example:casework"
 bindings:
   bregReviewAuthority:
     id: casework
@@ -179,12 +205,31 @@ bindings:
     id: facility-proposal-context
     identity: context-status
     action: correct-address
+people:
+  requester:
+    subject: facility-registry-review-producer
+    client: requester
+    roles: [requester]
+  administrator:
+    subject: administrator
+    client: administrator
+    roles: [administrator]
+  staff:
+    subject: staff
+    client: staff
+    roles: [staff, proposal-reviewer]
+    claims:
+      breg:
+        jurisdiction: zone-a
+  context-status:
+    subject: context-status
+    client: casework-service
+    roles: [casework-review-status]
+journeyFile: facility/dev-journeys.yaml
 ```
 
-Copy the Casework test identities (`requester`, `administrator`, `staff`) into the shared plan, matching `requester` to `expectedSubject`.
-Give `staff` the `proposal-reviewer` BReg grant for the same human and jurisdiction.
-Add `context-status` (client `casework-service`) with BReg profile `casework-review-status`, scope `registry:proposal:review-status` and claims `registry_actor_kind: service` and `registry_purpose: facility-review`.
-See [Bind an existing Casework producer to a run](../../configure/run-a-project-with-rstack-dev/#bind-an-existing-casework-producer-to-a-run) for how `runIssuerBinding` rewrites issuer guards on a private copy (which changes the local policy digest).
+Match `requester.subject` to `expectedSubject`, give `staff` both human roles in `zone-a`, and set `context-status.client` to `casework-service` as `facility/registry.yaml` requires.
+See [Bind an existing Casework producer to a run](../../configure/run-a-project-with-rstack-dev/#bind-an-existing-casework-producer-to-a-run) for how `runIssuerBinding` rewrites issuer guards on a private copy, changing the local policy digest.
 
 ```sh test-skip="needs both projects, a shared development plan and a disposable PostgreSQL server"
 rstack dev check .
@@ -194,8 +239,11 @@ rstack --format json dev start .
 If startup refuses with `casework.runtime.context-providers-mismatch`, confirm the plan points to `review-local` where `deploymentRef` matches `caseworkContextProvider.id`.
 Next, [bootstrap the directory](../../operate/casework/#establish-directory-authority) as `administrator` with queue `facility-addresses`, the `staff` subject and the report's `issuer`.
 
-{/* Evidence: products/breg/examples/facility/{dev.yaml,dev-journeys.yaml,registry.yaml};
+{/* Evidence: products/breg/examples/facility/{dev.yaml,dev-journeys.yaml,registry.yaml,service.yaml};
+    products/breg/examples/facility/tests/journeys.yaml;
     products/casework/examples/canonical-review/{casework.yaml,README.md};
+    crates/registry-platform-config/src/service_roles.rs, roles_from_document, holder_claim_name, derive_roles_with_purposes;
+    crates/registry-rstack-dev/src/roles.rs, resolve_person;
     crates/registry-caseworkctl/src/project.rs, development_plan;
     crates/registry-caseworkctl/src/provider_pair.rs, description;
     crates/registry-casework-core/src/config.rs, ReviewPolicyDependencies;

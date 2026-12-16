@@ -27,12 +27,18 @@ Authors package workflows in [Author a Coordinator workflow](../../configure/coo
 
 ## Install and package
 
-Install `coordinator` and `coordinatorctl` from the same verified release (Linux amd64, Linux arm64, and macOS arm64, from `v0.44.0`):
+Releases from v0.44.0 include `coordinator` and `coordinatorctl` for Linux amd64, Linux arm64 and macOS arm64.
+Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
+Run these commands in the verified directory.
 
 ```sh
-tag='<tag>'
-curl -fsSL "https://github.com/registrystack/registry-stack/releases/download/${tag}/coordinator-${tag}-install.sh" | bash
+COORDINATOR_ASSET_DIR="$PWD" bash coordinator-install.sh
+coordinator --version
+coordinatorctl --version
 ```
+
+The installer places both binaries into `COORDINATOR_INSTALL_DIR` (default `~/.local/bin`).
+If your shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
 
 For container deployments (from `v0.52.0`), pin `ghcr.io/registrystack/coordinator` by release-manifest digest, mount `/etc/registry-coordinator/runtime.yaml`, supply its secrets and packages, and make the audit directory writable by UID `65532`.
 To build from source, run `cargo build --locked --release -p registry-coordinator --bins` (on macOS arm64, bundle the AWS-LC FIPS library with `release/scripts/macos_fips_packaging.py` as linked from [Build from source](../../configure/run-a-project-with-rstack-dev/#build-from-source)).
@@ -50,7 +56,7 @@ Pinning `expectedDigest` verifies exact package bytes, while `workflowRevision` 
 Offline checks and startup refuse duplicate workflow IDs, duplicate roots or digests, and mismatched package contents (`coordinator.deployment.refused`).
 
 {/* Evidence: release/scripts/release_roster.py COORDINATOR_FIRST_RELEASE, COORDINATOR_BINARY_FIRST_RELEASE;
-    release/docker/Dockerfile.coordinator;
+    crates/registry-coordinator/install.sh; release/VERIFY.md; release/docker/Dockerfile.coordinator;
     crates/registry-coordinator/src/deployment.rs package, MAX_WORKFLOWS, workflows_digest, expected_digest;
     crates/registry-coordinator/src/definition.rs semantic_revision;
     crates/registry-coordinator/src/cli.rs Package. */}
