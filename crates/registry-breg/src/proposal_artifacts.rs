@@ -62,7 +62,7 @@ pub(crate) fn append_proposal_openapi(
             let usable_party =
                 crate::acting_for::explain_grant(entities, grant.acting_for_targets())
                     .is_some_and(|explanation| explanation.usable);
-            let mut record_grant = |path: String, method: &'static str| {
+            let mut record_grant = |path: String, method: &'static str, usable_party: bool| {
                 route_grants
                     .entry((path, method))
                     .or_default()
@@ -82,15 +82,39 @@ pub(crate) fn append_proposal_openapi(
                     continue;
                 }
                 if let Some((path, method)) = proposal_operation_route(*operation) {
-                    record_grant(path, method);
+                    // Rebase admits a party only when the same profile's Start
+                    // grant on this Action admits one too. A grant whose pair
+                    // is unusable still counts as ordinary, with no party.
+                    let party = usable_party
+                        && (*operation != ProposalOperation::Rebase
+                            || action
+                                .permissions
+                                .iter()
+                                .find(|start| {
+                                    start.profile_id == grant.profile_id
+                                        && start.operations.contains(&Operation::Start)
+                                })
+                                .and_then(|start| {
+                                    crate::acting_for::explain_grant(
+                                        entities,
+                                        start.acting_for_targets(),
+                                    )
+                                })
+                                .is_some_and(|explanation| explanation.usable));
+                    record_grant(path, method, party);
                 }
                 if *operation == ProposalOperation::Get {
                     record_grant(
                         "/v1/proposals/{proposal_id}/submissions/{submission_version}".to_owned(),
                         "get",
+                        usable_party,
                     );
                 } else if *operation == ProposalOperation::GetReviewContext {
-                    record_grant("/v1/proposals/review-context".to_owned(), "get");
+                    record_grant(
+                        "/v1/proposals/review-context".to_owned(),
+                        "get",
+                        usable_party,
+                    );
                 }
                 let (profiles, inputs) = permissions.entry(*operation).or_default();
                 profiles.insert(grant.profile_id.clone());
@@ -252,17 +276,26 @@ pub(crate) fn append_proposal_openapi(
                         operation["requestBody"] = json!({"required":true,"content":content});
                     }
                     merge_operation(paths, path.clone(), method, operation)?;
-                    record_grant(path.clone(), method);
+                    record_grant(path.clone(), method, usable_party);
                 }
             }
             if permitted(ProposalOperation::Message) {
                 message_profiles.insert(grant.profile_id.clone());
                 if admits_self {
-                    record_grant("/v1/proposals/{proposal_id}/messages".to_owned(), "get");
-                    record_grant("/v1/proposals/{proposal_id}/messages".to_owned(), "post");
+                    record_grant(
+                        "/v1/proposals/{proposal_id}/messages".to_owned(),
+                        "get",
+                        usable_party,
+                    );
+                    record_grant(
+                        "/v1/proposals/{proposal_id}/messages".to_owned(),
+                        "post",
+                        usable_party,
+                    );
                     record_grant(
                         "/v1/proposals/{proposal_id}/messages/read".to_owned(),
                         "post",
+                        usable_party,
                     );
                 }
             }
@@ -280,6 +313,7 @@ pub(crate) fn append_proposal_openapi(
                     record_grant(
                         "/v1/proposals/{proposal_id}/additional-forms/{form_id}".to_owned(),
                         "post",
+                        usable_party,
                     );
                 }
             }
@@ -310,6 +344,7 @@ pub(crate) fn append_proposal_openapi(
                     record_grant(
                         "/v1/proposals/{proposal_id}/asks/{ask_id}/answer".to_owned(),
                         "post",
+                        usable_party,
                     );
                 }
             }
@@ -334,7 +369,7 @@ pub(crate) fn append_proposal_openapi(
                     document["responses"]["413"] = json!({"description":"The file exceeds maximumBytes (`attachment.too-large`)"});
                     document["responses"]["415"] = json!({"description":"The slot does not accept this media type (`attachment.content-type`)"});
                     merge_operation(paths, path.clone(), "post", document)?;
-                    record_grant(path, "post");
+                    record_grant(path, "post", usable_party);
                 }
                 let reviewer = permitted(ProposalOperation::GetReviewContext) && (matches!(proposal.review, crate::model::CompiledProposalReview::Required { .. }) || proposal.review_context.as_ref().is_some_and(|context|
                     context.fields.iter().any(|(name, field)| grant.readable_context_fields.contains(name)
@@ -347,6 +382,7 @@ pub(crate) fn append_proposal_openapi(
                     record_grant(
                         "/v1/proposals/{proposal_id}/additions/{addition_id}".to_owned(),
                         "get",
+                        usable_party,
                     );
                 }
             }
@@ -1629,7 +1665,11 @@ mod tests {
         );
     }
 
-    type Proposal400Case = (&'static str, &'static str, &'static [&'static str]);
+    /// A Proposal operation and the problem codes it adds to
+    /// `PROPOSAL_BASE_400`. `NOT_HELD` is the 403 that moves with the
+    /// `Registry-Acting-For` header; `STATEMENT_REQUIRED` moves with the
+    /// actor and `Registry-Run-*` headers.
+    type ProposalProblemCase = (&'static str, &'static str, &'static [&'static str]);
 
     const PROPOSAL_BASE_400: &[&str] = &[
         "access-profile.ambiguous",
@@ -1639,13 +1679,36 @@ mod tests {
         "request.acting-for-statement-not-accepted",
     ];
     const STATEMENT_REQUIRED: &str = "request.acting-for-statement-required";
+    const NOT_HELD: &str = ProblemCode::ActingForNotHeld.code();
+    const STATEMENT_HEADERS: [&str; 4] = [
+        "Registry-Acting-For-Actor",
+        "Registry-Run-Id",
+        "Registry-Run-Step",
+        "Registry-Run-Attempt",
+    ];
+    const BASE_ACTION: &str = "propose-application";
 
+    fn base_proposal_grant(
+        profile: &mut crate::contract::ProjectAccessProfileSource,
+    ) -> &mut crate::contract::ProposalPermissionSource {
+        profile
+            .permissions
+            .proposals
+            .iter_mut()
+            .find(|grant| grant.action == BASE_ACTION)
+            .unwrap()
+    }
+
+    /// The household-head example with three Proposal Actions sharing one
+    /// shape, a stating `coordinator`, and two ordinary non-human profiles
+    /// that hold usable party-bound Answer grants. The compiler admits Answer
+    /// for a service and for a task-grant agent, but Message only for people.
     fn statement_proposal_registry() -> crate::CompiledRegistry {
         let mut project = crate::contract::parse_project_yaml(include_bytes!(
             "../../../products/breg/examples/household-head/registry.yaml"
         ))
         .unwrap();
-        project
+        let membership_profiles = &mut project
             .entities
             .iter_mut()
             .find(|entity| entity.id == "household-headship")
@@ -1653,10 +1716,23 @@ mod tests {
             .membership
             .as_mut()
             .unwrap()
-            .profiles
-            .insert("coordinator".to_owned());
+            .profiles;
+        for id in ["coordinator", "answering-service", "answering-agent"] {
+            membership_profiles.insert(id.to_owned());
+        }
 
-        let base_action = project.actions[0].clone();
+        let base_action = project
+            .actions
+            .iter_mut()
+            .find(|action| action.id == BASE_ACTION)
+            .unwrap();
+        let crate::contract::ActionExecutionSource::Proposal { proposal } =
+            &mut base_action.execution
+        else {
+            panic!("{BASE_ACTION} is a Proposal Action");
+        };
+        proposal.messages = Some(crate::contract::ProposalMessagesSource { maximum_count: 200 });
+        let base_action = base_action.clone();
         for id in ["ordinary-application", "stated-application"] {
             let mut action = base_action.clone();
             action.id = id.to_owned();
@@ -1665,10 +1741,16 @@ mod tests {
 
         let clone_get_only = |profile: &mut crate::contract::ProjectAccessProfileSource,
                               action_id: &str| {
-            let mut start = profile.permissions.actions[0].clone();
+            let mut start = profile
+                .permissions
+                .actions
+                .iter()
+                .find(|grant| grant.action == BASE_ACTION)
+                .unwrap()
+                .clone();
             start.action = action_id.to_owned();
             profile.permissions.actions.push(start);
-            let mut proposal = profile.permissions.proposals[0].clone();
+            let mut proposal = base_proposal_grant(profile).clone();
             proposal.action = action_id.to_owned();
             proposal.operations = [ProposalOperation::Get].into_iter().collect();
             profile.permissions.proposals.push(proposal);
@@ -1679,12 +1761,50 @@ mod tests {
             .iter_mut()
             .find(|profile| profile.id == "household-head")
             .unwrap();
-        let mut coordinator = head.clone();
+        // The non-human profiles read Records only: a task-grant profile
+        // may hold no direct Record mutation.
+        let mut template = head.clone();
+        for grant in &mut template.permissions.entities {
+            grant.operations = [Operation::Get].into_iter().collect();
+            grant.writable_fields.clear();
+            grant.revision_access = false;
+            grant.provenance_fields.clear();
+        }
+        let mut coordinator = template.clone();
 
-        head.permissions.proposals[0]
-            .operations
-            .remove(&ProposalOperation::Cancel);
+        let head_proposal = base_proposal_grant(head);
+        head_proposal.operations.remove(&ProposalOperation::Cancel);
+        head_proposal.operations.insert(ProposalOperation::Answer);
+        head_proposal.operations.insert(ProposalOperation::Message);
         clone_get_only(head, "ordinary-application");
+
+        for (id, actor_kind, task_grant) in [
+            (
+                "answering-service",
+                crate::contract::ActorKindSource::Service,
+                None,
+            ),
+            (
+                "answering-agent",
+                crate::contract::ActorKindSource::Agent,
+                Some(crate::contract::TaskGrantSource {
+                    source_issuer: "https://tasks.households.example.gov".to_owned(),
+                }),
+            ),
+        ] {
+            let mut profile = template.clone();
+            profile.id = id.to_owned();
+            profile.actor_kind = Some(actor_kind);
+            profile.task_grant = task_grant;
+            profile.requester_clients = [format!("{id}-client")].into();
+            profile.required_scopes = [format!("registry:households:{id}")].into();
+            profile.required_purposes = ["household-support".to_owned()].into();
+            base_proposal_grant(&mut profile).operations =
+                [ProposalOperation::Get, ProposalOperation::Answer]
+                    .into_iter()
+                    .collect();
+            project.access_profiles.push(profile);
+        }
 
         let filing = Some(crate::contract::ActingForSource {
             source_label: "filing".to_owned(),
@@ -1694,14 +1814,12 @@ mod tests {
         coordinator.requester_clients = ["coordinator-client".to_owned()].into();
         coordinator.required_scopes = ["registry:households:coordinate".to_owned()].into();
         for grant in &mut coordinator.permissions.entities {
-            grant.operations = [Operation::Get].into_iter().collect();
-            grant.writable_fields.clear();
-            grant.revision_access = false;
-            grant.provenance_fields.clear();
             grant.acting_for = filing.clone();
         }
-        coordinator.permissions.actions[0].acting_for = filing.clone();
-        let coord_proposal = &mut coordinator.permissions.proposals[0];
+        for grant in &mut coordinator.permissions.actions {
+            grant.acting_for = filing.clone();
+        }
+        let coord_proposal = base_proposal_grant(&mut coordinator);
         coord_proposal.operations = [
             ProposalOperation::Get,
             ProposalOperation::List,
@@ -1737,55 +1855,63 @@ mod tests {
         (api, problem)
     }
 
-    fn assert_proposal_400_cases(
+    fn assert_proposal_problem_cases(
         problem_validator: &jsonschema::JSONSchema,
         paths: &Map<String, Value>,
         label: &str,
-        cases: &[Proposal400Case],
+        cases: &[ProposalProblemCase],
     ) {
         for &(path, method, extra_codes) in cases {
             let context = format!("{label} {method} {path}");
+            let party = extra_codes.contains(&NOT_HELD);
+            let statement = extra_codes.contains(&STATEMENT_REQUIRED);
             let expected: BTreeSet<&str> = PROPOSAL_BASE_400
                 .iter()
                 .chain(extra_codes)
                 .copied()
+                .filter(|code| *code != NOT_HELD)
                 .collect();
             let operation = paths
                 .get(path)
                 .and_then(|item| item.get(method))
                 .unwrap_or_else(|| panic!("{context}: missing operation"));
-            let party = operation["parameters"]
+            let headers: BTreeSet<&str> = operation["parameters"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|parameter| parameter["name"] == "Registry-Acting-For");
+                .filter(|parameter| parameter["in"] == "header")
+                .map(|parameter| parameter["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                headers.contains("Registry-Acting-For"),
+                party,
+                "{context}: Registry-Acting-For header"
+            );
+            // Answer and Message admit only a person acting for themselves,
+            // so their cases never list STATEMENT_REQUIRED.
+            for name in STATEMENT_HEADERS {
+                assert_eq!(
+                    headers.contains(name),
+                    statement,
+                    "{context}: {name} header"
+                );
+            }
             let forbidden = &operation["responses"]["403"]["content"]["application/problem+json"];
-            let code = ProblemCode::ActingForNotHeld.code();
             let codes = forbidden["schema"]["allOf"][1]["properties"]["code"]["enum"]
                 .as_array()
                 .unwrap_or_else(|| panic!("{context}: missing narrowed 403 code enum"));
             assert_eq!(
-                codes.iter().any(|item| item == code),
+                codes.iter().any(|item| item == NOT_HELD),
                 party,
-                "{context}: {code} enum"
+                "{context}: {NOT_HELD} enum"
             );
-            let example = forbidden["examples"].get(code);
-            assert_eq!(example.is_some(), party, "{context}: {code} example");
+            let example = forbidden["examples"].get(NOT_HELD);
+            assert_eq!(example.is_some(), party, "{context}: {NOT_HELD} example");
             if let Some(example) = example {
                 let value = &example["value"];
-                assert_eq!(value["status"], 403, "{context}: {code}");
-                assert_eq!(value["code"], code, "{context}: {code}");
-                assert!(problem_validator.is_valid(value), "{context}: {code}");
-            }
-            if path.ends_with("/answer") {
-                assert!(!party, "{context}: only a service has this grant");
-                for parameter in operation["parameters"].as_array().unwrap() {
-                    let name = parameter["name"].as_str().unwrap();
-                    assert!(
-                        name != "Registry-Acting-For-Actor" && !name.starts_with("Registry-Run-"),
-                        "{context}: answering requires a human, cannot advertise {name}"
-                    );
-                }
+                assert_eq!(value["status"], 403, "{context}: {NOT_HELD}");
+                assert_eq!(value["code"], NOT_HELD, "{context}: {NOT_HELD}");
+                assert!(problem_validator.is_valid(value), "{context}: {NOT_HELD}");
             }
             let media = &operation["responses"]["400"]["content"]["application/problem+json"];
             let schema_codes: BTreeSet<&str> = media["schema"]["allOf"][1]["properties"]["code"]
@@ -1819,60 +1945,86 @@ mod tests {
 
     #[test]
     fn proposal_400_responses_narrow_to_reachable_acting_for_and_call_context_codes() {
-        const STATEMENT_CASES: &[Proposal400Case] = &[
+        const STATEMENT_CASES: &[ProposalProblemCase] = &[
             (
                 "/v1/actions/ordinary-application/proposals",
                 "post",
-                &["request.invalid"],
+                &["request.invalid", NOT_HELD],
             ),
             (
                 "/v1/actions/propose-application/proposals",
                 "post",
-                &["request.invalid", STATEMENT_REQUIRED],
+                &["request.invalid", NOT_HELD, STATEMENT_REQUIRED],
             ),
             (
                 "/v1/actions/stated-application/proposals",
                 "post",
-                &["request.invalid", STATEMENT_REQUIRED],
+                &["request.invalid", NOT_HELD, STATEMENT_REQUIRED],
             ),
             (
                 "/v1/proposals",
                 "get",
-                &["query.invalid", STATEMENT_REQUIRED],
+                &["query.invalid", NOT_HELD, STATEMENT_REQUIRED],
             ),
-            ("/v1/proposals/{proposal_id}", "get", &[STATEMENT_REQUIRED]),
+            (
+                "/v1/proposals/{proposal_id}",
+                "get",
+                &[NOT_HELD, STATEMENT_REQUIRED],
+            ),
             (
                 "/v1/proposals/{proposal_id}/submissions/{submission_version}",
                 "get",
-                &[STATEMENT_REQUIRED],
+                &[NOT_HELD, STATEMENT_REQUIRED],
             ),
             (
                 "/v1/proposals/{proposal_id}/submit",
                 "post",
-                &["request.invalid", STATEMENT_REQUIRED],
+                &["request.invalid", NOT_HELD, STATEMENT_REQUIRED],
             ),
             (
                 "/v1/proposals/{proposal_id}/cancel",
                 "post",
-                &["request.invalid", STATEMENT_REQUIRED],
+                &["request.invalid", NOT_HELD, STATEMENT_REQUIRED],
             ),
             (
                 "/v1/proposals/{proposal_id}/edit",
                 "post",
-                &["request.invalid"],
+                &["request.invalid", NOT_HELD],
             ),
             (
                 "/v1/proposals/{proposal_id}/apply",
                 "post",
-                &["request.invalid"],
+                &["request.invalid", NOT_HELD],
             ),
+            // Shared by the household head, the stating coordinator and both
+            // non-human profiles: only the head's grant reaches the headers.
             (
                 "/v1/proposals/{proposal_id}/asks/{ask_id}/answer",
                 "post",
-                &["request.invalid"],
+                &["request.invalid", NOT_HELD],
+            ),
+            (
+                "/v1/proposals/{proposal_id}/messages",
+                "get",
+                &[
+                    "query.cursor-invalid",
+                    "query.invalid",
+                    "request.invalid",
+                    NOT_HELD,
+                ],
+            ),
+            (
+                "/v1/proposals/{proposal_id}/messages",
+                "post",
+                &["request.invalid", NOT_HELD],
+            ),
+            (
+                "/v1/proposals/{proposal_id}/messages/read",
+                "post",
+                &["request.invalid", NOT_HELD],
             ),
         ];
-        const FACILITY_CASES: &[Proposal400Case] = &[
+        const FACILITY_CASES: &[ProposalProblemCase] = &[
             (
                 "/v1/actions/correct-address/proposals",
                 "post",
@@ -1904,7 +2056,12 @@ mod tests {
             ("facility static", facility_registry(), FACILITY_CASES),
         ] {
             let (api, problem) = openapi_and_problem_validator(&registry);
-            assert_proposal_400_cases(&problem, api["paths"].as_object().unwrap(), label, cases);
+            assert_proposal_problem_cases(
+                &problem,
+                api["paths"].as_object().unwrap(),
+                label,
+                cases,
+            );
         }
     }
 
@@ -1915,7 +2072,7 @@ mod tests {
             start_action: &'static str,
             profile: &'static str,
             visible_ops: &'static [ProposalOperation],
-            cases: &'static [Proposal400Case],
+            cases: &'static [ProposalProblemCase],
         }
         const SCENARIOS: &[FilteredScenario] = &[
             FilteredScenario {
@@ -1926,24 +2083,51 @@ mod tests {
                     ProposalOperation::Get,
                     ProposalOperation::List,
                     ProposalOperation::Submit,
+                    ProposalOperation::Answer,
+                    ProposalOperation::Message,
                 ],
                 cases: &[
                     (
                         "/v1/actions/propose-application/proposals",
                         "post",
-                        &["request.invalid"],
+                        &["request.invalid", NOT_HELD],
                     ),
-                    ("/v1/proposals", "get", &["query.invalid"]),
-                    ("/v1/proposals/{proposal_id}", "get", &[]),
+                    ("/v1/proposals", "get", &["query.invalid", NOT_HELD]),
+                    ("/v1/proposals/{proposal_id}", "get", &[NOT_HELD]),
                     (
                         "/v1/proposals/{proposal_id}/submissions/{submission_version}",
                         "get",
-                        &[],
+                        &[NOT_HELD],
                     ),
                     (
                         "/v1/proposals/{proposal_id}/submit",
                         "post",
-                        &["request.invalid"],
+                        &["request.invalid", NOT_HELD],
+                    ),
+                    (
+                        "/v1/proposals/{proposal_id}/asks/{ask_id}/answer",
+                        "post",
+                        &["request.invalid", NOT_HELD],
+                    ),
+                    (
+                        "/v1/proposals/{proposal_id}/messages",
+                        "get",
+                        &[
+                            "query.cursor-invalid",
+                            "query.invalid",
+                            "request.invalid",
+                            NOT_HELD,
+                        ],
+                    ),
+                    (
+                        "/v1/proposals/{proposal_id}/messages",
+                        "post",
+                        &["request.invalid", NOT_HELD],
+                    ),
+                    (
+                        "/v1/proposals/{proposal_id}/messages/read",
+                        "post",
+                        &["request.invalid", NOT_HELD],
                     ),
                 ],
             },
@@ -1962,28 +2146,32 @@ mod tests {
                     (
                         "/v1/actions/propose-application/proposals",
                         "post",
-                        &["request.invalid", STATEMENT_REQUIRED],
+                        &["request.invalid", NOT_HELD, STATEMENT_REQUIRED],
                     ),
                     (
                         "/v1/proposals",
                         "get",
-                        &["query.invalid", STATEMENT_REQUIRED],
+                        &["query.invalid", NOT_HELD, STATEMENT_REQUIRED],
                     ),
-                    ("/v1/proposals/{proposal_id}", "get", &[STATEMENT_REQUIRED]),
+                    (
+                        "/v1/proposals/{proposal_id}",
+                        "get",
+                        &[NOT_HELD, STATEMENT_REQUIRED],
+                    ),
                     (
                         "/v1/proposals/{proposal_id}/submissions/{submission_version}",
                         "get",
-                        &[STATEMENT_REQUIRED],
+                        &[NOT_HELD, STATEMENT_REQUIRED],
                     ),
                     (
                         "/v1/proposals/{proposal_id}/submit",
                         "post",
-                        &["request.invalid", STATEMENT_REQUIRED],
+                        &["request.invalid", NOT_HELD, STATEMENT_REQUIRED],
                     ),
                     (
                         "/v1/proposals/{proposal_id}/cancel",
                         "post",
-                        &["request.invalid", STATEMENT_REQUIRED],
+                        &["request.invalid", NOT_HELD, STATEMENT_REQUIRED],
                     ),
                     (
                         "/v1/proposals/{proposal_id}/asks/{ask_id}/answer",
@@ -2000,7 +2188,31 @@ mod tests {
                 cases: &[(
                     "/v1/actions/stated-application/proposals",
                     "post",
-                    &["request.invalid", STATEMENT_REQUIRED],
+                    &["request.invalid", NOT_HELD, STATEMENT_REQUIRED],
+                )],
+            },
+            // Usable ordinary party grants that the Answer handler refuses
+            // because the caller is not a person acting for themselves.
+            FilteredScenario {
+                label: "service answer filtered",
+                start_action: "propose-application",
+                profile: "answering-service",
+                visible_ops: &[ProposalOperation::Answer],
+                cases: &[(
+                    "/v1/proposals/{proposal_id}/asks/{ask_id}/answer",
+                    "post",
+                    &["request.invalid"],
+                )],
+            },
+            FilteredScenario {
+                label: "task-grant agent answer filtered",
+                start_action: "propose-application",
+                profile: "answering-agent",
+                visible_ops: &[ProposalOperation::Answer],
+                cases: &[(
+                    "/v1/proposals/{proposal_id}/asks/{ask_id}/answer",
+                    "post",
+                    &["request.invalid"],
                 )],
             },
         ];
@@ -2052,7 +2264,7 @@ mod tests {
                 Some(&visible),
             )
             .unwrap();
-            assert_proposal_400_cases(&problem, &paths, scenario.label, scenario.cases);
+            assert_proposal_problem_cases(&problem, &paths, scenario.label, scenario.cases);
         }
     }
 }
