@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- BREAKING: Every protected route refuses `Registry-Acting-For` or
+  `Registry-Acting-For-Actor` with `403 acting-for.unsupported` after the
+  access profile check, with or without a signed context. Scheduling does
+  not support acting for a party. Remove both headers from direct calls to
+  Scheduling. On a page route, Registry Session already refuses a chosen
+  party before it forwards to Scheduling.
+- Optionally set `authentication.callContext` beside `authentication.oidc` to
+  verify Session's `Txn-Token` for audit. Set `trustDomain` to Session's
+  public origin, `jwksSource.type` to `static`, and `jwksSource.documentRef`
+  to a `secret:file/` reference to Session's mounted public key set. Without
+  the verifier Scheduling ignores `Txn-Token`. With it, an invalid context
+  or a signed party without its header returns `400 call-context.invalid`.
+  A context grants no booking authority and never replaces a task grant.
+  See [the security model](../../docs/site/src/content/docs/security/scheduling.mdx#scope-and-trust-boundaries).
+- Before enabling the verifier, update readers that reject unknown fields in
+  `registry-scheduling-audit/v1`. Accept an optional `record.callContext` on
+  `request` entries. Responses and `unfinished` entries omit it, and the
+  journal format is unchanged without a verifier or a context.
+
 ## 0.59.0
 
 - BREAKING: Scheduling refuses an access token that carries `act`, `may_act`,

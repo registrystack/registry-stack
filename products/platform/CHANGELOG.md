@@ -52,6 +52,14 @@
   outside Session functions under external scope-free sign-in kinds while the
   scope hold stays in force).
 
+- Registry Session now refuses an external sign-in when the exchange
+  response `scope` or the product token's `scope` or `scp` claim names fewer
+  scopes than it requested for that audience, as it already did for more.
+  It also refuses an exchange that states no scope anywhere when scopes
+  were requested. Make sure the issuer returns the requested scopes in the
+  response or the token.
+  See [Configure a separate sign-in provider](../../docs/site/src/content/docs/configure/session.mdx#configure-a-separate-sign-in-provider).
+
 - One identity deployment can include several instances of a product.
   Name each instance's audience under `audiences` in the deployment file and
   repeat `--facts FILE` on `rstack identity generate thunderid`.
