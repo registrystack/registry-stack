@@ -47,13 +47,20 @@ standards_referenced:
 
 import StandardsTable from '../../../components/StandardsTable.astro';
 
-This register lists every standard Registry Stack touches and the projects that touch it. It records
-each relationship using one of six explicit claim levels: `implements`, `emits`, `maps_to`,
-`aligns_with`, `inspired_by`, or `compares_against`. Registry Stack does not introduce a new
-standard.
-
+Check the product, version and surface in each row before relying on a standard.
+A claim covers only the named part of the standard.
 The table is generated from `src/data/standards.yaml`.
-For selected external validator results, see [ITB and SEMIC evidence](../itb-semic-evidence/).
+
+## Manifest validation
+
+The [ITB and SEMIC checks](https://github.com/registrystack/registry-stack/blob/v0.20.0/products/manifest/docs/itb-semic-validation.md)
+cover selected Registry Manifest fixtures for JSON Schema, DCAT-AP and BRegDCAT-AP.
+The [validation script](https://github.com/registrystack/registry-stack/blob/v0.20.0/products/manifest/scripts/itb-semic-smoke.sh)
+writes local reports. No immutable reports establish historical pass or warning counts.
+These checks do not certify a deployment or test runtime behaviour.
+
+{/* TODO[evidence]: Exact counts need immutable sanitised reports with validator profile, source
+    and artifact digests, execution date and warning count. */}
 
 ## Historical Relay profiles
 
@@ -89,15 +96,6 @@ Six levels in descending strength:
             boundaries or alternatives)." />
 </figure>
 
-What these levels mean for integrators:
-
-- `emits`: the named output is shaped according to the stated standard or profile. Read the row's
-  notes and evidence before assuming validator conformance.
-- `aligns_with`: the project uses the vocabulary and intent of the standard but does not guarantee strict conformance. Do not write a validator against the spec without reading the surface notes.
-- `implements`: only the named normative requirement or API surface, within the stated profile and
-  evidence boundary, is implemented.
-- `inspired_by` or `compares_against`: design context only, no interoperability claim.
-
 {/* A claim is only as strong as its evidence. When evidence is a README sentence, the claim is at most aligns_with. When evidence is a test, fixture, or generated artifact, the claim can reach emits or implements. A standard appears in the register only when it has all required fields. */}
 
 ## Adoption modes
@@ -114,17 +112,6 @@ A standard can be `not adopted` and still `aligns_with` the stack. The design is
 with the standard, and the stack does not implement it as a contract.
 
 {/* Evidence: docs/site/src/data/standards.yaml, adoption_mode, which holds only these three values. */}
-
-## Column guide
-
-- **Standard** links to the official standards body page.
-- **Status** is one of `used`, `referenced`, `evaluated`, `planned`, or `historical`.
-- **Used by** lists the registry stack projects covered by the displayed claim level.
-- **Claim level** uses the six levels defined in [Claim levels](#claim-levels).
-- **Adoption mode** is one of the three modes defined in [Adoption modes](#adoption-modes).
-- **Surface** names the specific output or endpoint that the claim applies to.
-- **Profile and notes** identifies the version or profile in use and any boundary conditions.
-- **Evidence** links to the source code, fixture, or document that supports the claim.
 
 ## Scope boundaries
 

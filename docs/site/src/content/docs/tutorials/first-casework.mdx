@@ -24,25 +24,25 @@ producer. The request carries its own snapshot, so no source registry is needed.
   outcome="One ReviewRequest decided by staff and read by its producer, who is refused the task."
   time="About 20 minutes, plus image downloads"
   level="Local evaluation only"
-  prerequisites={['Running Docker', 'jq and curl', 'The tools required by the release verification procedure']}
+  prerequisites={['Running Docker', 'jq and curl']}
 />
 
 ## Install Registry Stack
 
-Download one exact `rstack-vX.Y.Z-install.sh` and the verification material from the same Registry
-Stack release. Follow the
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-before running the installer. From the verified release directory, install the `casework`
-component:
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.51 or later and supports your platform.
+If it is older, choose its documentation in the version picker.
 
-```sh test-skip="uses a downloaded, independently verified release installer"
-tag="vX.Y.Z"
-bash "rstack-${tag}-install.sh" casework
-rstack casework --version
+To [verify the publisher](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack), follow the signature checks before installing.
+For a first install with file checksums alone, run this in an empty directory.
+
+```sh wrap test-skip="downloads the latest release installer"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
+  bash rstack-install.sh casework
 ```
 
-The managed installation exposes `rstack` on your `PATH`. The `casework` component supplies the
-Casework runtime and its command-line tools from the same release.
+Already have `rstack`? [Update it if needed](../../configure/run-a-project-with-rstack-dev/#add-a-component-or-upgrade), then run `rstack install casework` to add the component.
+If your shell cannot find `rstack`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version with `rstack casework --version`.
 
 {/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md. */}
 
@@ -108,20 +108,13 @@ Casework keeps the snapshot the producer sends and refuses each listed case.
 
 {/* Evidence: crates/registry-caseworkctl/src/project.rs, check(), test(), explain(). */}
 
-## Describe the local run
-
-`rstack dev` uses the generated `dev.yaml`. The plan issues test tokens under the requester's
-issuer and subject in `casework.yaml`.
-
-{/* Evidence: crates/registry-caseworkctl/src/project.rs, STANDALONE_YAML, development_plan. */}
-
-Keep the generated `dev.yaml` and `dev-journeys.yaml`. The starter journey checks the
-running service. You'll staff the empty directory with the administrator after startup.
-
 ## Start the run
 
-Check the plan, then start the run. [Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/)
-explains the options and how to recover a failed run:
+The generated `dev.yaml` defines three local test identities: `administrator`, `requester` and `staff`.
+Keep the generated `dev.yaml` and `dev-journeys.yaml` so the starter journey checks the running service before you staff the directory.
+
+Check the plan, then start the run.
+See [Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/) for options and run recovery:
 
 ```sh
 rstack dev check .
@@ -130,17 +123,19 @@ run_id="$(jq -r .run_id run.json)"
 casework_url="$(jq -r .products.casework run.json)"
 ```
 
-PostgreSQL runs in Docker. Its state, keys and logs live in
-the run's own owner-only directory, outside your project. Each call below needs a short-lived token
-for one of the plan's people. This function asks for one and prints the header file to pass to curl:
+PostgreSQL runs in Docker, while state, keys and logs stay in an owner-only run directory outside your project.
+Each API call uses a short-lived token (valid for one hour or until the run stops) written to a private header file by `rstack dev token`.
+Define `headers_for` to print that file path so `curl --header @"..."` reads the token without exposing it in shell arguments:
 
 ```sh
 headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "casework" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
+  rstack --format json dev token "$run_id" --as "$1" |
+    jq -er '.credentials[] | select(.product == "casework") | .header_file'
 }
 ```
 
-{/* Evidence: crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack/tests/dev_run.rs, casework_alone_runs_end_to_end;
+{/* Evidence: crates/registry-caseworkctl/src/project.rs, STANDALONE_YAML, development_plan;
+    crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack/tests/dev_run.rs, casework_alone_runs_end_to_end;
     products/casework/examples/standalone-decision/dev.yaml. */}
 
 ## Staff the review queue
@@ -173,8 +168,8 @@ curl -sS --fail-with-body --header @"$(headers_for administrator)" \
 ## Submit a ReviewRequest
 
 In an application, use the [native Casework client](../../reference/client-api/#submit-and-recover-a-review).
-Calculate the submission digest with `submission_digest` in Python or Rust, or `submissionDigest` in Node.js.
-Keep the digest and the request key so you can recover the same review if the connection drops.
+Compute the submission digest with `submission_digest` (Python or Rust) or `submissionDigest` (Node.js).
+Keep the digest and request key to recover the review if the connection drops.
 
 For this terminal exercise, save the request with the policy, subject and snapshot the reviewer will see.
 
@@ -196,8 +191,10 @@ For this terminal exercise, save the request with the policy, subject and snapsh
 }
 ```
 
-The subject digest is the producer's own fingerprint of the version it asks about, here the
-SHA-256 of the snapshot's compact JSON; Casework binds the request and its result to it. Send it:
+The subject digest is the producer's SHA-256 fingerprint of the snapshot's compact JSON.
+Casework binds the request and its result to that digest.
+The `Idempotency-Key` header makes retrying a failed or timed-out request safe.
+Resending the same body under `tutorial-review-1` returns the original request instead of creating a second one.
 
 ```sh
 curl -sS --fail-with-body --header @"$(headers_for requester)" \
@@ -217,8 +214,7 @@ request_id="$(jq -r .requestId accepted.json)"
 }
 ```
 
-The request named only the policy ID, so Casework bound it to the active version and the digest
-`check` printed. The same body under the same key returns this request, not a second one.
+Because the request named only the policy ID, Casework bound it to the active version and the digest `check` printed.
 
 {/* Evidence: crates/registry-casework/src/http.rs, create_review_request;
     crates/registry-casework/src/review.rs, PolicySelection::matches at admission;
@@ -318,9 +314,12 @@ and submission digest. It names no reviewer and is kept until `availableUntil`.
 
 ## Leave it running
 
-The next page continues with this run and its policy, so leave it running. The run stops by
-itself after two hours. When you are finished with Casework, run `rstack dev stop "$run_id"` to
-remove the run's containers, database and credentials.
+Leave this run active and keep `tutorial-work/casework`, `run.json` and `directory-bootstrap.json` if you continue to [Author a policy](../../configure/casework/).
+The run stops automatically after two hours.
+
+When you finish, run `rstack dev stop "$run_id"`.
+Normal stop removes containers and temporary credentials while keeping the managed PostgreSQL database and keys for the next start.
+Only use `rstack dev stop "$run_id" --clean` if you can permanently discard the database, project keys and retained audit journals.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs, stop. */}
 

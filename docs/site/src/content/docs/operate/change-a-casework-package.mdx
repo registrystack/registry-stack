@@ -13,22 +13,18 @@ locale: en
 standards_referenced: []
 tutorial_test:
   toolset: casework
-  after: configure/casework-directory
+  after: configure/casework
 ---
 
-If you operate Registry Casework, a policy change reaches reviewers as a successor
-[policy package](../../reference/glossary/#policy-package) applied to the database the runtime
-serves. Here you make one against the `rstack dev` run you left going in
-[Staff the directory](../../configure/casework-directory/), on the project as
-[Author a Casework policy](../../configure/casework/) left it. In
-production the order differs in one respect: stop every process serving the old package before
-you apply, as [Deploy Registry Casework](../casework/#change-the-active-package) explains.
+Use the running project from [Author a Casework policy](../../configure/casework/) to see
+whether a changed queue would strand open reviews.
+For a deployment, [stop every process serving the old package](../casework/#change-the-active-package)
+before you apply its replacement.
 
 ## Change the project
 
-Open a terminal in the directory that holds `tutorial-work` and go to the project. Make sure the
-run is still going before you edit anything. If it has expired, repeat the restart step in
-[Author a Casework policy](../../configure/casework/#restart-the-run-on-the-edited-project):
+In `tutorial-work/casework`, check that the run is ready.
+If it expired, [start the edited project again](../../configure/casework/#restart-the-run-on-the-edited-project).
 
 ```sh test-cwd="tutorial-work/casework"
 run_id="$(jq -r .run_id run.json)"
@@ -53,11 +49,10 @@ authored the policy:
 
 ## Package the successor
 
-Write the changed project as a package of its own. The running run keeps serving its own
-package, which stays untouched:
+Write a separate package so the running service can keep using the original.
 
 ```sh
-caseworkctl package . --output package-2
+rstack casework package . --output package-2
 ```
 
 ```json test-excerpt
@@ -75,21 +70,20 @@ change record keeps it.
 
 ## Point a runtime file at it
 
-The run writes the runtime file it serves with, `casework-runtime.yaml`, in its own owner-only
-directory, which is the parent of the logs directory the run reports. Copy it and point the copy at
-`package-2`. The `caseworkctl` operator commands take the file as an absolute path with no
-symbolic link in it. This step uses `jq` for the JSON status report and Mike Farah `yq` version 4
-for the generated block-YAML runtime file:
+Read the runtime file path from the start report.
+Use Mike Farah's `yq` version 4 to change only `package.root` in a private copy.
+The copy points to the same database, credentials and audit journal as the running project.
+Keep it out of version control. If `successor.yaml` already exists, stop and check its contents before continuing.
 
 ```sh
-run_dir="$(dirname "$(rstack --format json dev status "$run_id" | jq -r .logs)")"
-PACKAGE_ROOT="$PWD/package-2" yq '.package.root = strenv(PACKAGE_ROOT)' "$run_dir/casework-runtime.yaml" > successor.yaml
+runtime="$(jq -er .runtimeConfigs.casework run.json)"
 next="$PWD/successor.yaml"
+(
+  umask 077
+  set -C
+  PACKAGE_ROOT="$PWD/package-2" yq '.package.root = strenv(PACKAGE_ROOT)' "$runtime" > "$next"
+)
 ```
-
-Only `package.root` changes. The file names the run's database, credentials and audit journal by
-path, so the commands below act on the run's own database. It holds credential references, so keep
-the copy private and delete it with the run.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack/tests/dev_run.rs, casework_alone_runs_end_to_end;
     crates/registry-platform-config/src/loader.rs, validate_absolute_lexical_path(). */}
@@ -102,7 +96,7 @@ pass `--posture development` to the operator commands below (or set
 `REGISTRY_STACK_POSTURE=development`):
 
 ```sh
-caseworkctl plan --runtime-config "$next" --posture development
+rstack casework plan --runtime-config "$next" --posture development
 ```
 
 ```json test-excerpt
@@ -123,7 +117,7 @@ queue while a request still waited in it would be refused here with
 Apply under a reference your change record keeps:
 
 ```sh
-caseworkctl apply --runtime-config "$next" --posture development --operator-reference tutorial-change-1
+rstack casework apply --runtime-config "$next" --posture development --operator-reference tutorial-change-1
 ```
 
 ```json test-excerpt
@@ -134,7 +128,7 @@ The ledger now names `package-2` as active, with the run's package as its predec
 Applying it again is refused, because there is nothing left to apply:
 
 ```sh test-exit="1"
-caseworkctl apply --runtime-config "$next" --posture development
+rstack casework apply --runtime-config "$next" --posture development
 ```
 
 ```text test-expect
@@ -150,7 +144,7 @@ error[casework.activation.already-active] runtime.yaml:/package
 ## Read the activation history
 
 ```sh
-caseworkctl status --runtime-config "$next" --posture development
+rstack casework status --runtime-config "$next" --posture development
 ```
 
 ```json test-excerpt
@@ -170,8 +164,9 @@ deployment stops the predecessor before apply and starts the successor straight 
 
 ## Stop the run
 
-The run cannot pick up the successor, so stop it. This deletes its database, credentials, and
-audit journal; keep anything you need first:
+Stop the process serving the old package. Remove your private copy of `successor.yaml` afterwards.
+The managed database and audit journal survive a normal stop.
+If you supplied PostgreSQL yourself, save what you need first. Stopping drops the run's databases and roles.
 
 ```sh
 rstack dev stop "$run_id"

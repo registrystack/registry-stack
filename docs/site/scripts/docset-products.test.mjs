@@ -580,7 +580,7 @@ for (const page of [
 
 // A docset that does not publish the Document Store keeps no link to its
 // pages and no description of it on the shared pages.
-for (const page of ['index.mdx', 'reference/apis/index.mdx', 'reference/client-api.mdx', 'reference/configuration-files.mdx']) {
+for (const page of ['index.mdx', 'reference/index.mdx', 'reference/client-api.mdx', 'reference/configuration-files.mdx']) {
   test(`${page} mentions the Document Store only inside DocsetProduct regions`, () => {
     const source = readFileSync(resolve(docsRoot, page), 'utf8');
     assert.match(source, /<DocsetProduct product="registry-documents">/);
@@ -593,7 +593,7 @@ for (const page of ['index.mdx', 'reference/apis/index.mdx', 'reference/client-a
 
 // A docset that does not publish Registry Coordinator keeps no link to its
 // pages and no description of it on the shared pages.
-for (const page of ['index.mdx', 'reference/apis/index.mdx', 'reference/configuration-files.mdx']) {
+for (const page of ['index.mdx', 'reference/index.mdx', 'reference/configuration-files.mdx']) {
   test(`${page} mentions Registry Coordinator only inside DocsetProduct regions`, () => {
     const source = readFileSync(resolve(docsRoot, page), 'utf8');
     assert.match(source, /<DocsetProduct product="registry-coordinator">/);

@@ -17,47 +17,17 @@ import ConfigurationFormatChecks from '../../../components/ConfigurationFormatCh
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/scheduling-configuration.json';
 
-Look up configuration keys for `scheduling.yaml`, `records.yaml`, the files under `fixtures/`, and
-the operator's `runtime.yaml`.
+Look up keys for `scheduling.yaml` (authored policy), `records.yaml` (runtime supply records), `fixtures/*.yaml`, and `runtime.yaml` (`apiVersion: id.registrystack.org/formats/scheduling/runtime/v1alpha1`, `kind: SchedulingRuntimeConfig`).
+The grammar is not frozen pre-1.0.
+In `records.yaml` (and `fixtures/*.yaml` under `facts`), `locations`, `pools` (with `members` keyed by `resourceId`), `exceptions`, and window `subquotas` are maps keyed by ID, while `windows` is an ordered list because `records apply` reserves physical `resources` for new and revised windows in authored order (unchanged revisions keep existing allocations).
 
-## Scope
+For shared YAML, `${VAR}`, and secret-provider rules, see [Configuration files](../configuration-files/).
+Offline validation runs via `schedulingctl check PROJECT --runtime-config FILE` (add `--environment` to check `${VAR}` values).
+Renamed runtime keys (`audit.retainDays` -> `audit.retentionDays`, `retention.attemptReceipt[Retention]Days` -> `retention.receiptRetentionDays`, `retention.hookPayloadDays` -> `retention.hookPayloadRetentionDays`, `caseworkResource` -> `statusResource`) and retired `apiVersion` headers fail with their replacements named.
 
-These keys are not a frozen contract.
-
-`scheduling.yaml` is the authored policy: services, openings, holiday sets, offerings, the hold
-policy, and hooks. `records.yaml` holds the runtime records the policy names by identifier:
-locations, resource pools and their members, published windows, and dated exceptions.
-Write `locations`, `pools`, and `exceptions` as maps keyed by record ID. A pool's `members`
-map uses the member's `resourceId` as its key. Write `windows` as an ordered list with an `id`
-in each entry. `schedulingctl explain` lists `windows` in that authored order, and `records apply`
-reserves physical `resources` for new and revised windows in authored list order while unchanged
-windows at the same `revision` keep their retained allocations until their `revision` advances.
-A window's `subquotas` map uses each quota's ID as its key.
-Use the same shapes under `facts` in files under `fixtures/`.
-`runtime.yaml` is the operator's
-deployment file: listener, database, package, identity, task-grant status, audit, retention, and hook
-destinations.
-
-A schema-valid document can still fail the checks `schedulingctl` runs, because some rules span
-fields or files.
-[Configuration files](../configuration-files/) describes the YAML rules and environment
-substitution that apply when the runtime reads `runtime.yaml`.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs, SchedulingRuntimeConfig;
+{/* Evidence: crates/registry-scheduling/src/config.rs, SchedulingRuntimeConfig, SCHEDULING_RUNTIME_ENVELOPE, SCHEDULING_REMOVED_KEYS, SCHEDULING_RETIRED_RUNTIME_API_VERSIONS;
     crates/registry-scheduling/src/store.rs, replace_window_resource_claims;
-    products/scheduling/generated/records/records.schema.json;
-    products/scheduling/generated/fixture/fixture.schema.json;
-    crates/registry-schedulingctl/src/project.rs, check(), explain(), and check_runtime_config();
-    docs/site/scripts/generate-scheduling-configuration.mjs. */}
-
-## Read the tables
-
-`fields[]` means an array item; `destinations.hooks.*` means a map entry whose name you choose.
-Required fields inside an optional object apply when that object is present.
-Conditional fields depend on the selected variant or another configuration value.
-Accepted values list the union across variants; constraints separated by `or` are alternatives.
-A schema default applies only where that variant declares it. `Not specified` does not mean
-that every value is accepted.
+    crates/registry-schedulingctl/src/project.rs, check(), explain(), check_runtime_config(). */}
 
 <ConfigurationReference contracts={reference.contracts} prefix="scheduling" />
 
@@ -66,309 +36,39 @@ that every value is accepted.
 
 ## Deployment posture
 
-With neither `--posture` nor `REGISTRY_STACK_POSTURE`, the deployment uses `production`.
-The two inputs must agree when both are present.
-Use `--posture development` for a development runtime file.
-`check` reports development settings as errors in production and warnings in development.
+Declare `production` (default) or `development` with `--posture` or `REGISTRY_STACK_POSTURE` (both must match).
+`listener.tlsTermination` requires `operator-controlled-upstream` or loopback-only `loopback-plaintext` (public unicast binds are always refused, and `metricsListener` serves `/metrics` on a separate loopback or private socket).
+`database.transport` defaults to `verified-tls` (`loopback-plaintext` for sockets/loopback/`localhost`, resolved once at startup, while `private-network-plaintext` is development-only).
+Non-loopback HTTP issuers require development and `allowInsecureHttp: true`.
 
-The listener's `tlsTermination: loopback-plaintext` restricts its bind address to loopback in either posture.
-`database.transport: loopback-plaintext` allows a PostgreSQL socket, a loopback IP, or `localhost`.
-`database.transport: private-network-plaintext` requires development.
-Under a plaintext transport, a host name such as `localhost` is looked up once when the runtime starts, and each connection goes to the addresses that lookup returned.
-With `load_balance_hosts=random`, the random choice is over each checked TCP address and each Unix socket entry, not over the hosts as written.
-A non-loopback HTTP issuer requires development and `allowInsecureHttp: true` in its entry under `authentication.oidc.issuers`.
-A loopback HTTP issuer needs no opt-in.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs finish_load, check_database, check_oidc;
+{/* Evidence: crates/registry-scheduling/src/config.rs finish_load, check_database, check_oidc, valid_metrics_listener;
     crates/registry-platform-config/src/blocks.rs permitted_transport;
     crates/registry-platform-postgres/src/lib.rs postgres_connection. */}
 
-## Runtime file
-
-`scheduling --runtime-config ABSOLUTE_FILE serve` reads one versioned operator document.
-`schedulingctl plan`, `schedulingctl apply`, and `schedulingctl status` read the same document with
-`--runtime-config ABSOLUTE_FILE`.
-The selected file path and every operated resource path are absolute, and none may pass through a
-symbolic link.
-Local development tooling may resolve paths before it writes the file.
-The shared Registry Stack runtime configuration loader reads the file: it must be a YAML mapping of
-at most 1 MiB, and unknown keys are refused with the path of the offending field.
-
-The closed envelope is:
-
-```yaml
-apiVersion: id.registrystack.org/formats/scheduling/runtime/v1alpha1
-kind: SchedulingRuntimeConfig
-```
-
-The earlier `registry.registrystack.org/scheduling-runtime/v1alpha1` envelope is refused with a
-diagnostic naming the current one.
-So are these renamed keys, each with a diagnostic naming the key that replaced it:
-
-- `audit.retainDays`, now `audit.retentionDays`
-- `retention.attemptReceiptDays` and `retention.attemptReceiptRetentionDays`, now `retention.receiptRetentionDays`
-- `retention.hookPayloadDays`, now `retention.hookPayloadRetentionDays`
-- `caseworkResource` in a `taskGrantStatus` entry, now `statusResource`
-
-String values in `runtime.yaml` may take a deployment value from the environment when the runtime
-starts: `${VAR}` requires `VAR`, `${VAR:-default}` falls back to `default`, and `${VAR:?message}`
-refuses to start with `message` when `VAR` is unset.
-Substitution never applies to a field whose name ends in `Ref` or `Refs`, or to any value beneath
-one, because a secret reference must be written literally and resolved by a declared provider.
-It never applies to the authored `scheduling.yaml` or to the records and fixture documents the
-authoring tooling reads either: an environment expression there is refused with the path of the
-field that holds it.
-
-`schedulingctl check PROJECT --runtime-config FILE` reads a runtime file the way startup does,
-against the project's policy, with no package, database, network, or secret material, and reports
-every refusal at its file, line, column, and JSON pointer.
-It does not read `package.root`; `scheduling serve` verifies the package at startup.
-`--environment` fills the file's `${NAME}` expressions from the current environment first.
-
-`schedulingctl init` writes a complete `runtime.example.yaml` beside an authored project.
-Each key on this page is also published in a JSON Schema derived from the strict runtime types, for
-editor validation.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs SCHEDULING_RUNTIME_ENVELOPE,
-    SCHEDULING_REMOVED_KEYS, SCHEDULING_RETIRED_RUNTIME_API_VERSIONS, MAXIMUM_POLICY_FILE_BYTES,
-    a_removed_runtime_key_names_the_key_that_replaced_it,
-    a_retired_runtime_api_version_names_its_replacement,
-    environment_expressions_substitute_values_but_never_secret_references,
-    the_runtime_configuration_is_read_through_the_shared_loader,
-    a_packaged_policy_carrying_an_environment_expression_is_refused,
-    cfg_check_1_every_rule_a_runtime_file_breaks_is_reported_at_its_position;
-    crates/registry-schedulingctl/src/project.rs check_runtime_config. */}
-
-## Package
-
-`package.root` selects one directory.
-The runtime always loads `package.root/scheduling.yaml`; no second project selector can override it.
-In every listener mode, with or without `package.expectedDigest`, the directory must be a package
-`schedulingctl package --output` wrote: a `SHA256SUMS` file listing exactly `scheduling.yaml`,
-whose bytes match the listed digest.
-A changed, missing, or extra file is refused by name, and so is a directory without `SHA256SUMS`,
-such as an authored project; each refusal names `schedulingctl package`.
-
-`package.expectedDigest` optionally pins the package the runtime must serve: `sha256:` followed by
-64 lowercase hexadecimal digits, the `packageDigest` that `schedulingctl package` prints, which is
-the SHA-256 digest of the package's `SHA256SUMS`.
-Any other package is a startup refusal that names the expected digest and the one found.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs PACKAGE_COMMAND, verify_scheduling_package,
-    every_listener_mode_verifies_the_package_without_a_pin,
-    a_pinned_package_digest_must_match_the_verified_package. */}
-
-## Database identity and activation
-
-`identity.databaseId` is required: an operator-chosen logical id for the database this deployment
-owns, such as `scheduling-production`, non-empty, at most 256 bytes, without surrounding whitespace
-or control characters.
-It is never derived from a URL or a PostgreSQL database name.
-The first `schedulingctl apply` records it in the activation ledger.
-Every later apply, `records apply`, and startup refuses a configuration whose
-`identity.databaseId` differs from the recorded one, naming only the key, so two deployments
-pointed at one database by mistake cannot activate over each other.
-
-The runtime serves only the package the activation ledger names.
-Startup reads the ledger with the runtime credential and writes no activation state: it refuses
-when no package has been applied, when the verified package at `package.root` is not the active
-one, and when the ledger belongs to another `identity.databaseId`.
-Each refusal names `schedulingctl plan --runtime-config FILE` then
-`schedulingctl apply --runtime-config FILE`.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs MAX_DATABASE_ID_BYTES, IdentityConfig,
-    identity_database_id_is_a_bounded_trimmed_printable_value,
-    a_missing_identity_block_is_refused_with_the_key_to_add;
-    crates/registry-scheduling/src/runtime.rs check_active_package. */}
-
-## Listener
-
-`listener` is required.
-`listener.bind` is required and is one numeric socket address, including bracketed IPv6 forms.
-`listener.tlsTermination` is required.
-Use `operator-controlled-upstream` behind an operator-managed TLS edge, or `loopback-plaintext`
-for direct local development, which the runtime refuses on any non-loopback bind.
-`listener.networkExposure` defaults to `private-address`; `container-private` permits an
-unspecified bind only for a listener kept on a private container network.
-A public unicast address is refused under every combination: Scheduling does not serve a public
-interface by itself.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs
-    listener_requires_a_private_address_or_explicit_container_network. */}
-
-`metricsListener` is optional and absent by default.
-When it is present, `metricsListener.bind` is required and `/metrics` is served on that socket only.
-When it is absent, no metrics are served.
-The address must be a concrete loopback or private address on a non-zero port.
-`metricsListener.networkExposure` defaults to `private-address`.
-`container-private` also permits `0.0.0.0` or `::`, for a container whose private address is not known when the file is written.
-Every other refusal still applies under both values.
-It must not share a socket with the public listener (a wildcard on the listener's port counts as shared).
-A refused address stops startup with `scheduling.runtime.invalid-metrics-listener`.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs, valid_metrics_listener and
-    RuntimeConfigError::InvalidMetricsListener. */}
-
-## Secrets
-
-`secretProviders` explicitly enables each accepted reference form.
-Declare `file: {root: ABSOLUTE_DIRECTORY}` before using `secret:file/name`.
-Declare `environment: {}` before using `secret:env/NAME`.
-The runtime does not fall back from one provider to another.
-The maintained example uses mounted files.
-
-A secret reference is `secret:env/NAME` with an uppercase environment name, or `secret:file/name`
-with a lowercase file name, each of at most 128 bytes.
-Text secrets resolve to non-empty text of at most 64 KiB without NUL bytes.
-Delivery signing keys are read as exact bytes.
-A secret file must meet the [secret file rule](../../security/hardening-checklist/#secret-files),
-for example a regular file owned by the runtime user, with mode 0400 or 0600 and exactly one hard
-link.
-Generate the audit key with `openssl rand -hex 32`.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs present_reminder_key_reference,
-    a_hook_binding_secret_is_checked_against_the_enabled_providers,
-    a_reminder_signing_secret_is_checked_against_the_enabled_providers;
-    crates/registry-scheduling/src/runtime.rs secret_providers, resolve_delivery_key. */}
-
 ## Database
 
-`database.runtimeUrlRef` supplies the least-privilege service connection and
-`database.migrationUrlRef` supplies the operator-run migration connection.
-`schedulingctl plan` and `schedulingctl status` connect with the runtime credential and only read;
-`schedulingctl apply` connects with the migration credential.
-A `plan` whose runtime role cannot read an existing activation ledger, such as one rotated in after
-the last apply, is refused with `schedulingctl.activation.ledger-unreadable`.
-The refusal names `schedulingctl apply --runtime-config FILE` to grant the read, then
-`schedulingctl plan --runtime-config FILE`.
+- **`identity.databaseId` (required, at most 256 bytes) and `package`:** `package.root` must be a `schedulingctl package` directory with `SHA256SUMS` (optionally pinned by `package.expectedDigest`). Startup verifies the package and `identity.databaseId` against the activation ledger using `database.runtimeUrlRef`. Only `schedulingctl apply` uses `database.migrationUrlRef`.
+- **Split vs single role mode:** with two distinct PostgreSQL roles (`split`), `apply` grants the runtime role privileges strictly on `scheduling_*` and hook-delivery objects, revokes write/truncate on the activation ledger and schema history, and refuses any default `TRIGGER` privilege, runtime ownership of Scheduling objects, `TRIGGER` grant, `CREATE` on schema, or unexpected triggers (printing the exact `ALTER`/`REVOKE`/`DROP` SQL to fix). `serve` refuses a `split` ledger whose runtime credential has gained write authority. Shared roles are recorded as `single`.
+- **Unreadable ledger:** `schedulingctl.activation.ledger-unreadable` after rotating the runtime role is resolved by rerunning `schedulingctl apply --runtime-config FILE`.
 
-Scheduling uses verified TLS by default.
-`database.caBundleRef` adds a private CA.
-Use `database.transport: loopback-plaintext` for a Unix socket, a numeric loopback address, or
-`localhost`. Development also permits `private-network-plaintext` for private database hosts.
-
-{/* Evidence: crates/registry-scheduling/src/store.rs driver_config;
-    crates/registry-schedulingctl/src/activation.rs ledger-unreadable. */}
-
-### Split and single role mode
-
-When the two credentials log in as different PostgreSQL roles (split role mode), `apply` grants the
-runtime role USAGE on the schema, SELECT, INSERT, UPDATE, and DELETE on its tables, use of its
-sequences, and EXECUTE on its functions.
-The grants cover only the `scheduling_*` objects and the platform hook delivery tables Scheduling
-installs, never another application's objects in a shared schema.
-`apply` then revokes INSERT, UPDATE, DELETE, and TRUNCATE on the activation ledger and the schema
-history.
-It never grants or revokes TRIGGER.
-Before any migration it refuses a default privilege of the migration role that would grant the
-runtime role TRIGGER on the tables it creates, naming
-`ALTER DEFAULT PRIVILEGES FOR ROLE <migrator> IN SCHEMA <schema> REVOKE TRIGGER ON TABLES FROM <grantee>`
-and then a rerun.
-The runtime role can read the ledger but not write it, and it keeps ordinary write access to the
-product tables it serves from.
-
-When both credentials are the same role (single role mode), `plan`, `apply`, and `status` say so,
-because that role can write the ledger and the separation does not hold.
-The ledger records the runtime role and the mode it holds after the grants, read from its
-privileges.
-A runtime role that can write the ledger through a grant, ownership, membership in the migration
-role, or a superuser or BYPASSRLS attribute is recorded as `single` even when the two credentials
-are different roles.
-Rerunning `apply` with the active package reissues the grants after the runtime role is rotated or
-the deployment moves to split mode.
-`scheduling serve` refuses a ledger that recorded `split` for a credential that can now write it.
-
-A runtime role can also write the ledger indirectly in these cases:
-
-- It owns, or is a member of an owner of, the Scheduling schema or any `scheduling_*` table,
-  sequence, view, or routine.
-- It holds TRIGGER on a `scheduling_*` table or view.
-- It holds CREATE on the schema.
-- A trigger is already attached to a `scheduling_*` table, because no Scheduling migration creates
-  one.
-
-With two roles, `plan`, `apply`, and `serve` refuse each of them.
-For ownership, the refusal names an exact `ALTER ... OWNER TO <migrator>` for each affected
-Scheduling schema object, followed by `schedulingctl apply --runtime-config FILE`, which reissues
-the grants the moved objects lost; `serve` refuses until it has.
-After `REVOKE TRIGGER ON <table> FROM <grantee>`, `REVOKE CREATE ON SCHEMA <schema> FROM <grantee>`
-(the grantee being the runtime role, PUBLIC, or a role it is a member of), or
-`DROP TRIGGER <name> ON <schema>.<table>`, the refusal names a rerun of the refused command, or
-`schedulingctl plan --runtime-config FILE` to confirm.
-
-{/* Evidence: crates/registry-scheduling/src/store/activation.rs RoleMode, ALTER DEFAULT PRIVILEGES;
-    crates/registry-schedulingctl/src/activation.rs RoleMode;
-    crates/registry-schedulingctl/tests/activation_postgres.rs. */}
+{/* Evidence: crates/registry-scheduling/src/config.rs IdentityConfig, verify_scheduling_package;
+    crates/registry-scheduling/src/runtime.rs check_active_package;
+    crates/registry-scheduling/src/store/activation.rs RoleMode, ALTER DEFAULT PRIVILEGES;
+    crates/registry-schedulingctl/src/activation.rs RoleMode, ledger-unreadable. */}
 
 ## Authentication
 
-Each entry under `authentication.oidc.issuers` requires `issuer` and `audience`.
-`jwksSource` defaults to `type: discovery`.
-`type: uri` with `uri` fetches the key set from a fixed HTTPS address instead of the one discovery
-names; plain `http` is accepted only for a loopback host under development loopback.
-`type: static` with `documentRef` reads a pinned key set, which does no rotation of its own:
-rolling a key means replacing the referenced document and restarting Scheduling.
-The removed `jwksUri` key is refused with a diagnostic naming `jwksSource` `type: uri` as its
-replacement.
+- **Required `allowedClients`:** every issuer entry must list at least one explicit client ID in every posture (`unrestricted` is refused with `scheduling.runtime.allowed-clients-required`).
+- **Scopes and key sets:** `scopeClaim` defaults to `scope`, `readsScope` to `scheduling:read`, and `explainScope` to `scheduling:explain` (must differ). `jwksSource` defaults to `type: discovery` (replacing removed `jwksUri`).
+- **`assertionIssuers`:** maps each admitted client to allowed token-exchange assertion authorities (empty refuses all exchanged tokens).
+- **Commitments:** scopes authorise reads only. Commitments require a task grant ([Scheduling task grants](../scheduling-task-grants/)).
 
-`scopeClaim` defaults to `scope`, the claim stock ThunderID emits.
-`readsScope` defaults to `scheduling:read` and `explainScope` to `scheduling:explain`.
-The two must differ, because the explain path can name member-level causes the public availability
-read never discloses.
-A read or explain request whose token lacks the required scope is refused with
-`profile.not-authorized`.
-A rate-limited `info` diagnostic names the fixed `scope` stage and the
-`authentication.oidc.issuers.ISSUER_ID.scopeClaim`, `readsScope`, and `explainScope` remediation keys, without claim
-or scope values.
-
-`allowedClients` lists the exact client ids the runtime admits, and every file writes it,
-development loopback included: a list of at least one distinct client.
-An omitted member, an empty list, and a repeated client are refused when the file is read
-(`config.missing-key`, `config.invalid-value`, `config.duplicate-item`).
-`unrestricted` would admit every client the issuer verifies, including an application in the same
-realm that has nothing to do with booking.
-It is a startup refusal in every mode (`scheduling.runtime.allowed-clients-required`), because a
-development file is copied toward production.
-
-`assertionIssuers` maps a client id to the assertion authorities that client may exchange a subject
-token from.
-A deployment that performs no token exchange leaves it empty, and an exchanged token whose
-authority no entry declares is refused.
-A listed client names at least one authority: an empty list is refused, and a client that is not
-listed may exchange from no authority.
-Once a client is listed, a token it exchanged is accepted only for one of that client's declared
-authorities, so an assertion minted by an unrelated authority the issuer happens to federate cannot
-become a booking credential here.
-
-Scopes authorise reads only.
-Every commitment takes its authority from a task grant, described in
-[Registry Scheduling task grants](../scheduling-task-grants/).
-[Request an access token](../../configure/request-an-access-token/) covers the per-resource
-access-token profile: algorithms, token type, audience, scope and actor separation, issuer network
-policy, lifetime, and safe diagnostics.
-
-{/* Evidence: crates/registry-platform-config/src/caller_issuers.rs default_scope_claim;
-    crates/registry-scheduling/src/config.rs OidcConfig,
-    default_reads_scope, default_explain_scope,
-    a_removed_jwks_uri_names_its_replacement, a_jwks_source_tagged_by_kind_names_type,
-    every_deployment_must_name_the_clients_it_admits,
-    a_declared_assertion_authority_binds_the_client_that_may_exchange_from_it,
-    an_assertion_issuer_map_outside_its_bounds_is_refused,
-    the_access_token_profile_accepts_exactly_rs256_and_es256,
-    static_jwks_requires_unique_named_asymmetric_keys;
-    crates/registry-scheduling/src/auth.rs. */}
+{/* Evidence: crates/registry-scheduling/src/config.rs OidcConfig, default_reads_scope, default_explain_scope,
+    every_deployment_must_name_the_clients_it_admits, a_declared_assertion_authority_binds_the_client_that_may_exchange_from_it. */}
 
 ### Operational appointment read profiles
 
-`authentication.oidc.appointmentReadProfiles` is an optional map of separately authorised
-operational roles.
-An absent or empty map grants no cross-owner appointment access.
-Each role selects one distinct OAuth scope and explicit service and location permissions.
-Resource access is either `type: exact` with named `ids`, or explicitly `type: unrestricted`.
-Selecting a profile in a query does not grant its scope, and scopes from multiple profiles are not
-combined.
-
-This entry inside `appointmentReadProfiles` permits one bounded room work list:
+Optional `authentication.oidc.appointmentReadProfiles.<id>` grants bounded cross-owner reads on `GET /v1/operational/appointments` (`timeBasis`: `displayed` or `occupied`, span at most 62 days, single selected `profile`, never combined across profiles):
 
 ```yaml
 desk:
@@ -386,393 +86,72 @@ desk:
     fields: [occupied-interval, resource, units, party-counts]
 ```
 
-The response always includes appointment identity, revision, service, location, offering, state,
-and displayed interval.
-Optional fields require an explicit projection.
-`party-counts` returns persisted counts only when known; it never derives a headcount from
-capacity units.
-`attendance` returns only the permitted current observation and never the correction history.
-`externalReferenceProducts` separately permits filtering and returning references from listed
-source products.
-No profile exposes owner, actor, manager identity, names, contacts, or party references.
-Restrict both projection and export storage to the operational need.
+Optional projection fields (`party-counts`, `attendance`, `externalReferenceProducts`) require explicit opt-in.
+No profile ever exposes owner, actor, manager identity, names, contacts, or party references.
+Bookings retain the service and location labels from the policy revision that created them.
 
-`GET /v1/operational/appointments` requires service, location, start, end, and `timeBasis`
-(`displayed` or `occupied`).
-`profile` selects exactly one authorised role.
-Optional offering, state, resource, and exact external-reference filters only narrow it.
-A continuation preserves the verified caller, role, and query; it cannot widen scope.
-Each request spans at most 62 days, and the selected profile may impose tighter past, future, and
-span limits.
-Pages are current observations, not an atomic historical snapshot.
-
-Each booking keeps the service and location labels of the policy revision that recorded it; a
-later policy never relabels it.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs
-    an_operational_read_profile_is_explicit_and_does_not_reuse_catalogue_scope,
-    runtime_profile_map_keys_are_local_identifiers,
-    operational_projection_fields_refuse_duplicates_at_the_repeated_item;
+{/* Evidence: crates/registry-scheduling/src/config.rs an_operational_read_profile_is_explicit_and_does_not_reuse_catalogue_scope;
     crates/registry-scheduling/src/operational.rs MAX_OPERATIONAL_READ_SPAN_DAYS;
-    crates/registry-scheduling/src/store/operational.rs; crates/registry-scheduling-core/src/operational.rs. */}
+    crates/registry-scheduling-core/src/operational.rs. */}
 
 ### Calendar busy source profiles
 
-`authentication.oidc.busyImportProfiles` is an optional map of calendar or workforce systems that
-contribute resource availability facts.
-An absent map keeps the booking behaviour unchanged.
-Each profile binds one unique `sourceId` to a write scope and an explicit resource set.
-Busy profiles may share a write scope, but every request must select exactly one profile, and a
-busy write scope cannot reuse the read, explain, or operational appointment scope.
-A caller holding a shared write scope can select any profile bound to it, and so rewrite the busy
-facts of every resource those profiles cover.
-Give each profile its own scope when you need per-source isolation.
-
-```yaml
-staff-calendar:
-  scope: scheduling:busy:write
-  sourceId: staff-calendar
-  resources: [staff-a, staff-b]
-  maximumPastDays: 7
-  maximumFutureDays: 62
-  maximumSpanDays: 31
-  maximumFreshnessMinutes: 240
-  impactProjection: count-only
-```
-
-`POST /v1/source-busy/preview?profile=staff-calendar` compares a bounded source snapshot without
-changing it.
-`POST /v1/source-busy/apply?profile=staff-calendar` uses the same body and an exact source
-revision.
-An exact retry after a lost success response returns `already-applied` with the request digest; a
-different request at a stale revision is refused as HTTP 412 `revision.mismatch`.
-Preview and resolve the revision rather than automatically retrying a changed body.
-
-Every request states its covered resources and interval, `observedAt`, and either a bounded
-`freshUntil` or `status: unavailable`.
-Fresh omission deletes only that source's contained rows.
-An unavailable or expired feed, missing coverage, and the uncovered part of a future query all
-block new allocations for configured resources.
-Existing holds and appointments remain unchanged.
-Rows outside the selected coverage or the profile's current authority remain effective and are
-reported as retained.
-
-Responses always include the exact number of impacted commitments and whether details were
-truncated.
-The default `count-only` projection returns no impact items.
-`commitment-intervals` permits resource, kind, and occupied interval items, up to the response
-bound.
-Neither projection returns appointment or hold identifiers, parties, external references, source
-references, calendar descriptions, attendees, or absence reasons.
+Optional `authentication.oidc.busyImportProfiles.<id>` binds a unique `sourceId`, dedicated write `scope` (distinct from read/explain/operational scopes, so give each profile its own scope for per-source isolation), `resources`, window bounds, `maximumFreshnessMinutes`, and `impactProjection` (`count-only` default, or `commitment-intervals`, never exposing IDs, parties, or descriptions) for `POST /v1/source-busy/preview` and `/apply`.
+Unavailable, expired, or missing coverage blocks new allocations without altering existing holds or appointments.
+Exact retries at the same revision return `already-applied`, while stale revisions return `412 revision.mismatch`.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs busy_import_quantities_are_bounded_by_the_reader;
     crates/registry-scheduling-core/src/source_busy.rs MAX_BUSY_IMPORT_SPAN_DAYS;
-    crates/registry-scheduling/src/store/source_busy.rs already-applied;
-    crates/registry-scheduling/src/source_busy.rs;
-    crates/registry-schedulingctl/tests/records_apply_busy_sources.rs. */}
+    crates/registry-scheduling/src/store/source_busy.rs already-applied. */}
 
 ## Task grant status
 
-`taskGrantStatus` is a required top-level member that decides how Scheduling learns whether a task
-grant is still current.
-It takes one of two forms, and every runtime file states which.
-A file that omits it is refused at startup with `scheduling.runtime.missing-task-grant-status`, and
-an empty list is refused naming both choices.
+`taskGrantStatus` is required (omission refuses startup with `scheduling.runtime.missing-task-grant-status`):
 
-The keyword `unchecked-final-fifteen-minutes` selects the offline path.
-No task authority is asked and no revocation is observed: Scheduling accepts a grant only while it
-is unexpired with at most 900 seconds remaining at request entry, and refuses any grant with more
-time left as `operation.not-authorized`.
+- **`unchecked-final-fifteen-minutes`:** offline path, no revocation check, accepts grants with at most 900 seconds left only. Do not use if accepting deferred grants.
+- **Authority list (1 to 32 distinct `sourceIssuer` entries):** requires `sourceIssuer`, `baseUrl`, `tokenEndpoint`, `clientAssertionAudience`, `clientId`, `privateKeyRef` (JWK with `kid`), `statusResource`, optional `caBundleRef`, and optional `statusScope` (default `casework:grants:status`) and `statusPath` (default `/v1/task-grants/{grantId}/status`).
 
-```yaml
-taskGrantStatus: unchecked-final-fifteen-minutes
-```
-
-A list of Casework task authorities makes a fresh status answer mandatory.
-Write it for every deployment that accepts deferred grants:
-
-```yaml
-taskGrantStatus:
-  - sourceIssuer: https://casework.example.test/task-authority
-    baseUrl: https://casework.example.test
-    tokenEndpoint: https://identity.example.test/realms/registry/protocol/openid-connect/token
-    clientAssertionAudience: https://identity.example.test/realms/registry
-    clientId: scheduling-task-status
-    privateKeyRef: secret:file/scheduling-task-status-private-jwk
-    statusResource: urn:example:casework
-    caBundleRef: secret:file/institution-root-ca
-```
-
-Offline runtime checks require one to 32 entries with distinct absolute `sourceIssuer`
-identifiers, safe service and token URLs, a non-empty client and assertion audience, an absolute
-status resource, one status scope token, and a status path with one `{grantId}` segment.
-They validate secret reference structure without resolving the private key or CA bundle or
-contacting an endpoint.
-Activation repeats the structural check and verifies key and CA contents.
-Duplicate source issuers or invalid endpoints, credentials, or secret references refuse startup.
-
-`sourceIssuer` must exactly equal the source issuer in the signed task grant.
-`baseUrl` selects that authority's HTTPS API.
-`tokenEndpoint`, `clientAssertionAudience`, `clientId`, and `privateKeyRef` configure the
-private-key JWT client credential used to obtain a token for `statusResource` with the
-`statusScope` scope.
-The private key is a JWK whose `kid` selects its registered public key.
-`caBundleRef` is optional and applies a private CA bundle to both outbound HTTPS connections.
-
-`statusScope` and `statusPath` are optional.
-Omitted, Scheduling requests the `casework:grants:status` scope and calls Casework's
-`/v1/task-grants/{grantId}/status` route under `baseUrl`.
-Set them only for a task authority that answers under another scope or route: `statusScope` is one
-scope token, and `statusPath` starts with `/` and holds exactly one whole `{grantId}` segment.
-
-[Registry Scheduling task grants](../scheduling-task-grants/#grant-status) describes what each
-form does to a commitment, including the refusals, the ten-second limit, and the race a positive
-answer leaves open.
+See [Scheduling task grants](../scheduling-task-grants/#grant-status) for runtime enforcement and refusals.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs TaskGrantStatus, UNCHECKED_FINAL_FIFTEEN_MINUTES,
     a_missing_task_grant_status_is_refused_naming_both_choices,
-    an_empty_or_unknown_task_grant_status_is_refused_naming_both_choices,
-    the_unchecked_keyword_selects_the_offline_path,
-    offline_check_accepts_bounded_status_registry_without_secrets_or_network,
-    offline_check_refuses_task_status_structures_before_activation,
-    status_scope_and_path_default_to_casework_and_accept_operator_values,
-    a_task_grant_status_authority_loads_with_literal_secret_references. */}
+    status_scope_and_path_default_to_casework_and_accept_operator_values. */}
 
-## Audit
+## Audit and destinations
 
-`audit.hashKeyRef` supplies the key that pseudonymises principals and grants in audit entries and
-in hold and appointment history.
-It decides no ownership: a claim is owned by the verified issuer and subject that made it, stored
-on the claim, so rotating the key leaves every existing claim with its owner, its listing, and its
-read, reschedule, cancel, and hold release.
-
-`audit.destination` is `file`, the default, or `stdout`.
-A `file` destination requires `audit.path`, the absolute active audit file, which one process
-writes at a time.
-The file rotates at `audit.rotateBytes` (default 100 MiB, at least 1 MiB, at most 4294967295), and
-rotated files are removed after `audit.retentionDays` (default 90, at most 36500).
-`stdout` takes none of the three and leaves collection and retention to the platform that reads
-the stream.
-The runtime writes its operational logs to standard error whatever the destination is, so a
-`stdout` stream carries audit entries alone.
-`RUST_LOG` selects their verbosity and defaults to `info` when it is unset or invalid.
-`schedulingctl records apply` writes beside the runtime, to `<stem>.schedulingctl.<ext>` next to
-`audit.path`, so the two processes never share a file, or to standard error with a `stdout`
-destination, so its own report keeps standard output.
-
-Every entry carries the schema `registry-scheduling-audit/v1`, a `request` or `response` phase, and
-a correlation shared by one decision's entries.
-A commitment's `request` entry is accepted before its capacity transaction opens, and its
-`response` entry after the transaction commits or rolls back.
-A permission refused before the transaction is one `response` entry.
-
-Audit fails closed.
-A refused `request` entry opens no transaction.
-A refused `response` entry for a committed change answers `service.unavailable` with the change
-committed.
-A refusal reaches the caller only once its `response` entry is accepted, and answers
-`service.unavailable` otherwise.
-That covers a refusal the ledger decided (an admission refusal, the hold ceiling, a lapsed grant,
-a stale observed revision, or a cancellation past its cutoff) and one the permission check made
-before the transaction opened.
-
-A commitment nothing decided still answers its `request` entry.
-A transaction rolled back on a failure, records replaced under it, or a reused or expired
-idempotency key writes a `response` with the outcome `unfinished` and the reason
-`commitment.failed`, `commitment.facts-stale`, `idempotency.key-reused`, or `idempotency.expired`.
-A commitment that returns or is cancelled before answering writes `commitment.unfinished`.
-
-A capacity commit that is not acknowledged is read back by its transaction identifier on a
-separate connection that changes nothing:
-
-- A commit that took effect is answered and recorded as committed.
-- A commit that rolled back writes `commitment.failed`.
-- A commit whose status cannot be read writes `commitment.unfinished` and answers
-  `service.unavailable`, because it may have taken effect.
-  A retry under the same idempotency key then replays whatever committed.
-
-`/ready` reports unavailable while the destination refuses writes.
-An expired hold writes its history entry as `system` and no audit entry.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs AuditConfig,
-    the_audit_block_takes_a_file_or_stdout_destination, MAXIMUM_AUDIT_ROTATE_BYTES;
-    crates/registry-scheduling/src/audit.rs; crates/registry-scheduling/src/service.rs
-    commitment.unfinished, idempotency.expired;
-    crates/registry-scheduling/src/http.rs ready;
-    crates/registry-scheduling/tests/postgres_commitments.rs. */}
-
-## Destinations
-
-`destinations` is optional.
-
-### Reminder destination
-
-Scheduling POSTs due reminder intents as canonical JSON with Standard Webhooks signatures
-(see [Send reminders and appointment events](../../configure/scheduling/#send-reminders-and-appointment-events)).
-The fallback `url` and every destination in `purposes` require an `hmacSha256KeyRef` that
-resolves to 32 to 64 exact key bytes. An optional `previousHmacSha256KeyRef` adds a second
-signature after the current key's signature during rotation. Omit the previous reference when
-there is no previous key. Every current and previous key must be distinct across reminder and
-hook destinations. See [Signed hook deliveries](../delivery-signing/) for the key generation
-command, the trailing-newline warning, and the rotation procedure.
-
-The optional `purposes` block accepts `confirmation`, `change`, `cancellation`, and `reminder`.
-Every entry requires its own `url` with the fallback's scheme, host, and effective port.
-Omitted purposes use the fallback URL and key. Configure each receiver with the key for the URL
-it serves.
-
-```yaml
-destinations:
-  reminders:
-    url: https://events.example.org/scheduling
-    hmacSha256KeyRef: secret:file/reminder-signing-key
-    purposes:
-      confirmation:
-        url: https://events.example.org/scheduling/confirmed
-        hmacSha256KeyRef: secret:file/confirmation-signing-key
-```
-
-Write each URL as an absolute endpoint with its final slash-separated path. Omit user information,
-queries, fragments, percent escapes, and dot segments. Scheduling checks the written paths before
-loading any reminder signing key.
-
-The fallback and every purpose share the same origin and transport policy.
-Scheduling selects verified TLS for HTTPS and permits plaintext HTTP on loopback.
-Use verified HTTPS to reach a receiver beyond loopback.
-For a verified HTTPS receiver on a private network, list its address ranges in
-`destinations.reminders.allowedPrivateCidrs`.
-
-Delivery runs on the shared dispatch core, with a five-second attempt timeout and a fixed back-off
-of thirty seconds doubling to 1920 seconds.
-A transport failure schedules a retry.
-An authorisation or routing refusal sets the intent aside as failed for the operator.
-The eighth failed attempt sets it aside.
-An event the destination accepted but whose outcome the runtime could not record is retried on the
-same schedule, so a receiver can see it more than once and deduplicates by the envelope's stable
-identifier.
-
-A cancellation or a reschedule cancels the superseded reminder in its own transaction when no
-attempt has started on it.
-A reminder a dispatcher already holds is set aside without a send by a liveness read under its
-lease.
-An absent reminders destination is a supported deployment: the intents stay readable in the outbox
-and are set aside as local, never pretended delivered.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs ReminderDestinationConfig,
-    ReminderPurposes, reminder_purposes_are_typed_and_optional,
-    invalid_reminder_purpose_urls_are_refused_without_repeating_values, written_reminder_url,
-    signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures,
-    signed_reminder_transport_refusals_match_offline_and_startup;
-    crates/registry-scheduling/src/runtime.rs; crates/registry-platform-dispatch/src/retry.rs. */}
+- **Fail-closed audit (`registry-scheduling-audit/v1`):** `audit.hashKeyRef` pseudonymises audit and history references without affecting claim ownership (rotating it preserves ownership). `file` (default `rotateBytes` 100 MiB and `retentionDays` 90, where `schedulingctl records apply` writes to `<stem>.schedulingctl.<ext>`) or `stdout` (operational logs stay on stderr under `RUST_LOG`). Request entry writes before opening the capacity transaction, and response entry writes after commit or rollback. Unacknowledged commits are verified by transaction ID on a read-only connection (`commitment.failed` or `commitment.unfinished` + `503`). `/ready` fails while audit is unavailable.
+- **Reminders (`destinations.reminders`):** optional Standard Webhooks destination (`url`, `hmacSha256KeyRef`, optional `previousHmacSha256KeyRef`, optional `allowedPrivateCidrs`, and optional `purposes` for `confirmation`, `change`, `cancellation`, `reminder` sharing the fallback origin/transport). Dispatches with 5 s timeout, backoff 30 s doubling to 1920 s, up to 8 attempts. Absent destination leaves intents local.
 
 ### Hook destinations
 
-`destinations.hooks` binds the logical destination ids named by policy hooks to deployment-owned
-URLs and HMAC-SHA256 keys.
-It holds at most 128 bindings, and each id is a lowercase ASCII letter followed by up to 63
-lowercase letters, digits, `-`, or `_`.
-Each entry requires `url` and `hmacSha256KeyRef`.
-`attemptTimeoutMilliseconds` defaults to 5000 and is bounded from 100 through 10000, while
-`maximumAttempts` defaults to 8 and is bounded from 1 through 20.
-Use a fixed URL path without a query or fragment.
-Scheduling infers `verified-tls` from HTTPS and `loopback-plaintext` from HTTP to an explicit loopback host.
-HTTPS to a loopback address or the exact name `localhost` is also supported.
-Scheduling reaches `localhost` only when every resolved address is loopback.
-A name under `localhost`, the absolute name `localhost.` or port zero is refused with
-`config.invalid-value` at the destination's `url`, for example
-`/destinations/hooks/appointment-events/url`.
+`destinations.hooks.<id>` (at most 128 bindings) binds every policy hook destination to a fixed URL (no query/fragment, HTTPS or loopback HTTP by default, with `transport: private-network-plaintext` and canonical private `allowedPrivateCidrs` as an explicit production setting), distinct 32 to 64 byte `hmacSha256KeyRef` (and optional `previousHmacSha256KeyRef`), `attemptTimeoutMilliseconds` (default 5000, 100..10000), and `maximumAttempts` (default 8, 1..20).
+Startup refuses if a policy hook or retained undelivered event lacks its binding.
+See [Receive signed deliveries](../delivery-signing/) and [observer trust requirements](../../security/scheduling/#deployment-posture).
 
-To reach a private HTTP observer in either posture, explicitly set `transport` to
-`private-network-plaintext` and list the receiver's permitted networks in `allowedPrivateCidrs`.
-Each range must be a canonical CIDR inside RFC 1918, RFC 6598 or `fc00::/7`.
-Every resolved address must be eligible and within the configured ranges.
-The production check and startup report the explicit transport choice without logging the addresses.
-Configure transport and ranges on each destination. Use verified HTTPS for confidentiality
-and receiver authentication. See the [observer trust requirements](../../security/scheduling/#deployment-posture).
-
-Startup names the same code and pointer as `schedulingctl check` for a refused hook destination
-`url`, `transport` or private range.
-The key size, rotation field, and distinct-key requirement are the same as for the
-[reminder destination](#reminder-destination).
-
-Every destination the current policy names must be configured.
-Explicit extra bindings are allowed so retained events captured under an earlier policy can finish
-with their exact original binding.
-Startup refuses if a retained event's binding is no longer available.
-
-{/* Evidence: crates/registry-scheduling/src/config.rs DestinationsConfig,
-    more_hook_destinations_than_the_bound_are_refused_with_the_bound_named,
-    a_hook_policy_requires_and_accepts_its_deployment_binding,
-    hook_destination_ids_refuse_separator_lookalikes_at_both_keys,
-    signed_observer_private_transport_is_admitted_with_an_explicit_range,
-    signed_observer_admission_reports_shared_refusals_before_key_lookup,
-    signed_observer_offline_check_defers_an_unsubstituted_url;
-    crates/registry-platform-hooks/src/delivery/url_binding.rs;
-    crates/registry-scheduling/src/hooks.rs. */}
+{/* Evidence: crates/registry-scheduling/src/config.rs AuditConfig, ReminderDestinationConfig, DestinationsConfig;
+    crates/registry-scheduling/src/audit.rs; crates/registry-scheduling/src/service.rs commitment.unfinished;
+    crates/registry-platform-hooks/src/delivery/url_binding.rs. */}
 
 ## Retention
 
-`retention.receiptRetentionDays` covers idempotency attempt receipts and terminal dispatch
-metadata, from 1 through 365 days.
-Listing cursors keep their fixed fifteen-minute lifetime.
-`retention.hookPayloadRetentionDays` sets the canonical observer payload's retry and dead-letter
-lifetime, from 1 through 30 days.
-`retention.claimOwnerRetentionDays` bounds the raw owner issuer and subject, from 1 through 365
-days, after an appointment ends or is cancelled, or a hold expires, is released, or is consumed.
-The earlier applicable instant starts the window.
-All three values default to seven days, a placeholder that is not a jurisdictional recommendation.
+All three retention windows default to 7 days (a placeholder, not a jurisdictional recommendation):
 
-The claim owner sweep clears both owner columns together and retains a per-claim SHA-256 reference
-and erasure time.
-The reference grants no authority: the claim is no longer readable, listable, or actionable by its
-former owner, and a receipt containing that claim cannot be observed or replayed even if the
-independent receipt window remains open.
-Live claims keep their owner across audit-key rotation.
-Claim and history rows remain; their retention is not yet bounded.
+- **`retention.receiptRetentionDays` (1 to 365):** bounds idempotency receipts (expired keys clear raw caller fields, retain a SHA-256 tombstone so the key stays spent, and answer `410 idempotency.expired`) and prunes up to 256 settled outbox intents and terminal observer deliveries per tick (dead letters prune only after payload expiry, counted from `dead_lettered_at`). Listing cursors stay fixed at 15 minutes.
+- **`retention.hookPayloadRetentionDays` (1 to 30):** bounds canonical observer payload lifetime.
+- **`retention.claimOwnerRetentionDays` (1 to 365):** bounds raw owner issuer, subject, and assisted source-manager bindings after an appointment ends/cancels or a hold expires/releases/confirms. Erasure replaces them with a non-authorising SHA-256 reference, closing owner reads and receipt replay. Claim and history rows themselves remain unbounded.
 
-Each retention tick prunes up to 256 settled outbox intents of any purpose (confirmation, change,
-cancellation, reminder) at or before the receipt-period cutoff:
-
-- A delivered intent by its delivery time.
-- A reminder cancelled before any attempt by its cancellation time.
-- A reminder set aside as superseded by its dead-letter time.
-
-It also prunes up to 256 terminal observer deliveries whose last transition is at or before that
-cutoff.
-Observer dead letters and expired deliveries also require completed payload expiry and erasure
-before their metadata ages out.
-Dead-letter metadata ages from the original `dead_lettered_at` timestamp, and later payload expiry
-does not restart that window, so an old dead letter can disappear as soon as expiry completes.
-Pending, leased, retryable, and uncertain work remains, including local and failed outbox intents.
-Hook state is removed before delivery metadata, and a shared event remains until its last delivery
-is removed.
-These deletions share one transaction and never erase audit entries or spent-key tombstones.
-
-`audit.retentionDays` bounds rotated audit files.
-An idempotency receipt past its period is erased, so an exact retry after expiry answers
-`idempotency.expired` with HTTP 410 instead of replaying the first answer.
-The same sweep clears the attempt's raw token issuer, subject, and key.
-The row stays, identified only by a SHA-256 digest of those three and the command, and is never
-deleted.
-The key therefore stays spent for that caller: a changed retry is still refused with
-`idempotency.key-reused`, and another caller's identical key is fresh.
+Retention sweeps never delete pending/uncertain work, audit entries, or spent-key tombstones.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs RetentionConfig,
-    DEFAULT_RECEIPT_RETENTION_DAYS, MAX_RECEIPT_RETENTION_DAYS, MAX_CLAIM_OWNER_RETENTION_DAYS,
-    MAX_HOOK_PAYLOAD_RETENTION_DAYS, claim_owner_retention_accepts_its_own_bounded_window,
-    scopes_retention_and_destinations_are_refused_at_their_member;
+    DEFAULT_RECEIPT_RETENTION_DAYS, MAX_RECEIPT_RETENTION_DAYS, MAX_CLAIM_OWNER_RETENTION_DAYS, MAX_HOOK_PAYLOAD_RETENTION_DAYS;
     crates/registry-scheduling/src/runtime.rs retention; crates/registry-scheduling/src/store.rs. */}
 
 ## Check commands
-
-Every file Registry Scheduling reads has a command that checks it offline, with no service running. Each prints
-the diagnostics, JSON output, and exit codes that
-[Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it) describes.
 
 <ConfigurationFormatChecks product="scheduling" />
 
 ## Next
 
-- [Deploy and operate Registry Scheduling](../../operate/scheduling/) for the runtime file in command order.
-- [Registry Scheduling API contract](../apis/registry-scheduling/) for routes, task grants, and problem codes.
-- [Audit upgrades and retention](../../operate/retention-and-persistent-state/) for the audit and retention keys.
+- [Deploy and operate Registry Scheduling](../../operate/scheduling/)
+- [Registry Scheduling API contract](../apis/registry-scheduling/)
+- [Retention and persistent state](../../operate/retention-and-persistent-state/)

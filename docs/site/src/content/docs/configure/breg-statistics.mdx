@@ -13,248 +13,98 @@ standards_referenced:
   - sdmx
 ---
 
-If your institution publishes counts from a Base Registry Engine (BReg) registry to a dashboard, statistics office, or republisher, declare a [statistical dataset](../../reference/glossary/#statistical-dataset) and publish its ended periods. Release readers see small counts suppressed and the rest rounded under `minimum-count-and-rounding`, or every measure exactly under `exact-public-values`, without permission on the records behind them.
-
-## What a statistical dataset fixes
-
-A statistical dataset measures the records of one Record type, its unit, that match a fixed population, per calendar period, grouped by a closed set of dimensions.
-The registry project declares all of this, including the measures: counts, sums, means, distinct counts, ratios, and percentiles.
-PostgreSQL computes every value.
-A consumer chooses periods and JSON or CSV, never SQL, a grouping, or the population, so every reader counts the same thing.
+Declare a [statistical dataset](../../reference/glossary/#statistical-dataset) in Base Registry
+Engine (BReg) to publish periodic counts and aggregates without granting consumers access to
+underlying records. PostgreSQL computes every value over a fixed unit Record type, population,
+calendar period, dimensions, and measures. Consumers select periods and JSON or CSV, never SQL or
+ad hoc groupings.
 
 {/* Evidence: crates/registry-breg/src/compiler/statistics.rs;
-    crates/registry-breg/src/statistics.rs;
-    crates/registry-breg/src/api/statistics.rs. */}
+    crates/registry-breg/src/statistics.rs; crates/registry-breg/src/api/statistics.rs. */}
 
 ## Declare a dataset
 
-Add the definition under its dataset ID in the root `statisticalDatasets` map of `registry.yaml`. Each definition has these members:
+Add entries under top-level `statisticalDatasets` in the root `registry.yaml` (modules cannot
+declare statistical datasets). Each dataset declares:
 
-- `recordType`, the Record type whose records the dataset aggregates
-- `population`, a filter in the same `$filter` grammar as a list query, using the Record type's API field names
-- `period`, either `type: flow` with a date `field` that places each record in one period, or `type: stock` with a `validity` (`temporal`, or `from` and an optional `until` date field) that counts the records valid on the period's reference date
-- `granularity` (`day`, `month`, `quarter`, or `year`) and `firstPeriod`, both inside `period`
-- `dimensions`, boolean or vocabulary-code fields of the unit Record type
-- `measures`, an optional map keyed by measure ID. Omitting it gives one count measure with the ID `count`. An explicit map must contain at least one measure.
-- `label` and `description`, optional text for registry metadata
-- `disclosure`, tagged by a required `type`, either `minimum-count-and-rounding` with `minimumCount` and `roundingBase`, each at least 2, or `exact-public-values` with no other member
+- `recordType`: the unit Record type.
+- `population`: a typed `$filter` expression using the unit's API field names.
+- `period`: `granularity` (`day`, `month`, `quarter`, or `year` in UTC: `YYYY-MM-DD`, `YYYY-MM`,
+  `YYYY-Qn`, `YYYY`), `firstPeriod`, and either `type: flow` with a date `field` (`[start, end)`)
+  or `type: stock` with `validity: temporal` or `validity: {from, until}` (`[from, until)`,
+  inclusive on `lastDayField`, evaluated on the ended period's final day or today in
+  `project.timezone` for the current period). Projects with statistical datasets must declare
+  `project.timezone`.
+- `dimensions`: up to 12 boolean or closed-vocabulary logical field IDs (`breg.statistical-dataset.dimensions-exceeded`),
+  or at most 4 when the dataset includes a non-additive measure (`distinct-count` or `percentile`,
+  `breg.statistical-dataset.non-additive-dimensions`) or releases a sum. Encrypted fields,
+  consent-gated sources, vocabulary codes starting with `_` (`_T` = total, `_U` = null), and
+  dimension IDs `period`, `measure`, `value`, or `status` are refused.
+- `measures`: optional map keyed by measure ID (defaults to one `count` measure).
+- `disclosure`: either `type: minimum-count-and-rounding` (`minimumCount >= 2`, `roundingBase >= 2`)
+  or `type: exact-public-values`.
+- Optional `label` and `description` on the dataset or any measure (served in metadata without
+  changing the definition digest).
 
-One period, with every dimension code, every total, and every measure, must fit in 10,000 cells.
-A dataset declares at most 12 dimensions (`breg.statistical-dataset.dimensions-exceeded`), because PostgreSQL computes the totals with one `CUBE` that accepts no more.
+| Measure `type` | Configuration and field rules | Available in `minimum-count-and-rounding` releases |
+| --- | --- | --- |
+| `count` | At most one per dataset | Yes |
+| `sum` | Unencrypted `int64` or `decimal` `field` | Held for review (see [Release sums](#release-sums)) |
+| `mean` | Unencrypted `int64` or `decimal` `field`, `scale` 0 to 38 | No (read live, exact, or divide released sum by count) |
+| `distinct-count` | Unencrypted `reference` `field` (non-additive, max 4 dimensions, max one per field) | Yes |
+| `ratio` | `numerator` and `denominator` naming distinct `count`, `distinct-count`, or `sum` measures of this dataset, plus `scale` 0 to 38 (totals compute ratio of totals, zero denominator gives `not-applicable`) | No |
+| `percentile` | Unencrypted `int64` or `decimal` `field`, `percentile` 1 to 99, `scale` 0 to 38 (non-additive, max 4 dimensions, Hyndman and Fan definition 2: averages at discontinuities, so small cells can differ from spreadsheet `PERCENTILE`) | No |
 
-### Choose the measures
+Every `read-live`, `publish`, and `exactReads` profile must be able to read (not merely filter)
+each field used by `sum`, `mean`, `distinct-count`, or `percentile`. One period fits at most 10,000
+cells (`periods * dimension combinations * measures`), ranges span at most 366 periods (through
+`9999-11`), and JSON/CSV responses cap at 8 MiB. A derived field calling
+`registry_context.evaluation_date()` limits live reads to the current period and evaluates releases
+against present rows at the period's reference date (it does not reconstruct historical rows).
 
-Each measure has a `type` and may declare `label` and `description` directly on the measure.
-Use logical field IDs in measure, dimension, and period declarations, and sibling measure IDs
-for ratio operands. Registry metadata serves dataset and measure labels and descriptions in
-their `display` objects to callers who can discover the dataset.
+See the [configuration reference](../../reference/breg-configuration/#statistical-dataset-declarations)
+for every key and refusal code.
 
-{/* Evidence: crates/registry-breg/src/contract.rs, StatisticalDatasetSource, StatisticalMeasureSource;
-    crates/registry-breg/src/statistical_artifacts.rs, statistical_dataset_metadata_entry, dataset_metadata. */}
-
-A dataset may declare these measure types:
-
-- `count`, at most one per dataset
-- `sum` with a `field`
-- `mean` with a `field` and a `scale` from 0 to 38
-- `distinct-count` with a `reference` `field`
-- `ratio` with a `numerator`, a `denominator`, and a `scale` from 0 to 38
-- `percentile` with a `field`, a `percentile` from 1 to 99, and a `scale` from 0 to 38
-
-`scale` sets the number of digits after the decimal point.
-A sum, a mean, or a percentile needs an unencrypted `int64` or `decimal` field of the unit.
-A distinct count needs an unencrypted `reference` field.
-Every `read-live` profile must be able to read that field, because the measure reveals its values.
-The publisher and the `exactReads` profile must be able to read it too, under either disclosure method.
-The field need not be filterable, and being filterable is not enough.
-
-Every measure type is available on the exact paths: `read-live`, `read-exact`, and a release under `exact-public-values`.
-A release under `minimum-count-and-rounding` carries counts, distinct counts, and sums.
-Sums follow the rules in [Release sums](#release-sums), which are held for review.
-A dataset with a mean, a ratio, or a percentile cannot be released under that method (`breg.statistical-dataset.measure-release-unsupported`).
-Read those measures live or exactly instead.
-A reader of a release who wants a mean divides a released sum by a released count:
-
-```yaml
-measures:
-  count:
-    type: count
-  amount_total:
-    type: sum
-    field: amount
-  amount_mean:
-    type: mean
-    field: amount
-    scale: 2
-```
-
-A distinct count reports how many different values a `reference` field takes among a cell's records. On a parcel register, a count of parcels and the number of distinct owners:
-
-```yaml
-measures:
-  count:
-    type: count
-  owner_count:
-    type: distinct-count
-    field: owner
-```
-
-Its `value` is a JSON integer, and an empty cell is 0. Records with no owner are left out. A field of any other type is refused with `breg.statistical-dataset.measure-field-type`, and two distinct counts over the same field with `breg.statistical-dataset.measure-distinct-count-duplicate`. A distinct count is not additive: one owner can hold parcels in two districts, so the distinct owners of two districts are not the sum of each district's distinct owners. A total is counted over the records, and a reader must not add distinct-count cells. Because totals are computed over the records, a dataset that declares a distinct count declares at most 4 dimensions (`breg.statistical-dataset.non-additive-dimensions`).
-
-A ratio divides one measure by another: the share of irrigated area is a sum of irrigated hectares over a sum of total hectares, and hectares per owner is a sum over a distinct count. `numerator` and `denominator` name a `count`, `distinct-count`, or `sum` measure of the same dataset, and `scale` is required:
-
-```yaml
-measures:
-  area_total:
-    type: sum
-    field: area
-  owner_count:
-    type: distinct-count
-    field: owner
-  hectares_per_owner:
-    type: ratio
-    numerator: area_total
-    denominator: owner_count
-    scale: 2
-```
-
-A ratio, a mean, a percentile, an unknown id, the ratio's own id, or the same measure on both sides is refused with `breg.statistical-dataset.ratio-operand`. The value is computed from the operands' exact values, never from their rounded text, and rounded half away from zero to `scale` digits. A denominator of zero gives no value and the status `not-applicable`. A total's ratio is the ratio of the totals, not the mean of the cells' ratios, because averaging ratios weights a small cell like a large one.
-
-A percentile is the value below which the given share of a field's values fall. On the parcel register, the median parcel area is `percentile: 50`:
-
-```yaml
-measures:
-  area_median:
-    type: percentile
-    field: area
-    percentile: 50
-    scale: 1
-```
-
-With the cell's n values sorted as x[1] to x[n] and q equal to `percentile` divided by 100, the value is (x[j] + x[j+1]) / 2 when n times q is a whole number j, and x[ceil(n q)] otherwise. This is the inverse of the empirical distribution function with averaging at discontinuities (Hyndman and Fan definition 2), so the median of 1, 2, 3, 4 is 2.5 and the median of 1, 2, 3 is 2. Records with no value for the field are left out, and the value is rounded half away from zero to `scale` digits. A cell with no values has no value and the status `not-applicable`. Spreadsheet and statistics-package defaults often use another definition (interpolation, Hyndman and Fan definition 7), so a value can differ from a spreadsheet's `PERCENTILE` on a small cell.
-
-The field must be `int64` or `decimal` (`breg.statistical-dataset.measure-field-type`). It must be readable, not only filterable, by every `read-live` profile, by the publisher, and by the `exactReads` profile, and it must be classified `public` under `exact-public-values`, as for a sum or a mean. A percentile is not additive, since a total's percentile is computed over the records, so a dataset that declares one declares at most 4 dimensions (`breg.statistical-dataset.non-additive-dimensions`), as for a distinct count. Adding either measure changes the definition digest and starts a new release series.
-
-### Name the disclosure method
-
-A dataset's disclosure block names how its releases are protected:
-
-```yaml
-disclosure:
-  type: minimum-count-and-rounding
-  minimumCount: 5
-  roundingBase: 5
-```
-
-The [configuration reference](../../reference/breg-configuration/#statistical-dataset-declarations) lists every member and the refusals `bregctl check` reports.
-
-{/* Evidence: crates/registry-breg/src/contract.rs, StatisticalDatasetSource,
-    StatisticalMeasureSource, StatisticalPeriodSource, StatisticalDisclosureSource;
-    crates/registry-breg/src/compiler/statistics.rs,
-    MAX_STATISTICAL_CELLS_PER_PERIOD. */}
-
-### Population and dimensions
-
-Modules cannot contribute statistical datasets. Only the root project declares them.
-The population uses the typed read-filter grammar and the API field names of the unit.
-A dimension names a logical field ID and must be a boolean or a closed vocabulary field.
-BReg refuses encrypted fields and consent-gated source grants.
-
-{/* Evidence: crates/registry-breg/src/contract.rs StatisticalDatasetSource;
-    crates/registry-breg/tests/compiler_statistics.rs
-    statistical_dataset_refuses_encrypted_processing_fields_and_consent_gated_count_grants,
-    population_uses_api_field_names_and_refuses_invalid_typed_predicates. */}
-
-### Dimension codes
-
-A dimension cell carries a code, not a label.
-Boolean codes are `true` and `false`.
-`_T` denotes a total, and `_U` denotes a null value when the field can be null; derived fields are
-nullable for this purpose.
-A vocabulary code beginning with `_` is reserved and refused (`breg.statistical-dataset.dimension-code-reserved`).
-A non-null value outside the declared vocabulary refuses the whole computation without disclosing
-that value.
-
-A dimension's CSV column is named after its field identifier.
-A dimension cannot use `period`, `measure`, `value`, or `status`, because the document and CSV use
-those names (`breg.statistical-dataset.dimension-reserved`).
-The `periodStart` and `periodEnd` columns cannot clash with a dimension, because field identifiers
-are lowercase.
-
-{/* Evidence: crates/registry-breg/src/statistics.rs TOTAL_CODE, UNKNOWN_CODE, document_csv,
-    unknown_code_error_names_dataset_and_dimension_but_not_value (tests/statistics.rs);
-    crates/registry-breg/src/compiler/statistics.rs
-    breg.statistical-dataset.dimension-reserved,
-    breg.statistical-dataset.dimension-code-reserved;
-    crates/registry-breg/src/compiler.rs validate_id, breg.identifier.invalid;
-    crates/registry-breg/tests/compiler_statistics.rs
-    statistical_dataset_refuses_reserved_and_unbounded_dimensions. */}
+{/* Evidence: crates/registry-breg/src/contract.rs; crates/registry-breg/src/compiler/statistics.rs;
+    crates/registry-breg/src/statistical_artifacts.rs; crates/registry-breg/src/statistics.rs;
+    crates/registry-breg/tests/compiler_statistics.rs; crates/registry-breg/tests/statistics.rs;
+    crates/registry-breg/tests/postgres_statistics_stock.rs;
+    crates/registry-breg/tests/postgres_statistics_byte_limits.rs. */}
 
 ## Live counts and releases
 
-A live value is computed on request from current data. It is exact, and it covers the records the profile's ordinary list query sees, with no `$filter`. A profile whose `list` grant on the unit Record type declares `requiredFilters` cannot list without its pinned criteria, so `bregctl check` refuses it `read-live` (`breg.statistical-dataset.read-live-required-filters`). Remove `read-live` or `requiredFilters`, or give the profile `read-releases`, whose values are disclosure-controlled. A live count is therefore one the profile could already obtain by listing records. A live sum, mean, distinct count, ratio, or percentile is exact and can reveal one record's value in a small cell, so it is granted only to a profile that can read the records and the field, and it is not disclosure-controlled. Under `minimum-count-and-rounding`, releases carry counts, distinct counts, and sums.
+Live reads compute exact values on demand over the records the caller's ordinary `list` grant sees
+(profiles whose `list` grant has `requiredFilters` are refused `read-live` with
+`breg.statistical-dataset.read-live-required-filters`).
 
-A release is a stored, numbered version of one ended period, computed against one snapshot and transformed for disclosure.
-A final release can be corrected by a later final release, and a provisional release is refused once a final exists.
-Each release carries a definition digest of the population, sources, publisher visibility, dimensions, measures, and the disclosure method and its parameters.
-Changing who may read a dataset keeps the series.
-Changing what it counts starts another one, and so does adding a measure or changing the disclosure method.
+A release is an immutable, monotonically numbered version of one ended period computed against one
+PostgreSQL snapshot (recording an opaque `snapshot` bookmark, or `null` after history erasure until
+rebaselined). A later `final` release can supersede an earlier `final`, while `provisional` is
+refused once a `final` exists. Each release carries a definition digest covering the unit,
+population, period, dimensions, measures (IDs, order, parameters), referenced field/derived SQL
+inputs, publisher visibility, and disclosure settings except `dominancePercent` (grants,
+`exactReads`, `firstPeriod`, and labels do not change it). Changing what a dataset computes starts
+a new release series and hides versions from prior definitions until that definition is active
+again. When upgrading legacy projects (`unit` -> `recordType`, list measures -> map), `bregctl
+plan` previews any series-hiding digest change under `statisticalReleaseImpacts`.
 
 {/* Evidence: crates/registry-breg/src/postgres/statistics.rs;
-    crates/registry-breg/src/compiler/statistics.rs, definition_digest,
-    breg.statistical-dataset.read-live-required-filters;
-    crates/registry-breg/tests/compiler_statistics.rs,
-    a_live_reader_whose_list_grant_requires_filters_is_refused,
-    a_publisher_whose_list_grant_requires_filters_still_compiles. */}
-
-Publication computes under one source snapshot and records the shared history head with that
-computation.
-The release's `snapshot` is an opaque bookmark when history coverage is available, or `null` after
-erasure or another coverage invalidation.
-Publication continues from current data without a history rebaseline, and a rebaseline can restore
-bookmarks for later releases.
-Persistence then verifies the same package activation, rechecks eligibility and freshness, and
-allocates the next version.
-BReg refuses a computation that a newer committed computation superseded.
-Immediate Actions and ordinary mutations advance the same history head.
-
-Versions increase monotonically per dataset and period, including across changed definitions.
-Latest reads skip withdrawn versions, and `status=final` selects only final releases.
-A version from another definition stays stored but is unavailable until that exact definition is
-active again, because read eligibility uses the active definition digest.
-The digest covers the unit, population, period, measures, dimensions and codes, the definitions of
-referenced fields and derived SQL inputs, and publisher visibility on every source dependency.
-For measures it covers their IDs and order, and each one's type, field, operands, percentile, and
-scale.
-It also covers the disclosure method and its parameters, except `dominancePercent`.
-The `read-releases`, `read-live`, and `read-exact` grants, `exactReads`, and `firstPeriod` do not
-change it.
-
-When upgrading an older project, rename `unit` to `recordType`. Move each list item's `id` to the key of the `measures` map and preserve the population filter text.
-Existing sealed packages keep their original measure order. A successor can change the definition digest if its legacy measures were in a different order.
-The database-aware `bregctl plan` reports affected retained, non-withdrawn release series under `statisticalReleaseImpacts`, with the dataset ID and both definition digests.
-Editing a dataset or measure's `label` or `description` preserves the definition digest and
-release bytes.
-
-{/* Evidence: crates/registry-breg/tests/postgres_statistics_http.rs,
-    sorting_legacy_measures_is_previewed_before_it_hides_the_release_series;
-    changing_population_through_package_apply_starts_a_new_release_series */}
-
-{/* Evidence: crates/registry-breg/tests/postgres_statistics_http.rs
-    publication_rejects_a_snapshot_older_than_the_locked_release_head,
-    activation_between_compute_and_persist_is_a_version_conflict_without_writes,
-    provisional_persisting_after_final_is_refused,
-    changing_population_through_package_apply_starts_a_new_release_series;
-    crates/registry-breg/tests/postgres_statistics_history.rs
-    publication_uses_null_snapshot_until_erased_history_is_rebaselined;
-    crates/registry-breg/tests/compiler_statistics.rs
-    definition_digest_excludes_grants_and_first_period_but_covers_values. */}
+    crates/registry-breg/tests/postgres_statistics_http.rs;
+    crates/registry-breg/tests/postgres_statistics_history.rs;
+    crates/registry-breg/tests/compiler_statistics.rs. */}
 
 ## Release sums
 
-Released sums are held for review. The rules below are implemented and tested, but `bregctl check` refuses a `publish` or `read-releases` grant on a dataset that declares a sum under `minimum-count-and-rounding` (`breg.statistical-dataset.sum-release-held`) until a statistician has reviewed the rules and their implementation. Until then, serve sums through `read-live`, `read-exact`, or a release under `exact-public-values`. Lifting the hold also needs the contributor computation to fit the 30-second statement budget on large registers, which a one-period release with 4 dimensions over about a million records and 200,000 contributors did not on a development machine.
+Released sums under `minimum-count-and-rounding` are held for statistical review: `bregctl check`
+refuses `publish` or `read-releases` on any dataset declaring a sum under that method
+(`breg.statistical-dataset.sum-release-held`). Lifting the hold also requires contributor
+aggregation to fit the 30-second statement budget at large scale. Until then, serve sums via
+`read-live`, `read-exact`, or `exact-public-values`.
 
-A sum released under `minimum-count-and-rounding` needs a contributor, the party a value belongs to, and a dominance percentage:
+When enabled, protected sums require `contributor` (`type: field` naming a readable `reference`
+field, or `type: each-record`, unset contributor values group together as one contributor) and
+`dominancePercent` (1 to 100, omitted from the release document and definition digest) in
+`disclosure`:
 
 ```yaml
 disclosure:
@@ -267,239 +117,68 @@ disclosure:
   dominancePercent: 15
 ```
 
-`contributor` names whom a value belongs to.
-`type: field` names a `reference` field of the unit, such as the owner of a parcel, and the publisher must be able to read it.
-`type: each-record` states that every record is its own contributor.
-Records with no contributor value count together as one contributor, which is the cautious reading.
-`dominancePercent` is an integer from 1 to 100.
-Both are required when a dataset that grants `publish` declares a sum, and refused otherwise.
-There are no defaults.
+Rules applied in order:
 
-In brief, the rules apply in this order:
+1. Suppress every measure in a cell with `1 .. minimumCount - 1` contributors, and suppress a sum
+   when `1 .. minimumCount - 1` contributors have non-null values.
+2. Suppress a sum under the p% rule when `T - x1 - x2 < (dominancePercent / 100) * x1` (`T` = cell
+   sum, `x1`/`x2` = two largest contributor totals).
+3. Suppress the sum in every total containing a suppressed sum (no secondary cell suppression).
+4. Round `int64` sums to `roundingBase` (`rounded`). Keep `decimal` sums exact to scale (`exact`).
+5. Values must be non-negative (decimal fields declare `minimum >= 0`, negative values fail
+   publication with `negative-value`).
+6. No `day` granularity, at most 4 dimensions, and at most one dataset releasing a sum of the same
+   field over the same unit (preventing grand-total differencing).
 
-1. Every measure of a cell with at least one and fewer than `minimumCount` contributors is suppressed. Five parcels owned by one farmer are a cell of one. A sum is also suppressed when at least one and fewer than `minimumCount` contributors have a value for the summed field, so a zero sum never reveals that a small group left the field unset. A count keeps its own minimum on records as well. A suppressed count does not blank its totals, so for counts the contributor minimum is only as strong as rounding.
-2. A sum is suppressed when the cell without its two largest contributors is smaller than `dominancePercent` percent of the largest (the p% rule). With T the cell's sum and x1 and x2 the two largest contributor totals, the sum is suppressed when T - x1 - x2 < (p / 100) x1. The second-largest contributor can estimate the largest by subtracting its own value from the total, and the rule bounds how close that estimate gets. BReg uses the p% rule rather than the older (n,k) dominance rule, because the p% rule measures the actual risk and suppresses less.
-3. A suppressed sum suppresses the same measure in every total that contains it, so one small district can blank a national total. BReg does not choose extra cells to suppress.
-4. A sum over an `int64` field is rounded to `roundingBase`, with status `rounded`. A sum over a `decimal` field is exact to its scale, with status `exact`.
-5. Values must not be negative. A summed `decimal` field declares a `minimum` of zero or more. A publication is refused with refusal code `negative-value` when any value of the period's population is negative. Serve a field that can be negative, such as a balance, through the exact paths.
-6. Day periods are refused, a dataset declares at most 4 dimensions, and two datasets that release a sum of the same field over the same unit are refused, whatever their dimensions, populations, and granularities: any two share a total, such as the grand total, that one could be differenced against the other. Release every sum of a field in one dataset.
-
-A suppressed cell has no value and the status `suppressed`.
-The document never says why, because a reason would itself be a disclosure.
-The release document states the `contributor`, `dominanceRule: p-percent`, and `sumTotals: suppressed-when-containing-a-suppressed-sum`.
-It never states `dominancePercent`, because a reader who knows it can bound the largest contributor more tightly.
-The percentage is also left out of the definition digest.
-Changing the contributor starts a new release series, and changing the percentage does not.
-The [configuration reference](../../reference/breg-configuration/#statistical-dataset-declarations) lists every member and refusal code.
-
-The sum rules leave some inference paths open, such as differencing revised versions of one period.
-[`BREG-RES-26`](../../security/breg/#breg-res-26-released-sums-keep-inference-paths-the-rules-do-not-close) lists them and what you can do about each.
-
-A release is immutable, so dry-run a publication to see which cells and totals will be blank before you publish.
-The dry run is open to the publisher only, for every dataset with releases.
-The publisher sends the publication's body to `POST /v1/statistics/<dataset>/releases/<period>/versions:dry-run`, with no `Idempotency-Key`.
-The response is the release document a publication made at that moment would store, with its next version number.
-A dry run takes no publication lock, so a publication made in between takes that number.
-The response also carries `suppressions`, which gives each suppressed cell's index in `document.cells` and the reason.
-The reasons are `minimum-count`, `minimum-contributors`, `dominance`, and `contains-suppressed-sum`, and the list may grow.
-The `suppressions` list adds about 50 bytes per suppressed cell, at most about 500 KB, to a document of at most 8 MiB.
-A client reading the dry run of a dataset near that bound needs a response limit above its 8 MiB default.
-A dry run stores nothing and reserves no version, and it writes an audit attempt and one terminal entry.
-The clients offer `statistics_release_dry_run` (Rust and Python) and `statisticsReleaseDryRun` (Node.js).
+See [`BREG-RES-26`](../../security/breg/#breg-res-26-released-sums-keep-inference-paths-the-rules-do-not-close)
+for open inference paths. Because releases are immutable, publishers can preview suppressions and
+reasons (`minimum-count`, `minimum-contributors`, `dominance`, `contains-suppressed-sum`) via
+`POST /v1/statistics/<dataset>/releases/<period>/versions:dry-run` (no `Idempotency-Key`, stores
+nothing, writes audit entries, clients may need a response limit above 8 MiB near the cell cap).
 
 {/* Evidence: crates/registry-breg/src/statistics.rs, apply_protected_disclosure;
-    crates/registry-breg/tests/compiler_statistics.rs
-    every_release_grant_on_a_dataset_with_a_sum_is_held_even_without_a_publisher,
-    a_summed_field_released_by_two_datasets_over_one_unit_is_refused_at_the_second;
-    crates/registry-breg/tests/statistics.rs
-    a_small_cell_whose_records_leave_the_summed_field_unset_is_suppressed_with_its_totals;
-    crates/registry-breg/tests/postgres_statistics_protected_sums.rs
-    the_dry_run_names_the_reason_of_every_withheld_cell_and_publish_stores_the_same_document,
-    the_dry_run_is_unavailable_to_a_release_reader_and_a_live_reader. */}
+    crates/registry-breg/tests/compiler_statistics.rs; crates/registry-breg/tests/statistics.rs;
+    crates/registry-breg/tests/postgres_statistics_protected_sums.rs. */}
 
 ## Decide who reads a dataset
 
-Each [access profile](../../reference/glossary/#access-profile) that reaches it says so under `permissions.datasets`, beside its record permissions under `permissions.records`. A dataset permission holds `dataset` and `operations`, drawn from four operations:
+Grant `permissions.datasets` entries with operations from `read-live`, `publish`, `read-releases`,
+and `read-exact` (check assignments with `bregctl explain access`). Compiler-enforced rules:
 
-- `read-live`, exact live values
-- `publish`, publishing and withdrawing releases
-- `read-releases`, released documents
-- `read-exact`, exact values for ended periods, for a named consumer
+- Every dataset requires at least one grant (`breg.statistical-dataset.grants-empty`), at most one
+  `publish` profile (`publisher-multiple`), and no `read-releases` without a publisher
+  (`publisher-missing`). When a publisher exists, the publisher and every `read-live` profile must
+  also hold `read-releases` (`read-releases-required`).
+- Publishers must have caller-independent read visibility on the unit and every derived-relation
+  source Record type (no claim-bound row boundaries, membership checks, purpose filters, consent
+  gates, or mandatory boundaries). `read-releases`-only profiles need no Record permissions.
+- Standing agent profiles (`actorKind: agent` without `taskGrant`) cannot hold `publish`
+  (`breg.access-profile.standing-agent-publish-forbidden`) or `read-exact`
+  (`standing-agent-read-exact-forbidden`), and neither standing agents nor task-grant profiles can
+  anchor `exactReads` (`exact-reads-profile-agent`).
 
-One profile at most holds `publish` on a dataset. Give it to a profile a person or a service uses directly: a standing agent profile, one with `actorKind: agent` and no `taskGrant`, cannot publish or withdraw a release, and `bregctl check` refuses the project with `breg.access-profile.standing-agent-publish-forbidden`. [Control access](../breg-access/) explains task grants.
+{/* Evidence: crates/registry-breg/src/compiler/statistics.rs;
+    crates/registry-breg/tests/compiler_statistics.rs;
+    crates/registry-breg/tests/standing_agent_ceiling.rs;
+    crates/registry-bregctl/src/explain_report.rs. */}
 
-A publisher and every `read-live` profile also need a count-capable list permission on the unit. A publisher's visibility must not depend on the caller, because the same dataset would otherwise count a different population for each caller. A profile that holds only `read-releases` needs no record permission. The configuration reference carries the full set of rules. Run `bregctl explain access` to see, for each dataset, which profiles hold each operation.
-
-### Rules the compiler enforces
-
-`bregctl check` refuses a project that breaks one of these rules:
-
-- A dataset needs at least one grant (`breg.statistical-dataset.grants-empty`).
-- A profile names a dataset in at most one permission, and a permission on a dataset the project does
-  not declare is refused (`breg.access-profile.permission-dataset-unknown`).
-- At most one profile holds `publish` on a dataset (`breg.statistical-dataset.publisher-multiple`).
-- When a dataset has a publisher, the publisher and every `read-live` profile must also hold
-  `read-releases` (`breg.statistical-dataset.read-releases-required`), because release reads
-  authorise the publisher, every `read-live` profile, and every other `read-releases` profile.
-- `read-releases` on a dataset nobody publishes is refused
-  (`breg.statistical-dataset.publisher-missing`).
-
-Every dataset profile is authenticated, and you choose one profile per request with
-`accessProfile`.
-BReg never combines profiles into a larger grant.
-`/v1/registry` and `/openapi.json` filter dataset operations with the same authorisation checks, and
-a release-only reader receives no Record type grant.
-
-{/* Evidence: crates/registry-breg/src/compiler/statistics.rs
-    breg.statistical-dataset.grants-empty, breg.statistical-dataset.publisher-multiple,
-    breg.statistical-dataset.read-releases-required, breg.statistical-dataset.publisher-missing,
-    breg.access-profile.permission-dataset-unknown;
-    crates/registry-breg/tests/compiler_statistics.rs
-    a_dataset_has_one_publisher,
-    a_profile_that_reads_live_counts_or_publishes_also_holds_read_releases,
-    read_releases_is_refused_on_a_dataset_no_profile_publishes,
-    a_dataset_permission_names_a_declared_dataset;
-    crates/registry-breg/tests/postgres_statistics_http.rs
-    caller_filtered_openapi_hides_an_inaccessible_statistical_default. */}
-
-#### Live reads and the list grant
-
-The statistical query uses the same list predicates, forced row security, visibility checks, and
-field expressions as the ordinary list query.
-The list grant must therefore permit the fields and typed filter operators the population, the period
-or validity selection, and the dimensions use.
-Live reads keep the caller's row and membership boundaries, purpose, and request visibility.
-
-{/* Evidence: crates/registry-breg/tests/postgres_statistics_stock.rs
-    facility_statistics_match_count_twins_and_release_evaluation_date,
-    partial_vocabulary_population_matches_the_authorized_list_count. */}
-
-#### Publisher independence
-
-A publisher's population must not depend on the caller.
-The compiler checks the unit and every source Record type that a referenced derived definition reads.
-On each of them the publisher needs a read grant without claim-bound rows, membership boundaries,
-purpose filters, consent gates, or owner-dependent request visibility.
-Mandatory Record type boundaries also make publication ineligible.
-This keeps different publishers from producing different populations under one dataset identity.
-
-{/* Evidence: crates/registry-breg/src/compiler/statistics.rs validate_publisher_independence;
-    crates/registry-breg/tests/compiler_statistics.rs
-    statistical_dataset_refuses_caller_dependent_publisher_authority. */}
-
-#### Disclosure conditions
+### Disclosure conditions
 
 A `record` [disclosure condition](../breg-access/#withhold-a-record-while-a-condition-holds) on a
-source Record type hides matching records from every profile it does not exempt. Two rules keep a
-dataset from disclosing them.
-The publishing profile must be in `exemptProfiles` of every `record` condition on a source Record
-type, so a release counts every record whatever the caller (`breg.disclosure.statistics-publisher-bound`).
-A profile that reads live or exact values over a Record type with a `record` condition must be
-exempt too, or hold `read-releases` instead (`breg.disclosure.statistics-live-bound`).
-Live counts for a profile that stays bound therefore never include a withheld record, and the
-check refuses a grant that would.
-A derived relation that reads a field a `fields` condition withholds is refused unless every profile
-that reaches the dataset is exempt (`breg.disclosure.statistics-withheld-field`).
+source Record type requires the publishing profile to be in `exemptProfiles`
+(`breg.disclosure.statistics-publisher-bound`), and requires every `read-live` or `read-exact`
+profile to be exempt as well (or use `read-releases` instead: `statistics-live-bound`). A derived
+relation reading a field withheld by a `fields` condition requires every profile reaching the
+dataset to be exempt (`statistics-withheld-field`).
 
 {/* Evidence: crates/registry-breg/src/compiler/disclosure/reach.rs;
     crates/registry-breg/tests/disclosure_compile.rs. */}
 
-#### Standing agents
+### Serve exact values to a named consumer
 
-Publishing or withdrawing a release commits at once, with no draft for a person to confirm.
-A standing agent profile therefore cannot hold `publish`, and the compiler holds the unit's Record
-type profile for the publisher's id, which both operations authorise through, to the same rule.
-A standing agent may hold `read-live` and `read-releases`.
-It cannot hold `read-exact`, and a standing agent or task-grant profile cannot be a dataset's
-`exactReads` profile.
-
-{/* Evidence: crates/registry-breg/src/compiler/statistics.rs
-    breg.access-profile.standing-agent-publish-forbidden;
-    crates/registry-breg/tests/standing_agent_ceiling.rs
-    standing_agent_cannot_publish_a_statistical_release;
-    crates/registry-breg/tests/compiler_statistics.rs
-    a_standing_agent_cannot_read_exact_or_anchor_exact_reads. */}
-
-## Periods and evaluation dates
-
-Granularities are day, month, quarter, and year, using UTC calendar periods.
-The period codes are `YYYY-MM-DD`, `YYYY-MM`, `YYYY-Qn`, and `YYYY`.
-A range uses positive four-digit years, and each period's exclusive end must also fit that date
-range: `9999-11` is valid and `9999-12` is refused.
-A range includes both named periods and contains at most 366 periods.
-A response contains at most 10,000 cells as served: periods times dimension combinations times
-measures, including totals and zero-filled domain combinations.
-
-{/* Evidence: crates/registry-breg/src/statistics.rs MAX_PERIODS_PER_READ;
-    crates/registry-breg/tests/statistics.rs
-    period_codes_are_strict_sdmx_calendar_codes,
-    period_range_is_inclusive_and_bounded_to_366,
-    period_codes_require_positive_four_digit_years_for_every_frequency,
-    period_codes_keep_the_exclusive_end_in_the_four_digit_date_domain;
-    crates/registry-breg/tests/postgres_statistics_http.rs
-    live_and_series_refuse_period_and_response_cell_caps. */}
-
-Canonical JSON documents and CSV responses are limited to 8 MiB.
-The compiler bounds a single-period document.
-If a multi-period range returns `400 query.invalid` naming no parameter, its representation exceeds
-that limit; reduce the range.
-
-{/* Evidence: crates/registry-breg/src/compiler.rs MAX_STATISTICAL_RELEASE_DOCUMENT_BYTES;
-    crates/registry-breg/tests/compiler_statistics.rs
-    statistical_dataset_refuses_release_documents_over_the_eight_mibibyte_cap;
-    crates/registry-breg/tests/postgres_statistics_byte_limits.rs
-    authored_multi_period_response_obeys_the_shared_document_byte_limit. */}
-
-A flow counts the unit's rows whose date field falls in `[start, end)`.
-A stock counts the rows valid on the period's reference date.
-A stock names its validity in one of two ways:
-
-```yaml
-period:
-  type: stock
-  granularity: month
-  firstPeriod: 2025-01
-  validity: temporal
-```
-
-`validity: temporal` uses the Record type's temporal declaration.
-Alternatively, `validity` names the date fields with `from` and `until`.
-The interval is `[from, until)`, and a null end means open-ended.
-When `until` names the unit's `lastDayField`, the interval runs through that last day inclusive, as
-it does under `validity: temporal`.
-An ended period's reference date is its final day.
-The current period uses today's date in the registry's time zone, which a project with a
-statistical dataset must declare; [History reads](../../reference/breg-api/#history-reads)
-describes `project.timezone`.
-Publication requires an ended period at or after `firstPeriod`.
-
-{/* Evidence: crates/registry-breg/tests/postgres_statistics_stock.rs
-    a_stock_counts_a_record_on_its_last_day_whichever_way_the_validity_is_named;
-    crates/registry-breg/tests/compiler_statistics.rs
-    temporal_and_pair_stock_compile_and_invalid_periods_are_refused,
-    a_statistics_dataset_requires_the_registry_timezone_for_its_current_period;
-    crates/registry-breg/tests/postgres_statistics_first_period.rs. */}
-
-A derived field that calls `registry_context.evaluation_date()` runs at today's date in the
-registry's time zone for live reads and at the period's reference date for publication.
-A live read of a dataset that depends on this function accepts only its current period, which keeps
-the live result count-equivalent to its ordinary list query.
-A release counts the registry's present rows evaluated at the reference date; it does not
-reconstruct what the registry held on that past date.
-
-{/* Evidence: crates/registry-breg/tests/postgres_statistics_stock.rs
-    facility_statistics_match_count_twins_and_release_evaluation_date. */}
-
-{/* Evidence: crates/registry-breg/src/contract.rs, PermissionsSource,
-    DatasetPermissionSource, DatasetOperation;
-    crates/registry-breg/src/compiler/statistics.rs;
-    crates/registry-breg/tests/standing_agent_ceiling.rs,
-    standing_agent_cannot_publish_a_statistical_release;
-    crates/registry-bregctl/src/explain_report.rs, datasets. */}
-
-## Serve exact values to a named consumer
-
-A policy-simulation or costing service sometimes needs exact statistics over records it cannot read. `read-exact` serves counts, sums, means, distinct counts, ratios, percentiles, and cells of one for ended periods to a profile that holds the grant, and the profile needs no record access. The dataset declares the visibility the read computes under with `exactReads`, and the consumer's profile holds only `read-exact`:
+To give a costing or simulation service exact ended-period values without granting record reads,
+set `exactReads.accessProfile` on the dataset to a caller-independent visibility profile and grant
+the consumer `read-exact` only:
 
 ```yaml
 statisticalDatasets:
@@ -511,8 +190,7 @@ statisticalDatasets:
       field: period-start
       granularity: month
       firstPeriod: 2025-01
-    dimensions:
-      - administrative-boundary
+    dimensions: [administrative-boundary]
     measures:
       count:
         type: count
@@ -530,373 +208,115 @@ accessProfiles:
     permissions:
       datasets:
         - dataset: monthly-discharge-reports
-          operations:
-            - read-exact
+          operations: [read-exact]
 ```
 
-The `statistics-scope` profile must see the same records whoever calls. `bregctl check` refuses it if its visibility depends on the caller (row or membership boundaries, required purposes or consent, or no read access to a record type the dataset depends on), if its `list` grant does not cover what the dataset filters and groups by, or if it cannot read a sum, mean, percentile, or distinct-count field. A `read-exact` grant without `exactReads` is refused with `breg.statistical-dataset.exact-reads-missing`, `exactReads` without a `read-exact` grant with `breg.statistical-dataset.exact-reads-unused`, and an unknown profile with `breg.statistical-dataset.exact-reads-profile-unknown`. A standing agent profile cannot hold `read-exact` (`breg.access-profile.standing-agent-read-exact-forbidden`, reported at the project profile, or at `recordTypes[id=..].accessProfiles[id=..]` when the unit profile of that id is the standing agent), and a standing agent or task-grant profile cannot be the `exactReads` profile (`breg.statistical-dataset.exact-reads-profile-agent`). The grant works under either disclosure method and needs no publisher, so the sum above, whose release under `minimum-count-and-rounding` is held for review, is still served exactly.
+Consumers query `/v1/statistics/<dataset>:exact?accessProfile=<profile>&from=<p1>&to=<p2>` (ended
+periods only, open periods return `422 statistical-dataset.release-refused` with
+`period-not-ended`, evaluation-date datasets accept one period per call). Every read is audited
+with `read-exact`, profile, `periodFrom`, and `periodTo`. Because output discloses cells of one and
+exact sums, govern `read-exact` under a formal data-sharing agreement and review any widening of
+`exactReads.accessProfile` as a disclosure decision
+([`BREG-RES-25`](../../security/breg/#breg-res-25-an-exact-read-discloses-exact-values-to-its-consumer)).
 
-The `exactReads` profile is one the project declares or a module contributes to the unit Record type.
-`exactReads` and `read-exact` grants do not change the definition digest.
-
-The consumer reads one range of ended periods.
-Both `from` and `to` are required, because the current period has not ended.
-A range that reaches a period that has not ended is refused with `422 statistical-dataset.release-refused` and refusal code `period-not-ended`.
-`firstPeriod` applies as on a live read, and so do the cell and document size limits.
-A dataset that depends on the evaluation date accepts one period per request, computed at that period's reference date:
-
-```sh test-skip="needs a live registry"
-bregctl api \
-  '/v1/statistics/monthly-discharge-reports:exact?accessProfile=costing-service&from=2025-01&to=2025-03' \
-  --url "$BREG_URL" \
-  --token-file "$CONSUMER_TOKEN_FILE"
-```
-
-`Accept` selects JSON or CSV, as on a live read.
-The document carries `exact`, with `evaluatedAt` and the caller's `accessProfile`, in place of `live`.
-It has no `release` and no `disclosure`, and its statuses are `exact` and `not-applicable` only.
-Each read is audited with the operation `read-exact`, the caller's profile, and the requested range in clear (`periodFrom`, `periodTo`).
-The Rust client offers `statistics_exact` and the Node.js client offers `statisticsExact`, each taking the range as `from` and `to`.
-The Python client offers `statistics_exact`, taking the range as `from_period` and `to_period`.
-Each also takes the access profile and format options of the live read.
-
-The output is as sensitive as the records. It discloses cells of one and exact sums, and BReg cannot control what the consumer does with it. Grant `read-exact` to one named service under a data-sharing agreement that names the legal basis, the purpose, no onward disclosure, what the consumer may publish from its results, retention, and breach notice. Widening the `exactReads` profile's `list` grant widens every exact read, so review a change to that profile as a disclosure decision.
-
-[`BREG-RES-25`](../../security/breg/#breg-res-25-an-exact-read-discloses-exact-values-to-its-consumer) records this residual risk.
-
-{/* Evidence: crates/registry-breg/tests/postgres_statistics_exact.rs
-    a_profile_without_record_access_reads_exact_values_of_an_ended_period,
-    an_exact_read_refuses_what_it_does_not_serve,
-    an_evaluation_date_dependent_dataset_reads_one_period_at_its_reference_date;
-    crates/registry-breg/tests/compiler_statistics.rs
-    the_exact_reads_profile_is_proven_like_a_publisher. */}
+{/* Evidence: crates/registry-breg/tests/postgres_statistics_exact.rs;
+    crates/registry-breg/tests/compiler_statistics.rs. */}
 
 ## Review what a release discloses
 
-A release is disclosed under the method the dataset's `disclosure.type` names.
-
 ### Minimum count and rounding
 
-A release under `minimum-count-and-rounding` suppresses positive counts below `minimumCount` and rounds the rest to the nearest multiple of `roundingBase`, halves up. Exact zeros stay zero, and each total is transformed on its own, so totals need not equal the sum of visible cells. A distinct-count cell is transformed on its own value, independently of the record count of the same cell, so a cell can show 10 parcels and a suppressed number of owners. A released sum follows the rules in [Release sums](#release-sums).
+Exact zeros remain `0` (`exact`). Positive counts below `minimumCount` become `null`
+(`suppressed`), and all other counts round to the nearest multiple of `roundingBase`, halves up
+(`rounded`). Each total and distinct count transforms independently, so totals need not match
+visible cell sums. Stored releases hold only transformed documents, never raw counts.
 
-Suppression does not keep a cell unknown. With minimum five and base five, two suppressed cells under a published total of ten must each be four. The minimum counts records, not people, so a cell can describe fewer subjects than the minimum. A suppressed cell at minimum two holds exactly one. A count below half the rounding base publishes as zero with status `rounded`. BReg applies no privacy budget across versions; dimensions, cadence, and readers remain your institution's disclosure decision.
+Author-owned limits:
 
-For every base cell and every margin, an exact zero stays zero with status `exact`, a positive count
-below `minimumCount` becomes null with status `suppressed`, and every other count rounds to the
-nearest multiple of `roundingBase` with status `rounded`, including a rounded zero.
-True counts exist only during computation; release storage keeps the transformed document, its
-digest, and lifecycle metadata.
+- `minimumCount` counts rows, not distinct people or organisations.
+- A suppressed cell holds `1 .. minimumCount - 1` (at minimum 2, `suppressed` is always 1).
+- Counts between `minimumCount` and `roundingBase / 2` publish as `0` with status `rounded` (keep
+  `roundingBase <= 2 * minimumCount` to avoid rounded zeros).
+- Complementary differencing still applies (two suppressed cells under a total of 10 with
+  minimum/base 5 are each 4, seven suppressed cells under rounded total 5 are each 1), and BReg
+  keeps no privacy budget across revisions or overlapping datasets.
 
-The compiler checks only that each parameter is at least two.
-Three limits stay with the dataset's author:
-
-- `minimumCount` is a threshold on unit rows, not on distinct people or organisations.
-  Where one subject can hold several unit rows, a published cell can describe fewer subjects than
-  the threshold.
-- A suppressed cell holds one through `minimumCount` minus one. At the floor of two, `suppressed`
-  means exactly one.
-- The two parameters are not checked against each other.
-  A count from `minimumCount` up to, but not including, half of `roundingBase` publishes as zero
-  with status `rounded`, which its status tells apart from an exact zero.
-  With minimum two and base five, a rounded zero is exactly two.
-  A `roundingBase` of at most twice `minimumCount` produces no rounded zero.
-
-Seven positive suppressed cells under a rounded total of five pin every cell to one.
-Deterministic rounding also permits differencing between releases or overlapping populations, and
-exact zeros disclose absence and can disclose group attributes.
-Review each dataset's population, dimensions, release cadence, and auxiliary information before you
-grant readers access.
-
-{/* Evidence: crates/registry-breg/tests/statistics.rs
-    disclosure_threshold_rounding_and_halves_up_are_exact,
-    rounded_zero_exists_only_below_half_of_the_rounding_base,
-    accepted_suppression_residual_is_pinned_for_four_plus_four_and_seven_ones;
-    crates/registry-breg/src/statistics.rs minimum-count-and-rounding. */}
+{/* Evidence: crates/registry-breg/tests/statistics.rs; crates/registry-breg/src/statistics.rs. */}
 
 ### Exact public values
 
-A register of public facts, such as licensed facilities or registered cooperatives, has nothing to protect, and suppression only makes its figures wrong. Declare `type: exact-public-values` and a release carries the exact value of every measure (counts, sums, means, distinct counts, ratios, and percentiles), with no suppression and no rounding:
+For genuinely public registers, set `disclosure: { type: exact-public-values }` to publish all
+measure types without suppression or rounding. Compilation requires `public` classification on the
+unit Record type, every referenced field, and every source Record type of referenced derived fields
+(`breg.statistical-dataset.exact-release-not-public`). Because BReg verifies declared
+classifications (per Record type, not per column inside derived SQL), review classification
+changes and derived SQL as disclosure decisions
+([`BREG-RES-24`](../../security/breg/#breg-res-24-exact-releases-trust-the-declared-classification)).
 
-```yaml
-disclosure:
-  type: exact-public-values
-```
+{/* Evidence: crates/registry-breg/tests/compiler_statistics.rs;
+    crates/registry-breg/tests/postgres_statistics_measures.rs. */}
 
-The dataset compiles only when these are all classified `public`:
+## Publish, read, and withdraw releases
 
-- the unit Record type
-- every field the dataset reads: population, period, dimension, and measure fields
-- every source Record type of a derived field the dataset reads
-
-Otherwise `bregctl check` refuses with `breg.statistical-dataset.exact-release-not-public`, one diagnostic per item to reclassify.
-The Record type's own classification counts because membership of a register is itself disclosed: an exact count of one says a record exists.
-A derived field's source Record types count because a derived field labelled `public` can read restricted inputs.
-Reclassifying is a visible, reviewable act. There is deliberately no switch that turns protection off without it.
-
-The publisher rules do not change: under either method, the publisher must be able to read each sum, mean, percentile, or distinct-count field.
-
-BReg checks the classification labels, not whether the data is in fact public.
-A Record type or field wrongly classified `public` is released exactly, including cells of one.
-Readers can copy the immutable release, and withdrawal erases only the engine's stored content.
-BReg also trusts a derived relation's SQL to read only the source Record types it declares.
-The check is per Record type, not per column.
-So a derived field classified `public` whose SQL reads a restricted field of a public Record type is released exactly.
-Review a classification change as a disclosure decision, and review a derived field's SQL before you classify it `public`.
-Keep `minimum-count-and-rounding` for any register whose membership is not public.
-[`BREG-RES-24`](../../security/breg/#breg-res-24-exact-releases-trust-the-declared-classification) records this residual risk.
-
-{/* Evidence: crates/registry-breg/tests/compiler_statistics.rs
-    exact_values_are_refused_per_item_that_is_not_classified_public;
-    crates/registry-breg/tests/postgres_statistics_measures.rs
-    a_public_register_publishes_exact_counts_sums_and_means. */}
-
-## Publish an ended period
-
-[Obtain publisher and reader tokens](../request-an-access-token/) into separate absolute,
-owner-only files. The commands on this page use a dataset `monthly-discharge-reports`, published by
-`statistics-publisher` and read by `statistics-reader`. BReg has no release scheduler; your own
-scheduler or CI runs this command with a fresh token:
+BReg has no built-in release scheduler: run `bregctl statistics publish` from your cron or CI with
+an `Idempotency-Key` (replays return the retained response for `retention.receiptRetentionDays`,
+then `410 idempotency.expired`, key reuse with another body returns `409 idempotency.key-reused`):
 
 ```sh test-skip="needs a live registry"
 bregctl statistics publish \
   --breg-url "$BREG_URL" \
   --access-token-file "$PUBLISHER_TOKEN_FILE" \
   --dataset monthly-discharge-reports \
-  --period 2025-01 \
-  --status final \
-  --profile statistics-publisher \
+  --period 2025-01 --status final --profile statistics-publisher \
   --idempotency-key monthly-discharge-reports-2025-01-final-1
 ```
 
-The response names the version, definition digest, content digest, and snapshot. Reuse the key to retry the same publication; choose a new key for a correction. A current or future period, or one before `firstPeriod`, is refused.
-
-Publication and withdrawal require an `Idempotency-Key`, scoped to the caller like every BReg
-mutation key.
-An identical retry under the same current authority returns the retained status, headers, and body
-without creating another version, for `retention.receiptRetentionDays` after the first commit.
-After that the retry returns `410 idempotency.expired` and creates nothing.
-Binding the key to a different request returns `409 idempotency.key-reused`.
-
-{/* Evidence: crates/registry-breg/src/postgres/statistics.rs map_idempotency;
-    crates/registry-breg/tests/postgres_statistics_http.rs
-    publication_replay_is_bound_to_the_active_package,
-    statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules. */}
-
-## Read a series
-
-A reader names its profile with `accessProfile` and a period range. Ask for `text/csv` to receive `period`, `periodStart`, `periodEnd`, one column per dimension, `measure`, `value`, and `status`:
+Read series in JSON or RFC 4180 CSV (`period,periodStart,periodEnd,<dimensions...>,measure,value,status`),
+keeping `status` so blank suppressed/not-applicable cells are never read as zero:
 
 ```sh test-skip="needs a live registry"
 bregctl api \
   '/v1/statistics/monthly-discharge-reports/releases:series?accessProfile=statistics-reader&from=2025-01&to=2025-03&status=final' \
-  --url "$BREG_URL" \
-  --token-file "$READER_TOKEN_FILE" \
-  --accept text/csv
+  --url "$BREG_URL" --token-file "$READER_TOKEN_FILE" --accept text/csv
 ```
 
-A suppressed value is blank, not zero, and a period without a release has no cells.
-A JSON document lists the declared measures in `dataset.measures`.
-Each cell names its measure in `measure`, with one cell per period, dimension combination, and measure.
-
-A mean, a ratio, or a percentile is read live or exactly, or in a release under `exact-public-values`.
-A sum can be read the same ways, and in a release under `minimum-count-and-rounding` once its rules are reviewed.
-A sum's, a mean's, a ratio's, and a percentile's `value` is a decimal string such as `"1234.50"`, not a JSON number.
-It has exactly the measure's `scale` digits after the point, and a count stays an integer.
-A mean or a percentile over no values, and a ratio with a zero denominator, has a null `value` and the status `not-applicable`.
-A release under `minimum-count-and-rounding` uses `exact`, `suppressed`, and `rounded`, and a suppressed sum has no value.
-A release under `exact-public-values` uses `exact` and `not-applicable` only.
-The status vocabulary can grow, so treat an unknown status as no usable value.
-
-{/* Evidence: crates/registry-breg/src/api/statistics.rs, routes;
-    crates/registry-breg/src/statistics.rs. */}
-
-## List and withdraw releases
-
-`GET /v1/statistics/<dataset>/releases` lists version headers of the active definition, newest first, up to 100 a page (`limit`, `cursor`), withdrawn versions included.
-
-Withdrawal deletes a version's stored content but keeps its header and reason. It cannot recall a copy a reader already downloaded. The reason is `computation-error`, `source-data-error`, or `disclosure-risk`:
+List headers via `GET /v1/statistics/<dataset>/releases` (`limit` 1 to 100, opaque caller-bound
+`cursor`). Withdraw a mistaken release (`computation-error`, `source-data-error`, or
+`disclosure-risk`):
 
 ```sh test-skip="needs a live registry"
 bregctl statistics withdraw \
-  --breg-url "$BREG_URL" \
-  --access-token-file "$PUBLISHER_TOKEN_FILE" \
-  --dataset monthly-discharge-reports \
-  --period 2025-01 \
-  --version 1 \
-  --reason computation-error \
-  --profile statistics-publisher \
+  --breg-url "$BREG_URL" --access-token-file "$PUBLISHER_TOKEN_FILE" \
+  --dataset monthly-discharge-reports --period 2025-01 --version 1 \
+  --reason computation-error --profile statistics-publisher \
   --idempotency-key monthly-discharge-reports-2025-01-withdraw-1
 ```
 
-A direct read of that version then returns 410 with the reason, and a latest read falls back to the previous eligible version. Every package installs the release store, and the runtime database role cannot update or delete it, so keep the separate migration credential.
+Withdrawal atomically deletes stored release content through a migration-owned function while
+keeping the header (direct reads return `410 statistical-dataset.version-withdrawn` and latest
+reads fall back to the prior version, withdrawal cannot recall already downloaded copies).
+Withdrawn responses and listings omit `contentDigest` so readers cannot confirm guessed cells
+offline against the unsalted SHA-256 hash.
 
-The database records the withdrawal and deletes the content in one fixed PostgreSQL function, and
-the immutable version header remains.
-A direct read of the withdrawn version returns `410 statistical-dataset.version-withdrawn` with the
-reason code.
-A second withdrawal is refused, and an identical idempotent retry returns its original response.
+Wire and operational rules:
 
-A withdrawn header omits `contentDigest` in the withdrawal response, in its audit entry, and in every
-later listing.
-The digest is an unsalted hash of a document whose members other than the cells can be derived from
-the header and the dataset metadata, so serving it would let a reader confirm guessed cell values
-offline after the content is gone.
-The stored header row and the publication's own audit entry keep the digest for operators, and an
-identical retry of the publication returns the response the publisher first received.
+- `count` and `distinct-count` values are JSON integers. `sum`, `mean`, `ratio`, and `percentile`
+  values are fixed-scale decimal strings (preserving precision past `2^53`). Statuses are `exact`,
+  `suppressed`, `rounded`, and `not-applicable` (treat unknown future statuses as unusable).
+- Stored JSON uses RFC 8785 canonicalisation. Responses carry RFC 9530 `Repr-Digest`,
+  `Cache-Control: no-store`, and `Vary: authorization, accept`. The API is native JSON/CSV, not
+  SDMX REST or JSON-stat.
+- Computations enforce a 30-second PostgreSQL statement cap. If a publish or withdraw commit fails
+  or times out in flight, BReg returns `503 source.unavailable` with an `unfinished` audit attempt
+  (never `refused`): retry with the same `Idempotency-Key`. Audit logs record lifecycle metadata
+  only, never cell values or individual subject access-log entries.
 
-{/* Evidence: crates/registry-breg/tests/postgres_statistics_http.rs
-    statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules;
-    crates/registry-breg/tests/postgres_statistics.rs
-    withdrawal_records_reason_and_removes_only_content_atomically;
-    crates/registry-breg/src/problem.rs statistical-dataset.version-withdrawn. */}
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, StatisticsPublishArgs,
-    StatisticsWithdrawArgs;
-    crates/registry-breg/src/postgres/statistics.rs, list_releases;
-    crates/registry-breg/src/statistics_store.rs, STATISTICS_TABLES;
-    crates/registry-breg/src/postgres/catalog.rs. */}
-
-## Representations
-
-Live and series reads use `from` and `to`, and a series and an exact read require both.
-Latest and series reads accept `status=final`.
-Header listing accepts `limit` from 1 through 100 (default 50).
-To continue, send the opaque `pageInfo.nextCursor` value as `cursor` with the same effective limit.
-The final page and an empty catalogue both return `pageInfo.hasMore: false` and `pageInfo.nextCursor: null`.
-The cursor binds the activation, dataset definition, selected profile, principal, purpose, and page
-size, so reauthorise before you open it.
-Listings order periods newest first, then versions newest first, and a consumer should tolerate
-concurrent publications while paging.
-
-A document contains `dataset`, `periods`, `dimensions`, and `cells`, plus `live`, `exact`, or
-`release` metadata.
-A released document also describes `disclosure`.
-Under `minimum-count-and-rounding` that is an object with `method`, `minimumCount`, `roundingBase`,
-`roundingRule`, and `totals`.
-A dataset that releases a sum adds `contributor`, `dominanceRule`, and `sumTotals`, but never the
-dominance percentage.
-Under `exact-public-values` it is exactly `{"method": "exact-public-values"}`.
-
-`dataset.measures` lists the measures in byte order by ID for newly compiled definitions:
-
-- a count has `id` and `type`
-- a sum and a mean have `id`, `type`, `field`, and `scale`, where a sum's scale is its field's scale,
-  0 for an `int64` field
-- a distinct count has `id`, `type`, and `field`
-- a ratio has `id`, `type`, `numerator`, `denominator`, and `scale`
-- a percentile has `id`, `type`, `field`, `percentile`, and `scale`
-
-A cell contains `period`, its dimension codes, `measure` (a measure id), `value`, and `status`.
-There is one cell per period, dimension combination, and measure.
-A released series represents missing periods explicitly and does not invent cells for them.
-
-The type of `value` follows the measure type and nothing else.
-A count and a distinct count are JSON integers, and an empty cell is 0.
-A sum, a mean, a ratio, and a percentile are decimal strings such as `"1234.50"`, also when the field
-is an integer.
-A sum is a string because it can pass 2^53, where a JSON number stops being exact.
-The string matches `^-?(0|[1-9][0-9]*)(\.[0-9]+)?$` and has exactly `scale` digits after the point.
-A sum of an `int64` field has scale 0, so its string has no decimal point.
-`value` is null when a count or a sum is suppressed, when a mean or a percentile has no values, or
-when a ratio's denominator is zero.
-
-A record whose field has no value is left out of a sum and a mean.
-The sum of a cell with no values is zero at the measure's scale, such as `"0.00"`, with status
-`exact`.
-In a protected release, such a cell with fewer than `minimumCount` contributors is suppressed instead.
-The mean of a cell with no values has a null `value` and the status `not-applicable`, because there is
-no value and nothing was withheld.
-Otherwise the mean is rounded half away from zero to `scale` digits.
-The mean of a total (`_T`) is the total sum divided by the total number of values, not a mean of the
-cells' means.
-PostgreSQL computes every value, totals included, in exact decimal arithmetic.
-
-The statuses are `exact`, `suppressed`, `rounded`, and `not-applicable`.
-The vocabulary can grow, so treat an unknown status as no usable value, rather than fail or guess.
-
-{/* Evidence: crates/registry-breg/tests/statistics.rs
-    a_document_states_a_count_as_an_integer_and_a_sum_or_mean_as_a_string,
-    a_missing_row_is_zero_for_a_count_zero_at_scale_for_a_sum_and_not_applicable_for_a_mean,
-    a_cell_without_records_has_no_ratio_and_no_percentile;
-    crates/registry-breg/tests/postgres_statistics_measures.rs
-    every_total_of_a_sum_and_mean_is_computed_from_the_records_not_from_the_cells,
-    a_sum_and_mean_are_served_as_decimal_strings_in_json_and_csv. */}
-
-An absent or unmatched `Accept` header selects JSON.
-Use `Accept: application/json` or `Accept: text/csv` for live, exact, latest, version, and series
-reads.
-CSV follows RFC 4180 quoting with these columns:
-
-```text
-period,periodStart,periodEnd,<dimension field IDs...>,measure,value,status
-```
-
-The CSV `value` column carries a decimal string as it is, and is empty for a null value.
-Suppressed values are blank in CSV.
-Plot `periodStart` against `value`, filter on `measure` and dimension codes before plotting, and keep
-`status` so a blank cell cannot be mistaken for zero.
-Release listings and mutation responses are JSON.
-
-Stored JSON is canonicalised with RFC 8785 and hashed with SHA-256.
-`Repr-Digest` uses RFC 9530 syntax and hashes the exact response bytes, so a CSV digest differs from
-its JSON digest.
-Responses send `Cache-Control: no-store` and `Vary: authorization, accept`, without a strong `ETag`.
-[Statistical dataset routes](../../reference/breg-api/#statistical-datasets) lists the routes.
-
-{/* Evidence: crates/registry-breg/src/api/statistics.rs;
-    crates/registry-breg/tests/statistics.rs
-    canonical_document_is_stable_has_allocated_version_and_no_self_digest,
-    csv_is_rfc4180_and_carries_period_bounds_on_every_row,
-    live_document_uses_the_same_wire_shape_without_disclosure;
-    crates/registry-breg/tests/postgres_statistics_http.rs
-    generated_openapi_validates_the_actual_statistical_http_wire_contract. */}
-
-## Operate statistical releases
-
-Release tables are engine-owned and installed in every package.
-The runtime can insert and select headers and content and select withdrawals, but it cannot update
-or delete those tables.
-Only the migration-owned withdrawal function can delete content, while it records the withdrawal.
-Catalog verification covers that function's owner, body, language, volatility, privileges, and fixed
-search path.
-
-{/* Evidence: crates/registry-breg/tests/postgres_statistics.rs
-    statistics_store_has_exact_runtime_acl_and_withdrawal_function_shape,
-    statistics_catalog_refuses_extra_grants_and_withdrawal_function_tampering. */}
-
-Every protected request has an audit attempt before database I/O and an accepted terminal entry
-before bytes are returned.
-A publication or withdrawal whose commit fails, or whose deadline passes while the commit is in
-flight, has no proven outcome.
-It returns `503 source.unavailable` and appends no terminal entry, so its attempt is answered
-`unfinished`, never `refused`.
-Retry with the same `Idempotency-Key`: a write that did commit returns its retained response.
-Audit entries contain keyed references and lifecycle metadata, never cell values or unit counts.
-Aggregate reads add no individual subject access-log hits.
-
-{/* Evidence: crates/registry-breg/tests/postgres_statistics_http.rs
-    release_commit_failure_is_answered_unfinished_not_refused,
-    release_deadline_during_commit_is_answered_unfinished_not_refused,
-    statistical_live_profile_admission_is_audited. */}
-
-A computation consumes the HTTP request deadline, including pool acquisition, locks, the grouped
-statement, and persistence.
-The statement budget is capped at 30 seconds.
-BReg has no release cache and no background scheduler: schedule the publish command from your
-institution's cron or CI with a token file.
-A dashboard reader needs an OAuth client that can satisfy the deployed issuer and the selected
-profile, so verify that authentication journey for your dashboard connector before you configure it.
-
-{/* Evidence: crates/registry-breg/src/api/statistics.rs from_secs(30);
-    crates/registry-breg/tests/postgres_statistics_http.rs
-    computation_statement_obeys_the_request_deadline_and_persists_nothing. */}
-
-The statistical API is a native aggregate-document API with standard JSON, CSV, HTTP digest, and
-calendar conventions.
-It does not implement the full SDMX REST API or a JSON-stat representation.
-
-{/* TODO[evidence]: the absence of SDMX REST and JSON-stat support has no test; it is a statement
-    about unimplemented surface. */}
+{/* Evidence: crates/registry-breg/src/api/statistics.rs; crates/registry-breg/src/statistics.rs;
+    crates/registry-breg/src/postgres/statistics.rs; crates/registry-breg/src/statistics_store.rs;
+    crates/registry-breg/tests/postgres_statistics.rs;
+    crates/registry-breg/tests/postgres_statistics_http.rs;
+    crates/registry-breg/tests/postgres_statistics_measures.rs;
+    crates/registry-bregctl/src/lib.rs. */}
 
 ## Next
 

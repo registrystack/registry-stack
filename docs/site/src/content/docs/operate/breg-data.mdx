@@ -16,31 +16,14 @@ tutorial_test:
   skip: needs an active registry, its package directory, and an access token for a profile that may write batches
 ---
 
-Use `bregctl data` to load many records from a file into a running registry, or to copy many
-records out of it. Every row goes through the same authenticated routes, grants, validation, and
-audit as a request from an application. An import commits one chunk at a time and an export
-appends one page at a time, each writing a checkpoint, so you can stop a run and continue it
-later.
+`bregctl data` imports and exports records through Base Registry Engine's authenticated batch and list routes with client-side checkpoints and server-side durable runs.
+Every row follows ordinary grants, validation, and audit.
 
-The examples load operators into the facility registry that [author a registry
-project](../../configure/breg/) builds, deployed as [deploy a registry](../breg/) describes.
+## Prepare and validate inputs
 
-## Prepare the inputs
-
-You need three things:
-
-- The package directory you activated, for example `/srv/registry/build-1/package`.
-- The registry's URL. It must use `https`, unless the host is loopback.
-- A file holding one bearer token and nothing else, issued to an
-  [access profile](../../reference/glossary/#access-profile) that may write batches of the
-  [Record type](../../reference/glossary/#record-type). A trailing newline is fine; any other
-  whitespace refuses the file.
-
-The Record type must declare `batch` bounds, `maximumItems` (up to 100) and `maximumBytes` for
-one chunk, and the profile's grant on it must include `batch`. The
-[configuration reference](../../reference/breg-configuration/) lists both keys.
-
-Each input line is one JSON object naming the operation and the record's fields:
+You need the activated package directory, the registry URL (`https`, or loopback HTTP), and a bearer-token file (one token, optional trailing newline only) for a profile granting `batch` (or `import` for `proposal-required` initial loads) on a Record type declaring `batch` bounds (`maximumItems` up to 100 and `maximumBytes`, see [configuration reference](../../reference/breg-configuration/)).
+Every path passed to `bregctl data` must be absolute without symbolic links.
+Input JSONL files hold up to 1,000,000 lines and 256 MiB (at most 128 operations per `patch` line):
 
 ```json title="operators.jsonl" test-file
 {"operation": "create", "data": {"operatorCode": "OP-101", "status": "active", "jurisdiction": "zone-a"}}
@@ -50,20 +33,9 @@ Each input line is one JSON object naming the operation and the record's fields:
 {"operation": "create", "data": {"operatorCode": "OP-105", "status": "active", "jurisdiction": "zone-a"}}
 ```
 
-A file holds at most 1,000,000 lines and 256 MiB, and a `patch` line at most 128 operations. An
-empty file, a symbolic link, or a file over a bound is refused before any request. Every path you
-pass to `bregctl data` must be absolute.
-
-{/* Evidence: crates/registry-breg/src/data.rs, MAX_DATA_IMPORT_INPUT_BYTES, MAX_INPUT_ITEMS,
-    and MAX_PATCH_OPERATIONS;
-    crates/registry-breg/src/compiler.rs, MAX_BATCH_ITEMS;
-    crates/registry-bregctl/src/data_lifecycle.rs, read_access_token() and parse_breg_url();
-    crates/registry-bregctl/src/lib.rs, DataCommand. */}
-
 ## Validate the input
 
-`data validate` checks every line against the package without touching the network, so a shape
-error surfaces before a single request:
+Validate offline before sending any request (`data.validate.input.refused` fails without echoing values and prints `input sha256` for import-window pinning):
 
 ```sh test-skip="needs an active registry and its package directory"
 bregctl data validate \
@@ -72,23 +44,14 @@ bregctl data validate \
   --input /srv/registry/import/operators.jsonl
 ```
 
-```text
-Validated the input. 5 items in 3 chunks.
-```
-
-The report goes on to name the package revision, the profile and operation, and the file's
-`input sha256`, which the import window below can pin. A line that does not fit the Record type or
-the profile's grants refuses the file with `data.validate.input.refused`, without echoing record
-values.
-
-{/* Evidence: crates/registry-bregctl/src/data_lifecycle.rs;
-    crates/registry-bregctl/src/lib.rs, DataValidateArgs. */}
+{/* Evidence: crates/registry-breg/src/data.rs, MAX_DATA_IMPORT_INPUT_BYTES, MAX_INPUT_ITEMS, MAX_PATCH_OPERATIONS;
+    crates/registry-breg/src/compiler.rs, MAX_BATCH_ITEMS;
+    crates/registry-bregctl/src/data_lifecycle.rs, read_access_token() and parse_breg_url();
+    crates/registry-bregctl/src/lib.rs, DataCommand, DataValidateArgs. */}
 
 ## Import with a checkpoint
 
-`data import` commits the file as an ingestion run on the server, one chunk at a time. The
-checkpoint file, and the `.state` file written beside it, name that run. `--max-chunks` stops
-after that many chunks, so you can watch the first ones land:
+`data import` creates a server ingestion run and commits chunks one by one alongside a local checkpoint and `.state` pair (add `--max-chunks N` to stop early and rerun the exact command to continue):
 
 ```sh test-skip="needs an active registry and its package directory"
 bregctl data import \
@@ -100,56 +63,21 @@ bregctl data import \
   --checkpoint /srv/registry/import/operators.checkpoint --max-chunks 1
 ```
 
-```text
-Imported the input. 2 items committed, and the import is not complete.
-```
-
-Run the same command again, with or without `--max-chunks`, to continue. When the last chunk
-commits, the report says so:
-
-```text
-Imported the input. 5 items committed.
-```
-
-A rerun asks the server where the run stands and sends only the chunks after that point, even
-when the local checkpoint lags behind. A chunk whose answer was lost in transit is sent again with
-the same bytes, and the server returns its original receipt instead of writing twice. Running the
-command once more after the import is complete writes nothing.
-
-Leave the checkpoint and its `.state` file as they are. They bind the package, Record type,
-profile, operation, and run, so a rerun with any of those changed is refused rather than resumed.
+Reruns query the server's committed position, skip committed chunks, replay lost-response chunks idempotently, and refuse if package, Record type, profile, operation, or run no longer matches the checkpoint pair.
 
 :::caution
-Importing lines that already committed again, under a new checkpoint path, creates their records a
-second time.
+Re-importing already committed lines under a new checkpoint path creates duplicate records.
 :::
 
-{/* Evidence: crates/registry-bregctl/src/data_lifecycle.rs, run_import(),
-    load_or_start_ingestion(), submit_ingestion_chunks(), and recover_lost_submission();
-    crates/registry-bregctl/src/lib.rs, DataImportArgs;
-    crates/registry-bregctl/tests/cli.rs. */}
+{/* Evidence: crates/registry-bregctl/src/data_lifecycle.rs, run_import(), load_or_start_ingestion(),
+    submit_ingestion_chunks(), recover_lost_submission(); crates/registry-bregctl/src/lib.rs, DataImportArgs. */}
 
 ## Load records through an import window
 
-When a Record type's `mutationPolicy` sets `create` to `proposal-required`, the registry refuses
-direct creates and batches: each new record needs a
-[Proposal](../../reference/glossary/#proposal). For an initial load, give the loading profile an
-`import` grant instead of `batch`. An `import` grant only creates records, only through ingestion
-runs, and only while an operator holds an import authority open: a window bounded by Record type,
-profile, item count, and expiry. The commands below use the facility template's `directory-entry`
-Record type and `directory-editor` profile, set up that way.
+When a Record type sets `mutationPolicy.create: proposal-required`, grant `import` instead of `batch` for initial loads.
+An `import` grant creates records only through ingestion runs while an operator holds an import authority window open (otherwise refused with `data.import.ingestion-run.import-authority-required`).
 
-Without an open window, the import is refused and no run is created:
-
-```text
-bregctl data import refused.
-
-  error    data.import.ingestion-run.import-authority-required  ingestionRun
-```
-
-The window is opened over the migration connection in the runtime configuration, which no API
-caller holds. Validate the file first, then open a window sized to it and pinned to the digest
-`data validate` reported:
+Open a window with the migration credential (default expiry `7d`, max `30d`, non-extendable, up to 16 `--input-sha256` labels, with operator reference and reason stored as keyed hashes):
 
 ```sh test-skip="needs an active registry and its package directory"
 bregctl import-authority open \
@@ -158,91 +86,28 @@ bregctl import-authority open \
   --max-items 5 --expires-in 2d \
   --input-sha256 <input sha256 from data validate> \
   --operator-reference change-1482 --reason "Directory initial load"
-```
-
-```text
-Opened the import authority.
-
-  authority id                     <authority-id>
-  status                           open
-```
-
-`--expires-in` takes whole minutes, hours, or days (`90m`, `12h`, `7d`); the default is `7d`, the
-most is `30d`, and a window cannot be extended. `--input-sha256` may repeat up to 16 times; without
-it, any file within the item count is admitted. The digest is a label the client computes and
-announces; the server never sees the file, so the item count is the bound it enforces. The
-operator reference and reason are stored only as keyed hashes, so you cannot read them back.
-
-Now run `data import` with the `directory-editor` profile, as in the previous section. The window
-ends when its committed items reach the count, which `list` shows as `exhausted`:
-
-```sh test-skip="needs an active registry and its package directory"
 bregctl import-authority list --runtime-config /etc/breg/runtime.yaml
 ```
 
-```text
-Listed the newest import authorities. 1 authority.
+A Record type allows at most one open window, and each window allows at most one `open` or `blocked` run at a time.
+Windows end when exhausted, closed (`bregctl import-authority close --authority-id <id>`), expired (schedule `bregctl import-authority close-expired` to record expiries), or superseded by a package activation.
+Every chunk rechecks the window: if it ends mid-load, committed chunks stay and the run becomes `blocked` (cancel the blocked run if the window is still valid, or open a new window and import only uncommitted lines under a new checkpoint).
 
-  authority id                     <authority-id>
-  status                           exhausted
-```
-
-A Record type holds at most one open window, and each window admits at most one `open` or
-`blocked` run. Completion or an authorised cancellation lets that still-valid window admit a
-later run. A window also ends when you close it with
-`bregctl import-authority close --authority-id <authority-id>`, when it expires, or when another
-package is activated (`superseded`). Run `bregctl import-authority close-expired` on a schedule to
-record the expiries no load has noticed yet. Every opening and ending appends one record to the
-[audit journal](../../reference/glossary/#audit-journal).
-
-Each chunk rechecks the window. When the window ends mid-load, the committed chunks stay and the
-run is `blocked`. A blocked run cannot continue: open a new window and import only the lines the
-run did not commit, under a new checkpoint path. When the window itself remains valid, explicitly
-cancel the blocked run before starting its replacement. Cancellation preserves committed rows,
-receipts, counts, and audit.
-
-{/* Evidence: crates/registry-breg/src/contract.rs, MutationPolicySource;
-    crates/registry-breg/src/mutation.rs, apply_current_row();
-    crates/registry-breg/src/compiler.rs, validate_import_grant();
-    crates/registry-breg/src/import_authority.rs, MAX_IMPORT_AUTHORITY_WINDOW,
-    MAX_PINNED_INPUT_DIGESTS, admit_run(), and admit_chunk();
-    crates/registry-bregctl/src/import_authority_lifecycle.rs, parse_expires_in();
-    crates/registry-bregctl/src/data_lifecycle.rs, IngestionRunPrecondition;
+{/* Evidence: crates/registry-breg/src/import_authority.rs, MAX_IMPORT_AUTHORITY_WINDOW, MAX_PINNED_INPUT_DIGESTS,
+    admit_run(), admit_chunk(); crates/registry-bregctl/src/import_authority_lifecycle.rs;
     crates/registry-breg/tests/postgres_import_authority.rs. */}
 
-## Resume a load through a durable ingestion run
+## Resume and recover ingestion runs
 
-The checkpoint lives beside the client, but the run lives on the server. If the machine that
-started a load is gone, or you are not sure whether a file already loaded, ask the server before
-importing again. List the runs for the file's digest with the same bearer token file that
-`data import` uses. `--record-route` takes the Record type's authored API
-route, `operators` here, rather than its Record type id:
+Before re-importing after losing a client machine, list server runs by authored `--record-route` and `--input-digest` (only the run's creator under the same profile, claims, and task grant can list or cancel it):
 
 ```sh test-skip="needs an active registry and its package directory"
 bregctl data runs list \
-  --format json \
-  --breg-url https://registry.example.org \
+  --format json --breg-url https://registry.example.org \
   --access-token-file /srv/registry/private/import-token \
   --record-route operators --profile operator-editor \
   --input-digest <input sha256>
-```
 
-Each run in `runs` reports its `status`, `itemCount`, `committedItems`, and `nextChunkIndex`, but
-never the rows themselves. The list also filters by `status`, and pages with `cursor` and
-`nextCursor`. The status tells you the next move:
-
-| Status | Next move |
-| --- | --- |
-| `open` | Rerun `data import` with the original checkpoint, or continue the run through its routes. |
-| `complete` | The file is loaded. Do not import it again. |
-| `blocked` | Read `blockedReason`, then import the lines after `committedItems` under a new checkpoint. |
-| `cancelled` | Someone stopped the load on purpose. Its counts and audit are kept. |
-
-Only the creator under the run's bound profile, claim context, and task grant can list or cancel
-it. Another caller sees an empty list or the same concealed not-found response as an unknown run.
-Cancel a retained duplicate with the same route and profile:
-
-```sh test-skip="needs an active registry and its package directory"
 bregctl data runs cancel \
   --breg-url https://registry.example.org \
   --access-token-file /srv/registry/private/import-token \
@@ -250,90 +115,34 @@ bregctl data runs cancel \
   --run-id <run id from data runs list>
 ```
 
-During an upgrade, `bregctl plan` and `apply` refuse before maintenance if an older database has
-several non-terminal runs under one live import authority. A live authority is open, unexpired,
-and belongs to the current activation. Keep the existing runtime serving, have each creator list
-and cancel its duplicate work, then run plan and apply again. Historical runs under terminal,
-expired, or superseded authorities remain retained but do not block the upgrade. If maintenance
-already started, apply may resume only the validated exact target recorded for that migration.
-No run or committed prefix is deleted automatically.
-
-A run is blocked with `activePackageChanged` when another package is activated, and with
-`importAuthorityClosed` when its window ends. To continue a run from another machine without its
-checkpoint, drive its routes directly, as the
-[ingestion-run reference](../../reference/breg-api/#ingestion-runs) describes.
-
-{/* Evidence: crates/registry-breg/src/api/ingestion.rs;
-    crates/registry-breg/src/ingestion_store.rs, IngestionRunStatus and IngestionBlockedReason;
-    crates/registry-bregctl/src/data_lifecycle.rs, list_ingestion_runs() and cancel_ingestion_run();
-    crates/registry-breg/tests/postgres_import_authority.rs. */}
+Statuses: `open` (resume with original checkpoint or direct routes in [ingestion runs](../../reference/breg-api/#ingestion-runs)), `complete` (do not re-import), `blocked` (check `blockedReason` such as `activePackageChanged` or `importAuthorityClosed` and import lines after `committedItems` in a new run), `cancelled` (counts and audit retained).
+During upgrades, `bregctl plan` and `apply` refuse if an older database has multiple non-terminal runs under one live import authority: keep the old runtime serving, have creators cancel duplicate runs, and retry.
 
 ### Recover a run
 
 | Failure | Recovery |
 | --- | --- |
-| Lost response after a commit | Reread the run and replay the exact chunk; the original receipt returns. |
-| Transport interruption | Resubmit the chunk `nextChunkIndex` names. |
-| Invalid item or business refusal | The checkpoint stays; continue the remainder in a successor run. Rows are never skipped by default. |
-| Authorisation lost | The run makes no progress. |
-| Package or schema binding changed | The run blocks; continue in a successor run. |
-| Import window closed, expired, exhausted, or superseded | The run blocks; open a new window and continue the uncommitted remainder in a successor run. |
-| Another open or blocked run holds the window | List runs with `bregctl data runs list`; the creator cancels the duplicate, then announces again. |
-| Operator stop | Cancel the run; its counts and audit stay. |
+| Lost response after chunk commit | Reread the run and replay the exact chunk (returns original receipt even if `blocked`) |
+| Transport interruption | Resubmit chunk at `nextChunkIndex` |
+| Invalid item or business refusal | Fix and continue remaining lines in a successor run (rows are never skipped silently) |
+| Package change or closed import window | Run blocks. Open a new window if needed and continue uncommitted lines in a successor run |
+| Duplicate open/blocked run holds window | List with `data runs list`, have creator cancel the duplicate, and retry |
+| Audit failure during run creation (`service.unavailable`) | Once audit recovers, list `--status open` runs for the input digest and resume or cancel the created run |
 
-A chunk that already committed replays its receipt in any run status, including `blocked`. A
-successor package that lowers the batch ceilings does not strand the committed prefix.
+Run rows (with creator issuer and subject, pseudonymised in audit) have no expiry.
+Chunk receipts are erased when covered revisions are erased via `history erase --apply`, after which reads or replays answer `410 ingestion.receipt-erased`.
+Receipt releases re-project under current readable fields, open encrypted fields with active key state, and fail closed (`service.unavailable`) without key state or on a retired instance.
 
-Run creation has no replay. If the audit writer refuses the creation's response entry after the run
-commits, the caller receives `service.unavailable` without the run id. Once the audit writer is
-back, list the caller's runs with `--status open` and the input digest, then resume or cancel the
-run the list returns. Creating the run again opens a second run only when no import window
-prevents it.
-
-{/* Evidence: crates/registry-breg/tests/postgres_ingestion_runs.rs,
-    lost_chunk_response_replays_original_receipt_without_duplicate_mutation;
-    crates/registry-breg/tests/postgres_import_authority.rs. */}
-{/* TODO[evidence]: the run-creation lost-response recovery has no test that shows a run
-    surviving a refused response entry. The nearest test is
-    run_creation_opens_no_run_when_the_audit_writer_refuses_its_request_entry, which covers the
-    request entry. */}
-
-### Retention of runs and receipts
-
-A run has no retention horizon of its own. Its row, including the creator's issuer and subject,
-stays for the life of the database, so a run stays inspectable and its committed prefix
-accountable. The raw creator values appear in no run or audit response; audit records carry a
-keyed pseudonym.
-
-A chunk receipt holds what the batch route answers the same authorised caller with. It is erased
-when the record history it describes is erased, through the revision the erasure names. A receipt
-that describes only later revisions of the same record survives. A later read, or an exact replay
-of that chunk, answers `410 ingestion.receipt-erased`, and the chunk and its counts stay in the
-run. An erasure that commits while a release waits on the registry lock answers the same `410` and
-never the erased values.
-
-Every release of a retained receipt, whether a replay or a recovery read, re-projects the stored
-answer through the fields the run's profile can read now. A successor package that revokes or
-renames a readable field drops that member from later releases. A successor that retires a field
-and reuses its API name inherits none of its stored value. Where a Record type has encrypted
-fields, the stored receipt keeps the encrypted envelopes, and every release opens them as the batch
-route does; a process without key state, or one whose open fails, answers `service.unavailable`
-instead of releasing an envelope. A serving instance that a successor activation has retired also
-answers `service.unavailable` instead of releasing.
-
-{/* Evidence: crates/registry-breg/tests/postgres_ingestion_runs.rs,
-    erasing_record_history_erases_the_receipt_that_describes_it,
-    erasing_through_revision_one_keeps_the_revision_two_receipt,
-    a_fresh_receipt_opens_encrypted_members_and_stays_sealed_at_rest,
-    receipt_releases_fail_closed_without_key_state, and
-    a_stale_instance_cannot_release_a_retained_receipt. */}
+{/* Evidence: crates/registry-breg/src/api/ingestion.rs;
+    crates/registry-breg/src/ingestion_store.rs, IngestionRunStatus, IngestionBlockedReason;
+    crates/registry-bregctl/src/data_lifecycle.rs, list_ingestion_runs(), cancel_ingestion_run();
+    crates/registry-breg/tests/postgres_ingestion_runs.rs. */}
+{/* TODO[evidence]: run-creation lost-response recovery has no test covering a refused response audit entry. */}
 
 ## Export with a checkpoint
 
-`data export` pages through the list route and appends each page to the output file, then records
-the output length, digest, record count, and server cursor in its checkpoint. Name each field with
-`--field`, using its API name. The profile must have `allowDataExport` on the Record type, and
-`bregctl check` warns when it does, because data already downloaded cannot be recalled:
+`data export` pages through list results into JSONL (`{"domainData":{...},"recordId":"...","revisionId":"1"}`) using `--field` API names (add `--max-pages N` to bound a run).
+The profile requires `allowDataExport` (`bregctl check` warns because downloaded data cannot be recalled):
 
 ```sh test-skip="needs an active registry and its package directory"
 bregctl data export \
@@ -346,48 +155,15 @@ bregctl data export \
   --checkpoint /srv/registry/export/operators.checkpoint
 ```
 
-```text
-Exported the records. 5 records.
-```
+Keep each output and checkpoint pair together and unedited: reruns verify the committed prefix length, digest, and keys (`recordId` and `revisionId` replaced `recordIdentifier` and `revisionIdentifier` after v0.48.0, so finish v0.48.0 exports before upgrading or start a fresh pair), and discard any trailing uncheckpointed page before continuing.
+See [Monitor and recover](../breg-monitor/) for diagnostic codes.
 
-Each output line is a JSON object with `recordId`, `revisionId` (a decimal string),
-and `domainData` containing the fields you named.
-
-```json
-{"domainData":{"operatorCode":"OP-001","status":"active"},"recordId":"00000000-0000-4000-8000-000000000001","revisionId":"1"}
-```
-
-When upgrading from v0.48.0, update consumers of export files to read
-`recordId` and `revisionId` in place of `recordIdentifier` and `revisionIdentifier`.
-Finish any in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled
-package before cutover, or start a fresh output and checkpoint pair after upgrading.
-Keep the original output and checkpoint together. If you convert an archived export
-for downstream use, convert a separate copy to preserve the checkpoint's digest.
-
-`--max-pages` bounds one run the way `--max-chunks` bounds an import. Run the same command
-again to continue.
-
-The first run creates both files, and refuses to start when only one of them exists. A rerun
-checks the committed rows' keys and verifies the length and digest of that prefix against
-the checkpoint before it discards any unrecorded page or requests the next page. It refuses
-older keys in committed rows even when the checkpoint uses the current header.
-If a run stops after appending a page but before checkpointing it, the rerun discards that
-unrecorded page and fetches it again.
-Keep each output with its checkpoint, and give every export its own pair.
-
-{/* Evidence: crates/registry-bregctl/src/data_lifecycle.rs, load_or_start_export(),
-    resume_existing_export(), and read_export_output_prefix();
+{/* Evidence: crates/registry-bregctl/src/data_lifecycle.rs, load_or_start_export(), resume_existing_export(), read_export_output_prefix();
     crates/registry-breg/src/access.rs, breg.access.profile-data-export;
     crates/registry-bregctl/src/lib.rs, DataExportArgs. */}
 
-When a command refuses with a diagnostic code, [Monitor and recover](../breg-monitor/) gives the
-next move for each one.
-
 ## Next
 
-- [Base Registry Engine API reference](../../reference/breg-api/) for the batch, list, and
-  ingestion-run routes these commands drive.
-- [Control access and reads](../../configure/breg-access/) for the grants an import or export
-  must hold.
-- [Retain, erase, and audit](../breg-retention/) for the audit journal every imported row is
-  recorded in.
+- [Base Registry Engine API reference](../../reference/breg-api/)
+- [Control access and reads](../../configure/breg-access/)
+- [Retain, erase, and audit](../breg-retention/)

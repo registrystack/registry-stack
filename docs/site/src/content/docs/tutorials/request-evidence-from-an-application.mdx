@@ -23,72 +23,14 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 Your application needs to know whether someone is an adult.
 Ask Registry Evidence for `adult-status` and use the verified answer without handling a date of birth.
 
-If you have a [client profile](#create-the-client-profile), the native client gets a token,
-sends the request and checks the signature and the details of the request.
-These examples refuse development services. For a local run, [use the age checker](#use-the-age-checker).
-
-<Tabs syncKey="native-client">
-<TabItem label="Python">
-
-```python
-from registry_client.evidence import EvidenceClient
-
-client = EvidenceClient.from_profile("age-check-client.json", refuse_development_peer=True)
-answer = client.request("adult-status", **{"record-id": "adult"})
-is_adult = answer.value is True
-```
-
-</TabItem>
-<TabItem label="Node.js">
-
-```js
-import { evidence } from '@registrystack/client-node';
-
-const client = evidence.EvidenceClient.fromProfile('age-check-client.json', undefined, true);
-const answer = await client.request({
-  handle: 'adult-status',
-  selectors: { 'record-id': 'adult' },
-});
-const isAdult = answer.value === true;
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-In an async function that returns a `Result`, use the Evidence client crate.
-
-```rust
-use registry_evidence_client::{
-    AudienceScopedRequest, EvidenceClient, PeerPolicy, PublicValue, VerifiedAudienceScopedEvidence,
-};
-
-let client = EvidenceClient::from_profile_path(
-    "age-check-client.json", PeerPolicy::RefuseDevelopmentPeer,
-)?;
-let selectors = [("record-id".into(), "adult".into())].into();
-let answer = client.request(AudienceScopedRequest::new("adult-status", selectors)).await?;
-let VerifiedAudienceScopedEvidence::Assertion(assertion) = answer else {
-    return Err("expected a signed assertion".into());
-};
-let is_adult = assertion.value()? == &PublicValue::Boolean(true);
-```
-
-</TabItem>
-</Tabs>
-
-A verified `false` means the person is under age.
-If the request fails or verification fails, you have no answer.
-
-{/* Evidence: crates/registry-evidence-client/src/client.rs, request and from_profile_path;
-    crates/registry-evidence-client/src/progressive.rs, AudienceScopedRequest, VerifiedAudienceScopedEvidence;
-    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, EvidenceClient;
-    crates/registry-evidence-client-node/client.d.ts, EvidenceClient and AudienceScopedRequest;
-    products/evidence/examples/standalone/evidence.yaml, adult-status. */}
+This tutorial follows the **local development path** using the running `age-check` project, its `age-checker` test identity and a local verification file.
+For a **deployed service**, skip to [Create the client profile](#create-the-client-profile).
+Your operator supplies the provider keys and registers the application with the token issuer.
 
 ## Use the age checker
 
 <QuickstartMeta
-  outcome="Request an age check, then verify it again with Evidence stopped."
+  outcome="Request an age check, save a replayable decision folder and verify it offline with Evidence stopped."
   time="About 10 minutes, plus installation"
   level="Local development with synthetic data"
   prerequisites={[
@@ -98,11 +40,11 @@ If the request fails or verification fails, you have no answer.
   ]}
 />
 
-Use the `age-checker` identity from [Control who can request evidence](../control-who-can-request-evidence/).
-This identity can ask only for `adult-status` for the purpose `age-check`.
-Get a short-lived token from the local issuer.
-In `age-check`, use the ID from the latest `rstack dev start`.
-If you stopped the project, run `rstack dev start .` first.
+Use the `age-checker` test identity from [Control who can request evidence](../control-who-can-request-evidence/).
+In `dev.yaml`, `age-checker` holds a role whose access profile grants only `adult-status` for the purpose `age-check`.
+
+In `age-check`, request a short-lived token using the run ID from your latest `rstack dev start` (or run `rstack dev start .` if you stopped it).
+`rstack dev token` writes an owner-only header file containing a bearer token that expires after one hour or when the run stops.
 
 ```sh test-cwd="age-check"
 export REGISTRY_STACK_POSTURE=development
@@ -113,16 +55,21 @@ rstack dev token "<run-id>" --as age-checker
   evidence headers <age-headers>
 ```
 
-Keep the header file private. Use its path wherever you see `<age-headers>`.
+Keep the header file private and pass its path wherever you see `<age-headers>`.
+Do not paste the bearer token into code or shell arguments.
 
 {/* Evidence: crates/registry-rstack-dev/src/issuer.rs, token_expiry;
     crates/registry-rstack-dev/src/lib.rs, token_from_report. */}
 
 ## Prepare the request
 
-Use the Evidence URL and runtime file from the same run.
-This step saves the provider's keys and the checks for the test record `adult`.
-Keep the `@` before the path.
+Use the Evidence URL and runtime file from the same run to prepare the local handoff files.
+Pass `--header "@<age-headers>"` with the `@` prefix so `rstack` reads the token from the file.
+
+:::caution[Preparation copies a live bearer token]
+`rstack evidence request prepare` copies your bearer token into `.evidence/requests/age-checker/authorization.curl`.
+Keep `.evidence/requests/age-checker/` private, delete it when you finish, and never archive live credentials.
+:::
 
 ```sh
 rstack evidence request prepare --definition adult-status \
@@ -132,17 +79,16 @@ rstack evidence request prepare --definition adult-status \
   --name age-checker
 ```
 
-Keep `.evidence/requests/age-checker/` private. It includes a copy of the token.
-The example reads `verification.json` from this directory.
-The client generates a fresh nonce for its own request so it can check that the answer belongs to it.
+This writes `request.json`, `verification.json` (the run's pinned public keys and verification policy) and `authorization.curl` under `.evidence/requests/age-checker/`.
+Your application reads only `../age-check/.evidence/requests/age-checker/verification.json` and `<age-headers>`, and generates a fresh single-use nonce for its live request.
 
 {/* Evidence: crates/registry-evidencectl/src/request.rs, prepare_local and write_authorization;
     crates/registry-evidence-client/src/prepare.rs, PreparedEvidenceRequest. */}
 
 ## Run the application
 
-Save the [Evidence examples](../../examples/evidence-examples.tar.gz) as `evidence-examples.tar.gz`
-beside the `age-check` directory. Stay in `age-check` and run these commands once.
+Save the [Evidence examples](../../examples/evidence-examples.tar.gz) as `evidence-examples.tar.gz` beside the `age-check` directory.
+Stay in `age-check` to unpack `age-check-client` beside it and check the installed version.
 
 ```sh
 tar -xzf ../evidence-examples.tar.gz -C .. age-check-client
@@ -154,8 +100,9 @@ rstack evidence --version
 evidencectl <version>
 ```
 
-Choose one language. Replace `<version>` with the number after `evidencectl`.
-Pass the header file path to the program without the `@`.
+Choose Python, Node.js or Rust and replace `<version>` with the number after `evidencectl`.
+Pass the `<age-headers>` file path directly to the program **without** the `@` prefix.
+The program opens the file itself.
 
 <Tabs syncKey="native-client">
 <TabItem label="Python">
@@ -176,7 +123,7 @@ python3 age_check.py "<evidence-url>" "<age-headers>"
 VERIFIED adult=true
 ```
 
-In `age_check.py`, the application reads only the result of `verify`.
+In `age_check.py`, the application uses only the verified result returned by `verify`.
 
 ```python test-excerpt="age_check.py"
 prepared = client.prepare(spec)
@@ -194,7 +141,8 @@ npm --prefix . install "@registrystack/client-node@<version>"
 node age-check.mjs "<evidence-url>" "<age-headers>"
 ```
 
-Look for `VERIFIED adult=true`. In `age-check.mjs`, `evidence.EvidenceClient` checks the answer.
+Look for `VERIFIED adult=true`.
+In `age-check.mjs`, `evidence.EvidenceClient` prepares, sends and verifies the answer.
 
 ```js test-excerpt="age-check.mjs"
 const prepared = client.prepare(spec);
@@ -205,7 +153,7 @@ const verified = client.verify(prepared, response);
 </TabItem>
 <TabItem label="Rust">
 
-Use Rust 1.95 or later. Build the downloaded program with the client from the matching release tag.
+Use Rust 1.95 or later and build with the matching release tag.
 
 ```sh test-skip="alternate Rust route builds the native crate from the selected release tag"
 cargo init --bin --vcs none
@@ -215,7 +163,8 @@ cargo add tokio --features macros,rt
 cargo run -- "<evidence-url>" "<age-headers>"
 ```
 
-Look for `VERIFIED adult=true`. In `src/main.rs`, `EvidenceClient` saves the checks for this request.
+Look for `VERIFIED adult=true`.
+In `src/main.rs`, `EvidenceClient` retains the verification context alongside the request.
 
 ```rust test-excerpt="src/main.rs"
 let prepared = client.prepare(adult_status(policy))?;
@@ -227,8 +176,17 @@ let verified = client.verify(&prepared, &response)?;
 </TabItem>
 </Tabs>
 
-If the token expired, request another from the running project and use the new header path.
-If verification fails, check that the keys, token and URL came from the same run.
+The examples expect the test applicant to be an adult. A verified `false` would mean the applicant is under 18.
+If the request or verification fails, you have no answer and `decision/` is not written.
+
+If your program fails with HTTP `401` because the one-hour token expired while Evidence is still running:
+
+1. Switch to `age-check` (`cd ../age-check`) and run `rstack dev token "<run-id>" --as age-checker` to get a new header file path.
+2. Return to `age-check-client` (`cd ../age-check-client`). Rerun `python3 age_check.py`, `node age-check.mjs` or `cargo run --` with the current `<evidence-url>` and the new header path.
+
+Each run of the program generates a fresh nonce, and `verification.json` stays valid until you stop Evidence.
+Never reuse an earlier request payload or nonce.
+If verification fails, confirm that `verification.json`, the header file and the URL came from the same run.
 
 {/* Evidence: products/evidence/examples/age-check-client/age_check.py, request;
     products/evidence/examples/age-check-client/age-check.mjs, request;
@@ -237,9 +195,17 @@ If verification fails, check that the keys, token and URL came from the same run
 
 ## Replay the decision offline
 
-After you [run the age checker](#use-the-age-checker), protect the `decision` directory from changes.
-It holds the signed answer, the keys and checks for that request, and the decision time.
-From `age-check-client`, switch back to the project to stop Evidence.
+The [age checker](#use-the-age-checker) saves a verified result in `age-check-client/decision/`. Only your account should be able to read it.
+It stores three files so you can re-verify the decision later without contacting Evidence:
+
+- `context.json` holds the pinned public keys, verification policy and request nonce (no bearer token).
+- `response.jws` holds the raw signed answer from Evidence.
+- `time.txt` records the decision timestamp in Unix seconds.
+
+Protect `decision/` from edits.
+The example programs refuse to overwrite an existing `decision/` folder so an audit record cannot be lost by accident.
+
+From `age-check-client`, switch back to `age-check` and stop Evidence.
 
 ```sh
 cd ../age-check
@@ -251,8 +217,9 @@ cd ../age-check-client
 Run <run-id> stopped
 ```
 
-Run the same program with `replay`. It verifies the saved answer at the recorded time,
-then changes one character in a copy and checks it again.
+Run the same program with `replay`.
+It checks `response.jws` against `context.json` at the time in `time.txt`.
+Then it changes a copy of the response and shows that verification fails.
 
 <Tabs syncKey="native-client">
 <TabItem label="Python">
@@ -287,25 +254,25 @@ Look for `REPLAYED adult=true` followed by `REFUSED signature`.
 </TabItem>
 </Tabs>
 
-A replay checks the earlier decision only. To get a fresh answer after stopping Evidence, start in `age-check-client`.
+Replay checks only the saved decision.
+To fetch a fresh live answer after stopping Evidence:
 
-1. Move `decision/` and `../age-check/.evidence/requests/age-checker/` to private storage. The programs refuse to overwrite them.
-2. Run `cd ../age-check` and `rstack dev start .`. Use the new run ID to [get a token](#use-the-age-checker), then [prepare the request](#prepare-the-request).
-3. Run `cd ../age-check-client`. Run your installed program again with the new URL and header path.
+1. Move `decision/` to a protected location. The program refuses to overwrite it.
+2. Remove only the local test files in `../age-check/.evidence/requests/age-checker/` and that directory. It contains the copied token.
+3. Run `cd ../age-check` and `rstack dev start .`, then [get a new token](#use-the-age-checker) and [prepare the request](#prepare-the-request).
+4. Return to `age-check-client` and run your chosen program with the new `<evidence-url>` and new header path.
 
 {/* Evidence: crates/registry-evidence-client/src/retained.rs, verify_as_of;
-    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, verify_retained_as_of;
+    `crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi`, verify_retained_as_of;
     crates/registry-evidence-client-node/index.d.ts, verifyRetainedAsOf;
     crates/registry-rstack-dev/src/lib.rs, stop. */}
 
 ## Create the client profile
 
-For a deployed service, create a client profile with the values from your operator.
-Skip this step for the local project.
-[Review the provider's keys](../../configure/verify-an-evidence-answer/#trust-the-providers-keys)
-and keep `trusted-jwks.next.json` beside the profile.
-Use the token issuer's identifier for `--client-assertion-audience` as described in
-[Request an access token](../../configure/request-an-access-token/).
+For a **deployed service**, skip the local header file and `verification.json` handoff.
+Use a private working directory. Replace the example URLs, client ID, key path, audiences and service identifiers with your registration details.
+[Review the provider's keys](../../configure/verify-an-evidence-answer/#trust-the-providers-keys) and save `trusted-jwks.next.json` beside the profile.
+Use the token issuer's identifier for `--client-assertion-audience` as shown in [Request an access token](../../configure/request-an-access-token/).
 
 ```sh test-skip="needs a deployed service and the client registration its operator issues"
 rstack evidence client profile create \
@@ -322,13 +289,71 @@ rstack evidence client profile create \
   --output age-check-client.json
 ```
 
-Keep the profile private. It points to your key file.
-[Install the matching native client](../../reference/client-api/#install-a-native-client) and run the example at the top of this page.
+Keep `age-check-client.json` private because it points to your client signing key.
+[Install the matching native client](../../reference/client-api/#install-a-native-client) and load the profile directly.
+The client fetches tokens, generates a fresh nonce and sends the request.
+These examples refuse development services and verify the signature and request binding.
+They assume your provider offers `adult-status` for the synthetic record `adult`.
+
+<Tabs syncKey="native-client">
+<TabItem label="Python">
+
+```python
+from registry_client.evidence import EvidenceClient
+
+client = EvidenceClient.from_profile("age-check-client.json", refuse_development_peer=True)
+answer = client.request("adult-status", **{"record-id": "adult"})
+is_adult = answer.value is True
+```
+
+</TabItem>
+<TabItem label="Node.js">
+
+```js
+import { evidence } from '@registrystack/client-node';
+
+const client = evidence.EvidenceClient.fromProfile('age-check-client.json', undefined, true);
+const answer = await client.request({
+  handle: 'adult-status',
+  selectors: { 'record-id': 'adult' },
+});
+const isAdult = answer.value === true;
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+In an async function that returns a `Result`, use the Evidence client crate:
+
+```rust
+use registry_evidence_client::{
+    AudienceScopedRequest, EvidenceClient, PeerPolicy, PublicValue, VerifiedAudienceScopedEvidence,
+};
+
+let client = EvidenceClient::from_profile_path(
+    "age-check-client.json", PeerPolicy::RefuseDevelopmentPeer,
+)?;
+let selectors = [("record-id".into(), "adult".into())].into();
+let answer = client.request(AudienceScopedRequest::new("adult-status", selectors)).await?;
+let VerifiedAudienceScopedEvidence::Assertion(assertion) = answer else {
+    return Err("expected a signed assertion".into());
+};
+let is_adult = assertion.value()? == &PublicValue::Boolean(true);
+```
+
+</TabItem>
+</Tabs>
 
 {/* Evidence: crates/registry-evidencectl/src/client.rs, create_profile, validate_base_url;
-    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, EvidenceClient, from_profile;
-    crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile, ExpectedServiceProfile. */}
+    crates/registry-evidence-client/src/client.rs, request and from_profile_path;
+    crates/registry-evidence-client/src/progressive.rs, AudienceScopedRequest, VerifiedAudienceScopedEvidence;
+    `crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi`, EvidenceClient, from_profile;
+    crates/registry-evidence-client-node/client.d.ts, EvidenceClient and AudienceScopedRequest;
+    crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile, ExpectedServiceProfile;
+    products/evidence/examples/standalone/evidence.yaml, adult-status. */}
 
 ## Next
 
-[Test and deploy the age check](../build-and-deploy-evidence-project/).
+- [Request an access token](../../configure/request-an-access-token/) and [verify an answer and manage trust](../../configure/verify-an-evidence-answer/) to connect an application to a deployed Evidence service.
+- [Client API reference](../../reference/client-api/#registry-evidence) for one-call requests, error codes and progressive results.
+- [Test, build and deploy](../build-and-deploy-evidence-project/) if you are also packaging and operating the age check.

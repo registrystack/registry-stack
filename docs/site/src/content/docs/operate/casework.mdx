@@ -11,56 +11,27 @@ locale: en
 standards_referenced: []
 ---
 
-If you operate Registry Casework, deploy a reviewed policy package against PostgreSQL, verify its
-activation, then establish the teams that can see and decide its review tasks. Casework returns a
-review result; the producer keeps all authority to change its subject.
+Deploy a reviewed Casework policy package against PostgreSQL, verify activation, and establish the teams that serve its review queues.
+Casework records review decisions only.
+The producer keeps all authority to change its subject.
 
 {/* Evidence: products/casework/README.md; crates/registry-casework-core/src/adapter.rs, ReviewContextProvider. */}
 
 ## What you provide
 
-- PostgreSQL 17 or newer, with TLS and separate migration and runtime credentials.
-- An OpenID Connect issuer, the intended audience, and an explicit list of admitted clients.
-- A private HTTP listener behind a TLS proxy you operate.
-- A reviewed [policy package](../../reference/glossary/#policy-package), the matching binaries,
-  and secret files the process can read.
-- A durable audit destination and an archive for it.
-- A [directory](../../reference/glossary/#directory) team serving each queue reviewers work.
-
-Review and directory state live in PostgreSQL; the audit journal lives outside it. A
-current-source policy also needs a read-only context provider.
+- PostgreSQL 17 or newer over verified TLS, with separate migration and runtime roles (allow 32 connections per replica, each replica caps its pool at 32 connections with a 5-second wait timeout).
+- An OpenID Connect issuer, audience, and explicit list of admitted clients.
+- A private HTTP listener behind your TLS proxy.
+- A reviewed [policy package](../../reference/glossary/#policy-package), matching `casework` and `caseworkctl` binaries, secret files meeting the [secret file rule](../../security/hardening-checklist/#secret-files), and a durable external audit destination with archive.
+- A [directory](../../reference/glossary/#directory) team serving each review queue, plus a read-only context provider for current-source policies.
 
 {/* Evidence: crates/registry-casework/src/{config,runtime,store,auth}.rs;
+    crates/registry-casework/src/store.rs, max_size(32) and wait_timeout;
     crates/registry-casework/src/audit.rs. */}
-
-## Connect identity and completion delivery
-
-Establish issuer signing-key trust and TLS trust separately. The
-[OIDC connection guide](../advanced/connect-an-oidc-issuer/) explains issuer configuration and
-key discovery; each entry under the Casework runtime's `authentication.oidc.issuers` binds the
-accepted resource, clients, and declared actor kinds. Configure downstream HTTPS trust through the owning connection's
-certificate setting, rather than weakening verification.
-
-Present a resource-specific access token. Casework selects the sole admitting authored profile on
-each route automatically, or you can name one with the `accessProfile` query parameter. The
-[Casework API](../../reference/apis/registry-casework/) owns the route, token, scope, and profile
-requirements; a scope does not replace an authored access profile.
-
-For a producer completion destination, follow
-[completion destinations](../casework-retention/#completion-destinations), then read the result
-through the producer's independently authorised client. The wake carries no decision and cannot
-approve or apply a source operation. Acknowledge only after accepting the wake under the
-[delivery contract](../../configure/module-conventions/#receive-signed-delivery); authentication,
-binding, and acknowledgement failures must remain visible to the dispatcher. For released 0.43 behaviour, return exactly
-`204 No Content` with an empty body after acceptance. The shared delivery contract governs the
-next release's acknowledgement behaviour; returning an empty `204` remains compatible with both.
-
-{/* Evidence: products/casework/README.md; crates/registry-casework/src/auth.rs;
-    crates/registry-casework/src/runtime.rs, review_completion_worker, completion_acknowledged. */}
 
 ## Install the runtime
 
-Install matching `casework` and `caseworkctl` binaries on the serving and operator hosts:
+Install matching binaries on serving and operator hosts:
 
 ```sh
 curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/casework-install.sh | bash
@@ -68,22 +39,16 @@ casework --version
 caseworkctl --version
 ```
 
-Read the installer before running it. Its `SHA256SUMS` check does not establish release
-authenticity; use the
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-for that.
-
-The container image carries both binaries. Its entrypoint serves Casework from
-`/etc/registry-casework/runtime.yaml`; run operator commands with the entrypoint set to
-`/usr/local/bin/caseworkctl`. Pin the image digest, mount the package, runtime file, and secret
-root read-only, and give the audit directory durable writable storage.
+Read the installer before running it and follow the
+[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) to verify authenticity beyond `SHA256SUMS`.
+The container image carries both binaries, defaults to serving `/etc/registry-casework/runtime.yaml`, and runs operator commands with `--entrypoint /usr/local/bin/caseworkctl`.
+Pin the image digest, mount the package, runtime file, and secret root read-only, and mount durable writable storage for audit.
 
 {/* Evidence: crates/registry-casework/install.sh; release/docker/Dockerfile.casework, ENTRYPOINT and CMD. */}
 
 ## Write the runtime file
 
-The runtime file is yours, kept apart from the authored policy. This one uses mounted secrets and
-a TLS proxy in front:
+Keep the runtime file separate from the authored policy:
 
 ```yaml
 apiVersion: id.registrystack.org/formats/casework/runtime/v1
@@ -115,24 +80,37 @@ audit:
   hashKeyRef: secret:file/casework-audit-key
 ```
 
-Every path is absolute, and the runtime file may not pass through a symbolic link. Unknown keys and
-explicit nulls are refused at their position; omit a key to take its default.
-`identity.databaseId` is your stable name for this deployment: the first apply records it, and
-every later apply and start refuses a database that recorded another.
+Key rules:
 
-Each `...Ref` key names a secret, never its value: `secret:file/<name>` resolves under
-`secretProviders.file.root`. Each secret file must meet the
-[secret file rule](../../security/hardening-checklist/#secret-files). `operator-controlled-upstream` requires
-`allowedClients` to list its clients. Ship the audit journal to your archive;
-[Review retention and audit](../casework-retention/#keep-the-audit-file) covers its key and
-rotation.
+- Every path must be absolute without symbolic links.
+  Unknown keys and explicit nulls are refused.
+- `identity.databaseId` is recorded on first apply and checked on every later apply and start.
+- `...Ref` keys resolve under `secretProviders.file.root`.
+  `operator-controlled-upstream` requires an explicit `allowedClients` list.
+- Establish issuer signing trust and downstream TLS trust separately (see [OIDC connection guide](../advanced/connect-an-oidc-issuer/)).
+  Callers present a resource-specific access token, and a scope never replaces an authored access profile ([Casework API](../../reference/apis/registry-casework/)).
+- For producer completion wakes, configure [completion destinations](../casework-retention/#completion-destinations).
+  Wakes carry no decision, and Casework treats any `2xx` as acceptance, so return `204` only after verifying and accepting the wake under the [signed delivery contract](../../reference/delivery-signing/#verify-in-five-steps), then read the result with the producer's own client.
+- Package with `caseworkctl package`, install into a fresh directory, pin `package.expectedDigest` to `packageDigest`, never edit a package in place (apply and startup verify `SHA256SUMS`), and retain earlier package directories for recovery.
+- Ship the audit journal to your archive ([Review retention and audit](../casework-retention/#keep-the-audit-file)).
 
-{/* Evidence: crates/registry-casework/src/config.rs, RuntimeConfig;
-    crates/registry-platform-config/src/secrets.rs, judge_file(). */}
+Check offline (no database, secret, or network access, add `--environment` to expand `${VAR}`, `--posture development` for development, or `--production` for package closure checks):
+
+```sh
+caseworkctl check ./decisions --runtime-config /etc/registry-casework/runtime.yaml
+```
+
+See the [runtime configuration reference](../../reference/casework-configuration/#generated-key-reference) for every key and default.
+
+{/* Evidence: crates/registry-casework/src/config.rs, RuntimeConfig, verify_casework_package(), expected_digest, RuntimePackageConfig;
+    crates/registry-platform-config/src/secrets.rs, judge_file();
+    crates/registry-casework/src/auth.rs;
+    crates/registry-casework/src/runtime.rs, review_completion_worker, completion_acknowledged;
+    crates/registry-caseworkctl/src/project.rs, check_runtime_config(); crates/registry-caseworkctl/src/lib.rs, CheckArgs. */}
 
 ### Add a current-source provider
 
-A current-source policy names a provider by its `deploymentRef`. Bind it to a read-only provider:
+Bind a current-source policy's `deploymentRef` to a read-only Base Registry Engine (BReg) provider:
 
 ```yaml
 contextProviders:
@@ -149,178 +127,56 @@ contextProviders:
       audience: urn:breg:facility-registry
 ```
 
-This Base Registry Engine (BReg) status reader checks reviewability only. Its `statusProfile`
-must match the authored service-status profile. When a direct human call reads or preflights
-current source context, send a separate source-audience bearer in `Registry-Source-Authorization`
-alongside `Registry-Source-Profile`. Casework checks the source bearer's audience against
-`humanSourceAuthentication.audience` and verifies that both bearers belong to the same direct
-human. It forwards only the source bearer to BReg, where BReg's authorisation and disclosure
-rules apply. Task release touches only Casework state, even for current-source work. Omit both
-source headers on release. A Casework approval never applies a BReg Proposal.
+The status credential checks reviewability only, and `statusProfile` must match the authored service-status profile.
+When a direct human reads or preflights current source context, send a separate source-audience bearer in `Registry-Source-Authorization` with `Registry-Source-Profile`.
+Casework checks that both tokens belong to the same human and forwards only the source bearer to BReg, where BReg enforces disclosure.
+Omit both source headers on task release.
+A Casework approval never applies a BReg Proposal.
+
+If `caseworkctl provider add` reports `casework.provider-add.human-principal-claim-ambiguous`, set `principalClaim` on the human BReg profile granting `get-review-context` (or use one principal claim across BReg profiles) and rerun [`caseworkctl provider add`](../../configure/casework/#generate-the-policy-from-a-breg-action).
 
 {/* Evidence: products/casework/examples/canonical-review/{casework.yaml,runtime.example.yaml};
     crates/registry-casework-breg/src/{config,lib}.rs, human_display;
     crates/registry-casework/src/auth.rs, verify_human_source_pair;
     crates/registry-casework/src/http/source_credentials.rs, target, admit;
     crates/registry-casework/src/{http,review}.rs, release_review_task, preflight_review_disclosure;
-    products/casework/generated/registry-casework.openapi.json, releaseReviewTask;
-    crates/registry-casework/src/runtime.rs, build_context_providers(). */}
-
-`caseworkctl provider add` uses the selected BReg human review profile's `principalClaim` when available.
-Its fallback requires a single principal claim across the BReg access profiles.
-The generated Casework human profiles and the producer's `trustedInitiatorPrincipalClaim` use that claim.
-For `casework.provider-add.human-principal-claim-ambiguous`, set `principalClaim` on the human BReg profile that grants `get-review-context`.
-You can also configure a single principal claim across the BReg access profiles.
-Then rerun [`caseworkctl provider add`](../../configure/casework/#generate-the-policy-from-a-breg-action).
-
-{/* Evidence: crates/registry-caseworkctl/src/provider_add.rs, human-principal-claim-ambiguous,
+    crates/registry-caseworkctl/src/provider_add.rs, human-principal-claim-ambiguous,
     trustedInitiatorPrincipalClaim, ambiguous_human_claim_refuses_before_writing_a_project. */}
-
-### Check the runtime file offline
-
-Check the authored project against the runtime file before anything touches a database:
-
-```sh
-caseworkctl check ./decisions --runtime-config /etc/registry-casework/runtime.yaml
-```
-
-Pass `--posture development` to check a development runtime file, or set
-`REGISTRY_STACK_POSTURE=development`. `--production` declares production and
-enables the package closure checks.
-
-The check opens no package, database, issuer, provider, or secret. Add `--environment` to fill
-`${VAR}` expressions from the current environment. A clean check does not prove live readiness.
-
-Every key the file accepts, with its accepted values and defaults, is in the
-[runtime configuration reference](../../reference/casework-configuration/#generated-key-reference).
-
-{/* Evidence: crates/registry-caseworkctl/src/project.rs, check_runtime_config();
-    crates/registry-caseworkctl/src/lib.rs, CheckArgs. */}
-
-## Verify the package before it opens the listener
-
-Write the package with `caseworkctl package`, install it in its own directory, and set
-`package.root` to it. Record its `packageDigest` in your change record and set
-`package.expectedDigest` to the same value, so that replacing files under `package.root` cannot
-change what a restart loads. Never edit a package in place: apply and startup both verify every
-file against `SHA256SUMS`, and an authored directory without one is refused.
-
-Keep earlier package directories for recovery, and plan every activation, rollbacks included.
-
-{/* Evidence: crates/registry-casework/src/config.rs, verify_casework_package() and expected_digest;
-    crates/registry-casework/src/config.rs, RuntimePackageConfig. */}
-
-The URLs in `database.runtimeUrlRef` and `database.migrationUrlRef` follow the
-transport in the runtime file.
-With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
-set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
-Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
-the configured plaintext transport.
-
-{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
 
 ## Provision PostgreSQL
 
-Use a new database. Your runtime file names the roles, their passwords, and the database: they are
-the URLs in `database.migrationUrlRef` and `database.runtimeUrlRef`, which
-[the runtime file](#write-the-runtime-file) names. `caseworkctl provision` loads that file and
-verifies the package it points at, so write the runtime file and verify the package first. Put both
-URLs in their secret files, then run `caseworkctl provision` once as a PostgreSQL role that can
-create roles and databases:
+Database URLs follow `database.transport`: `verified-tls` (default) accepts omitted/`require`/`verify-full` with optional `database.caBundleRef` and refuses `verify-ca`, while `loopback-plaintext` accepts omitted/`disable` on loopback hosts only and refuses `require`/`verify-full`.
+
+With both product URLs in their secret files and the package verified, provision a fresh database once using a role with `CREATEROLE` and `CREATEDB` (superuser is not required):
 
 ```sh
 caseworkctl provision --runtime-config runtime.yaml --admin-url-file admin-url
 ```
 
-The `admin-url` file holds one PostgreSQL URL for that administrator, for example
-`postgresql://admin:PASSWORD@db.example.org:5432/postgres`. The administrator needs `CREATEROLE` and
-`CREATEDB` and does not need to be a superuser. To pass the URL in an environment variable instead,
-use `--admin-url-env NAME`. By default the connection requires TLS and verifies the server
-certificate against `database.caBundleRef` or the platform roots.
-For the administrator URL with verified TLS, omit `sslmode` or set it to `verify-full` or
-`require`. Both check the server
-certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`.
-When the runtime file sets
-`database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host
-(`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted or `disable`.
-The command never prints the administrator URL or a password.
+Use `--admin-url-env NAME` instead of `--admin-url-file`, or add `--print-sql` (with no admin flag) to print a password-free `psql` script with interactive `\password` prompts for a DBA.
+The admin URL must target the same host and port (`platform.provision.target-mismatch` otherwise), connect to a different database such as `postgres` (`platform.provision.target-invalid` otherwise), and follow `database.transport`.
+`provision` is idempotent, creates the `LOGIN`-only roles and database, revokes `PUBLIC` access and `CREATE` on `public`, grants `CONNECT` to both roles, `USAGE`/`CREATE` on `public` to migration, and `USAGE` on `public` to runtime, and refuses an existing role with altered attributes.
 
-The administrator URL must name the same host and port as the two product URLs, or `provision`
-refuses it as `platform.provision.target-mismatch`. It must also name a database other than the
-product database, such as `postgres`, or `provision` refuses it as `platform.provision.target-invalid`.
-Where the administrator may connect only to the product database, `provision` cannot run: add
-`--print-sql` and give the script to the person who administers the server.
+Keep the migration credential off the serving host (only `apply` uses it).
+`apply` grants serving privileges while keeping the activation ledger read-only to the runtime role.
+If `apply` reports `casework.activation.role-mode-weakened`, fix the named privilege, ownership, or trigger rather than granting ledger writes.
+Using one role for both URLs records single-role mode.
 
-The command:
-
-- Creates the migration role and the runtime role, each with `LOGIN` and no other privilege.
-- Creates the database and closes it to `PUBLIC`.
-- Grants both roles `CONNECT` on the database.
-- Gives the migration role `USAGE` and `CREATE` on the `public` schema and the runtime role `USAGE`
-  on it, and takes `CREATE` on it from `PUBLIC`.
-
-Run it again at any time. It creates only what is missing and refuses a role that exists with
-different attributes. When both URLs name one role, it creates that one role and the deployment
-records single-role mode.
-
-If a database administrator must run the SQL, add `--print-sql` and leave out the administrator
-flags. The command connects to nothing and prints the script. Each `CREATE ROLE` is followed by a
-`\password` line that prompts for the password in `psql`, so the script holds no password:
-
-```sql
--- provision script, product casework. Nothing was run.
--- For a server where these objects do not exist yet. Review, then run with psql as an
--- administrator that has CREATEROLE and CREATEDB. It stops at the first error.
-\set ON_ERROR_STOP on
-SET createrole_self_grant = 'set,inherit';
-CREATE ROLE "casework_migration" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "casework_migration"
-CREATE ROLE "casework_runtime" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "casework_runtime"
-CREATE DATABASE "casework" WITH ALLOW_CONNECTIONS false;
-REVOKE ALL ON DATABASE "casework" FROM PUBLIC;
-GRANT CONNECT ON DATABASE "casework" TO "casework_migration", "casework_runtime";
-ALTER DATABASE "casework" ALLOW_CONNECTIONS true;
-\connect "casework"
-REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE, CREATE ON SCHEMA public TO "casework_migration"; GRANT USAGE ON SCHEMA public TO "casework_runtime";
-```
-
-{/* Evidence: crates/registry-caseworkctl/src/provision.rs; crates/registry-platform-provision/src/plan.rs,
-    SchemaLayout::PublicForMigration; crates/registry-caseworkctl/tests/provision.rs. */}
-
-Each runtime holds up to 32 connections and waits up to 5 seconds for one; neither is configurable,
-so allow 32 connections per replica.
-
-{/* Evidence: crates/registry-casework/src/store.rs, max_size(32) and wait_timeout. */}
-
-Only `caseworkctl apply` uses the migration credential, so keep it off the serving host. Apply
-grants the runtime role what it serves with and keeps the activation ledger read-only to it.
-
-If apply reports `casework.activation.role-mode-weakened`, make the ownership, privilege, or
-trigger correction it names, then plan again; never give the runtime role ledger writes to get past
-it. When both credentials name one role, the deployment records single-role mode, and `status`
-says the runtime credential can activate packages.
-
-{/* Evidence: crates/registry-casework/src/activation.rs, grant_runtime_role(), observe_role(), and stray_authority();
-    crates/registry-casework/src/store.rs, tcp_user_timeout. */}
+{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url;
+    crates/registry-caseworkctl/src/provision.rs; crates/registry-platform-provision/src/plan.rs,
+    SchemaLayout::PublicForMigration; crates/registry-caseworkctl/tests/provision.rs;
+    crates/registry-casework/src/activation.rs, grant_runtime_role(), observe_role(), and stray_authority(). */}
 
 ## Refuse a package that strands pinned work
 
-An accepted review keeps the policy closure it was admitted under.
-`caseworkctl plan` and `caseworkctl apply` report `casework.activation.stranded-work` when a candidate strands pinned reviews.
-Active reviews can still need their queues, reviewer profiles, bound producer, and current-source provider and contract.
-Casework checks the pinned principal claim of a retained initiator even after the review settles.
-Casework refuses activation if that claim changes or cannot be established.
-If the candidate can preserve the required dependencies and claim, revise it and run `caseworkctl plan` again.
+Accepted reviews keep their admission policy closure, and retained initiators keep their pinned principal claim until accountability expiry.
+`plan` and `apply` refuse a candidate with `casework.activation.stranded-work` if it breaks active queues, reviewer profiles, bound producers, current-source bindings, or retained initiator claims.
 
-Keep the previous compatible Casework release and package running on the existing database.
-Let the affected active reviews finish there or have each review's bound producer cancel it.
-For settled reviews, [keep the erasure worker running](../casework-retention/#keep-erasure-running) so it can remove the retained requests at accountability expiry.
-Rerun `caseworkctl plan` and confirm the refusal has cleared before applying the candidate.
+To clear the refusal:
 
-If you need to start the candidate sooner, [provision a separate fresh database](#provision-postgresql) and apply the candidate there.
-Earlier reviews stay with the compatible deployment for completion and retention.
+- Revise the candidate to preserve the required dependencies and claim, then rerun `plan`, or
+- Keep the previous compatible release and package serving until active reviews finish or bound producers cancel them, and [keep the erasure worker running](../casework-retention/#keep-erasure-running) until retained initiators expire, or
+- [Provision a fresh database](#provision-postgresql) for the candidate while earlier reviews finish on the compatible deployment.
 
 {/* Evidence: crates/registry-casework/src/pinned_work.rs, compare_pinned_work() and stranded_work_refusal();
     crates/registry-casework/src/activation.rs, stranded-work;
@@ -330,8 +186,7 @@ Earlier reviews stay with the compatible deployment for completion and retention
 
 ## Plan, apply, and serve
 
-From the operator host, read the plan, apply it with the migration credential, and read the
-result:
+From the operator host, plan with the runtime credential, apply with the migration credential, and confirm status:
 
 ```sh
 caseworkctl plan --runtime-config /etc/registry-casework/runtime.yaml
@@ -340,87 +195,49 @@ caseworkctl apply --runtime-config /etc/registry-casework/runtime.yaml \
 caseworkctl status --runtime-config /etc/registry-casework/runtime.yaml
 ```
 
-Pass `--posture development` to `plan`, `apply`, `status`, `doctor`, or
-`serve` for a development deployment. Both `casework` and `caseworkctl serve`
-accept the flag. Startup, `plan`, and `apply` refuse a database activated in
-the other posture. `status` and `doctor` report the mismatch and continue
-their checks. To change posture, apply to a fresh database.
+Pass `--posture development` (or `REGISTRY_STACK_POSTURE=development`) for a development deployment.
+Startup, `plan`, and `apply` refuse a database activated in another posture, while `status` and `doctor` report the mismatch.
+To change posture, apply to a fresh database.
 
-`plan` writes nothing; read its package digest, pending schema versions, role mode, and refusals.
-Apply runs pending schema migrations even when you keep the active package. If the active package,
-schema, runtime role mode and a split runtime role's grants are already current, apply returns
-`casework.activation.already-active`. A single-role runtime's table grants are not checked.
-That is the only plan with `appliesUnattended: true`. Casework does not classify a change inside a
-package, so any other plan needs a person and names why in `unattendedReasons`:
-`casework.unattended.initial-activation`, `package-changed`, `schema-migration-pending`,
-`apply-refused`, `task-template-change`, `effects-unobserved`, `runtime-role-unobserved`, or
-`role-mode-change`, each with the plan member that shows it as its `path`. A deploy job that applies without a person applies only
-when `appliesUnattended` is `true`, which after an image upgrade means there is nothing to apply.
-The answer covers the package and the database, not the runtime file.
-`plan` reads only the runtime credential. It assumes the migration credential still connects as the
-role that owns the activation ledger, not as a superuser or another role. Check that before an apply
-with no person.
+`plan` writes nothing and reports `appliesUnattended`: only an already-current activation (`casework.activation.already-active`) sets `appliesUnattended: true`, while any package, schema, task-template, or role-mode change lists `unattendedReasons` requiring a human operator (note `plan` does not inspect the migration credential itself, so confirm the migration credential still connects as ledger owner before unattended deploys).
+`--operator-reference` is stored as a keyed hash, while `--backup-reference` is plain text (exclude personal data).
 
-{/* Evidence: crates/registry-casework/src/activation.rs, ActivationPlan and unattended_reasons();
-    crates/registry-caseworkctl/src/project.rs, plan() connects with the runtime credential only;
-    crates/registry-casework/tests/review_migration_postgres.rs,
-    reapplying_the_active_package_is_refused_and_writes_nothing. */}
-`--operator-reference` is stored as a keyed hash;
-`--backup-reference` is stored as text, so use a snapshot identifier without personal data.
+If `apply` returns `casework.activation.applied-unaudited`, the database committed without audit: repair audit, inspect `status`, and record recovery.
+If the runtime role hits `casework.activation.ledger-unreadable`, rerun `apply` (or `provision` if `USAGE` on `public` was lost).
+Exit codes are `0` success, `1` refusal, `2` usage, `3` operational failure.
 
-If apply returns `casework.activation.applied-unaudited`, the activation committed but its audit
-entry did not: restore audit, read `status`, and record the recovery. A runtime role that cannot
-read the ledger gets `casework.activation.ledger-unreadable`; apply restores its grants. `USAGE` on
-`public` comes from `provision`, so run `provision` again if the runtime role lost it. Exit codes
-are `0` for success, `1` for a refusal, `2` for usage, and `3` for an operational failure.
-
-Then serve as the runtime user:
+Start serving as the runtime user and probe readiness:
 
 ```sh
 casework --runtime-config /etc/registry-casework/runtime.yaml serve
 curl --fail http://10.42.0.7:8100/ready
 ```
 
-Startup refuses a database whose active package is not the configured one. `/ready` checks the
-database and audit writer only. Its JSON body contains `status`, `posture`,
-and `developmentSettings`, an array of codes and configuration pointers.
-Check source context and queue staffing with real identities.
+Startup refuses a database whose active package differs.
+`/ready` checks database and audit only and returns `status`, `posture`, and `developmentSettings`.
+Verify source context and queue staffing with real identities.
 
-{/* Evidence: crates/registry-casework/src/activation.rs, plan_activation() and apply_activation();
+Current releases refuse retired schemas (`casework.activation.retired-schema`), pre-1.0 databases (`casework.activation.beta-schema`), and newer schemas (`casework.activation.schema-newer`).
+Never delete ledger rows or run migration SQL by hand: keep older databases on their owning release, follow [the upgrade runbook](../advanced/upgrade-and-retire/#upgrade-in-this-order), and after a database restore follow [Casework restore and reconciliation](../advanced/back-up-and-restore/#restore-registry-casework) without rewinding the external audit journal.
+
+{/* Evidence: crates/registry-casework/src/activation.rs, ActivationPlan, unattended_reasons(), plan_activation(), apply_activation(),
+    retired-schema, beta-schema, schema-newer;
     crates/registry-caseworkctl/src/project.rs, plan() and apply();
     crates/registry-caseworkctl/src/report.rs, USAGE_EXIT and OPERATIONAL_FAILURE_EXIT;
     crates/registry-casework/src/runtime.rs, check_activation();
-    crates/registry-casework/src/service.rs, ready(). */}
-
-### Earlier database and audit state
-
-The current contract refuses retired Casework schemas with `casework.activation.retired-schema`,
-a database a pre-1.0 release wrote with `casework.activation.beta-schema`, and a database newer
-than the binary with `casework.activation.schema-newer`. Keep such a database with the release
-that wrote it and provision a fresh one; for a pre-1.0 database, follow
-[the upgrade runbook](../advanced/upgrade-and-retire/#upgrade-in-this-order). Never delete ledger rows or run migration
-SQL by hand to get past either refusal.
-
-A restore returns review state to its backup point, and the external audit journal must not be
-rewound. Follow [Casework restore and reconciliation](../advanced/back-up-and-restore/#restore-registry-casework)
-before reviewers resume.
-
-{/* Evidence: crates/registry-casework/src/activation.rs, retired-schema, beta-schema, and
-    schema-newer; crates/registry-casework/src/store.rs, StoreError::Pre1_0Schema;
+    crates/registry-casework/src/service.rs, ready();
+    crates/registry-casework/src/store.rs, StoreError::Pre1_0Schema;
     products/casework/scripts/test-backup-restore.sh. */}
 
 ### Scrape metrics and the running version
 
-The API listener serves no metrics. Open a private telemetry listener for them:
+The API listener serves no metrics.
+Add `metricsListener` on a separate loopback or private socket (or `metricsListener.networkExposure: container-private` for `0.0.0.0`, see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)) to expose `/metrics` and `/version` (binary version and active package digest):
 
 ```yaml
 metricsListener:
   bind: 127.0.0.1:9100
 ```
-
-It serves `/metrics` and `/version` only, on a loopback or private address that is not the API
-listener's. In a container whose private address is not known when you write the file, set `metricsListener.networkExposure: container-private` to bind `0.0.0.0`: see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container). Metrics carry no subject identifiers. `/version` reports the binary version and the
-package digest the process serves, so a rollout can confirm what each process runs.
 
 | Series | Type | Labels |
 | --- | --- | --- |
@@ -431,141 +248,98 @@ package digest the process serves, so a rollout can confirm what each process ru
 | `casework_completion_deliveries` | gauge | `state`: `pending`, `retrying`, `leased`, `unknown`, `dead-lettered`, `expired` |
 | `casework_completion_oldest_undelivered_age_seconds` | gauge | none |
 | `casework_metrics_sample_failures_total` | counter | `sample`: `review`, `completion-backlog` |
-| `casework_request_refusals_total` | counter | `check`: the check that refused the request, every value published at zero |
+| `casework_request_refusals_total` | counter | `check`: failed check, every value published at zero |
 
-Every gauge except `casework_database_up` is read from the database and cached for 5 seconds.
-The review counts and the completion backlog are read separately, one pool connection at a time,
-under one 5 second deadline shared by the whole scrape. Each read runs in a read-only transaction
-whose server-side statement timeout is the time left, so the server cancels a slow query. When the review counts cannot be read, `casework_database_up` is 0 and
-the review gauges are absent from that scrape. When the completion backlog cannot be read, only the
-`casework_completion_*` series are absent and `casework_database_up` stays 1. Each failure is
-logged with its error class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`, `no-time-left` or `pool`) and added to `casework_metrics_sample_failures_total` for that sample. Alert
-on `casework_database_up` and on a rising failure counter as well as on the values.
+Database gauges are cached for 5 seconds and sampled in separate read-only transactions sharing one 5-second scrape deadline (each with remaining server statement timeout).
+If `review` fails, `casework_database_up` becomes `0` and review gauges are omitted.
+If `completion-backlog` fails, `casework_completion_*` gauges are omitted while `casework_database_up` stays `1`.
+Failed samples log their error class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`, `no-time-left`, or `pool`) and increment `casework_metrics_sample_failures_total`.
+Alert on `casework_database_up`, rising sample failures, and non-zero `dead-lettered` or `expired` completion deliveries (which remain counted until review retention erases them, `oldest_undelivered_age_seconds` tracks `pending`, `leased`, and `unknown` only).
+`casework_request_refusals_total` counts refused API calls since start alongside rate-limited `request refused` logs (at most 5 per check per minute with `failed_check`, trace id, and `suppressed`, never tokens or subjects).
 
-`casework_completion_deliveries` counts review completion deliveries that have not been delivered.
-`pending` has not been attempted yet, `retrying` has failed an attempt and waits for the next one,
-`leased` is being attempted, and `unknown` is held because an attempt's outcome is not known.
-`dead-lettered` ran out of attempts or failed permanently, and `expired` reached the end of its
-retention undelivered. Delivered and withdrawn deliveries are not counted. A dead-lettered or
-expired delivery stays counted until review retention erases it, so a non-zero `dead-lettered` or
-`expired` count means a requester was not told that a review finished.
-
-`casework_completion_oldest_undelivered_age_seconds` is how long the oldest pending, leased or
-unknown delivery has waited, or 0 when there are none. It runs from the delivery's next attempt time
-while pending, from its attempt start while leased, and from its last change once it is unknown.
-Dead-lettered and expired deliveries do not set it, because they stay counted until retention erases them.
-
-`casework_request_refusals_total` counts every request the API listener refused, by the check that
-refused it, since the process started: a missing or refused credential or token, an unreachable
-key source, a refused delegated reviewer, and a review, directory, clock or task-grant request the
-caller may not act on or see. Each
-refusal also writes one `request refused` line with `failed_check` and the request's trace id, at
-most five lines per check per minute across the process. The next line for that check carries
-`suppressed`, the number the minute counted but did not log, so alert on the counter, not the log.
-Neither carries a token, claim, client or subject value, and counting changes nothing the caller
-receives.
-
-{/* Evidence: crates/registry-casework/src/metrics.rs, refusal_recorder() and render();
-    crates/registry-casework/tests/refusal_golden.rs,
-    authentication_and_profile_refusals_match_the_checked_in_answers;
-    crates/registry-platform-authcommon/src/refusal.rs, the recorder's per-check window. */}
-
-{/* Evidence: crates/registry-casework/src/metrics.rs, metrics_router() and render();
+{/* Evidence: crates/registry-casework/src/metrics.rs, metrics_router(), refusal_recorder(), and render();
     crates/registry-casework/src/runtime/completion.rs, completion_backlog();
     crates/registry-casework/tests/review_postgres.rs, the_completion_backlog_counts_every_undelivered_state_and_ages_only_work_in_flight;
-    crates/registry-casework/src/config.rs, MetricsListenerConfig;
-    crates/registry-casework/src/config.rs, metrics_listener. */}
+    crates/registry-casework/tests/refusal_golden.rs, authentication_and_profile_refusals_match_the_checked_in_answers;
+    crates/registry-platform-authcommon/src/refusal.rs;
+    crates/registry-casework/src/config.rs, MetricsListenerConfig, metrics_listener. */}
 
 ## Establish directory authority
 
-A fresh deployment has an empty directory, so no reviewer sees a task until an administrator
-bootstraps the first team and its served queues.
-[Staff the Casework directory](../../configure/casework-directory/) gives the requests. Each
-directory write names the revision it expects, and membership and queue service are live
-authority for old and new tasks alike.
+A fresh directory has no teams, so nobody can claim tasks until a team serves the queue.
+Membership changes apply to existing and future tasks without a package change.
+
+As a Casework administrator, read `GET /v1/directory` to check its revision.
+At revision zero, prepare `directory-bootstrap.json`:
+
+```json title="directory-bootstrap.json"
+{
+  "teamId": "decisions-team",
+  "queueId": "decisions",
+  "staff": [
+    {"issuer": "https://identity.example.test/realms/registry", "subject": "<staff subject>"}
+  ],
+  "supervisors": [
+    {"issuer": "https://identity.example.test/realms/registry", "subject": "<supervisor subject>"}
+  ]
+}
+```
+
+Set `casework_url` and `admin_headers` (private file holding the administrator's [Casework authorisation header](../../configure/request-an-access-token/)), then bootstrap at revision zero (retry with the same body and key if the response is lost):
+
+```sh test-skip="requires a deployed Casework service with an empty directory"
+curl -sS --fail-with-body --header @"$admin_headers" \
+  --header 'Content-Type: application/json' \
+  --header 'If-Match: "0"' \
+  --header 'Idempotency-Key: directory-bootstrap-1' \
+  --data @directory-bootstrap.json "$casework_url/v1/directory/bootstrap"
+```
+
+Re-read `GET /v1/directory` to confirm the queue and reviewer profiles.
+For later edits, send `PUT /v1/directory/teams/{teamId}` with the latest revision, `staff`, `supervisors`, and `servedQueues` (on `412`, re-read before retrying).
 
 {/* Evidence: crates/registry-casework/src/assignment.rs, bootstrap_directory() and update_directory_team();
-    crates/registry-casework/src/http.rs, /v1/directory/bootstrap. */}
+    crates/registry-casework/src/http.rs, bootstrap and directory;
+    crates/registry-casework-core/src/http.rs, BootstrapDirectoryRequest, DirectoryTeamUpdateRequest. */}
 
 ### Size the review queue reads
 
-The `inbox` policy in `casework.yaml` bounds each task-list, next-task, and holdings read. See
-[configure the list-read bounds](../../configure/casework/#bound-the-list-reads) for the five
-settings, their ranges, defaults, and cross-field rules. An ordinary due-date or subject-order
-query selects a bounded database page before it reads current source visibility, so it never scans
-the whole queue. Concealed candidates still spend the scan budget. Filtering or sorting by live
-source reference scans the whole bounded queue, because its keys come from source reads. An exact
-subject or queue selector narrows that scan, and a smaller page does not.
-
-Within one page, several task slots for one request share one source observation. Each new page
-repeats the source and Directory checks, and a continuation charges its anchor observation to the
-same source budget. Both `maximumSourceReads` and `maximumCandidateScan` therefore require at least
-2, reserving one source read to re-observe a current-source continuation anchor and at least one for
-a candidate. At the minimum budget, a current-source continuation advances only if the
-next candidate is visible and returns `review.query-too-broad` if that candidate is concealed.
-A BReg human context reads each chunk in one bounded HTTP batch under the original
-caller and source profile, and every subject in it still passes its own disclosure and audit checks.
-
-This minimum of 2 is a breaking change for older configurations. `caseworkctl check` and
-`caseworkctl package` refuse an authored project that sets `maximumSourceReads: 1` or
-`maximumCandidateScan: 1`, and `caseworkctl plan`, `apply`, `doctor`, and service startup refuse
-already sealed packages, including retained v0.52 packages, that declare either value. Update affected projects to a valid combination
-such as `defaultPageSize: 1`, `maximumSourceReads: 2`, and `maximumCandidateScan: 2` (at
-`maximumCandidateScan: 2`, leaving `defaultPageSize` or `maximumSourceReads` at the default 25 is
-invalid), or remove the `inbox` overrides to use the compatible defaults, then repackage and
-activate the replacement package. If pinned active reviews block activation, keep the previous
-compatible Casework binary and package running to settle them following the
-[pinned-work recovery steps](#refuse-a-package-that-strands-pinned-work).
-
-An ordinary read that exhausts its candidate, source, or time budget is refused whole with
-`review.query-too-broad`: narrow the query or reduce the page limit. A source call that reaches the
-deadline can instead report the source unavailable. Supervision and own-decision feeds return
-bounded partial pages with opaque continuations. Follow the cursor with the same caller, profile,
-and query, and start the walk again after the cursor expires or its anchor leaves your scope.
-Measure representative source latency before raising budgets. A caseload preview refuses more than
-100 claimed tasks: split it by queue or move tasks one at a time.
+[Configure the list-read bounds](../../configure/casework/#bound-the-list-reads) covers the five `inbox` keys and defaults.
+Ordinary reads scan a bounded database page before source visibility checks, while filtering or sorting by live source reference scans the bounded queue (narrow with an exact subject or queue selector).
+Continuations charge re-observing their anchor to the source budget, so both `maximumSourceReads` and `maximumCandidateScan` require at least `2`.
+This minimum of `2` is a breaking change: `check`, `package`, `plan`, `apply`, `doctor`, and startup refuse authored or sealed packages (including v0.52 packages) that set either to `1`.
+Update affected projects (for example `defaultPageSize: 1`, `maximumSourceReads: 2`, `maximumCandidateScan: 2`, or remove the overrides), repackage, and activate (or settle pinned reviews first using [pinned-work recovery](#refuse-a-package-that-strands-pinned-work)).
+An ordinary read that hits a budget fails whole with `review.query-too-broad`, while supervision and own-decision feeds return partial pages with cursors.
+Caseload previews refuse more than 100 claimed tasks (split by queue or move individually).
 
 {/* Evidence: crates/registry-casework-core/src/config.rs, InboxPolicy and its defaults;
     crates/registry-caseworkctl/src/project.rs, check_impl, plan, apply, doctor, load_package;
     crates/registry-casework/src/config.rs, read_sealed_with_schemas;
     crates/registry-casework/src/review/inbox.rs;
-    crates/registry-casework/tests/support/inbox_pagination.rs
-    ordinary_continuation_charges_its_anchor_to_the_source_budget,
-    consecutive_current_source_tasks_advance_at_minimum_inbox_budgets,
-    mixed_current_and_submitted_tasks_advance_at_minimum_inbox_budgets;
+    crates/registry-casework/tests/support/inbox_pagination.rs;
     crates/registry-casework/src/review.rs, QueryTooBroad;
     crates/registry-casework/src/review/staffing.rs, caseload preview bound. */}
 
 ### Check readiness with doctor
 
-Run the operator preflight as the runtime user:
+Run the preflight as the runtime user:
 
 ```sh
 caseworkctl doctor --runtime-config /etc/registry-casework/runtime.yaml
 ```
 
-Doctor checks the configuration, the package, and the database activation.
-It also checks that the audit path is writable.
-It checks the configured package against active reviews and retained initiator bindings.
-It accepts the package already active.
-It warns when the serving teams cannot supply the distinct reviewers a stage requires; add eligible
-members and rerun it to confirm the warning clears. It opens no listener and proves no issuer or
-provider access; use `/ready` and an authenticated task read for those.
+Doctor checks configuration, package integrity, active database alignment, audit writability, pinned reviews and retained initiator bindings, and warns if serving teams lack enough distinct reviewers for a stage.
+It opens no listener and does not probe issuers or providers.
 
 {/* Evidence: crates/registry-caseworkctl/src/project.rs, doctor();
     crates/registry-casework/src/pinned_work.rs, compare_pinned_work. */}
 
 ## Change the active package
 
-A running process keeps the package it started with and does not recheck the activation ledger,
-so a predecessor left serving after apply goes on admitting work under the old package. Take it out
-of your proxy's routing, stop every process serving it, then plan, apply, and start the successor
-at once. The successor repeats the pinned-work check before it opens its listener.
-If startup reports stranded pinned reviews after apply, use the previous compatible release to plan and reapply its package.
-Then restart its runtime.
-Follow the [pinned-work recovery steps](#refuse-a-package-that-strands-pinned-work) before retrying the change.
-[Change an active package](../change-a-casework-package/) walks the plan and apply against a local
-session.
+Running processes keep their startup package and never recheck the activation ledger, so an old process left running keeps admitting work under the old policy.
+Drain and stop every running process, then `plan`, `apply`, and start the successor at once.
+If startup reports stranded pinned reviews after apply, plan and reapply the previous compatible package with its matching release, restart it, and follow [pinned-work recovery](#refuse-a-package-that-strands-pinned-work).
+[Change an active package](../change-a-casework-package/) walks through a local session.
 
 {/* Evidence: crates/registry-casework/src/runtime.rs, serve_from_path() and check_pinned_work();
     crates/registry-casework/src/service.rs, ready() checks only the database and audit writer;
@@ -575,13 +349,13 @@ session.
 
 | Symptom | Recovery |
 | --- | --- |
-| `platform.runtime-config.path` | Give the absolute path of the runtime file, without `.` or `..` components. |
-| Startup names a different active package | Plan and apply the configured package, or point `package.root` at the active one. |
-| `review.policy-mismatch` on admission | Reconcile the producer's policy pin with the deployed policy. |
-| A current-source task is concealed or unavailable | Check the reviewer's source profile, the context binding, and the provider. Never use the status credential for human display. |
-| `review.query-too-broad` | Narrow the queue or subject, reduce the page limit, review the `inbox` budgets, or split a caseload move. |
-| `precondition.failed` | Read the task or directory again and take a fresh preview where one is required. |
-| `service.unavailable` and `/ready` returns `503` | Repair the database or the audit path, space, or permissions and restart. Retry an interrupted write with its original key. |
+| `platform.runtime-config.path` | Pass an absolute runtime path without `.` or `..` |
+| Startup names a different active package | Plan and apply the configured package, or point `package.root` at the active one |
+| `review.policy-mismatch` on admission | Reconcile the producer's policy pin with the deployed policy |
+| Current-source task concealed or unavailable | Check reviewer source profile, context binding, and provider (never use the status credential for human display) |
+| `review.query-too-broad` | Narrow queue or subject, lower page limit, review `inbox` budgets, or split a caseload move |
+| `precondition.failed` | Re-read the task or directory and take a fresh preview where required |
+| `service.unavailable` and `/ready` returns `503` | Repair database or audit path, space, or permissions, restart, and retry interrupted writes with the original key |
 
 {/* Evidence: crates/registry-platform-config/src/loader.rs, validate_absolute_lexical_path();
     crates/registry-casework/src/runtime.rs, PackageNotActive;

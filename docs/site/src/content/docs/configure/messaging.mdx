@@ -12,14 +12,8 @@ standards_referenced:
   - json-schema
 ---
 
-A Messaging package is everything a deployment may send: the providers, the sender profiles callers
-select, the templates, and the access profiles that decide who may call. Here you add a French
-version of the starter's SMS reminder, preview it, and package the project for an operator.
-
-Work in the project you built in [Send your first message](../../tutorials/first-messaging/).
-Run every command from the directory that holds `tutorial-work`, with `messagingctl` on your `PATH`.
-Nothing here needs a running service; an operator installs the released binary as
-[Deploy Registry Messaging](../../operate/messaging/) describes.
+A Messaging package defines the providers, sender profiles, templates, and access profiles a deployment may send.
+Continue in the `tutorial-work` directory from [Send your first message](../../tutorials/first-messaging/) with `messagingctl` on `PATH` (no running service required).
 
 ## Check the project
 
@@ -27,24 +21,12 @@ Nothing here needs a running service; an operator installs the released binary a
 messagingctl check --project tutorial-work/notices
 ```
 
-```text
-ok: tutorial-work/notices
-package digest: sha256:b819f6d18f1b32ede522cb7c4ad436056a1cc85e10523c891dcfe892623ecb5b
-template: appointment-reminder 1 (email)
-  sample en: renders
-  sample fr: renders
-template: appointment-reminder-sms 1 (sms)
-  sample en: 1 segment(s), gsm7 85 units
-access profile: case-notices (sender)
-access profile: operations (operator)
-0 errors, 0 warnings in 18 files
-```
-
-Any edit to these files changes the digest, and the digest is what the operator records.
+`check` renders every locale's sample, prints SMS segment counts, and reports the package digest.
+Any edit to project files changes that digest.
 
 ## Read what the project declares
 
-`messaging.yaml` names the providers and the sender profiles a caller selects:
+`messaging.yaml` declares transports, sender profiles, and access profiles (see [Registry Messaging configuration](../../reference/messaging-configuration/) for every key and bound):
 
 ```yaml title="messaging.yaml" test-excerpt="tutorial-work/notices/messaging.yaml"
 # The transports this deployment sends through. The type and, for an http
@@ -71,15 +53,9 @@ senderProfiles:
     maximumSegments: 2
 ```
 
-A sender profile also carries its dispatch policy, and each message keeps the policy it was
-accepted under. A send that definitely failed is retried with a delay that doubles each time. A
-send that may have reached the provider is uncertain: under the default `onUncertain: hold` the
-message stops as `unknown` until an operator settles it, and under `retry` it is sent again with the
-same idempotency key. `retry` is refused unless the provider declares `idempotentSubmit: true` or
-the profile sets `acceptDuplicates: true`. Set `acceptDuplicates` only when a duplicate is better
-for the recipient than a missed message.
-
-The access profiles decide who may call:
+Each accepted message keeps its sender profile's dispatch policy.
+Definite failures retry with exponential back-off.
+Uncertain sends stop as `unknown` for operator settlement under the default `onUncertain: hold`, or retry with the same idempotency key under `retry` (refused unless the provider sets `idempotentSubmit: true` or the profile sets `acceptDuplicates: true`).
 
 ```yaml title="messaging.yaml" test-excerpt="tutorial-work/notices/messaging.yaml"
 accessProfiles:
@@ -95,25 +71,16 @@ accessProfiles:
     burst: 10
 ```
 
-A token resolves to one profile by its client, its scopes, and its actor kind. A `sender` may
-submit and preview with the sender profiles and templates listed; an `operator` reads and cancels
-every message and may not submit. Messaging inherits no authorisation from a calling product: a
-service allowed to act on a case is not thereby allowed to send. `requestsPerMinute` and `burst`
-are counted per caller in each runtime process; `maximumMessagesPerDay`, when set, is counted for
-the whole profile from accepted messages, so it holds across replicas and restarts.
+Messaging inherits no authorisation from calling products.
+Tokens match one profile by client, scopes, and actor kind (`sender` submits/previews listed profiles and templates, while `operator` reads and cancels without submitting).
+`requestsPerMinute` and `burst` apply per caller per process, while optional `maximumMessagesPerDay` spans replicas and restarts.
 
-[Registry Messaging configuration](../../reference/messaging-configuration/) lists every key,
-its default, and its bounds.
-
-{/* Evidence: crates/registry-messaging-core/src/package.rs, RetryPolicy and UncertainPolicy;
-    crates/registry-messaging-core/src/access.rs, AccessProfile and authorize_submission();
+{/* Evidence: crates/registry-messaging-core/src/{package,access}.rs;
     crates/registry-messaging/src/limits.rs, CallerLimits. */}
 
 ## Add a French SMS
 
-A template version lives under `templates/<id>/<version>/`. Its `template.yaml` declares the
-channel, the locales, and the parts, and each locale has one Jinja file per part. Declare `fr` for
-the SMS reminder and write its text:
+Add `fr` under `templates/appointment-reminder-sms/1`, preview it with the sample data, and recheck the project:
 
 ```sh
 sms=tutorial-work/notices/templates/appointment-reminder-sms/1
@@ -130,71 +97,29 @@ Rappel : {{ name }}, votre rendez-vous à {{ office }} est le {{ day|date }}.
 JINJA
 ```
 
-Render it with the version's sample data:
-
 ```sh
 messagingctl preview --project tutorial-work/notices --locale fr \
   --data "$sms/sample.json" appointment-reminder-sms 1
 ```
 
-```text
-template: appointment-reminder-sms 1 (sms, fr)
-package digest: sha256:a77193bf48a8fdcc09a4576991fbd0441307cd23e34c550d27a740b66cd0dfce
---- text
-Rappel : Ada Lovelace, votre rendez-vous à Central Registry Office est le 01/10/2026.
---- sms: 1 segment(s), gsm7 85 units
-```
-
-The segment count is what the runtime charges against the sender profile's `maximumSegments`. A
-submission whose text needs more segments than that is refused with
-`422 content.too-many-segments`; `check` reports the count but does not compare it.
-
-Check the project again. The French sample now renders at load:
-
 ```sh
 messagingctl check --project tutorial-work/notices
 ```
 
-```text
-ok: tutorial-work/notices
-package digest: sha256:a77193bf48a8fdcc09a4576991fbd0441307cd23e34c550d27a740b66cd0dfce
-template: appointment-reminder 1 (email)
-  sample en: renders
-  sample fr: renders
-template: appointment-reminder-sms 1 (sms)
-  sample en: 1 segment(s), gsm7 85 units
-  sample fr: 1 segment(s), gsm7 85 units
-access profile: case-notices (sender)
-access profile: operations (operator)
-0 errors, 0 warnings in 19 files
-```
+Template rules:
 
-### What a template may do
+- Each version directory holds `template.yaml`, a self-contained draft 2020-12 `schema.json` (no external `$ref`), optional `sample.json` (checked across all locales on load), and `<locale>/<part>.j2` (`subject`, `text`, optional `html` for email, `text` only for SMS).
+- Jinja has no loader, `include`/`import`/`extends`, macros, built-in globals, or I/O.
+  Only locale-aware `date` and `number(decimals)` filters exist.
+  Missing or `null` variables fail render, HTML escapes values, text/SMS strip control characters, subjects strip newlines, undeclared locales fail with `422 template.locale-unavailable`, and SMS messages exceeding `maximumSegments` fail at runtime with `422 content.too-many-segments`.
+- To change wording already in production, add a new version directory under `templates` and keep the old version until callers move.
 
-A version directory holds `template.yaml`, a `schema.json` (JSON Schema draft 2020-12, with no
-outside references) that the caller's data must satisfy before anything renders, an optional
-`sample.json` every locale must render at load, and the `<locale>/<part>.j2` files. An email
-version renders `subject`, `text`, and optionally `html`; an SMS version renders exactly `text`.
-
-Templates are Jinja without a loader: no `include`, `import`, `extends`, or macros, no built-in
-filters or globals, and no file, network, or clock access. A missing or null value refuses the
-render instead of printing nothing. Two filters format for the requested locale: `date` for an ISO
-calendar date and `number(decimals)` for a number. HTML parts escape every value, text and SMS parts
-strip control characters, and a subject strips newlines. A locale the version does not declare is
-refused with `422 template.locale-unavailable`, never answered in another language.
-
-To change wording a deployment already sends, add a new version directory, list it under `templates` in `messaging.yaml`, and keep the old one until no
-caller names it.
-
-{/* Evidence: crates/registry-messaging-core/src/template.rs; crates/registry-messaging-core/src/render.rs;
-    crates/registry-messaging-core/src/content.rs, TooManySegments; preview and check
-    observed with messagingctl 0.42.0-dev on 2026-10-19. */}
+{/* Evidence: crates/registry-messaging-core/src/{template,render,content}.rs. */}
 
 ## Write an HTTP provider's scripts
 
-An `smtp` provider needs nothing in the package beyond its entry. An `http` provider has a directory
-`providers/<id>/` with a `provider.yaml` and the Rhai scripts it names. The starter's `sms-gateway`
-declares:
+`smtp` providers need no package scripts.
+An `http` provider lives in `providers/<id>/` with `provider.yaml` and Rhai scripts (also see `mock` and `form-sms-gateway` under `products/messaging/examples/providers/`):
 
 ```yaml title="providers/sms-gateway/provider.yaml" test-excerpt="tutorial-work/notices/providers/sms-gateway/provider.yaml"
 prepareScript: scripts/prepare.rhai
@@ -209,66 +134,39 @@ capabilities:
   maximumConcurrentRequests: 8
 ```
 
-The scripts see plain data only, never a credential, a URL, or a header value the runtime owns:
+Scripts never see credentials, runtime URLs, or runtime-owned headers:
 
 | Script | Receives | Returns |
 | --- | --- | --- |
-| `prepare(message, profile)` | The message's `messageId`, `generation`, `attempt`, `channel`, `recipient`, `parts`, and `idempotencyKey` when the provider declares `idempotentSubmit`; the profile's `id`, `channel`, `sender`, `maximumSegments` | `target` relative to the operator's `baseUrl`, declared `headers`, `bodyFormat` `json` or `form`, and `body` |
-| `interpret(response)` | `status`, the declared response `headers`, and the decoded `body` | `outcome`: `accepted` with a `providerReference`, `transient` with an optional `retryAfter`, `permanent` with an optional `code`, or `maybe-sent` |
-| `receipt(request)` | A verified callback's `method`, with its `form`, `query`, and `json` limited to the parts the verifier authenticates; an unauthenticated part reads as empty | `providerReference` and `report` (`sent`, `delivered`, or `undelivered`), or `()` to ignore the callback |
+| `prepare(message, profile)` | `messageId`, `generation`, `attempt`, `channel`, `recipient`, `parts`, optional `idempotencyKey`, and profile fields | Relative `target`, declared `headers`, `bodyFormat` (`json`/`form`), `body` |
+| `interpret(response)` | `status`, declared response `headers`, decoded `body` | `accepted` (`providerReference`), `transient` (optional `retryAfter`), `permanent` (optional `code`), or `maybe-sent` |
+| `receipt(request)` | Verified callback `method` plus authenticated `form`, `query`, `json` parts only | `providerReference` and `report` (`sent`/`delivered`/`undelivered`), or `()` to ignore |
 
-Without an interpret script, a `2xx` is accepted, `429` and `503` are transient, `408` and any
-other `5xx` are `maybe-sent`, and any other status is permanent with the code `http.<status>`. An
-interpret script that fails falls back to the status, except that an unreadable `2xx` is
-`maybe-sent`. Return `maybe-sent` whenever the provider may have taken the message: that is what
-keeps it from being sent twice under `onUncertain: hold`.
+Without `interpretScript` (or on script error), `2xx` is `accepted` (unreadable `2xx` becomes `maybe-sent`), `429`/`503` are `transient`, `408`/`5xx` are `maybe-sent`, and other codes are `permanent` (`http.<status>`).
+Return `maybe-sent` whenever the provider may have accepted the message so `onUncertain: hold` prevents duplicates.
 
-Two more examples live in the Registry Stack repository under
-`products/messaging/examples/providers/`: `mock`, a loopback mock, and `form-sms-gateway`, a
-form-encoded gateway with a form callback.
-
-{/* Evidence: crates/registry-messaging/src/http_provider/mod.rs, message_view(),
-    AuthenticatedParts, and receipt();
-    crates/registry-messaging/src/http_provider/script.rs, PreparedRequest, Interpretation, and
-    ScriptReceipt; products/messaging/examples/providers/. */}
+{/* Evidence: crates/registry-messaging/src/http_provider/{mod,script}.rs; products/messaging/examples/providers/. */}
 
 ## Package the project
 
-`messagingctl package` writes the package into a directory that does not exist yet:
+Write the sealed package into a new directory (`SHA256SUMS`, no runtime config or secrets) and verify it as an operator:
 
 ```sh
 messagingctl package tutorial-work/notices --output tutorial-work/notices-package
 ```
 
-```text
-created: tutorial-work/notices-package
-package digest: sha256:a77193bf48a8fdcc09a4576991fbd0441307cd23e34c550d27a740b66cd0dfce
-package files: 19
-```
-
-The digest is the one `check` reported. The package holds `messaging.yaml`, the providers, the
-templates, and a `SHA256SUMS` envelope, with no runtime file, credential, or development state.
-Check it as the operator will:
-
 ```sh
 messagingctl check --package tutorial-work/notices-package
 ```
 
-The report is the project's, headed `ok: tutorial-work/notices-package`, with the same digest.
-Give the operator the directory and the digest. The runtime refuses a package whose files differ
-from its `SHA256SUMS` before it connects to the database, serves only the digest the operator
-recorded, and sends only what the package holds, so editing the project never changes what a
-running deployment sends.
+Hand the package directory and printed digest to the operator.
+At startup, the runtime checks `SHA256SUMS` before connecting to PostgreSQL and serves only the activated digest.
 
-{/* Evidence: crates/registry-messagingctl/src/lib.rs, package() and check();
-    crates/registry-platform-config/src/package.rs; crates/registry-messaging/src/runtime.rs,
-    assemble(), load_package() before connect_runtime() and check_runtime(); observed with messagingctl 0.42.0-dev on
-    2026-10-19. */}
+{/* Evidence: crates/registry-messagingctl/src/lib.rs; crates/registry-platform-config/src/package.rs;
+    crates/registry-messaging/src/runtime.rs. */}
 
 ## Next
 
-- [Deploy Registry Messaging](../../operate/messaging/) to record this package and serve it.
-- [Registry Messaging configuration](../../reference/messaging-configuration/) for every key and the
-  command that checks each file.
-- [Registry Messaging API](../../reference/apis/registry-messaging/) for the submission, preview,
-  and status contract your callers use.
+- [Deploy Registry Messaging](../../operate/messaging/)
+- [Registry Messaging configuration](../../reference/messaging-configuration/)
+- [Registry Messaging API](../../reference/apis/registry-messaging/)

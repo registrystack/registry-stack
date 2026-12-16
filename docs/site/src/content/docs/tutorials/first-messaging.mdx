@@ -15,14 +15,14 @@ standards_referenced: []
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-You will send one SMS and one email through a Messaging runtime on your own machine, as the
-starter package's caller, and read back what each provider reported.
+Send one SMS and one email through a local Messaging runtime as the starter caller.
+Then read back what each provider reported.
 
 <QuickstartMeta
   outcome="One SMS reported delivered by the mock provider and one email received by Mailpit, both sent through a local Messaging runtime."
   time="About 20 minutes, plus the image download"
   level="Local evaluation only"
-  prerequisites={['Linux amd64 or arm64, or macOS on Apple Silicon', 'Running Docker', 'curl 7.76 or later', 'jq', 'The tools required by the release verification procedure']}
+  prerequisites={['Linux amd64 or arm64, or macOS on Apple Silicon', 'Running Docker', 'curl 7.76 or later', 'jq']}
 />
 
 {/* Evidence: crates/registry-messagingctl/src/lib.rs, Command;
@@ -31,20 +31,20 @@ starter package's caller, and read back what each provider reported.
 
 ## Install Registry Stack
 
-Download one exact `rstack-vX.Y.Z-install.sh` and the verification material from the same Registry
-Stack release. Follow the
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-before running the installer. From the verified release directory, install the `messaging`
-component:
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.51 or later and supports your platform.
+If it is older, choose its documentation in the version picker.
 
-```sh test-skip="uses a downloaded, independently verified release installer"
-tag="vX.Y.Z"
-bash "rstack-${tag}-install.sh" messaging
-rstack messaging --version
+To [verify the publisher](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack), follow the signature checks before installing.
+For a first install with file checksums alone, run this in an empty directory.
+
+```sh wrap test-skip="downloads the latest release installer"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
+  bash rstack-install.sh messaging
 ```
 
-The managed installation exposes `rstack` on your `PATH`. The `messaging` component supplies the
-Registry Messaging runtime and its command-line tools from the same release.
+Already have `rstack`? [Update it if needed](../../configure/run-a-project-with-rstack-dev/#add-a-component-or-upgrade), then run `rstack install messaging` to add the component.
+If your shell cannot find `rstack`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version with `rstack messaging --version`.
 
 {/* Evidence: crates/registry-rstack/README.md, installation and command migration;
     crates/registry-rstack/install.sh; release/VERIFY.md, download and checksum authentication. */}
@@ -124,14 +124,14 @@ send-a-reminder-sms: passed
 ```
 
 The run sent the journey's SMS through the mock gateway and read back its delivery report.
-`messaging_url` is the runtime's address and `mailpit_url` is the mailbox every email provider
-sends to. Your ports differ. Each call below needs a short-lived token for `case-system`. This
-function asks for one and prints the header file to pass to the commands:
+`messaging_url` is the runtime's address and `mailpit_url` is the local mailbox (your ports differ).
+Request a token for the test account `case-system`.
+Keep the header file private. The commands below pass its path to curl so the token stays out of shell history.
+If the token expires after an hour, repeat this step while the run is active.
 
 ```sh
-headers_for() {
-  rstack dev token "$run_id" --as "$1" | awk '$1 == "messaging" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}'
-}
+headers="$(rstack --format json dev token "$run_id" --as case-system |
+  jq -er '.credentials[] | select(.product == "messaging") | .header_file')"
 ```
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack-dev/src/messaging.rs, start_sinks;
@@ -139,12 +139,10 @@ headers_for() {
 
 ## Send an SMS
 
-In your application, use the [Messaging client](../../reference/client-api/#messaging-operations).
-Call `submit` with the sender's token, a key you can reuse after a timeout and the reminder.
-Call `message` with the token and the returned ID to check delivery.
+In your application, use the [Messaging client](../../reference/client-api/#messaging-operations): call `submit` with a reusable idempotency key and call `message` with the returned ID to check delivery.
 
 In the terminal, send the same reminder as `case-system`.
-Repeating this request with the same key returns the original message.
+Retrying with the same `--idempotency-key` and body returns the original message instead of sending a duplicate.
 
 {/* Evidence: crates/registry-cli-api/src/api.rs, run_api, request_method;
     crates/registry-rstack/src/cli.rs, dev token. */}
@@ -161,7 +159,7 @@ cat > sms-request.json <<'JSON'
 JSON
 rstack messaging api /v1/messages \
   --url "$messaging_url" \
-  --header @"$(headers_for case-system)" \
+  --header @"$headers" \
   --idempotency-key tutorial-sms-1 \
   --input sms-request.json \
   --output sms.json
@@ -175,7 +173,7 @@ sms_id="$(jq -r .id sms.json)"
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   rstack messaging api "/v1/messages/$sms_id" \
     --url "$messaging_url" \
-    --header @"$(headers_for case-system)" \
+    --header @"$headers" \
     --output sms-status.json
   if [ "$(jq -r .report sms-status.json)" = "delivered" ]; then break; fi
   sleep 1
@@ -220,7 +218,7 @@ cat > email-request.json <<'JSON'
 JSON
 rstack messaging api /v1/messages \
   --url "$messaging_url" \
-  --header @"$(headers_for case-system)" \
+  --header @"$headers" \
   --idempotency-key tutorial-email-1 \
   --input email-request.json \
   --output email.json
@@ -228,7 +226,7 @@ email_id="$(jq -r .id email.json)"
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   rstack messaging api "/v1/messages/$email_id" \
     --url "$messaging_url" \
-    --header @"$(headers_for case-system)" \
+    --header @"$headers" \
     --output email-status.json
   if [ "$(jq -r .dispatch email-status.json)" = "submitted" ]; then break; fi
   sleep 1
@@ -277,8 +275,9 @@ rstack dev stop "$run_id"
 Run RUN_ID stopped
 ```
 
-The database, the mailbox and the gateway are gone, and so are the run's keys and files. The run
-would have stopped by itself after two hours. Your project was never written to.
+Stopping closes the mailbox and gateway. The managed PostgreSQL data and project keys remain for the next run.
+The run stops automatically after two hours.
+See [how to discard retained data](../../configure/run-a-project-with-rstack-dev/#stop-the-run) before sharing the machine.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs, Stop the run. */}
 

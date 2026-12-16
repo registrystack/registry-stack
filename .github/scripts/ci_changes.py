@@ -625,7 +625,6 @@ CASEWORK_TUTORIAL_INPUTS = (
     "docs/site/package.json",
     "docs/site/scripts/run-tutorial.mjs",
     "docs/site/scripts/tutorial-runner/**",
-    "docs/site/src/content/docs/configure/casework-directory.mdx",
     "docs/site/src/content/docs/configure/casework.mdx",
     "docs/site/src/content/docs/operate/change-a-casework-package.mdx",
     "docs/site/src/content/docs/tutorials/first-casework.mdx",

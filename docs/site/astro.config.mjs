@@ -403,7 +403,6 @@ const caseworkRoutes = [
   '/tutorials/first-casework/',
   '/tutorials/review-breg-changes-in-casework/',
   '/configure/casework/',
-  '/configure/casework-directory/',
   '/configure/casework-completion-receivers/',
   '/operate/casework/',
   '/operate/change-a-casework-package/',
@@ -462,6 +461,12 @@ export function bregRewriteRedirects(internalRedirect) {
 // the reference, security, and architecture pages that state the same facts,
 // and both retirement records share one page.
 const foldedPageMoves = [
+  ['/operate/advanced/', '/operate/'],
+  ['/configure/casework-directory/', '/operate/casework/#establish-directory-authority'],
+  ['/reference/apis/', '/reference/#product-apis'],
+  ['/reference/itb-semic-evidence/', '/reference/standards/#manifest-validation'],
+  ['/configure/module-conventions/', '/start/adopt/#run-your-own-service'],
+  ['/explanation/where-authority-lives/', '/security/#who-can-act'],
   ['/tutorials/return-a-governed-value/', '/tutorials/control-who-can-request-evidence/#check-the-allowed-regions'],
   ['/tutorials/assert-a-role-bound-relationship/', '/explanation/how-evidence-works/#how-does-evidence-distinguish-subject-roles'],
   ['/tutorials/request-evidence-as-sd-jwt-vc/', '/configure/enable-sd-jwt-vc/#permit-the-representation'],
@@ -581,7 +586,7 @@ export default defineConfig({
     // task or reference page.
     '/journeys/': internalRedirect('/'),
     '/journeys/spreadsheet-protected-api/': internalRedirect('/decisions/registry-relay-retirement-2026-10-03/'),
-    '/journeys/instance-openapi/': internalRedirect('/reference/apis/'),
+    '/journeys/instance-openapi/': internalRedirect('/reference/#product-apis'),
     '/journeys/bounded-http/': internalRedirect('/decisions/registry-relay-retirement-2026-10-03/'),
     '/journeys/bounded-multi-call-script/': internalRedirect('/decisions/registry-relay-retirement-2026-10-03/'),
     '/journeys/exact-snapshot/': internalRedirect('/decisions/registry-relay-retirement-2026-10-03/'),
@@ -914,7 +919,6 @@ export default defineConfig({
               collapsed: true,
               items: [
                 { label: 'Author a policy', slug: 'configure/casework' },
-                { label: 'Staff the directory', slug: 'configure/casework-directory' },
                 { label: 'Receive completion wakes', slug: 'configure/casework-completion-receivers' },
               ],
             },
@@ -1041,8 +1045,7 @@ export default defineConfig({
           label: 'Operations',
           collapsed: true,
           items: [
-            { label: 'Overview', slug: 'operate/advanced' },
-            { label: 'Operator handoff', slug: 'operate' },
+            { label: 'Handoff and recovery', slug: 'operate' },
             { label: 'Call an API with rstack', slug: 'configure/api-connections' },
             { label: 'Run a project with rstack dev', slug: 'configure/run-a-project-with-rstack-dev' },
             { label: 'Deployment posture', slug: 'operate/deployment-posture' },
@@ -1077,7 +1080,6 @@ export default defineConfig({
           items: [
             { label: 'Architecture', slug: 'explanation/architecture' },
             { label: 'Where each rule lives', slug: 'explanation/where-each-rule-lives' },
-            { label: 'Where authority lives', slug: 'explanation/where-authority-lives' },
             { label: 'Data minimization', slug: 'explanation/data-minimization-and-purpose-limitation' },
             { label: 'DPI safeguards', slug: 'explanation/dpi-safeguards-alignment' },
             { label: 'Retired products', slug: 'decisions/registry-relay-retirement-2026-10-03' },
@@ -1087,15 +1089,13 @@ export default defineConfig({
           label: 'Reference',
           collapsed: true,
           items: [
-            { label: 'Overview', slug: 'reference' },
+            { label: 'Product APIs and reference', slug: 'reference' },
             { label: 'Errors and status codes', slug: 'reference/errors' },
             { label: 'Posture diagnostic codes', slug: 'reference/posture-diagnostics' },
             { label: 'Receive signed deliveries', slug: 'reference/delivery-signing' },
             { label: 'TypeScript clients', slug: 'reference/typescript-clients' },
             { label: 'Environment variables', slug: 'reference/environment-variables' },
             { label: 'Configuration files', slug: 'reference/configuration-files' },
-            { label: 'API overview', slug: 'reference/apis' },
-            { label: 'Module conventions', slug: 'configure/module-conventions' },
             ...cliReferenceSidebar(undefined, { omit: omittedCliBinaries(selectedDocset) }),
             {
               label: 'Compatibility',
@@ -1104,7 +1104,6 @@ export default defineConfig({
                 { label: 'Contracts', slug: 'reference/contracts' },
                 { label: 'API stability and versioning', slug: 'reference/api-stability' },
                 { label: 'Standards', slug: 'reference/standards' },
-                { label: 'ITB and SEMIC evidence', slug: 'reference/itb-semic-evidence' },
               ],
             },
             // Flatten the generated Diataxis categories here: product and

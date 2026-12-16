@@ -16,103 +16,60 @@ tutorial_test:
   skip: The reader must provide a TLS PostgreSQL 17 server, a token issuer, and real access tokens for every journey step, which the gate cannot start.
 ---
 
-You have a [registry project](../../reference/glossary/#registry-project) that passes
-`bregctl check --posture production --require-package-closure`, and you want it serving. This page takes you from an empty
-PostgreSQL server to a `breg` process that serves the project's first
-[package](../../reference/glossary/#package) and answers `GET /ready`. The examples use the
-facility template that `bregctl init --template facility-registry facility` creates.
+Take a [registry project](../../reference/glossary/#registry-project) that passes
+`bregctl check --posture production --require-package-closure` from an empty PostgreSQL 17 server
+to a serving `breg` process answering `GET /ready`. The examples use the facility template
+(`bregctl init --template facility-registry facility`).
 
-Two roles take part. The author prepares a package from the project. The operator, holding the
-migration credential, activates the package and runs the server. One person may hold both in a
-small deployment; the commands stay the same. A package carries no signature: the migration credential is
-what authorises an activation, and the database records every activation in its own ledger.
-
-Deployment commands take absolute paths with no `..` component and no symbolic link anywhere in
-them. That covers `--runtime-config`, `--credentials`, `--test-receipt`, `--package`, the test
-receipt's `--output`, and the directories the runtime file names. When an output path such as the
-test receipt's `--output` is refused for a symbolic link, the diagnostic names the linked component
-and the target it resolves to. If the linked component is an ancestor, choose an unused final name
-under its real directory. If the final component is itself a symbolic link, that final name is
-occupied by the link; choose another unused, non-symbolic-link name under the real parent.
+Authoring and migration authority are separate: packages carry no signature, the PostgreSQL
+migration credential authorises activation, and the database records every activation in its own
+ledger. All deployment paths (`--runtime-config`, `--credentials`, `--test-receipt`, `--package`,
+`--output`, and runtime file directories) must be absolute with no `..` and no symbolic link
+anywhere in the path.
 
 {/* Evidence: crates/registry-platform-config/src/loader.rs, validate_absolute_lexical_path(),
     reject_symlink_components(); crates/registry-breg/src/runtime_config.rs, validate_loaded_paths();
     crates/registry-bregctl/src/safe_path.rs, symlink_detail();
-    crates/registry-bregctl/src/test_lifecycle.rs, preflight_output(), read_credentials();
-    crates/registry-bregctl/src/package_lifecycle.rs, read_test_receipt(). */}
+    crates/registry-bregctl/src/test_lifecycle.rs; crates/registry-bregctl/src/package_lifecycle.rs. */}
 
 ## What you need
 
-- **PostgreSQL 17 or newer**, reached over verified TLS by default. Use two login roles.
-  The migration role owns the schema and applies packages. The runtime role serves requests. A project
-  with a `crs84-polygon` field always needs PostGIS 3.5 or newer. A `crs84-point` field needs PostGIS
-  only when an access profile grants bbox queries. `bregctl provision` creates the roles, the database, the
-  schemas, and the extensions from an administrator's credentials. `breg` and `apply` create none
-  of them. SQLite is not a target.
-  Ubuntu 24.04 ships PostgreSQL 16 and Debian 12 ships PostgreSQL 15, both too old: install 17
-  from the PostgreSQL project's apt repository (PGDG), or run the `postgres:17` image
-  (`postgis/postgis` at PostgreSQL 17 when the project requires PostGIS).
-- **A host for one process.** The runtime is a single binary that verifies one package and serves
-  its REST API against one database, on the platforms in
-  [platform support](../../explanation/known-limitations/#platform-support).
-- **HTTPS in front of it.** The process trusts no host or forwarded header. Your reverse proxy or
-  ingress terminates TLS, and generated links use the public origin you configure as
-  `listener.publicOrigin`.
-- **A token issuer.** The registry verifies bearer access tokens from one OpenID Connect issuer and
-  issues none. Human login, account lifecycle, and multifactor authentication stay with your
-  identity provider.
-- **A backup of the database before every activation.** The product restores nothing itself. A
-  destructive change is refused unless you name the backup its reviewed migration requires, as
-  [Change an active registry](../breg-changes/) describes.
+- PostgreSQL 17 or newer over verified TLS by default, with separate migration and runtime login
+  roles (SQLite is not supported, Ubuntu 24.04 and Debian 12 ship older versions, so use PGDG or
+  `postgres:17`). Projects with `crs84-polygon` fields or bbox queries need PostGIS 3.5 or newer.
+- A host running `breg` under a restarting supervisor on a
+  [supported platform](../../explanation/known-limitations/#platform-support) (Kubernetes is
+  outside the verified deployment profile).
+- HTTPS and rate limiting in front of `breg`: the runtime terminates no TLS, applies no rate
+  limits, trusts no host or forwarded headers, and builds links from `listener.publicOrigin`.
+- An OpenID Connect issuer issuing bearer access tokens (Base Registry Engine (BReg) verifies tokens and issues none).
+- Database backups before every activation (destructive migrations refuse without a named backup,
+  see [Change an active registry](../breg-changes/)).
 
-Records, their history, Proposals, and the outbox of undelivered events all live in PostgreSQL.
-Webhook delivery runs inside the process from that outbox, so there is no message broker and no
-cache. The audit journal goes to a local file per process or to standard output. Attachments use
-PostgreSQL unless you bind S3-compatible storage. A standalone registry needs no other Registry
-Stack service; a composition adds only the services it uses, such as a Review provider for reviewed
-Proposals. Authoring commands open no database, so an author works on a laptop until the project
-is ready to test.
+Records, history, Proposals, and the webhook outbox live in PostgreSQL with no separate broker or
+cache. Attachments live in PostgreSQL unless bound to S3. You remain responsible for secret
+custody, running every change through check, test, package, plan, and apply, shipping the local
+audit journal to append-only storage before retention deletes it, and governing irreversible
+history erasure ([Retain, erase, and audit](../breg-retention/)).
 
-What stays your job once it runs:
+Base Registry Engine (BReg) is pre-1.0: breaking changes carry `BREAKING:` entries in
+`products/breg/CHANGELOG.md`, and security fixes land only on the latest release (see
+[API stability](../../reference/api-stability/) and
+[support window](../../security/support-window/)). Measure throughput on your own hardware with
+`products/breg/loadtest`.
 
-- **Secrets.** Two database credentials, the audit hash key, the cursor secret, one key per webhook
-  destination, and the issuer's key set when you pin one. The runtime file names each by reference
-  and refuses a value written inline.
-- **Every production change.** A one-line access change takes the same path as a new registry:
-  check, test against a schema-test database with real tokens, package, plan, and activate under
-  the migration credential in each environment.
-- **The audit journal.** Ship each process's stream to append-only storage and confirm delivery
-  before local retention expires. The product does not provide tamper evidence.
-- **Retention and erasure.** Erasing a record's history is an operator command with no undo; see
-  [Retain, erase, and audit](../breg-retention/).
-- **Rate limits.** The runtime applies none of its own, so put the registry behind one.
-
-No throughput or latency figure is committed. The product bounds what it can by construction:
-every request, lock, and migration runs under an operator-set timeout, the connection pool has a
-maximum size, and spatial responses refuse rather than truncate. A load-test harness ships in
-`products/breg/loadtest`; run it on a representative Linux host before you cite a number.
-
-Base Registry Engine (BReg) is pre-1.0. A minor release may break APIs, package formats, or
-deployment contracts, and each break carries a `BREAKING:` entry in `products/breg/CHANGELOG.md` at
-the release tag you run. Security fixes land only in the latest release; see
-[API stability](../../reference/api-stability/) and the
-[support window](../../security/support-window/). A deployment meets three conditions: run `breg` under
-a supervisor that restarts it, treat the holder of the migration credential as the activation gate,
-and stay inside the verified deployment profile, which leaves out Kubernetes.
-
-{/* Evidence: crates/registry-breg/src/postgres/roles.rs, verify_postgres_17_or_newer and MIN_POSTGIS_MAJOR;
-    crates/registry-breg/src/postgres/schema.rs; crates/registry-breg/src/runtime_config.rs,
-    SqlRoles, PublicOrigin, AuditConfig, CursorConfig, OperationalTimeouts;
-    crates/registry-breg/src/auth.rs, RegistryAuthenticator;
-    crates/registry-breg/src/migration.rs, check_backup_binding();
+{/* Evidence: crates/registry-breg/src/postgres/roles.rs, MIN_POSTGIS_MAJOR;
+    crates/registry-breg/src/postgres/schema.rs, verify_postgres_17_or_newer;
+    crates/registry-breg/src/runtime_config.rs;
+    crates/registry-breg/src/auth.rs; crates/registry-breg/src/migration.rs, check_backup_binding();
     crates/registry-breg/src/outbox.rs; crates/registry-breg/src/attachment_storage.rs;
     crates/registry-breg/src/postgres/config.rs, PoolBounds; products/breg/loadtest/README.md;
-    products/breg/CHANGELOG.md; release/READINESS.md, the deployment profile item. */}
+    release/READINESS.md. */}
 
 ## Obtain the runtime
 
-Install the binaries on the host that will serve, and on the operator host that holds the migration
-credential:
+Install matching `breg` and `bregctl` binaries (`linux-amd64`, `linux-arm64`, `macos-arm64`) on
+serving and operator hosts:
 
 ```sh
 curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/breg-install.sh | bash
@@ -120,31 +77,20 @@ breg --version
 bregctl --version
 ```
 
-The installer checks every binary against the release `SHA256SUMS` before anything reaches the
-install directory, and installs `breg` and `bregctl` together or not at all. It does not verify who
-published the release; for that, follow the
-[release verification procedure](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
-and rerun the installer with `BREG_ASSET_DIR` naming the verified directory. `BREG_INSTALL_DIR`
-selects the install directory (default `~/.local/bin`). To pin a release, run that release's
-`breg-<tag>-install.sh` from `https://github.com/registrystack/registry-stack/releases/download/<tag>/`.
-Binaries are published for `linux-amd64`, `linux-arm64`, and `macos-arm64`.
-
-Test, package, activate, and serve with the same release of both binaries.
-
-Each release also publishes the container image `ghcr.io/registrystack/breg:<tag>` for
-`linux/amd64`. The release manifest beside the binaries,
-`registry-stack-<tag>-release-manifest.json`, records the image digest; pin that digest rather than
-the tag. [Serve the container image](#serve-the-container-image) shows how to run it.
+The installer verifies `SHA256SUMS` atomically into `BREG_INSTALL_DIR` (default `~/.local/bin`).
+To pin a tag, download `breg-<tag>-install.sh` from that release. To verify publisher provenance,
+follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
+and pass `BREG_ASSET_DIR`. Each release also publishes `ghcr.io/registrystack/breg:<tag>`
+(`linux/amd64`): pin the digest from `registry-stack-<tag>-release-manifest.json` (see
+[Serve the container image](#serve-the-container-image)). Use one release version across test,
+package, activation, and serving.
 
 {/* Evidence: crates/registry-breg/install.sh; release/docker/Dockerfile.breg;
     release/scripts/release_candidate.py, BREG_RUNTIME_IMAGE_NAMES; release/VERIFY.md. */}
 
 ## Write the runtime configuration
 
-The runtime file binds one package to one database, one token issuer, and one listener. It is a
-deployment artifact: keep it with the operator, outside the project, and never put a credential in
-it. Every credential is a reference such as `secret:file/<name>`, which resolves to a file under the
-secret root.
+Keep the runtime file outside the project and reference every credential through `secret:`:
 
 ```yaml title="runtime.yaml" test-file
 apiVersion: id.registrystack.org/formats/breg/runtime/v1
@@ -191,65 +137,44 @@ cursor:
   secretRef: secret:file/cursor-key
 ```
 
-The issuer entry accepts `at+jwt` and `application/at+jwt` by default. For plain JWT access
-tokens, set `accessTokenType: JWT` under `main`.
+Key operational rules beyond the
+[configuration reference](../../reference/breg-configuration/):
 
-The [configuration reference](../../reference/breg-configuration/) lists every key. What the
-schema cannot tell you:
+- `identity.databaseId` is recorded on first activation and refused on mismatch thereafter. Keep
+  `identity.instanceId` stable while webhook deliveries are pending.
+- `database.transport` defaults to `verified-tls` (verifies certificate chain and hostname against
+  `caBundleRef` or system roots, accepts omitted `sslmode`, `require`, or `verify-full`, refuses
+  `verify-ca`). The only production plaintext option is `loopback-plaintext` for Unix sockets or
+  loopback hosts (refuses non-loopback hosts with `platform.database.transport-host-mismatch` and
+  refuses `sslmode=require|verify-full` with `platform.database.sslmode-transport-mismatch`).
+  `private-network-plaintext` requires development posture.
+- `package.expectedDigest` pins the served package digest at startup once packaged.
+- `authentication.oidc.issuers.<id>` accepts `at+jwt` and `application/at+jwt` by default (set
+  `accessTokenType: JWT` for plain JWTs), requires `https` outside IPv4 loopback, and resolves keys
+  from discovery unless `jwksSource` pins `type: uri` or `type: static` (`documentRef` secret,
+  static sets are loaded once at startup, so key rotation requires a config update and restart).
+  `allowedClients: unrestricted` refuses to start if any profile names `requesterClients`.
+  `assertionIssuers` restricts token-exchange authorities per client (unlisted clients can exchange
+  from none once set). When `taskGrantStatus` is configured with multiple issuers, every issuer
+  must share one `audience` (`platform.oidc.audiences-differ`).
+- `logLevel` (`error`, `warn`, `info`, default `info`) and `BREG_LOG` accept only those three
+  levels (unknown values refuse startup).
+- Also configure `wasmExecution`, [webhook destinations](../breg-webhooks/),
+  [field encryption](../../configure/breg-field-encryption/), and
+  [metrics](../breg-monitor/#scrape-metrics) when used.
 
-- **`identity`** names the database this file may serve. The first activation records
-  `databaseId` in the database, and every later `plan`, `apply`, and startup refuses a file that
-  names another. `instanceId` stamps every webhook event this runtime captures, so keep it stable
-  while deliveries are pending.
-- **`database`** names the two connection URLs and the two roles. By default
-  (`transport: verified-tls`), the runtime verifies the server's certificate and host name on both TLS
-  connections. For a certificate issued by a private authority, `caBundleRef` names the PEM roots
-  to trust in place of the platform roots. Omit it for a certificate issued by a public authority.
-  The one plaintext exception accepted in production is `transport: loopback-plaintext`, which
-  you must write explicitly. It connects without TLS. Every
-  host in both URLs must then be a Unix socket, a numeric loopback address such as `127.0.0.1` or
-  `::1`, or `localhost` resolving only to loopback addresses. Any other host is
-  refused with `platform.database.transport-host-mismatch`. The runtime resolves `localhost` when
-  loading the runtime file. The pool dials only the checked addresses. Use this transport only when
-  PostgreSQL shares the runtime's host or network namespace.
-  `caBundleRef` applies to `verified-tls` connections.
-  `private-network-plaintext` requires development posture. See the
-  [configuration reference](../../reference/breg-configuration/#how-to-read-the-tables).
-- **`package.root`** is the package directory `package` published. Once you have the package,
-  you may add `package.expectedDigest` with the reported package digest, and startup then refuses
-  any other package at that path.
-- **`authentication.oidc.issuers.ISSUER_ID.allowedClients`** lists the OAuth clients whose
-  tokens the registry accepts, or `unrestricted`. A project that names clients itself, for example in a profile's
-  `requesterClients`, needs each of them listed, so `unrestricted` does not start with such a
-  project.
-- **`authentication.oidc.issuers.ISSUER_ID.issuer`** must be `https`; plain `http` is accepted only on an IPv4
-  loopback host. The key set comes from the issuer's discovery document unless `jwksSource`
-  names a URI or pins a static document.
-
-Three optional sections matter only for some projects. `taskGrantStatus` pins, per task-grant
-issuer such as Casework or a chat assistant's task authority, the endpoint and the registry's own credentials it uses to check that a task grant is still
-current. When `taskGrantStatus` is configured with multiple entries under `authentication.oidc.issuers`, every issuer entry must share one `audience` (differing audiences are refused with `platform.oidc.audiences-differ`). `wasmExecution` sets the backend and the module and guest-memory ceilings for WASM
-handlers. `authentication.oidc.issuers.ISSUER_ID.assertionIssuers` lists, per client, the assertion authorities
-that client may exchange a subject token from; once written, a client it does not list may
-exchange from none. Webhook destinations are bound in [Bind webhook receivers](../breg-webhooks/), field
-encryption in [Field encryption for restricted fields](../../configure/breg-field-encryption/), and
-the metrics listener in [Scrape metrics](../breg-monitor/#scrape-metrics).
-
-{/* Evidence: crates/registry-breg/src/runtime_config.rs, RuntimeConfig, database_connection_config_for(),
-    RuntimeConfig::verify_package_envelope, RawWasmExecutionConfig, the assertionIssuers schema;
-    crates/registry-breg/src/postgres/config.rs, require_tls_config_with_roots_pem();
-    crates/registry-platform-config/src/blocks.rs, DatabaseTransport, check_database_hosts();
-    crates/registry-breg/tests/runtime_config.rs, production_loopback_database_transport_refuses_non_loopback_endpoints;
-    crates/registry-breg/src/task_grant/config.rs, TaskGrantStatusRegistry::activate;
-    crates/registry-platform-oidc/src/lib.rs, assertion_issuers. */}
+{/* Evidence: crates/registry-breg/src/runtime_config.rs, RuntimeConfig,
+    database_connection_config_for(), verify_package_envelope, RawWasmExecutionConfig,
+    OidcJwksSource::from_block(), log_level; crates/registry-breg/src/main.rs, BREG_LOG;
+    crates/registry-breg/src/postgres/config.rs; crates/registry-platform-config/src/blocks.rs;
+    crates/registry-breg/src/task_grant/config.rs; crates/registry-platform-oidc/src/lib.rs. */}
 
 ### Create the secret files
 
-Create the files as the user that runs `breg` and the operator commands. Each must meet the
-[secret file rule](../../security/hardening-checklist/#secret-files): for example a regular file
-you own with mode `0400` or `0600` and no other hard link. A name starts with a lowercase letter and uses
-lowercase letters, digits, `.`, `_`, and `-`. The bytes are used exactly as written, so write them
-without a trailing newline:
+Create single-link regular files owned by the `breg` user (`0400` or `0600`, no trailing newline,
+audit and cursor keys require at least 32 bytes, percent-encode reserved URL characters, DB URL
+users must match `database.roles`, see
+[secret file rule](../../security/hardening-checklist/#secret-files)):
 
 ```sh
 install -d -m 0700 /etc/breg/secrets
@@ -262,150 +187,46 @@ install -d -m 0700 /etc/breg/secrets
 (umask 077; cp /path/to/database-root-ca.pem /etc/breg/secrets/database-ca)
 ```
 
-The audit key and the cursor secret each need at least 32 bytes. Percent-encode a password that
-carries reserved characters. The user in each URL must equal the role the file names under
-`database.roles`.
-With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
-set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-hostname and refuses `verify-ca`. With `database.transport: loopback-plaintext`, omit `sslmode`
-or set it to `disable`. The runtime refuses `require` and `verify-full` with
-`platform.database.sslmode-transport-mismatch`. Set the transport to `verified-tls` to use TLS,
-or remove `sslmode` from the URL to keep the configured plaintext transport.
+For container platforms injecting secrets as environment variables, declare
+`secretProviders.environment` and reference `secret:env/<NAME>`. Keep `migration-database-url` off
+the serving host when no activation is running.
 
-{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url;
-    crates/registry-platform-config/src/blocks.rs, DatabaseUrlError. */}
-
-In a container platform that injects secrets as environment variables, declare
-`secretProviders.environment` and write `secret:env/<NAME>` instead.
-
-{/* Evidence: crates/registry-platform-config/src/secrets.rs, read_secret_file(),
-    judge_file(), read_environment(); crates/registry-platform-yaml/src/secret.rs,
-    valid_file_name(); crates/registry-platform-audit/src/lib.rs, MIN_AUDIT_SECRET_BYTES;
-    crates/registry-breg/src/cursor.rs, ROOT_SECRET_MIN_BYTES;
-    crates/registry-breg/src/runtime_config.rs, database_connection_config_for(). */}
+{/* Evidence: crates/registry-platform-config/src/secrets.rs;
+    crates/registry-platform-yaml/src/secret.rs; crates/registry-platform-audit/src/lib.rs;
+    crates/registry-breg/src/cursor.rs; crates/registry-platform-postgres/src/lib.rs. */}
 
 ## Provision PostgreSQL
 
-Your runtime file already names the roles, their passwords, and the database. They are the URLs
-in `database.migrationUrlRef` and `database.runtimeUrlRef`, and the roles under `database.roles`.
-With the secret files in place, run `bregctl provision` once as a PostgreSQL role that can create
-roles and databases. The runtime file's `package.root` must be a readable directory, though
-`provision` reads nothing from it: create an empty one if the package does not exist yet.
+Create an empty directory at `package.root` if none exists yet, then run `bregctl provision` once
+with a PostgreSQL administrator role holding `CREATEROLE` and `CREATEDB` (superuser is not needed
+except for PostGIS):
 
 ```sh
 bregctl provision --runtime-config /etc/breg/runtime.yaml --admin-url-file /etc/breg/admin-url
 ```
 
-Pass `--posture` to declare the deployment posture. Provision lists all runtime
-configuration refusals before it prints SQL or opens a database connection.
-Its JSON report includes the resolved `posture` and its source.
+Pass `--admin-url-env NAME` if preferred, `--posture` to declare posture, `--format json` for a
+statement report, or `--print-sql` (without admin flags) to generate a password-free `psql` script
+using `\password` prompts for a DBA (also required for `private-network-plaintext` or admins
+restricted to the product database). The admin URL must target the same host and port and a
+different database such as `postgres` (`platform.provision.target-mismatch` or `target-invalid`),
+following `database.transport`.
 
-{/* Evidence: crates/registry-bregctl/tests/provision_cli.rs, print_sql_reports_all_production_posture_refusals. */}
-
-The `admin-url` file holds one PostgreSQL URL for that administrator, for example
-`postgresql://admin:PASSWORD@db.example.org:5432/postgres`. The administrator needs `CREATEROLE`
-and `CREATEDB` and does not need to be a superuser. To pass the URL in an environment variable
-instead, use `--admin-url-env NAME`. The administrator connection follows `database.transport`.
-By default it requires TLS and verifies the server certificate chain and host name against
-`database.caBundleRef` or the platform roots. The URL may omit `sslmode` or set it to `require`
-or `verify-full`. When the runtime file sets `database.transport: loopback-plaintext`, `provision`
-connects in plaintext. The administrator URL must then name one TCP host, either a numeric loopback
-address such as `127.0.0.1` or `::1` or `localhost` resolving only to loopback addresses. Its
-`sslmode` must be omitted or `disable`. For `private-network-plaintext`, use `--print-sql`.
-The command never prints the administrator URL or a password.
-
-{/* Evidence: crates/registry-platform-provision/src/admin.rs, admin_config_with_resolver(),
-    AdminConfigError; crates/registry-platform-provision/src/cli.rs, provision_transport(). */}
-
-The administrator URL must name the same host and port as the two product URLs, or `provision`
-refuses it as `platform.provision.target-mismatch`. It must also name a database other than the
-product database, such as `postgres`, or `provision` refuses it as `platform.provision.target-invalid`.
-Where the administrator may connect only to the product database, `provision` cannot run: add
-`--print-sql` and give the script to the person who administers the server.
-
-The command:
-
-- Creates the migration role and the runtime role, each with `LOGIN` and no other privilege.
-- Creates the database and closes it to `PUBLIC`.
-- Grants both roles `CONNECT` on the database.
-- Installs `btree_gist`.
-- Creates the five schemas the package fills, `registry_internal`, `registry_data`,
-  `registry_source`, `registry_derived`, and `registry_context`, each owned by the migration role
-  and closed to `PUBLIC`.
-
-Run it again at any time. It creates only what is missing. It refuses a role that exists with
-other attributes, and a role whose URL does not open a session, and tells you which.
-
-Two roles are the split role mode, which production uses. The serving process then cannot write
-the activation ledger or registry state, and `apply` and startup both refuse a runtime role that
-could, naming the grant, ownership, membership, or trigger to remove. Keep the migration
-credential off the serving host when no activation is in progress.
-
-The schema-test database that `test` needs has the same shape. Point a copy of the runtime file
-at it, as [Check, test, package](#check-test-package) describes, and run `provision` over that
-copy too.
-
-If a database administrator must run the SQL, add `--print-sql` and leave out the administrator
-flags. The command connects to nothing and prints the script. Each `CREATE ROLE` is followed by a
-`\password` line that prompts for the password in `psql`, so the script holds no password:
-
-```sql
--- provision script, product breg. Nothing was run.
--- For a server where these objects do not exist yet. Review, then run with psql as an
--- administrator that has CREATEROLE and CREATEDB. It stops at the first error.
-\set ON_ERROR_STOP on
-SET createrole_self_grant = 'set,inherit';
-CREATE ROLE "registry_migration" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "registry_migration"
-CREATE ROLE "registry_runtime" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "registry_runtime"
-CREATE DATABASE "registry" WITH ALLOW_CONNECTIONS false;
-REVOKE ALL ON DATABASE "registry" FROM PUBLIC;
-GRANT CONNECT ON DATABASE "registry" TO "registry_migration", "registry_runtime";
-ALTER DATABASE "registry" ALLOW_CONNECTIONS true;
-\connect "registry"
-CREATE EXTENSION btree_gist;
-CREATE SCHEMA "registry_internal" AUTHORIZATION "registry_migration"; REVOKE ALL ON SCHEMA "registry_internal" FROM PUBLIC;
-CREATE SCHEMA "registry_data" AUTHORIZATION "registry_migration"; REVOKE ALL ON SCHEMA "registry_data" FROM PUBLIC;
-CREATE SCHEMA "registry_source" AUTHORIZATION "registry_migration"; REVOKE ALL ON SCHEMA "registry_source" FROM PUBLIC;
-CREATE SCHEMA "registry_derived" AUTHORIZATION "registry_migration"; REVOKE ALL ON SCHEMA "registry_derived" FROM PUBLIC;
-CREATE SCHEMA "registry_context" AUTHORIZATION "registry_migration"; REVOKE ALL ON SCHEMA "registry_context" FROM PUBLIC;
-```
-
-The names come from your URLs. Add `--format json` for a report of each statement and its outcome.
-
-The migration role owns only those five schemas. It must not own the database (for example through
-`CREATE DATABASE registry OWNER registry_migration`) and must not hold `CREATE` on it, because an
-owner holds `CREATE` implicitly. `test` and `apply` check this before changing anything and refuse
-with `migration role has database-level administrative authority`, which is also the refusal for a
-role that is a superuser or has `BYPASSRLS`, `CREATEDB`, or `CREATEROLE`. If a managed PostgreSQL
-service created the database for you, check its owner and its grants first.
-
-`provision` grants the runtime role `CONNECT` on the database, and `USAGE` on the PostGIS schema
-when `--package` names a package that needs PostGIS. It grants no `USAGE` on `public`. `apply`
-grants the runtime role what serving needs. The package creates every table, function, and policy inside the five schemas. A missing
-prerequisite surfaces at `test` or `apply`, never at runtime.
+`provision` is idempotent: it creates `LOGIN`-only `migration` and `runtime` roles, creates the
+database closed to `PUBLIC`, grants `CONNECT`, installs `btree_gist`, and creates the five
+migration-owned schemas (`registry_internal`, `registry_data`, `registry_source`,
+`registry_derived`, `registry_context`) closed to `PUBLIC`. Do not make the migration role own the
+database or hold `CREATE` on it (or superuser, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`): `test` and
+`apply` refuse with `migration role has database-level administrative authority`. Provision your
+schema-test database the same way.
 
 ### Install PostGIS
 
-For a project with polygon storage or bbox queries, PostGIS lives in a schema neither registry
-role owns, and `CREATE EXTENSION postgis` needs a superuser. Pass the built package, and the
-command adds the PostGIS steps for a package that needs them:
-
-```sh
-bregctl provision --runtime-config /etc/breg/runtime.yaml \
-  --admin-url-file /etc/breg/superuser-url --package /var/lib/breg/build-1/package
-```
-
-Without `--package`, no PostGIS step is planned. As a role that is not a superuser, the command
-stops at that statement with `platform.provision.statement-needs-privilege` at `extension.postgis`.
-Run it with `--print-sql` and give the script to a superuser, or run it with a superuser URL, then
-run `provision` again.
-
-A package exists only after `test`, and `test` needs PostGIS in the schema-test database. For that
-one database, a superuser runs the PostGIS statements by hand once. If the project grants bbox
-queries, the statements also add a bounding-box role named after the runtime role with the suffix
-`__spatial_bbox`:
+For projects with polygon fields or bbox queries, re-run `bregctl provision` as a superuser (or
+hand `--print-sql` to a superuser) passing `--package /var/lib/breg/build-1/package` (non-superusers
+stop at `extension.postgis` with `platform.provision.statement-needs-privilege`). Because `test`
+runs before a package exists, run this once as superuser on the schema-test database (omit the
+`__spatial_bbox` role if no bbox queries are granted):
 
 ```sql
 CREATE ROLE registry_runtime__spatial_bbox NOLOGIN NOSUPERUSER NOCREATEDB
@@ -420,345 +241,147 @@ GRANT USAGE ON SCHEMA registry_spatial_ext
   TO registry_migration, registry_runtime, registry_runtime__spatial_bbox;
 ```
 
-For a package that stores polygons and grants no bbox queries, the statements above may leave out
-the bbox role, its membership, and its name from the final `GRANT USAGE`. `provision --package`
-plans the bbox role for every package that needs PostGIS, including that one. The role is unused
-there: the runtime checks for it only when the package grants bbox queries. Keep the PostGIS
-schema, extension, and grants to the migration and runtime roles.
-
-If `provision` stops with `platform.provision.extension-incomplete` at `extension.postgis`, PostGIS
-exists in the database but outside `registry_spatial_ext`, or the migration role cannot `SET` the
-bbox role. As a superuser, drop a PostGIS installed in another schema, run the statements of the
-`extension.postgis` step that `--print-sql` prints, then run `provision` again.
-
-Size connections, timeouts, and statement statistics once the registry serves; see
+If `provision` reports `platform.provision.extension-incomplete`, drop PostGIS from any schema
+other than `registry_spatial_ext`, run the `extension.postgis` statements from `--print-sql`, and
+rerun `provision`. Once serving, tune PostgreSQL via
 [Set a PostgreSQL baseline](../breg-monitor/#set-a-postgresql-baseline).
 
-{/* Evidence: crates/registry-bregctl/src/provision.rs; crates/registry-platform-provision/src/plan.rs;
-    crates/registry-breg/src/postgres/migration_ledger.rs, RoleMode;
-    crates/registry-breg/src/postgres/roles.rs, verify_migration_role,
-    find_runtime_write_authority and the __spatial_bbox role; crates/registry-breg/src/postgres/schema.rs,
-    refuse_existing_managed_objects(); crates/registry-breg/src/startup.rs, RuntimeWriteAuthority;
+{/* Evidence: crates/registry-bregctl/src/provision.rs;
+    crates/registry-bregctl/tests/provision_cli.rs; crates/registry-platform-provision/src/plan.rs;
+    crates/registry-platform-provision/src/admin.rs; crates/registry-breg/src/postgres/roles.rs;
+    crates/registry-breg/src/postgres/schema.rs; crates/registry-breg/src/startup.rs;
     crates/registry-bregctl/tests/provision_postgres.rs. */}
 
 ## What a token must carry
 
-The registry verifies a bearer access token before it reads any claim. Configure the issuer so
-that every token for this deployment satisfies the table. Fixture claims from `journeys.yaml` are
-never accepted by a running server.
+Every bearer token is verified before claims are read (fixture claims from `journeys.yaml` are
+never accepted at runtime). Use a dedicated API audience rather than a login client's ID token,
+and keep token lifetimes short. See the
+[access-token contract](../../configure/request-an-access-token/#token-profile-each-service-accepts).
 
 | Token part | Requirement |
 | --- | --- |
-| `alg`, `typ`, `kid` headers | `alg` equals `allowedAlgorithm`; `typ` matches `accessTokenType` case-insensitively, and `at+jwt` and `application/at+jwt` are accepted for each other; `kid` is in the key set and absent from `revokedKeyIds`. |
-| `iss` | Equals `issuer`. |
-| `aud` | A string equal to `audience`, or an array of 1 to 16 distinct strings that contains it. |
-| `exp`, `iat`, `nbf` | The lifetime is at most `maximumTokenLifetimeSeconds` (at most 7200); clock skew up to `leewayMilliseconds` (whole seconds, at most 300000) is tolerated. |
-| `azp` or `client_id` | Listed in `allowedClients`, unless that is `unrestricted`. |
-| `scope` | The one claim named by `scopeClaim` covers every required permission: a string split on `scopeSeparator`, or an array of strings. Permissions from several claims are not merged. |
-| principal claim | The claim named by `authorityClaims.principal` carries the identity recorded in audit and workflow decisions. It must match each profile's `principalClaim`. |
-| purpose claim | The claim named by `authorityClaims.purpose` is required when the profile lists `requiredPurposes`. |
-| `registry_actor_kind` | A direct token must carry the configured actor-kind claim as `human`, `agent`, or `service`. A profile that declares `actorKind` requires an exact match; one that omits it accepts any verified direct kind. A verified trusted-actor exchange is always treated as `agent` and requires `actorKind: agent`, regardless of the copied subject claim. |
-| assignment claims | Each row boundary or claim-backed lookup names its own claim. An `equals` boundary needs a scalar; an `in` boundary needs an array. |
+| `alg`, `typ`, `kid` | `alg` equals `allowedAlgorithm`. `typ` matches `accessTokenType` (`at+jwt` and `application/at+jwt` match each other). `kid` is in the key set and not in `revokedKeyIds`. |
+| `iss` and `aud` | `iss` equals `issuer`. `aud` equals or contains `audience` (up to 16 distinct strings). |
+| `exp`, `iat`, `nbf` | Lifetime `<= maximumTokenLifetimeSeconds` (max 7200). Skew `<= leewayMilliseconds` (max 300000). |
+| `azp` or `client_id` | Listed in `allowedClients` (unless `unrestricted`). |
+| `scope` (`scopeClaim`) | Single claim carrying every required permission (string split on `scopeSeparator` or string array). |
+| principal and purpose | `authorityClaims.principal` matches each profile's `principalClaim` (no fallback). `authorityClaims.purpose` is required when `requiredPurposes` is set. |
+| `registry_actor_kind` | Direct tokens carry `human`, `agent`, or `service` matching profile `actorKind` if declared. Verified trusted-actor exchanges always classify as `agent` and require `actorKind: agent`. |
+| assignment claims | Scalar for `equals` row boundaries, array for `in` boundaries, derived by the issuer from trusted assignments. |
 
-Use the [Registry Stack access-token contract](../../configure/request-an-access-token/#token-profile-each-service-accepts)
-for the canonical token profile and issuer integration rules.
-
-Use a resource audience dedicated to this registry API, distinct from your application's login
-client. An ID token issued to the login client is not an API credential. A longer token lifetime
-extends how long an issued token may carry permissions you have since withdrawn.
-
-{/* Evidence: crates/registry-breg/src/auth.rs, accepted_audience() and RegistryAuthenticator::authenticate;
-    crates/registry-platform-oidc/src/lib.rs, client and audience checks;
-    crates/registry-breg/src/runtime_config.rs, the leeway and lifetime bounds;
-    crates/registry-breg/tests/http_auth.rs. */}
-
-### Identities that survive operations
-
-Choose the principal claim deliberately. `sub` works when both the runtime file and the profiles
-select it, and the server never falls back to another claim when the selected one is missing. An
-issuer's `sub` usually belongs to that issuer alone, so if you may ever change issuer, prefer an
-institutional identifier both issuers carry in a custom claim, and name who guarantees it is unique
-and never reassigned. The registry treats the value as opaque and links no accounts across issuers;
-changing it changes who is recognised as a submitter or a previous reviewer.
-
-Use the same principal claim in an ownership row boundary when a record's owner field stores that
-identifier, and separate claims for district, tenant, or team membership. Have the issuer derive
-these claims from trusted assignments, never from values the caller supplies. A client-credentials
-token represents a service, not a person signing in.
-
-Rotating keys and changing the issuer are in
+Choose an opaque institutional principal claim if you expect to switch issuers (`sub` is usually
+issuer-specific, and changing it changes recognised submitters and previous reviewers). For
+attested filing (`attests` on a Proposal grant), bind each attesting profile to at most one issuer
+entry that actually verifies applicant identity, because BReg trusts that channel attestation
+directly (see
+[Require a filing channel to attest identity](../../configure/breg-proposals/#require-a-filing-channel-to-attest-identity)).
+For key rotation and issuer changes, see
 [Rotate keys and change the issuer](../breg-monitor/#rotate-keys-and-change-the-issuer).
 
-{/* Evidence: crates/registry-breg/src/auth.rs, principal claim selection;
-    crates/registry-breg/tests/http_auth.rs. */}
-
-### Issuers for attested filing
-
-A Proposal grant with `attests` states that its filing channel established the applicant's identity.
-BReg does not check the applicant's identity. It records the institution's attestation for that channel.
-With multiple issuer entries, list each attesting profile in at most one entry, the one that serves its channel.
-
-A self-service profile that attests on an identity provider with weaker sign-ins labels unverified
-people as attested, and BReg cannot detect it. Point such a profile only at an issuer that signs in
-identity-verified people, or file those applicants through a desk or another channel.
-[Require a filing channel to attest identity](../../configure/breg-proposals/#require-a-filing-channel-to-attest-identity)
-shows the grants.
-
-{/* Evidence: crates/registry-breg/src/auth.rs RegistryAuthenticator::with_issuers;
-    crates/registry-breg/src/runtime_config.rs access_profile_diagnostics;
-    crates/registry-breg/tests/postgres_proposal_subject.rs
-    an_attesting_profile_is_reached_by_at_most_one_of_multiple_issuers. */}
+{/* Evidence: crates/registry-breg/src/auth.rs; crates/registry-platform-oidc/src/lib.rs;
+    crates/registry-breg/src/runtime_config.rs; crates/registry-breg/tests/http_auth.rs;
+    crates/registry-breg/tests/postgres_proposal_subject.rs. */}
 
 ## Check, test, package
 
-These three commands turn the project into a package the database can activate. Run `check` with
-the runtime file you will serve, so it also checks that file against the project:
+1. Check the project and serving runtime file together (use `--posture development` for laptop
+   checks):
 
-```sh
-bregctl check facility --runtime-config /etc/breg/runtime.yaml --posture production --require-package-closure
-```
+   ```sh
+   bregctl check facility --runtime-config /etc/breg/runtime.yaml --posture production --require-package-closure
+   ```
 
-```text
-Production check passed; registry revision sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158.
-```
+2. Run `bregctl test` against a fresh, empty schema-test database using a test runtime file copy,
+   real issuer tokens stored as secret files, and a `BRegSchemaTestCredentials` file mapping each
+   journey step (`journeyId`, `stepId`, `credential.tokenRef`, see
+   [schema test credentials](../../reference/breg-configuration/#schema-test-credentials)):
 
-Warnings follow the success line. Read each one.
+   ```sh
+   bregctl test facility \
+     --runtime-config /srv/registry/runtime-test.yaml \
+     --credentials /srv/registry/schema-test-credentials.yaml \
+     --output /srv/registry/schema-test-receipt.json
+   ```
 
-`--posture production` declares production. Add `--require-package-closure` to check the exact package inputs. A check
-without the flag still defaults to production for the runtime file. Use
-`--posture development` to report development settings as warnings in a laptop file.
+   Drop and recreate the schema-test database before every rerun (`schema-test database is not
+   clean`), and mint fresh tokens if a step fails with `the fixture request could not be
+   constructed`.
 
-{/* Evidence: crates/registry-bregctl/src/lib.rs write_posture_usage;
-    crates/registry-bregctl/tests/cli.rs check_reports_local_key_custody_at_the_declared_severity. */}
+3. Package the candidate bound to that receipt into a new build directory (never edit a published
+   package, build a new one):
 
-`test` compiles the project, applies it to an empty schema-test database, measures the schema it
-produces, runs every journey in `tests/journeys.yaml` over real HTTP with real tokens, and writes a
-receipt that `package` binds to. It needs three inputs:
+   ```sh
+   bregctl package facility \
+     --test-receipt /srv/registry/schema-test-receipt.json \
+     --output /var/lib/breg/build-1
+   ```
 
-1. A test runtime file: a copy of the serving file whose database URLs name the schema-test
-   database and whose `package.root` is an empty directory.
-2. A real access token from your issuer for each journey principal, stored as a secret file.
-3. A credentials document of `kind: BRegSchemaTestCredentials` whose `bindings` list gives, for
-   each journey step, its `journeyId`, its `stepId`, and a `credential` of `type: bearer` whose
-   `tokenRef` names that token's secret file
-   ([keys](../../reference/breg-configuration/#schema-test-credentials)).
-
-```sh
-bregctl test facility \
-  --runtime-config /srv/registry/runtime-test.yaml \
-  --credentials /srv/registry/schema-test-credentials.yaml \
-  --output /srv/registry/schema-test-receipt.json
-```
-
-```text
-Fixture run passed. 1 journey.
-  profile              production
-  registry revision    sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158
-  schema fingerprint   sha256:99bc1da109508fdab4a69c0d0dc6c00efa0cd1c5cff05d4f81ca1460be91ff74
-  successful journeys  register-facility
-  receipt sha256       33a29c7dfdb50ccee78033963d1beaa1cf4939c0a2d4dc77097bd3c9988fef6b
-  receipt bytes        755
-```
-
-`test` leaves its objects in the schema-test database, and a second run refuses with
-`schema-test database is not clean`. Drop and recreate that database before every run. A token that
-has expired fails a step as `the fixture request could not be constructed`; mint fresh tokens and
-rerun.
-
-`package` builds the BReg deployment package from the candidate and binds it to the receipt:
-
-```sh
-bregctl package facility \
-  --test-receipt /srv/registry/schema-test-receipt.json \
-  --output /var/lib/breg/build-1
-```
-
-```text
-Sealed and published a deployment package.
-  profile            production
-  package digest     sha256:ae245974f8da79cd441669fbe0e2461ceb26e216cd1f7f25a7240fd131d20fee
-  registry revision  sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158
-  package files      28
-```
-
-The package directory is `build-1/package`. `package` refuses a receipt taken for other sources,
-and refuses an output directory that already holds a package, so give each candidate its own build
-directory. Never edit files inside a published package; build another one.
+   Use `--posture development` only for laptop packages with placeholder `canonicalBaseIri`. Promote
+   the exact `build-1/package` directory across environments, changing only `runtime.yaml`.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, CheckArgs, TestArgs, PackageArgs;
     crates/registry-bregctl/src/test_lifecycle.rs; crates/registry-bregctl/src/package_lifecycle.rs;
-    crates/registry-breg/src/postgres/schema.rs, the schema-test cleanliness refusal;
-    crates/registry-breg/src/fixtures.rs, authenticate_exact(). */}
+    crates/registry-breg/src/postgres/schema.rs; crates/registry-breg/src/fixtures.rs. */}
 
 ## Activate and serve
 
-Rehearse the activation with the migration credential. `plan` makes every check `apply` makes,
-under the same lock, and changes nothing:
+Rehearse activation under the migration credential with `plan` (read-only), apply with `--initial`
+for a database that has never had a package, and inspect the ledger with `status`:
 
 ```sh
 bregctl plan --runtime-config /etc/breg/runtime.yaml --package /var/lib/breg/build-1/package
-```
-
-```text
-Planned the first activation on this registry; nothing was changed. Run `bregctl apply --initial --package DIR` to activate it.
-  activation                initial
-  package digest            sha256:ae245974f8da79cd441669fbe0e2461ceb26e216cd1f7f25a7240fd131d20fee
-  database id               registry-main
-  registry revision         sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158
-  schema fingerprint        sha256:9c1d55e0f6b0a3f2d7e84c6b1a0f3e5d2c7b9a8e6f4d3c2b1a0e9f8d7c6b5a43
-  applies unattended        no
-  role mode                 split
-  plan kind                 initial
-  change count              0
-  reviewed migration count  0
-  checks passed             migration-role, runtime-write-authority, prerequisites, uninitialized-database
-
-  needs a person because
-  breg.unattended.initial-activation (activation): the database has no active package; its first activation is a person's decision
-```
-
-Use `--posture` to declare the deployment posture when you run
-`plan`, `apply`, `status` or `doctor`. Use `bregctl package --posture development` to build a
-laptop package with a placeholder `canonicalBaseIri`.
-
-The first activation records the database's posture. Startup, plan and apply
-refuse a mismatch with that posture. Reconciliation also refuses a
-posture that differs from the failed apply's recorded posture.
-{/* Evidence: crates/registry-breg/tests/postgres_migration.rs, real_postgres_reconcile_refuses_a_different_posture. */}
-
-Status reads the posture from the database state and exits 1 with
-`platform.activation.posture-mismatch` if it differs from the declaration.
-Databases activated before posture was recorded read as production.
-Use a fresh database and apply the package in the other posture if you
-need to switch.
-
-Doctor reports the mismatch as a finding. Startup refuses the database in
-the declared posture even if doctor exits 0. Doctor includes the finding
-alongside a maintenance refusal or a later dependency refusal.
-
-Successful development plans and applies list the development settings found
-in the runtime file and the selected package. If the selected `--package`
-directory cannot be verified while the runtime file has posture refusals,
-the package diagnostic points to the command arguments.
-
-{/* Evidence: crates/registry-bregctl/tests/cli.rs, startup_operators_report_runtime_and_selected_package_posture_together, posture_refusal_points_to_the_explicit_package_argument. */}
-{/* Evidence: crates/registry-bregctl/tests/cli/posture.rs, opposite_activation_posture_refuses_planning_and_apply_and_reports_findings, status_refuses_the_state_posture_when_the_ledger_disagrees, doctor_reports_maintenance_and_the_recorded_posture, development_plan_and_initial_apply_report_the_relaxed_custody. */}
-
-Then activate. `--initial` is for the first package in a database that has never had one:
-
-```sh
 bregctl apply --initial --runtime-config /etc/breg/runtime.yaml --package /var/lib/breg/build-1/package
-```
-
-```text
-Activated the first package on this registry.
-  activation          initial
-  package digest      sha256:ae245974f8da79cd441669fbe0e2461ceb26e216cd1f7f25a7240fd131d20fee
-  schema fingerprint  sha256:99bc1da109508fdab4a69c0d0dc6c00efa0cd1c5cff05d4f81ca1460be91ff74
-  activation id       41f33802-b5f2-4bec-94e0-1d8272839c03
-```
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, PlanArgs, PlanSuccessReport, ApplySuccessReport;
-    crates/registry-bregctl/src/apply_lifecycle.rs; crates/registry-breg/src/migration.rs. */}
-
-### Read the activation ledger
-
-`status` reads the ledger without taking the lock:
-
-```sh
 bregctl status --runtime-config /etc/breg/runtime.yaml
 ```
 
-```text
-The database runs its active package and is ready.
-  package id             facility-registry
-  database id            facility-registry-db
-  active package digest  sha256:ae245974f8da79cd441669fbe0e2461ceb26e216cd1f7f25a7240fd131d20fee
-  activation id          41f33802-b5f2-4bec-94e0-1d8272839c03
-  registry revision      sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158
-  role mode              split
-  schema fingerprint     sha256:99bc1da109508fdab4a69c0d0dc6c00efa0cd1c5cff05d4f81ca1460be91ff74
-  maintenance status     ready
+First activation pins the database's deployment posture in `registry_internal.registry_migrations`
+(databases predating posture tracking read as production). Startup, `plan`, `apply`, `reconcile`,
+and `status` refuse a different posture (`platform.activation.posture-mismatch`). Switching
+postures requires a fresh database. Each activation writes a ledger row recording package and
+predecessor digests, registry revision, role mode, backup bindings, and hashed
+`--operator-reference`, audited as `breg-activation-audit/v1`. In split-role mode, the runtime role
+cannot write the ledger or schema (a single-role deployment catches mistakes only, not credential
+misuse).
 
-  activation 1
-  activation id      41f33802-b5f2-4bec-94e0-1d8272839c03
-  package digest     sha256:ae245974f8da79cd441669fbe0e2461ceb26e216cd1f7f25a7240fd131d20fee
-  registry revision  sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158
-  plan kind          initial
-  migration kind     compiled-additive
-  outcome            applied
-  role mode          split
-  started at         2026-10-17T11:31:02.621523Z
-  applied at         2026-10-17T11:31:24.938465Z
-```
+Two catalogue rules apply on upgrades:
 
-Each later activation adds an entry with its own outcome.
+- Row-security drift: `apply` drops obsolete compiled policies, but refuses unexpected policies or
+  compiled policies edited in place while keeping their definition comment. To repair a tampered
+  policy without editing managed tables, clear its comment (`COMMENT ON POLICY name ON table IS
+  NULL,`) and re-apply the exact target package.
+- Reference-lifecycle constraints: active Records can reference only active targets, and
+  tombstoning a referenced target fails with `409 mutation.conflict` (no automatic cascade,
+  self-references are allowed). Upgrading a pre-v0.47.0 package requires a fresh database. For
+  supported in-place upgrades adding reference-lifecycle constraints, rehearse against a restored
+  copy first and schedule a maintenance window: the upgrade rewrites reference source tables and
+  takes `ACCESS EXCLUSIVE` locks during `FORCE ROW LEVEL SECURITY` validation (if a reviewed
+  activation fails mid-way, follow
+  [Recover a failed activation](../breg-changes/#recover-a-failed-activation)). For v0.53.0/v0.54.0
+  retained state, see
+  [upgrade guidance](../advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550).
 
-{/* Evidence: crates/registry-bregctl/src/lib.rs, StatusArgs, StatusReport. */}
+{/* Evidence: crates/registry-bregctl/src/lib.rs, PlanArgs, ApplyArgs, StatusArgs;
+    crates/registry-bregctl/src/apply_lifecycle.rs; crates/registry-breg/src/migration.rs;
+    crates/registry-breg/src/postgres/migration_ledger.rs;
+    crates/registry-breg/tests/postgres_migration.rs; crates/registry-bregctl/tests/cli/posture.rs;
+    crates/registry-breg/src/generated_ddl.rs, COMMENT ON POLICY, REFERENCE_LIFECYCLE_COLUMN;
+    crates/registry-breg/tests/postgres_package/reference_upgrade.rs. */}
 
 ### Check every dependency
 
-`verify` checks the package files against their sums and, when set, `package.expectedDigest`, and re-derives
-every generated artifact, without opening the database:
+Verify package sums and re-derived artifacts offline, then run `doctor` to test all 10 runtime
+dependencies without binding the listener (production refuses `allowInsecureHttp: true`,
+PostgreSQL advisories do not change exit status, while posture mismatches still block startup):
 
 ```sh
 bregctl verify --runtime-config /etc/breg/runtime.yaml
-```
-
-```text
-Verified the package against the runtime it is bound to.
-  assurance            runtime-bound
-  package digest       sha256:ae245974f8da79cd441669fbe0e2461ceb26e216cd1f7f25a7240fd131d20fee
-  registry id          facility-registry
-  registry version     0.1.0
-  registry revision    sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158
-```
-
-To move an active v0.53.0 or v0.54.0 package to v0.55.0, follow
-[Retain BReg state when upgrading to v0.55.0](../advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550).
-
-`doctor` opens every startup dependency without binding the listener, stops at the first one that
-refuses, and otherwise lists them all, then its advisories. PostgreSQL
-advisories leave the exit status unchanged. Production refuses
-`allowInsecureHttp: true` in any issuer entry of the runtime file.
-
-```sh
 bregctl doctor --runtime-config /etc/breg/runtime.yaml
 ```
 
-```text
-10 dependency checks passed.
-  runtimeConfig        pass
-  package              pass
-  database             pass
-  audit                pass
-  cursor               pass
-  authentication.oidc  pass
-  destinations.hooks   pass
-  reviewBindings       pass
-  authentication       pass
-  fieldEncryption      pass
-  roleMode             split
+See [Monitor and recover](../breg-monitor/) for `doctor` advisories and refusal codes.
 
-Advisories:
-  information  postgres.connections.budget
-    one replica's runtime pool takes at most half of the connections PostgreSQL leaves
-    for ordinary roles
-    poolMaxSize                   4
-    maxConnections                100
-    superuserReservedConnections  3
-    reservedConnections           0
-    usableConnections             97
-  information  postgres.pg-stat-statements.unavailable
-    pg_stat_statements is not installed in this database, so per-statement timings are
-    unavailable when diagnosing load
-```
-
-[Monitor and recover](../breg-monitor/) explains each advisory and every refusal code `doctor` can
-print.
-
-{/* Evidence: crates/registry-bregctl/src/doctor.rs, CHECKED_DEPENDENCIES and the role mode line;
-    crates/registry-breg/src/package.rs, rederive(). */}
+{/* Evidence: crates/registry-bregctl/src/doctor.rs; crates/registry-breg/src/package.rs, rederive(). */}
 
 ### Start serving
 
@@ -766,246 +389,48 @@ print.
 bregctl serve --runtime-config /etc/breg/runtime.yaml --posture production
 ```
 
-`bregctl serve` passes the resolved posture to `breg`. The `bregctl mcp`
-and `bregctl review` wrappers pass the declaration from `--posture` or
-`REGISTRY_STACK_POSTURE` to their `check` and `serve` commands.
-{/* Evidence: crates/registry-bregctl/tests/supporting_services.rs, service_wrappers_forward_the_resolved_posture. */}
+Omitting `--posture` and `REGISTRY_STACK_POSTURE` defaults to production (if both are set, they
+must agree). `bregctl serve`, `bregctl mcp`, and `bregctl review` forward the resolved posture. Use
+one posture across the stack: production refuses development task-grant, Evidence, Review, data,
+and statistics peers, and requires Vault Transit rather than local signing key files.
 
-{/* Evidence: crates/registry-bregctl/tests/serve.rs unmanaged_serve_preserves_runtime_arguments_streams_process_and_exit. */}
-
-When you omit a declaration, BReg starts in production. For local development,
-declare development with `REGISTRY_STACK_POSTURE=development` or
-`--posture development`. When both
-declarations are present they must agree. Startup logs the posture and its
-source, counts development settings, and names each one by diagnostic code and
-configuration pointer. Startup checks that the package is active and logs the
-role mode it serves in. If production refuses development settings, the
-startup report lists findings from the runtime file and the verified package.
-{/* Evidence: crates/registry-breg/tests/postgres_field_encryption.rs, local_file_data_key_is_bound_during_apply_and_prepares_ready. */}
-
-Use one posture across a stack. In production, BReg refuses development
-task-grant, Evidence and Review peers. The `bregctl` data import, export,
-run recovery and statistics commands report development-peer refusals in production. If Render or Evidence signs
-using a local key file, run
-the stack in development. Use Transit for production signing.
-
-{/* Evidence: crates/registry-platform-httputil/src/lib.rs PeerPolicy;
-    crates/registry-breg/src/runtime_config.rs declared_posture_selects_task_grant_peer_policy, review_client_respects_the_runtime_posture;
-    crates/registry-breg/tests/postgres_action_evidence.rs real_evidence_service_resolves_exact_selector_and_commits_verified_postgres_result;
-    crates/registry-bregctl/src/data_lifecycle.rs export_http_refuses_a_development_peer_in_production, ingestion_and_statistics_commands_apply_the_declared_peer_policy. */}
-
-Check readiness before admitting traffic:
+Verify readiness before sending traffic:
 
 ```sh
 curl -fsS http://127.0.0.1:8080/ready
 ```
 
-The successful response includes `status: ready`, `posture` and
-`developmentSettings`. Each selected development setting includes a code and
-configuration pointer.
+`GET /ready` returns `status: ready`, `posture`, and `developmentSettings`. `GET /health` checks
+liveness only. Neither endpoint reflects background workers: when a worker stops, `breg` exits
+with status 1, so run it under a restarting supervisor and monitor workers via
+[Watch the background workers](../breg-monitor/#watch-the-background-workers).
 
-`GET /health` reports liveness only. Neither `/health` nor `/ready` reflects the background
-workers that deliver webhooks and advance reviews: when one stops, `breg` exits with status 1, so
-run it under a supervisor that restarts it.
-[Watch the background workers](../breg-monitor/#watch-the-background-workers) covers what to alert
-on.
-
-{/* Evidence: crates/registry-breg/src/api/mod.rs, the /health and /ready routes;
-    crates/registry-breg/src/startup.rs, ActivePackageMismatch, SupervisedTask, finish_prepared_server(). */}
-
-### Ledger rules and migration authority
-
-Each activation, the initial one included, is one row in `registry_internal.registry_migrations`, keyed by a UUID activation id and ordered by apply order.
-A row names the package digest, the predecessor package digest, the registry revision, the plan kind (`initial` or `successor`), the role mode, any backups a destructive migration was bound to, and the keyed hash of `--operator-reference`.
-`apply` accepts a successor only when its predecessor digest is the active package, and refuses the active package again and any older package.
-The migration credential authorises an activation, and every activation is audited as `breg-activation-audit/v1`.
-With separate migration and runtime roles, the runtime role cannot write the ledger, so it cannot change which package the runtime serves.
-With one role for both, the ledger check catches mistakes but not someone holding that credential.
-
-Authoring and migration authority are separate.
-An author or coding agent can edit configuration, inspect a diff, and run checks, and those commands cannot obtain the production migration credential.
-A runtime configuration without that credential is refused before initial production control-plane state or DDL is created.
-One package is the unit you promote: plan and apply the same package directory, with the same package digest and registry revision, in each environment.
-Only the runtime file's `identity` and database values differ.
-
-The first successor on a database with the legacy 1,024-statement ledger bound widens that constraint when maintenance begins.
-This engine catalog change remains if a later precondition or migration step fails.
-Correct the cause and retry the exact pinned target; if it cannot complete and reconciliation reports `unresolvable`, restore the pre-activation backup.
-A role change re-applies the active package and leaves the ledger bound as that package declares it.
-
-{/* Evidence: crates/registry-breg/src/postgres/migration_ledger.rs, MAX_MIGRATION_ARTIFACTS;
-    crates/registry-breg/src/migration.rs, apply_verified_package() and MigrationError::AlreadyActive;
-    crates/registry-bregctl/src/lib.rs, ApplyArgs and PlanArgs. */}
-
-{/* TODO[evidence]: the legacy 1,024-statement ledger widening and the single-role ledger limitation have no located test. */}
-
-### Row-security policies and catalog drift
-
-Removing or narrowing an access profile removes its obsolete compiled row-security policies during apply.
-Activation still requires the exact candidate catalog, and unexpected policies remain catalog drift that BReg does not delete.
-A compiled policy whose expression was altered in place while it kept its definition comment is also refused as drift, and the activation fails.
-Apply keeps a policy whose comment matches, so it does not repair one.
-A database administrator recovers by clearing that policy's comment and applying the exact target package again, which replaces the policy with its compiled definition:
-
-```sql
-COMMENT ON POLICY name ON table IS NULL;
-```
-
-Do not edit managed tables to make a retry pass.
-
-{/* Evidence: crates/registry-breg/src/generated_ddl.rs, COMMENT ON POLICY. */}
-
-{/* TODO[evidence]: the in-place policy alteration refusal and the comment-clearing recovery have no located test. */}
-
-### Resolve signing keys
-
-OIDC key resolution is deployment configuration, not governed package content.
-If an issuer entry omits `jwksSource`, BReg uses discovery.
-Name the key set location directly with `type: uri` and an `https` `uri` (plain `http` only on an IPv4 loopback host), which the verifier fetches and refreshes the way it does a discovered key set.
-Or pin a static document through a protected secret reference:
-
-```yaml
-authentication:
-  oidc:
-    issuers:
-      main:
-        jwksSource:
-          type: static
-          documentRef: secret:file/oidc-jwks
-```
-
-The static document must be a bounded, duplicate-free set of public keys that matches the configured algorithm, signature use, verification operation, key identifier policy, and key shape.
-BReg resolves it once when the verifier is constructed, so rotation requires a reviewed configuration change and a process restart.
-
-{/* Evidence: crates/registry-breg/src/runtime_config.rs, OidcJwksSource::from_block(). */}
-
-### Verify Session call contexts
-
-Configure `authentication.callContext` when Registry Session signs the party a person selected, or when an access profile grants `mandateChecks`.
-If any profile grants `mandateChecks` without it, `bregctl check <project> --runtime-config <file>` and startup refuse the configuration with `breg.runtime.mandate-checks-without-call-context` at `/authentication/callContext`.
-
-1. Follow [Configure call context signing](../../configure/session/#configure-call-context-signing) to export Session's public key set.
-   Mount only the public output under `secretProviders.file.root`.
-2. Add the block under `authentication`, beside `oidc`:
-
-   ```yaml
-   authentication:
-     callContext:
-       trustDomain: https://session.example.test
-       jwksSource:
-         type: static
-         documentRef: secret:file/session-context-jwks
-   ```
-
-   Set `trustDomain` to Session's public origin. Only `static` is supported.
-   The fields follow the [Session verification keys](../../reference/documents-configuration/#session-verification-keys) of the Document Store.
-3. Restart `breg`. `bregctl check` does not read the key set. Startup does.
-   If startup refuses `/authentication/callContext/jwksSource/documentRef`, check file access and the exported set.
-
-BReg reads the key set once at startup and never refreshes it.
-For a planned rotation, export the next key with a fresh `kid`.
-Combine the current and next public keys in one JWKS `keys` array.
-Mount it and restart every BReg instance before switching Session to the next signer.
-
-When the Document Store asks this register to check a mandate, both verify the same signed context.
-Mount the combined set and restart every Document Store instance too.
-Switch Session to the next signer only once both services trust the next public key.
-If the register missed the rotation, it answers the Document Store with `400 call-context.invalid`.
-The Document Store then returns `503 mandate.unavailable` with `register-rejected-request` in its log.
-For `400 call-context.invalid` after rotation, restore the combined set and restart any instance that missed it.
-
-Keep the previous key until every context it signed has expired.
-Allow for the 60-second lifetime and 30 seconds of clock leeway.
-Then mount the next set alone and restart each verifier again.
-See [Verify Session call contexts](../documents/#verify-session-call-contexts) for the Document Store side.
-
-{/* Evidence: crates/registry-breg/src/runtime_config.rs, call_context_verifier, check_mandate_checks, runtime_stand_in;
-    crates/registry-breg/src/startup.rs, with_call_context_verifier;
-    crates/registry-breg/src/auth.rs, invalid_context;
-    crates/registry-breg/src/api/mandate_checks.rs, verify_forwarded_token_at;
-    crates/registry-breg/tests/runtime_config.rs, check_refuses_mandate_checks_without_a_call_context_key,
-    call_context_loads_the_mounted_session_key_set_only_at_startup,
-    call_context_without_mandate_grants_allows_distinct_audiences_and_a_deferred_origin;
-    crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
-    crates/registry-platform-oidc/src/mandate.rs, RegisterRejectedRequest. */}
-
-### Set the log level
-
-The top-level `logLevel` accepts `error`, `warn`, or `info` and defaults to `info`.
-The `BREG_LOG` environment variable overrides the authored value for process-local operation.
-An unknown value in either source refuses startup, and neither source accepts filter directives or enables dependency logging.
-The generated JSON Schema for runtime files documents bounded defaults for operational tuning while keeping package, database, authority, role, and secret-reference fields explicit, so you can use it for editor validation.
-
-{/* Evidence: crates/registry-breg/src/main.rs, BREG_LOG;
-    crates/registry-breg/src/runtime_config.rs, the log_level field and the BREG_LOG override;
-    crates/registry-breg/tests/startup_http.rs. */}
-
-### Plan the reference-lifecycle upgrade window
-
-An active Record can reference only an active target Record.
-Create and patch, including batch and import writes, refuse a missing or tombstoned target.
-Tombstoning a target refuses while another active Record references it, even when that referencing Record is outside the caller's read permissions.
-These refusals use the generic `409 mutation.conflict` response and disclose no referencing Record IDs or values.
-Action and Proposal target admission continues to require its independently granted current authority.
-A writer authorised to submit a known target ID can still infer whether that target is lifecycle-eligible from success versus conflict, even without target read authority.
-The conflict does not distinguish a missing target from a tombstoned one or disclose target fields.
-
-Clear an optional reference, point it at an active replacement, or tombstone the referencing Record before you tombstone its target.
-Tombstoned Records and retained history keep their original reference IDs.
-A self-reference does not prevent tombstoning that same Record; active references from other Records do.
-There is no automatic cascade or clearing of references.
-
-The PostgreSQL reference-lifecycle constraints first shipped in v0.43.0. That release adopted them in place with a successor built from the deployed package as `--baseline-package`.
-The v0.47.0 upgrade requires a fresh database for packages built before v0.47.0. Rebuild the package with the release you are deploying and run `bregctl apply --package DIR --initial`.
-For the retained-package limitation in v0.54.0, see [BReg deployments with retained state](../advanced/upgrade-and-retire/#breg-deployments-with-retained-state).
-For a supported in-place upgrade that adds the reference-lifecycle constraints, use the `bregctl` from the release you will deploy to build the successor.
-Pass the running deployment's active package as `--baseline-package`.
-Use `bregctl plan` to check the activation prerequisites.
-Before live maintenance, apply that successor to a representative restored-data copy to validate existing links.
-If that apply finds an active Record that references a tombstoned target, repair its reference or tombstone that Record through the current package, refresh the restored-data copy, and repeat the validation before you activate the successor in production.
-
-Plan a maintenance window for this upgrade.
-Adding the stored generated lifecycle column rewrites each reference source table.
-Adding the target's unique lifecycle key and temporarily changing `FORCE ROW LEVEL SECURITY` on the source and target take `ACCESS EXCLUSIVE` locks, and PostgreSQL holds the locks from the force changes while it validates existing links.
-An additive activation runs its compiler DDL, runtime grants, and exact target catalog verification in one transaction, so a validation or fingerprint refusal rolls that DDL back.
-Maintenance still pins the exact target for recovery, and the check runs during apply, not in a successor `plan` before maintenance.
-A reviewed activation commits compiler and authored steps at durable checkpoints.
-A later reference validation refusal leaves those earlier checkpoints in place and pins maintenance as failed, so follow the exact-target retry, reconciliation, or backup-restore procedure in [Change an active registry](../breg-changes/#recover-a-failed-activation).
-
-{/* Evidence: crates/registry-breg/src/generated_ddl.rs, REFERENCE_LIFECYCLE_COLUMN;
-    crates/registry-breg/tests/postgres_package/reference_upgrade.rs, reference_lifecycle_column_exists;
-    release/notes/v0.43.0.md, BReg active references and packages;
-    release/notes/v0.47.0.md, Compatibility and upgrade. */}
-
-{/* TODO[evidence]: the 409 mutation.conflict refusal for tombstoning a referenced target and for create or patch against a tombstoned target has no located test in the files searched. */}
+{/* Evidence: crates/registry-bregctl/tests/serve.rs;
+    crates/registry-bregctl/tests/supporting_services.rs;
+    crates/registry-breg/src/api/mod.rs; crates/registry-breg/src/startup.rs;
+    crates/registry-platform-httputil/src/lib.rs, PeerPolicy;
+    crates/registry-bregctl/src/data_lifecycle.rs. */}
 
 ## Operate Record timers
 
-Projects that grant Record timers add an operator surface for inspecting, pausing, resuming, and
-retrying timer work. It uses the runtime configuration and its companion audit journal, not the
-migration credential used for package activation. Read [Schedule Actions with Record timers](../../configure/breg-record-timers/) before upgrading an active Registry or changing timer state. It covers the package compatibility step, live status and pagination limits, audit recovery, replicas, and restores.
+Projects granting Record timers add an operator surface using the runtime configuration and
+companion audit journal (not the migration credential). Read
+[Schedule Actions with Record timers](../../configure/breg-record-timers/) before upgrading an
+active registry or changing timer state.
 
 {/* Evidence: crates/registry-breg/src/timer_operator.rs, TimerOperatorService::from_runtime_config(). */}
 
 ## Serve the container image
 
-The image runs `breg --runtime-config /etc/breg/runtime.yaml` as the non-root user UID 65532,
-exposes port 8080, and carries the matching `bregctl` at `/usr/local/bin/bregctl`. It has no shell,
-no writable directory, and no health check of its own.
+`ghcr.io/registrystack/breg:<tag>` runs `breg --runtime-config /etc/breg/runtime.yaml` as UID
+65532 on port 8080, includes matching `/usr/local/bin/bregctl`, and carries no shell or health
+check. Write a container `runtime.yaml` updating `listener.bind` (`0.0.0.0:8080`),
+`secretProviders.file.root` (`/etc/breg/secrets`), `package.root` (`/var/lib/breg/package`), and
+database hostnames.
 
-The container serves only a package that activation already recorded. Write a second runtime file
-for it, changing exactly four things from the host's: `listener.bind` (to `0.0.0.0:8080`),
-`secretProviders.file.root` (to `/etc/breg/secrets`), `package.root` (to `/var/lib/breg/package`),
-and the database host name in the connection URLs, because the container mounts its own paths and
-reaches the database over its own network.
-
-UID 65532 must own the secrets directory, every secret file in it, and the audit directory, with
-mode `0700` on each directory. The mounted package need only be readable by it.
-
-Startup refuses the runtime file unless it and every directory above it, as the container sees
-them, are owned by root or the runtime user (UID 65532 in the images) and not writable by group or
-others. A symbolic link anywhere in the path is refused. The mount below places one file under
-directories the image owns, so only the file itself needs changing:
+UID 65532 must own the runtime file (or root, not group/world-writable, no symlinks anywhere in the
+path), the secrets directory (`0700`) and secret files, and the audit directory (`0700`, startup
+refuses root- or host-owned audit files):
 
 ```sh
 chown 65532:65532 /srv/registry/container/runtime.yaml
@@ -1016,12 +441,7 @@ install -d -m 0700 -o 65532 -g 65532 /var/log/breg
 chown -R 65532:65532 /var/log/breg
 ```
 
-Startup refuses an audit directory or audit file owned by anyone else, including a directory Docker
-created as root for a missing mount and one a host-run `breg` or `bregctl` left behind. Once the
-container owns `/var/log/breg` and the runtime file, a host-run `bregctl` is refused them in turn,
-so plan and apply [from the image](#activate-from-the-image).
-
-Then mount the inputs read-only and the audit directory writable:
+Mount config, package, and secrets read-only and audit writable, pinning `BREG_IMAGE` by digest:
 
 ```sh
 docker run --restart on-failure \
@@ -1033,22 +453,16 @@ docker run --restart on-failure \
   "$BREG_IMAGE"
 ```
 
-`BREG_IMAGE` is the image digest from the release manifest. Run `bregctl verify` and
-`bregctl doctor` from the image against this exact runtime file before you rely on its
-`GET /ready`. A fault that recurs on every start makes the container restart repeatedly; the
-restart policy's backoff bounds how often.
+Run `bregctl verify` and `bregctl doctor` from the image before relying on `/ready`.
 
-{/* Evidence: release/docker/Dockerfile.breg; crates/registry-breg/src/runtime_config.rs,
-    ListenerConfig; crates/registry-platform-config/src/secrets.rs, judge_file();
-    crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path(),
-    require_trusted_ownership();
-    crates/registry-platform-audit/src/writer.rs, validate_directory(), validate_active_metadata(). */}
+{/* Evidence: release/docker/Dockerfile.breg; crates/registry-breg/src/runtime_config.rs;
+    crates/registry-platform-config/src/secrets.rs; crates/registry-platform-config/src/loader.rs;
+    crates/registry-platform-audit/src/writer.rs. */}
 
 ### Activate from the image
 
-You can plan, apply, and read the ledger from the same image you serve, without installing
-`bregctl` on an operator host. Override the entrypoint and pass the arguments
-[Activate and serve](#activate-and-serve) uses, with the container's paths:
+Run `plan`, `apply`, and `status` from the same image by overriding the entrypoint and mounting a
+separate migration-secrets directory (never mount migration secrets into the serving container):
 
 ```sh
 docker run --rm \
@@ -1061,34 +475,19 @@ docker run --rm \
   plan --runtime-config /etc/breg/runtime.yaml --package /var/lib/breg/package
 ```
 
-Run `apply` and `status` the same way. These commands connect with the migration credential, so
-mount a secret directory that holds it, and keep that credential out of the serving container's
-secret directory. Give UID 65532 that directory and its files the same way as the serving
-container's. `apply` writes audit entries beside `audit.path`, which is why the audit directory is
-writable here too.
+Kubernetes is outside the verified deployment profile: default ConfigMap and Secret mounts expose
+symlinks that startup refuses for the runtime file (secret files accept Kubernetes symlink chains
+only under the [secret file rule](../../security/hardening-checklist/#secret-files)).
 
-Kubernetes is outside the verified deployment profile. A ConfigMap or Secret volume mounted the
-default way presents each key as a symbolic link, which the runtime refuses for the runtime file.
-Secret files accept the link chain Kubernetes writes under the
-[secret file rule](../../security/hardening-checklist/#secret-files), which gives the volume
-settings that rule needs.
-
-{/* Evidence: release/docker/Dockerfile.breg, the bregctl install line and the breg ENTRYPOINT;
-    crates/registry-breg/src/audit.rs, RegistryAudit::open_companion();
-    crates/registry-platform-config/src/loader.rs, reject_symlink_components();
-    release/READINESS.md, the deployment profile item. */}
+{/* Evidence: release/docker/Dockerfile.breg; crates/registry-breg/src/audit.rs;
+    crates/registry-platform-config/src/loader.rs; release/READINESS.md. */}
 
 ## Next
 
-- [Monitor and recover](../breg-monitor/) to size PostgreSQL, rotate keys, scrape metrics, and
-  read refusal codes.
-- [Bind webhook receivers](../breg-webhooks/) when the project declares events; activation
-  refuses until every destination is bound.
-- [Change an active registry](../breg-changes/) for successor packages, blocked Proposals, and
-  turning on field encryption over existing data.
-- [Retain, erase, and audit](../breg-retention/) for history erasure and the audit journal.
-- [Operate Record timers](../../configure/breg-record-timers/) when a project grants autonomous Record-controlled Actions.
-- [Publish a statistical series](../../configure/breg-statistics/) when the project declares
-  datasets.
-- [Harden a production deployment](../../security/hardening-checklist/) for the controls around
-  the listener, the secret root, and the migration credential.
+- [Monitor and recover](../breg-monitor/)
+- [Bind webhook receivers](../breg-webhooks/)
+- [Change an active registry](../breg-changes/)
+- [Retain, erase, and audit](../breg-retention/)
+- [Operate Record timers](../../configure/breg-record-timers/)
+- [Publish a statistical series](../../configure/breg-statistics/)
+- [Harden a production deployment](../../security/hardening-checklist/)

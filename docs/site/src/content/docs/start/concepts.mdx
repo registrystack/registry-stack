@@ -1,6 +1,6 @@
 ---
 title: How the products fit together
-description: The model every Registry Stack product shares, what you define, what runs, what a product owns, what none of them owns, how they compose, which product serves which exchange, and where the stack sits beside an exchange layer.
+description: How Registry Stack products separate configuration, authority, data ownership, and cross-product calls.
 status: current
 owner: registry-docs
 source_repos:
@@ -11,109 +11,61 @@ locale: en
 standards_referenced: []
 ---
 
-Every Registry Stack product follows the same model. Learn it once and each product's pages read
-as a variation on it.
+Registry Stack products are built to stand alone and keep clear boundaries between them.
+You adopt only the products you need, and each one keeps its own deployment contract.
 
-## What you define
+## What you define and run
 
-A product reads a project you keep in version control: YAML files and, for some products, small
-Rhai scripts. For Base Registry Engine that project declares
-[Record types](../../reference/glossary/#record-type), [Actions](../../reference/glossary/#action),
-and [access profiles](../../reference/glossary/#access-profile). For Registry Evidence it declares
-the questions the gateway may answer and the sources it reads. For Registry Casework it is a
-[ReviewPolicy](../../reference/glossary/#review-policy).
+You describe your records, questions, policies, or templates in version-controlled configuration files instead of hard-coding domain rules into the services.
+No runtime ships a built-in domain model.
+A licence, a facility, or a residence region exists only because your configuration declares it.
 
-No product has a built-in business model. A vehicle, a licence, or a residence region is
-something your project declares, never something the runtime knows about.
-
-{/* Evidence: README.md, "What It Includes"; AGENTS.md, product list. */}
-
-## What runs
-
-Each product has its own deployment contract, and every one of them is optional. Most run as their
-own service. Registry Manifest is a command-line tool. Before a service opens its listener, its tooling checks, tests, and packages the
-project offline, and the service refuses a package that fails those checks. An institution with a
-registry already in production adds one product beside it; an institution without one starts from
-a Base Registry Engine project.
+Most products run as independent HTTP services, while Registry Manifest is a command-line tool and Registry Render also runs offline.
+Where a service loads a compiled or packaged project, its CLI checks the files offline and the service refuses a package that fails verification.
 
 {/* Evidence: README.md, "What It Includes"; AGENTS.md, "Registry Stack Agent Guidance". */}
 
 ## What a product owns
 
-A product owns its own state, its [audit journal](../../reference/glossary/#audit-journal), and
-the decision about who may call its API. Registry Discovery is the exception: it serves a public,
-read-only index and keeps no journal. Base Registry Engine owns records, revision history, and
-[Proposals](../../reference/glossary/#proposal). Registry Evidence owns the
-[assertion](../../reference/glossary/#assertion) it signs and the
-[minimum disclosure](../../reference/glossary/#minimum-disclosure) it holds to.
-Registry Casework owns review decisions and the
-[ReviewResult](../../reference/glossary/#review-result). Registry Scheduling owns its capacity
-ledger. Each product with protected calls decides every one under its own access rules and
-records its authorisation decisions.
+Each service keeps its own storage (if it needs one) and makes its own access decisions on protected routes.
+Services with protected APIs write their own [audit journal](../../reference/glossary/#audit-journal).
+Registry Discovery serves a public, read-only index with no journal, and Registry Render stores no database or rendered files.
+For example, Base Registry Engine (BReg) owns records, history, and [Proposals](../../reference/glossary/#proposal), and Registry Evidence owns its signed [assertions](../../reference/glossary/#assertion) and [minimum disclosure](../../reference/glossary/#minimum-disclosure).
+Registry Casework owns review decisions, and Registry Scheduling owns its capacity ledger.
 
 ## What no product owns
 
-Legal authority, data ownership, eligibility, and institutional approval stay with the responsible
-institutions. A signed assertion states what a source held at one moment; whether that is enough
-for a decision is the relying party's call. A review result records what reviewers decided; what
-happens next stays with the producer that asked for the review.
+Legal authority, data ownership, eligibility, payment policy, provider contracts, and institutional approval stay with the responsible institutions.
+A signed assertion states what a source held at one moment.
+The relying party decides whether that fact satisfies its rule.
+A [ReviewResult](../../reference/glossary/#review-result) records what reviewers decided, while the calling system decides what happens next.
 
-No maintained product is a payment product, and none has an operation specific to payments.
-Payment policy and provider contracts stay with the institution. A Registry Coordinator workflow
-step can send one configured POST command to a provider through the generic
-[`external.command/v1`](../../configure/coordinator/) operation. When the provider answers 429 or 503,
-Coordinator can repeat the command with the same `Idempotency-Key`, within the step's attempt limit
-and the run's deadline.
+Registry Adapter's optional payment host and Registry Coordinator's payment operations coordinate collections and disbursements against BReg records, yet no product moves money.
+Neither grants callers authority to assert financial facts.
 
 {/* Evidence: AGENTS.md, "Registry Stack Agent Guidance"; products/casework/README.md;
-    crates/registry-coordinator/src/operations.rs, operation_catalog;
-    crates/registry-coordinator/src/external_http.rs, external.command/v1. */}
+    products/adapter/README.md;
+    crates/registry-coordinator/src/operations.rs, RequestCollection, RequestDisbursement. */}
 
 ## How products compose
 
-Products compose over their public APIs, and none inherits another's permissions. Registry Evidence
-may read a Base Registry Engine route as a source with its own credentials and gains none
-of that route's authorisation. Casework may show reviewers a Base Registry Engine Proposal, and
-the registry still decides whether to apply it. Scheduling may publish bookable supply for work
-another product governs, and that product gains no say over Scheduling's ledger. No product writes
-to another product's database.
+Products compose only over their public HTTP APIs, and no product inherits another product's authority.
+Evidence reads a BReg route under its own credentials.
+Casework shows reviewers a BReg Proposal while BReg still decides whether to apply it.
+No product writes to another product's database.
 
-{/* Evidence: AGENTS.md, "The products compose without merging their boundaries" and the
-    Scheduling, Messaging, and Coordinator paragraphs. */}
-
-## Which product serves which exchange
-
-The products serve these exchanges with another institution, another system, or a person.
-The table does not list every exchange that a product serves.
-
-| Exchange | Product | What the product does |
-| --- | --- | --- |
-| Another institution needs one fact about your records | [Registry Evidence](../../explanation/how-evidence-works/) | Signs an answer to one predefined question, with only the outputs its assertion definition declares and not the record |
-| A partner reads or changes your records | [Base Registry Engine](../../explanation/configuration-defined-registry/) | Serves a record API and decides every call under your access profiles |
-| You need a fact from an institution that runs Registry Evidence | [Registry Evidence, with your application as the caller](../../tutorials/request-evidence-from-an-application/) | Returns a signed answer that your application verifies and keeps |
-| You load data from another system | [Registry Adapter ingestion job](../../configure/adapter-jobs/) | Reads bounded source pages and delivers a reviewed projection to a destination |
-| A standard or a national system fixes the API you must serve | [Registry Adapter facade](../../configure/adapter/) | Serves a declared API by translating each request to the source system |
-| A person carries the proof themselves | [Evidence with OID4VCI delivery](../../configure/evidence-oid4vci/) | Delivers a holder-bound credential to the person's wallet |
-
-The job host that runs an Adapter ingestion job, `adapter-job`, is not in a numbered release.
-You [build it from source](../../operate/adapter/#build-the-job-host).
-
-{/* Evidence: crates/registry-evidence/src/runtime.rs;
-    crates/registry-breg/src/access.rs;
-    products/adapter/README.md, adapter-job;
-    crates/registry-adapter-engine/src/effective_contract.rs, EffectiveContract;
-    docs/site/src/content/docs/configure/evidence-oid4vci.mdx, OID4VCI;
-    docs/site/src/data/cli-reference.yaml, source_build_only_binaries. */}
+{/* Evidence: AGENTS.md, "The products compose without merging their boundaries". */}
 
 ## Where the stack sits
 
-Where a country already runs an exchange layer or integration bus, such as X-Road or a
-GovStack-style exchange, Registry Stack sits behind it. It adds the registry-facing surface behind
-that layer; it does not implement the exchange layer or claim conformance to it.
+Where a country already runs an exchange layer or integration bus, such as X-Road or a GovStack-style exchange, Registry Stack sits behind it.
+It provides the registry-facing services behind that layer without implementing or claiming conformance to the exchange layer.
 
 {/* Evidence: README.md, "What It Includes"; AGENTS.md, "Registry Stack Agent Guidance". */}
 
 ## Next
 
+- [Choose a product](../../)
+- [Four ways to adopt Registry Stack](../adopt/)
 - [Glossary](../../reference/glossary/)
-- [Architecture](../../explanation/architecture/) for how the services are deployed together
+- [Architecture](../../explanation/architecture/) for how the services deploy together

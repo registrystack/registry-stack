@@ -12,122 +12,73 @@ locale: en
 standards_referenced: []
 ---
 
-Registry Stack HTTP products own their error contracts. Use the product reference that matches the
-service you call instead of assuming codes or response shapes carry across products.
-
-Use the owning route contract to decide whether an operation completed, was refused, or has an
-unknown outcome.
-A shared envelope does not change a product's authorisation, concealed existence, or retry semantics.
+Each Registry Stack product owns its own HTTP error vocabulary.
+Use the product's API reference to decide whether a call succeeded, was refused, or has an unknown outcome.
+A shared problem envelope never changes a product's authorisation, concealment, or retry rules.
 
 ## Problem envelope
 
-The common RFC 9457 response is `application/problem+json` with six fields:
+The common RFC 9457 error response is `application/problem+json` with `Cache-Control: no-store` and six fixed members:
 
 | Field | Contract |
 | --- | --- |
-| `type` | Absolute opaque problem URI owned by the product. Never dereference it to authorise recovery. |
+| `type` | Product-owned opaque problem URI. Never dereference it to authorise recovery. |
 | `title` | Fixed safe category text. |
-| `status` | Integer equal to the HTTP status. |
-| `detail` | Fixed safe guidance, with no submitted or source values. |
-| `code` | At most 128 ASCII bytes in two or more dot-separated segments. Each segment starts with a lowercase letter and contains lowercase letters, digits, or hyphens. |
-| `traceId` | Canonical nonzero 32 lowercase hexadecimal characters, equal to the trace in the response `traceparent`. |
+| `status` | Integer matching the HTTP status code. |
+| `detail` | Fixed safe guidance with no submitted or source values. |
+| `code` | Up to 128 ASCII bytes of two or more dot-separated lowercase kebab-case segments. |
+| `traceId` | Canonical nonzero 32 lowercase hex characters matching the response `traceparent`. |
 
-The shared HTTP security crate supplies the problem body, the trace context, and the strict client problem document.
-The server replaces malformed or repeated trace input and never reflects `tracestate`.
-A product may create a fresh response trace.
-Problems use `Cache-Control: no-store`.
+Servers replace malformed or repeated inbound `traceparent` headers and never echo `tracestate`.
+Product-defined extensions (such as field paths or Render/Casework validation metadata) must stay structurally bounded and value-free.
+Clients reject duplicate members, oversized bodies, invalid known members, and undeclared extensions.
 
 {/* Evidence: crates/registry-platform-httpsec/src/server.rs ProblemBody, TraceContext;
     crates/registry-platform-httpsec/src/client.rs ProblemDocument. */}
 
-Extensions must be explicitly defined, structurally bounded, and safe.
-A field path may name declared structure, never a record identifier or submitted value.
-Render's bounded pointer list and Casework's validation metadata remain product contracts.
-Clients reject duplicate members, excessive bytes, and invalid known members.
-A closed client rejects extensions unless its owning contract explicitly accepts them; sharing the core envelope does not widen it.
-
-{/* Evidence: crates/registry-platform-httpsec/src/client.rs ProblemDocument. */}
-
 ### Discovery and Render
 
-Discovery preserves its problem type URIs and adds the codes `request.invalid`, `request.not-found`, `request.result-bound-exceeded`, and `service.unavailable`, a fixed `detail`, and `traceId`.
-Its indeterminate 503 carries no guessed retry interval.
-Discovery clients require a string `title`, and the server can reword it freely.
-The document's `status` must match the HTTP status.
-For a known `type`, the HTTP status must match that type and a supplied known `code` must match the same problem.
-Legacy documents may omit `code`.
-A valid future Discovery type or a valid future code under a known type yields an unrecognized Problem with its HTTP status, type, and supplied code.
-Future types must use the Discovery problem URI prefix and a lowercase kebab-case suffix of at most 128 ASCII characters.
-Future codes may contain one or more dot-separated lowercase kebab-case segments, with at most 128 ASCII characters total.
+Discovery keeps its own problem URIs and codes (`request.invalid`, `request.not-found`, `request.result-bound-exceeded`, `service.unavailable`), fixed `detail`, and `traceId` (indeterminate `503` omits `Retry-After`, legacy bodies may omit `code`, native clients cap problem bodies at 4 KiB).
+Future Discovery types (same URI prefix, ASCII kebab-case suffix of at most 128 characters) and future codes classify as unrecognised problems with explicit `problemType` and optional `code` (omitted from default formatting).
+Native clients classify Discovery problems even without trace correlation, while TypeScript requires correlation on known types and whenever an unrecognised problem supplies a trace field.
+Persisted selections require explicit local acceptance before use.
 
-Rust, Node.js, and Python classify the Problem even if trace data is missing, malformed, or mismatched.
-For an unrecognized Problem, they retain a trace ID when the body's `traceId` matches a valid response `traceparent`.
-TypeScript requires this correlation for a known type and whenever a Problem with an unfamiliar type supplies either trace field.
-The native clients bound the problem body at 4 KiB.
-
-Structured errors discard the server's `title` and `detail`.
-Read unfamiliar identifiers explicitly from Rust's `UnrecognizedProblem` fields, Node.js's `problemType` and `code`, or Python's `problem_type` and `code`.
-Rust Debug, Node.js default inspection and JSON serialization, and Python's string and repr output omit these identifiers.
-Read the optional native trace with Rust's `trace_id()`, Node.js's `traceId`, or Python's `trace_id`.
-In TypeScript, read the identifiers from the structured `problem`.
-The transport error's explicit `raw` accessor exposes the original response bytes.
-
-Persisted selections have a closed shape and require explicit local acceptance before use.
+Render uses the same envelope with `render.<reason>` codes under `https://render.registrystack.org/problems`, including `401 render.unauthorized` in place of `authentication.refused`.
 
 {/* Evidence: crates/registry-discovery-client/src/client.rs problem_from_response(), strict_decode();
     crates/registry-discovery-client/src/selection.rs accept_service_selection();
     crates/registry-discovery/src/openapi.rs request.result-bound-exceeded;
-    clients/typescript/generate.ts matchesTrace();
-    clients/typescript/core.ts raw. */}
-
-Render uses the same core with its own vocabulary and extensions.
-Its `code` values are `render.<reason>`, and its type base is its own released `https://render.registrystack.org/problems`.
-That vocabulary includes `render.unauthorized` for invalid credentials, in place of `authentication.refused`.
-
-{/* Evidence: crates/registry-render/src/problem.rs render.unauthorized, render.timestamp-failed. */}
+    clients/typescript/generate.ts matchesTrace(); clients/typescript/core.ts raw;
+    crates/registry-render/src/problem.rs render.unauthorized, render.timestamp-failed. */}
 
 ## Deliberate response exceptions
 
-Casework `GET /v1/review-requests/{requestId}/result` returns a bodyless 202 for pending, 404 for concealed or unknown, and 410 for expired.
-The shared Review client maps these states without requiring a problem body.
-A result still must match the persisted accepted request, policy, subject, and submission digest.
+- **Casework results:** `GET /v1/review-requests/{requestId}/result` returns bodyless `202` (pending), `404` (concealed or unknown), and `410` (expired).
+- **Scheduling concealment:** missing and denied appointments return the same public outcome.
+- **Authentication:** invalid credentials return `401 authentication.refused` across products (except Render's `401 render.unauthorized`). Profile refusals keep `403` or concealment, and verifier outages return `503`. Internal stage diagnostics never leak into public details.
 
-{/* Evidence: crates/registry-casework/src/http.rs /v1/review-requests/{request_id}/result. */}
-
-Scheduling returns the same public appointment outcome when the appointment is missing or denied.
-Keep that concealment when presenting or classifying a failure.
-Its readiness route follows its own deployment health contract.
-
-Invalid credentials use a generic 401 `authentication.refused`, except Render, whose own vocabulary answers 401 `render.unauthorized`.
-Profile or route authority failures keep the product's documented 403 or concealment; a verifier outage keeps its documented 503.
-Internal stage diagnostics do not become public error details.
-
-{/* Evidence: crates/registry-adapter-core/src/problem.rs AUTHENTICATION_REFUSED_PROBLEM;
+{/* Evidence: crates/registry-casework/src/http.rs /v1/review-requests/{request_id}/result;
+    crates/registry-adapter-core/src/problem.rs AUTHENTICATION_REFUSED_PROBLEM;
     crates/registry-render/src/problem.rs render.unauthorized. */}
 
 ## Upstream failures and readiness
 
-An upstream that answered badly (an unusable, malformed, or contract-violating response) is 502.
-An upstream or a local dependency that is unavailable (unreachable, timed out, circuit open, store down) is 503.
-Adapter `adapter.upstream.unmapped` and Render `render.timestamp-failed` are 502; Evidence `source.unavailable` is 503.
+An unusable or contract-violating upstream response returns `502` (for example Adapter `adapter.upstream.unmapped` and Render `render.timestamp-failed`).
+An unreachable, timed-out, or unavailable upstream or local dependency returns `503` (for example Evidence `source.unavailable`).
+
+`/ready` returns `200` when ready and `503` when not, with no source-data probes:
+
+- **Default body (optional):** `{"status":"ready"}` or `{"status":"not-ready"}`.
+- **Base Registry Engine (BReg):** `503` returns a `runtime.not-ready` problem body.
+- **Evidence OID4VCI:** `503` returns `{"status":"not_ready"}`.
+- **Casework and Scheduling:** `200` returns JSON with `status: ready`, `posture`, and `developmentSettings` (`/health` returns `{"status":"ok"}`).
+- **Coordinator:** `200` returns `{"ready":true,"status":"ready"}` and `503` returns `{"ready":false}`.
+- **Messaging and Documents:** `200` has no body, and `503` returns a `service.unavailable` problem with `Retry-After`.
 
 {/* Evidence: crates/registry-adapter-core/src/problem.rs adapter.upstream.unmapped;
     crates/registry-render/src/problem.rs render.timestamp-failed;
-    crates/registry-breg-client/src/error.rs source.unavailable. */}
-
-`/ready` answers 200 when the instance can serve and 503 when it cannot.
-The body is optional.
-When present it is `{"status":"ready"}` or `{"status":"not-ready"}`, and it may add per-dependency members that use the same two status words.
-Readiness carries no source-data probes.
-These products differ:
-
-- Base Registry Engine (BReg) answers 503 with a problem body (`runtime.not-ready`).
-- OID4VCI answers 503 with `{"status":"not_ready"}`.
-- Casework and Scheduling answer readiness with HTTP 200 and JSON containing `status: ready`, `posture` and `developmentSettings`. Their `/health` answers `{"status":"ok"}`.
-- Coordinator answers 200 with `{"ready":true,"status":"ready"}` and 503 with `{"ready":false}`.
-- Messaging and Documents answer 200 without a body, and 503 with a `service.unavailable` problem body and a `Retry-After` header.
-
-{/* Evidence: crates/registry-breg/src/problem.rs RuntimeNotReady;
+    crates/registry-breg-client/src/error.rs source.unavailable;
+    crates/registry-breg/src/problem.rs RuntimeNotReady;
     crates/registry-evidence-oid4vci/src/service.rs not_ready;
     crates/registry-platform-httputil/src/probe.rs READY_BODY;
     crates/registry-casework/src/http.rs ready;
@@ -139,126 +90,66 @@ These products differ:
 
 ## Idempotency and retries
 
-Use a caller-owned key, and keep the original body, headers, and accepted binding when reconciling an uncertain mutation.
-Reusing a key with another request is 409 `idempotency.key-reused` from BReg, Casework, Coordinator, Messaging, and Scheduling.
-Classify a 409 by the product that returned it.
+- **Same-key recovery:** keep the caller-owned `Idempotency-Key`, body, headers, and binding when reconciling an uncertain mutation. Reusing a key with a different request returns `409 idempotency.key-reused` across BReg, Casework, Coordinator, Messaging, and Scheduling. `idempotency.key-invalid` reports a malformed key.
+- **Key length:** 128 bytes is portable across products. BReg and Coordinator accept up to 256 bytes (never treat 129 to 256 bytes as invalid on those routes).
+- **`Retry-After`:** sent only when a useful wait is known (such as Messaging rate/quota refusals). Omitted on indeterminate outages (for example Evidence `503 source.unavailable`). A `Retry-After` header never authorises a fresh key for an uncertain write. See [same-key client retries](../client-api/#unknown-outcomes-and-the-same-key-retry).
+- **Pagination:** BReg, Casework, Scheduling, and Coordinator use `limit` and `cursor`, and clients never auto-paginate.
 
-{/* Evidence: crates/registry-coordinator/src/problem.rs IDEMPOTENCY_KEY_REUSED_PROBLEM;
+{/* Evidence: crates/registry-coordinator/src/problem.rs IDEMPOTENCY_KEY_REUSED_PROBLEM, IDEMPOTENCY_KEY_INVALID_PROBLEM;
     crates/registry-casework/src/problem.rs IDEMPOTENCY_KEY_REUSED_PROBLEM;
-    crates/registry-breg/src/artifacts.rs idempotency.key-reused. */}
-{/* TODO[evidence]: Messaging and Scheduling 409 `idempotency.key-reused` anchors were not located. */}
-
-A key of 128 bytes is portable guidance, not a replacement for route limits.
-BReg and Coordinator keep their existing 256-byte bounds; Casework, Scheduling, and Messaging keep their owning limits.
-`idempotency.key-invalid` means a missing or invalid key under that route's rules.
-Never classify a valid key of 129 to 256 bytes on BReg or Coordinator as invalid for portability.
-
-{/* Evidence: crates/registry-breg/src/idempotency.rs MAX_IDEMPOTENCY_KEY_BYTES;
-    crates/registry-coordinator/src/problem.rs IDEMPOTENCY_KEY_INVALID_PROBLEM. */}
-
-`Retry-After` appears only when the server knows a useful interval.
-Messaging rate and quota refusals supply bounded waits; Casework polling and readiness use their owning response contracts.
-Evidence `503 source.unavailable` omits `Retry-After` when upstream recovery time is unknown, while meaningful rate-limit hints remain.
-Source-data reachability does not decide Evidence `/ready`: an instance with healthy required dependencies can remain ready during a source-data outage.
-No data-endpoint probes are added to readiness.
-
-An indeterminate outage, a deterministic non-retryable failure, or a readiness contract without a known interval need not carry it.
-Clients preserve absent, invalid, and bounded interval states; waiting remains a caller decision.
-A header never authorises a fresh-key repeat of an uncertain mutation.
-Client retry rules are in the client crates' documentation.
-
-{/* TODO[evidence]: the `Retry-After` and no-source-probe readiness claims are carried from the source; no single test anchors them. */}
-
-BReg, Casework, Scheduling and Coordinator use `limit` and `cursor` on paginated list routes.
-SDKs expose each actual contract and do not automatically follow continuations.
-
-{/* Evidence: crates/registry-breg/src/api/metadata.rs cursor. */}
-{/* TODO[evidence]: Casework, Scheduling, and Coordinator `limit` and `cursor` pagination anchors were not located. */}
+    crates/registry-breg/src/artifacts.rs idempotency.key-reused;
+    crates/registry-breg/src/idempotency.rs MAX_IDEMPOTENCY_KEY_BYTES;
+    crates/registry-breg/src/api/metadata.rs cursor. */}
+{/* TODO[evidence]: Messaging and Scheduling 409 `idempotency.key-reused`, `Retry-After`, no-source-probe readiness, and Casework/Scheduling/Coordinator `limit`/`cursor` anchors were not located in a single test. */}
 
 ## Product problem contracts
 
-## Registry Evidence
-
-[Registry Evidence problem types](../evidence-problems/) is the maintained reference for the
-Gateway's closed problem set. The runtime-owned generator reproduces its committed schema and
-OpenAPI artifacts under CI.
-
-## Evidence OID4VCI supporting service
-
-The OID4VCI delivery service has its own protocol error vocabulary in the
-[committed OpenAPI artifact](https://github.com/registrystack/registry-stack/blob/main/products/evidence/generated/registry-evidence-oid4vci.openapi.json).
-A request the web framework refuses before the protocol handler runs, for a malformed body, an
-oversize body, or an unsupported content type, is answered in the same JSON error shape as the
-service's own refusals. A request over its rate budget is answered `429` with `Retry-After`.
-
-## Evidence OID4VP supporting service
-
-The OpenID4VP verifier answers wallets with the OAuth error shape and no description, and answers
-callers with problem responses defined in its
-[committed OpenAPI artifact](https://github.com/registrystack/registry-stack/blob/main/products/evidence/generated/registry-evidence-oid4vp.openapi.json).
-A session that failed because the wallet reported an error carries one `failureCategory` from a
-closed set; a refusal for a spent budget or a full presentation store is `503` or `429` with
-`Retry-After`.
+- **Registry Evidence:** [Registry Evidence errors and problems](../evidence-problems/) holds the closed Gateway problem set.
+  The OID4VCI supporting service defines its protocol errors in [`registry-evidence-oid4vci.openapi.json`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/generated/registry-evidence-oid4vci.openapi.json) (`429` carries `Retry-After`, and pre-handler framework rejections share the same JSON shape).
+  The OpenID4VP verifier answers wallets with OAuth errors (no description) and callers with problems in [`registry-evidence-oid4vp.openapi.json`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/generated/registry-evidence-oid4vp.openapi.json) (`failureCategory` on wallet errors, and `429`/`503` with `Retry-After` on budget or store exhaustion).
+- **Other products:** see [BReg problem documents](../breg-api/#problem-documents), [Casework API](../apis/registry-casework/#problems), [Coordinator API](../apis/registry-coordinator/#problem-documents-and-codes), [Document Store API](../apis/registry-documents/#errors-and-current-limits), [Messaging API](../apis/registry-messaging/#problem-codes), and [Scheduling API](../apis/registry-scheduling/#problem-codes).
+- **Retired Relay codes:** Registry Relay was retired in v0.39.0 (see the [Relay retirement decision](../../decisions/registry-relay-retirement-2026-10-03/)).
 
 ## Secret file codes
 
-A secret file the runtime refuses carries one of these `platform.secret-file.*` codes. The text
-names the failed check and never a path, a reference, or a value. A product's own refusal keeps its
-product code and repeats the check's text and fix. A process that declares the development posture
-loads a file for `world-readable`, `group-access`, and `mode-bits`, and logs the code in the
-`error_code` field of one warning per check. The [secret file rule](../../security/hardening-checklist/#secret-files)
-states what each check accepts.
+Refused secret files carry one of these value-free `platform.secret-file.*` codes (development posture warns and loads on `world-readable`, `group-access`, and `mode-bits`).
+See the [secret file rule](../../security/hardening-checklist/#secret-files) for accepted permissions.
 
 | Code | Meaning | Fix |
 | --- | --- | --- |
-| `platform.secret-file.link-leaves-root` | The secret file is reached through a link that leaves `secretProviders.file.root`. | Put the file under `secretProviders.file.root`, or use a relative link without `..` that stays below it. |
-| `platform.secret-file.too-many-links` | The secret file is reached through more than 8 links. | Point the name at the file, or at a chain of at most 8 links below `secretProviders.file.root`. |
-| `platform.secret-file.cannot-open` | The runtime user cannot open the secret file. | Make the file readable by the runtime user: mode `0400` or `0600` owned by that user, or `0440` owned by root with the runtime user's group. On Kubernetes, set the secret volume's `defaultMode` to `0440` and the pod's `securityContext.fsGroup` to the runtime user's group. |
-| `platform.secret-file.not-regular` | The secret file is not a regular file. | Point the name at a regular file, not a directory, device, socket or pipe. |
-| `platform.secret-file.hard-linked` | The secret file has more than one hard link. | Replace it with a copy that has one link. |
-| `platform.secret-file.owner` | The secret file is owned by neither the runtime user nor root. | Give it to the runtime user with mode `0400` or `0600`, or to root with mode `0440` and the runtime user's group. |
-| `platform.secret-file.world-writable` | Users outside the file's owner and group can write the secret file. | Remove all access for others (`chmod o-rwx`). |
-| `platform.secret-file.world-readable` | Users outside the file's owner and group can read the secret file. | Remove access for others: mode `0400` or `0600` for a file the runtime user owns, `0440` for a root-owned file. On Kubernetes, set the secret volume's `defaultMode` to `0440` and the pod's `securityContext.fsGroup` to the runtime user's group. |
-| `platform.secret-file.group-access` | The secret file's group has access the rule does not allow. | Use mode `0400` or `0600` for a file the runtime user owns. Group read is accepted only on a root-owned file (`0440` or `0640`) read by a non-root runtime. |
-| `platform.secret-file.mode-bits` | The secret file has an execute, setuid, setgid or sticky bit, or its owner cannot read it. | Set mode `0400` or `0600`. |
+| `platform.secret-file.link-leaves-root` | Symlink escapes `secretProviders.file.root`. | Move the file under `secretProviders.file.root` or use a relative link inside it. |
+| `platform.secret-file.too-many-links` | Chain exceeds 8 symlinks. | Point at the file or a chain of at most 8 links under the root. |
+| `platform.secret-file.cannot-open` | Runtime user cannot open file. | Set `0400`/`0600` owned by runtime user, or `0440` owned by root with runtime group (Kubernetes: `defaultMode: 0440` and `fsGroup`). |
+| `platform.secret-file.not-regular` | Target is not a regular file. | Point at a regular file, not a directory, socket, device, or pipe. |
+| `platform.secret-file.hard-linked` | More than one hard link. | Replace with a single-link copy. |
+| `platform.secret-file.owner` | Owned by neither runtime user nor root. | Change owner to runtime user (`0400`/`0600`) or root (`0440` with runtime group). |
+| `platform.secret-file.world-writable` | World-writable permissions set. | Run `chmod o-rwx`. |
+| `platform.secret-file.world-readable` | World-readable permissions set. | Set `0400`/`0600` (runtime owner) or `0440` (root owner, runtime group). |
+| `platform.secret-file.group-access` | Disallowed group permissions. | Use `0400`/`0600` for runtime-owned files (group read `0440`/`0640` is allowed only on root-owned files). |
+| `platform.secret-file.mode-bits` | Execute/setuid/setgid/sticky bit set, or owner unreadable. | Set mode `0400` or `0600`. |
 
 ## Provision secret codes
 
-When a `provision` tool cannot read a database member's secret or public document, it reports
-one of these `platform.provision.*` codes at the member's pointer: `/database/runtimeUrlRef`,
-`/database/migrationUrlRef` or `/database/caBundleRef`, or under `/store` for
-`adapterctl job provision`. A refusal to set up the secret providers carries the same code at
-`/secretProviders`, except in `bregctl`, which reports it as a refused runtime file. Every provision
-tool uses the same code for the same member refusal. The message names
-the member and the reason, never a reference or a value, and `suggestedAction` names the fix once.
+Database `provision` tools report these value-free `platform.provision.*` codes at `/database/runtimeUrlRef`, `/database/migrationUrlRef`, `/database/caBundleRef`, `/store/*` (`adapterctl job provision`), or `/secretProviders` (except `bregctl`, which refuses the runtime file).
+CA bundles ignore non-certificate text, leading BOMs, and non-certificate PEM blocks in both print and apply modes.
 
 | Code | Meaning |
 | --- | --- |
-| `platform.provision.secret-reference-invalid` | The member is not an exact `secret:env/NAME` or `secret:file/name` reference. |
-| `platform.provision.secret-provider-disabled` | The reference names a provider the runtime file does not enable. |
-| `platform.provision.secret-providers-invalid` | The secret provider configuration is invalid. |
-| `platform.provision.secret-unavailable` | No readable secret of that name exists under the configured provider. |
-| `platform.provision.secret-file-unsafe` | The secret file fails a [secret file check](#secret-file-codes); the message names its `platform.secret-file.*` code. |
-| `platform.provision.public-document-unsafe` | The CA bundle's file fails a public-document check; the message names its `platform.secret-file.*` code. |
-| `platform.provision.public-document-private-key` | The CA bundle holds a PEM private key block. |
-| `platform.provision.secret-unreadable` | The secret could not be read. |
-| `platform.provision.secret-value-invalid` | The secret or CA bundle is empty, larger than 64 KiB, or holds a NUL byte, or a URL secret is not UTF-8 text. |
-| `platform.provision.ca-bundle-no-certificate` | The CA bundle holds no PEM certificate. |
-| `platform.provision.ca-bundle-invalid-pem` | A PEM block in the CA bundle is not valid. |
-| `platform.provision.ca-bundle-unusable-certificate` | A certificate in the CA bundle cannot be used as a trusted root. |
-
-A `provision` tool reads the CA bundle's certificates as the runtime does, in print mode as well as
-apply mode. Text outside the certificate blocks is ignored in any encoding, a leading byte-order
-mark is skipped, and blocks that are not certificates are skipped.
-
-## Retired Relay codes
-
-Registry Relay and its problem-code catalogue were retired in Registry Stack 0.39.0. Existing
-integrations can use the immutable 0.38.0 documentation while planning a replacement. See the
-[Relay retirement decision](../../decisions/registry-relay-retirement-2026-10-03/).
+| `platform.provision.secret-reference-invalid` | Not an exact `secret:env/NAME` or `secret:file/name` reference. |
+| `platform.provision.secret-provider-disabled` | Referenced provider is not enabled in the runtime file. |
+| `platform.provision.secret-providers-invalid` | Invalid `secretProviders` configuration. |
+| `platform.provision.secret-unavailable` | Secret name not found under configured provider. |
+| `platform.provision.secret-file-unsafe` | Fails a [secret file check](#secret-file-codes). |
+| `platform.provision.public-document-unsafe` | CA bundle fails a public-document file check. |
+| `platform.provision.public-document-private-key` | CA bundle contains a PEM private key block. |
+| `platform.provision.secret-unreadable` | Secret could not be read. |
+| `platform.provision.secret-value-invalid` | Empty, over 64 KiB, contains NUL, or non-UTF-8 URL secret. |
+| `platform.provision.ca-bundle-no-certificate` | CA bundle contains no PEM certificate. |
+| `platform.provision.ca-bundle-invalid-pem` | Malformed PEM block in CA bundle. |
+| `platform.provision.ca-bundle-unusable-certificate` | Certificate cannot be used as a trusted root. |
 
 ## Next
 
-- [Request an access token from your own code](../../configure/request-an-access-token/)
+- [Request an access token](../../configure/request-an-access-token/)
 - [Receive signed deliveries](../delivery-signing/)
-- [Registry Evidence errors and problems reference](../evidence-problems/)
+- [Registry Evidence errors and problems](../evidence-problems/)

@@ -14,276 +14,118 @@ standards_referenced: []
 import ConfigurationReference from '../../../components/ConfigurationReference.astro';
 import reference from '../../../data/generated/breg-configuration.json';
 
-Run `breg-mcp` and `breg-review` beside your Base Registry Engine (BReg) so a citizen can ask a
-chat host, for example an AI assistant, to read their own Record and prepare a change to it. The
-citizen then submits that change on a review page you host. You need a registry project with a
-proposal-mode Action, an issuer that exchanges tokens and carries task grants, and a TLS proxy.
+Run `breg-mcp` and `breg-review` beside Base Registry Engine (BReg) so a signed-in citizen can use
+a chat host to read their own Record and draft a Proposal ("application"), then sign in on your
+hosted review page to inspect and submit it. Both services are
+[experimental](../../reference/api-stability/#experimental-surfaces) and ship without a task
+authority (your deployment supplies one).
 
 ## What the two services do
 
-`breg-mcp` is a Model Context Protocol (MCP) gateway. A chat host calls it at `/mcp` with a token
-issued for one signed-in citizen. The gateway reads that citizen's Record and starts or edits a
-Proposal draft, which its tools call an application. `breg-review` is a server-rendered page where
-the citizen signs in, compares the draft with their Record, and submits it.
+`breg-mcp` serves MCP revision `2026-07-28` over Streamable HTTP at `/mcp` (tools only: no
+resources, prompts, sampling, or admin). Neither service adds registry semantics: BReg enforces all
+disclosure and write rules, and the two services run with separate credentials so no single process
+can both draft and submit.
 
-The gateway advertises MCP revision `2026-07-28` and serves Streamable HTTP with `tools/list`, `tools/call`, and protected-resource metadata.
-It advertises tools only: no resources, prompts, sampling, or model-host administration.
-Its tested surface is not a compatibility certification for every chat host or every protocol revision the SDK recognises.
-
-{/* Evidence: crates/registry-mcp-edge/src/compatibility_tests/server.rs initialization_pins_the_locked_sdk_protocol_version;
-    crates/registry-mcp-edge/src/handler.rs enable_tools */}
-
-Neither service adds registry semantics: BReg decides what the citizen may see or change, under the
-access profile each service names. The two run with separate credentials, so no process can both
-prepare a change and submit it.
-
-Both services ship in releases as an
-[experimental surface](../../reference/api-stability/#experimental-surfaces): they stay outside
-the compatibility promise and may change in any minor release. Neither provides the task authority
-that issues the citizen's grants, so your deployment integrates its own (see
-[An issuer and a task authority](#an-issuer-and-a-task-authority)).
-
-| Tool | What it does |
+| Tool | Purpose |
 |---|---|
-| `describe_service` | Returns the configured name, description, and disclosure |
-| `get_my_details` | Returns the citizen's own Record |
-| `start_application` | Starts a draft, keyed by a `startAttemptId` UUID |
-| `list_applications` | Lists the citizen's applications, a page at a time |
-| `update_application` | Edits a draft at an `expectedRevision`, with 1 to 64 patch operations |
+| `describe_service` | Configured name, description, and disclosure |
+| `get_my_details` | Citizen's own Record |
+| `start_application` | Starts a draft keyed by a `startAttemptId` UUID (reuse on retry, new ID opens another draft) |
+| `list_applications` | Paginated list of the citizen's applications |
+| `update_application` | Edits a draft at `expectedRevision` (1 to 64 patch ops) |
 | `prepare_review` | Returns the draft and its `reviewUrl` |
-| `get_application_status` | Returns the application's `status` |
+| `get_application_status` | Returns `status` (`draft`, `submitted`, `applied`, `rejected`, `cancelled`) |
 
-Each input schema offers only the fields the gateway's access profile may write, and never the
-target input. Registry text comes back labelled as data, never as instructions.
+Input schemas expose only writable fields (never the target input) and label registry text as data.
+Smuggled target/unwritable fields fail with `invalid-arguments` before contacting BReg, unresolved
+citizen records fail with `record-not-resolved`, foreign/changed targets return `not-found`, stale
+revisions return `stale-application`, submitted drafts return `application-not-editable`, and no
+submit/cancel/apply tool exists. `breg-review` re-reads the draft and target under the citizen's
+own human token before rendering and again at submit.
 
-A chat host that reaches past that split gets these results:
+{/* Evidence: crates/registry-mcp-edge/src/compatibility_tests/server.rs;
+    crates/registry-breg-mcp/src/tools.rs; crates/registry-breg-mcp/src/gateway.rs;
+    crates/registry-breg-review/src/pages.rs; crates/registry-breg-mcp/clippy.toml. */}
 
-| The chat host tries to | Result |
-|---|---|
-| Pass the target input, or a field it may not write | `invalid-arguments`, before any call to BReg |
-| Start when BReg returns no single Record for the citizen | `record-not-resolved`; nothing is created |
-| Reach an application the citizen does not own, or whose target is no longer theirs | `not-found` |
-| Edit with an outdated `expectedRevision` | `stale-application` |
-| Edit after submission | `application-not-editable` |
-| Submit, cancel, or apply | No tool exists, and the gateway's profile holds no such operation |
+## Prerequisites: BReg project, issuer, and task authority
 
-`status` reads `draft` until the citizen submits, then `submitted`, then `applied`, `rejected`, or
-`cancelled` as the Action's review and application settings decide.
+1. BReg project: declare a Record type with an unwritable `owner` field, a Proposal-mode Action
+   whose **only** record-reference input is that target (extra reference inputs or hiding the
+   target from `readableInputs` make `breg-mcp` refuse the contract), a `citizen-agent` profile
+   with `actorKind: agent`, `requesterClients`, `requiredPurposes`, `taskGrant.sourceIssuer`,
+   owner row boundaries, `start`, and Proposal `get`/`list`/`edit` (no direct Record writes, no
+   `submit`/`cancel`/`apply`), and a separate `citizen-review` `actorKind: human` profile adding
+   `submit` and `cancel`. See [Actions and Proposals](../breg-actions/#proposals) and
+   [Control access](../breg-access/).
 
-The review page re-reads the draft and its target under the citizen's token before it shows the
-form and at submit. An unreadable target gets the same 404 as a missing draft, and a changed draft
-is shown again with a notice.
+   ```yaml
+   accessProfiles:
+     citizen-agent:
+       principalClaim: sub
+       actorKind: agent
+       requesterClients: [<gateway-exchange-client-id>]
+       requiredScopes: [address-correction:self]
+       requiredPurposes: [address-correction]
+       taskGrant:
+         sourceIssuer: https://tasks.example.com
+       permissions:
+         records:
+           - recordType: person-address
+             operations: [get, list]
+             readableFields: [address-line, locality, postal-code]
+             rowBoundaries:
+               - field: owner
+                 claim: sub
+                 operator: equals
+         actions:
+           - action: correct-address
+             operations: [start]
+             targets:
+               - recordType: person-address
+                 rowBoundaries:
+                   - field: owner
+                     claim: sub
+                     operator: equals
+         proposals:
+           - action: correct-address
+             operations: [get, list, edit]
+             party: owner
+             readableInputs: [address, new-address-line, new-locality, new-postal-code]
+             targets:
+               - recordType: person-address
+                 rowBoundaries:
+                   - field: owner
+                     claim: sub
+                     operator: equals
+   ```
 
-{/* Evidence: crates/registry-mcp-edge/src/server.rs, NeverSessionManager;
-    crates/registry-breg-mcp/src/tools.rs, start_input_schema, update_input_schema, parse_start,
-    MAXIMUM_EDITS, a_smuggled_target_argument_is_refused_before_any_call;
-    crates/registry-breg-mcp/src/gateway.rs, resolve_own, owned_application, application_summary,
-    prepare_review, REGISTRY_DATA_NOTICE, ApplicationNotEditable, StaleApplication;
-    crates/registry-breg-mcp/src/problems.rs, ToolErrorCode, ArgumentError;
-    crates/registry-breg-client/src/proposal.rs, BRegProposalState;
-    crates/registry-breg-review/src/registry.rs, load, from_client;
-    crates/registry-breg-review/src/pages.rs, review, submit;
-    crates/registry-breg-mcp/clippy.toml. */}
+2. BReg runtime: list both clients in `allowedClients`, map `<gateway-exchange-client-id>` to its
+   actor subject under `authorityClaims.trustedActors`, and configure `taskGrantStatus` pointing to
+   your task authority's `/v1/task-grants/{grantId}/status` (checked before every Proposal read or
+   write).
+3. Issuer and task authority: pre-register each chat host (`at+jwt` or `accessTokenType: JWT`, no
+   ID tokens), the gateway exchange client (`private_key_jwt`, `client_credentials` with RFC 8707
+   `resource`, RFC 8693 token exchange carrying `sub`, BReg audience, `act`, `registry_actor_kind:
+   agent`, `registry_grant_*` claims including per-Proposal `proposal:<proposal-id>` bounds, where the
+   task authority must learn started Proposal IDs and reissue the original grant on retry), and the
+   review page client (OIDC discovery, PKCE S256, `private_key_jwt`, `resource`, `registry_actor_kind:
+   human`).
 
-## What you need
+{/* Evidence: crates/registry-breg-mcp/src/contract.rs;
+    crates/registry-breg/src/auth.rs; crates/registry-breg/src/task_grant/config.rs;
+    crates/registry-mcp-edge/src/authorization.rs;
+    crates/registry-breg-mcp/tests/native_citizen.rs;
+    crates/registry-breg-review/src/signin.rs. */}
 
-### A registry project
+## Configure `breg-mcp` and `breg-review`
 
-Declare a Record type with an owner field the citizen cannot write, a proposal-mode Action whose
-reference input targets it, and two access profiles.
-The target must be the Action's only record-reference input. The gateway fills it from the
-citizen's own linked record, and any other reference input would be a record the model chooses.
-When the Action declares one, the gateway refuses the contract: it logs `registry contract refused`
-with the Action and the input, fails the tool list, and answers each tool that reads the registry with
-`service-unavailable` until the Action is changed.
+Both services (and `registry-mcp`) require absolute `--runtime-config` paths owned by root or the
+runtime user (no other-write, no group-write in production), reject unknown or duplicate keys, and
+support `${VAR}` expressions outside secret references. Posture defaults to production (`--posture
+development` or `REGISTRY_STACK_POSTURE=development` for local runs).
 
-The gateway also refuses the contract if Proposal Get hides the target input.
-Include its identifier in `readableInputs` for the Action under the agent profile's
-`permissions.proposals` so the gateway can check ownership.
-
-[Actions and Proposals](../breg-actions/#proposals) shows the Action. The gateway's agent profile
-carries a task grant:
-
-```yaml
-accessProfiles:
-  citizen-agent:
-    principalClaim: sub
-    actorKind: agent
-    requesterClients: [<gateway-exchange-client-id>]
-    requiredScopes: [address-correction:self]
-    requiredPurposes: [address-correction]
-    taskGrant:
-      sourceIssuer: https://tasks.example.com
-    permissions:
-      records:
-        - recordType: person-address
-          operations: [get, list]
-          readableFields: [address-line, locality, postal-code]
-          rowBoundaries:
-            - field: owner
-              claim: sub
-              operator: equals
-      actions:
-        - action: correct-address
-          operations: [start]
-          targets:
-            - recordType: person-address
-              rowBoundaries:
-                - field: owner
-                  claim: sub
-                  operator: equals
-      proposals:
-        - action: correct-address
-          operations: [get, list, edit]
-          party: owner
-          readableInputs: [address, new-address-line, new-locality, new-postal-code]
-          targets:
-            - recordType: person-address
-              rowBoundaries:
-                - field: owner
-                  claim: sub
-                  operator: equals
-```
-
-The citizen gateway needs Proposal Get to prepare a review and report status, so its profile
-uses `taskGrant`. A task-grant profile must name `requesterClients` and `requiredPurposes`,
-and may not write Records directly. A standing agent without a task grant can Start and edit
-its own draft. An institution may separately grant `get-review-context`, including for a
-submitted Proposal, to an exact requester client with a verified trusted actor. That agent
-profile defines source disclosure; it does not inherit the represented person's BReg
-permissions. Other submitted lifecycle operations remain refused with
-`breg.proposal.standing-agent-operation-forbidden`. Keep review-context disclosure disabled
-until the institution approves its reviewer population and field/row ceiling.
-
-The review page's profile, `citizen-review` here, uses `actorKind: human`, its own client, and no
-task grant. It adds `submit` and `cancel` on the Proposal.
-[Control access and reads](../breg-access/) explains each permission.
-
-{/* Evidence: crates/registry-breg-mcp/tests/support/citizen_project.rs, project;
-    crates/registry-breg-mcp/src/contract.rs, ContractError::ExtraReferenceInput,
-    a_second_record_reference_input_is_refused, ContractError::TargetInputUnreadable,
-    proposal_get_must_disclose_the_target_even_when_start_accepts_it;
-    crates/registry-breg/src/immediate_actions.rs, standing-agent-operation-forbidden;
-    crates/registry-breg/src/compiler.rs, task-grant-binding-required,
-    task-grant-direct-mutation-forbidden;
-    crates/registry-breg/src/api/proposals.rs, authorize. */}
-
-### The registry runtime
-
-In BReg's runtime configuration, admit both clients, trust the gateway as an actor, and name the
-task authority:
-
-```yaml
-authentication:
-  oidc:
-    issuers:
-      main:
-        issuer: https://login.example.com
-        audience: https://registry.example.com/citizen-address-correction
-        allowedClients:
-          - <gateway-exchange-client-id>
-          - <review-page-client-id>
-  authorityClaims:
-    principal: sub
-    purpose: registry_purpose
-    trustedActors:
-      <gateway-exchange-client-id>: <gateway-actor-subject>
-taskGrantStatus:
-  - sourceIssuer: https://tasks.example.com
-    baseUrl: https://tasks.example.com
-    tokenEndpoint: https://login.example.com/token
-    clientAssertionAudience: https://login.example.com
-    clientId: <registry-status-client-id>
-    privateKeyRef: secret:file/task-status-key
-    statusResource: <task-authority-resource>
-```
-
-BReg accepts a delegated token only when its `act` claim names the subject `trustedActors` maps to
-the gateway's exchange client. Before every Proposal read and change, BReg asks the
-`taskGrantStatus` authority whether the grant is still current.
-[What a token must carry](../../operate/breg/#what-a-token-must-carry) gives the rest of the token
-contract.
-
-{/* Evidence: crates/registry-breg/src/auth.rs, trusted_actors, optional_actor_subject;
-    crates/registry-breg/src/mutation.rs, check_task_authority;
-    crates/registry-breg/src/task_grant/config.rs, TaskGrantStatusRegistry;
-    crates/registry-breg/src/runtime_config.rs, InvalidTaskGrantStatus;
-    crates/registry-breg-mcp/tests/support/breg_service.rs, start_citizen. */}
-
-### An issuer and a task authority
-
-Neither service serves an authorization endpoint. Register each chat host, the gateway's exchange
-client, and the review page's client with your issuer ahead of time, each with its own key.
-
-The chat host's token is an RFC 9068 `at+jwt` by default, or `JWT` when its issuer entry sets
-`accessTokenType: JWT`. Its `aud` claim must match that entry's `audience`. ID tokens are refused
-either way.
-
-For the gateway, the issuer must support:
-
-- `private_key_jwt` authentication for the exchange client, with the issuer as assertion audience.
-- A `client_credentials` grant that honours the RFC 8707 `resource` parameter, so the actor token
-  is issued for the gateway and never for BReg.
-- RFC 8693 exchange of the chat host's token. The issued token names the citizen in `sub`, carries
-  BReg's audience, and has an `act` claim of exactly `sub`, or `sub` and `iss`.
-
-Each exchanged token also carries the task grant: `registry_grant_id`,
-`registry_grant_source_issuer`, `registry_grant_client`, `registry_grant_resource`,
-`registry_grant_exp`, `registry_grant_bounds`, `registry_approver`, `registry_purpose`,
-`registry_actor_kind` set to `agent`, and an `identity` object of 1 to 32 members. The bounds cover
-the agent profile's Record and Action permissions, plus one entry for each Proposal:
-
-```json
-{
-  "type": "breg",
-  "permissions": [
-    { "collection": "person-addresses", "operations": ["get", "list"] },
-    { "collection": "action:correct-address", "operations": ["start"] },
-    { "collection": "proposal:<proposal-id>", "operations": ["get", "list", "edit"] }
-  ]
-}
-```
-
-Whoever issues grants must therefore learn each Proposal the gateway starts and name it in that
-citizen's later grants; a Start grant gives no later Get, List, or Edit access. Neither service
-provides this task authority or provisions those grants, and token exchange alone creates no
-per-Proposal authority. The task authority answers BReg's status request at
-`/v1/task-grants/{grantId}/status`, unless `statusPath` names another route.
-
-For the review page, the issuer must offer OpenID Connect discovery, the code flow with PKCE (S256),
-`private_key_jwt` with the issuer as assertion audience, and the RFC 8707 `resource` parameter. ID
-tokens are signed with EdDSA, ES256, ES384, RS256, or PS256. The registry token carries
-`registry_actor_kind` set to `human`.
-
-{/* Evidence: crates/registry-mcp-edge/src/inbound.rs, verifier_config;
-    crates/registry-mcp-edge/src/config.rs, ResourceServerIssuerConfig;
-    crates/registry-breg-mcp/src/config.rs, AccessTokenAlgorithm;
-    crates/registry-mcp-edge/src/authorization.rs, Delegation;
-    crates/registry-mcp-edge/src/compatibility_tests/authorization.rs,
-    the_actor_token_is_requested_for_the_gateway_not_the_registry,
-    the_exchanged_token_names_the_citizen_and_the_gateway_as_actor;
-    crates/registry-breg/src/auth.rs, optional_actor_subject, bounded_identity;
-    crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames, registry_approver;
-    crates/registry-breg/src/api/mod.rs, task_grant_binding;
-    crates/registry-breg/src/api/proposals.rs, authorize;
-    crates/registry-breg/src/task_grant/config.rs, TaskGrantStatusRegistry;
-    crates/registry-breg-mcp/tests/native_citizen.rs, registry_grant_bounds;
-    crates/registry-breg-review/src/lib.rs, ID_TOKEN_ALGORITHMS;
-    crates/registry-breg-review/src/signin.rs, code_challenge_method. */}
-
-## Configure the gateway
-
-The runtime user or root must own each runtime file and its ancestors. Deny other write access
-in every posture and group write access in production.
-This rule applies to `breg-mcp`, `breg-review`, and `registry-mcp`.
-
-{/* Evidence: crates/registry-breg-mcp/src/config.rs, read_runtime;
-    crates/registry-breg-review/src/config.rs, read_runtime;
-    crates/registry-mcp/src/config.rs, read_runtime. */}
-
-`breg-mcp` reads one closed YAML document at the absolute `--runtime-config` path. It refuses
-unknown and duplicate keys, and names the replacement for a renamed one. String values accept
-`${VAR}`, `${VAR:-default}`, and `${VAR:?message}`; secret references never do.
+### Gateway runtime (`breg-mcp`)
 
 ```yaml
 apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
@@ -297,8 +139,7 @@ secretProviders:
     root: /run/secrets/breg-mcp
 resourceServer:
   resource: https://assistant.example.com/mcp
-  requiredScopes:
-    - address-correction:self
+  requiredScopes: [address-correction:self]
   issuers:
     main:
       issuer: https://login.example.com
@@ -306,16 +147,13 @@ resourceServer:
       jwksSource:
         type: uri
         uri: https://login.example.com/jwks.json
-      algorithms:
-        - ES256
-      allowedClients:
-        - <chat-host-client-id>
+      algorithms: [ES256]
+      allowedClients: [<chat-host-client-id>]
 registry:
   baseUrl: https://registry.example.com/
   accessProfile: citizen-agent
   audience: https://registry.example.com/citizen-address-correction
-  scopes:
-    - address-correction:self
+  scopes: [address-correction:self]
 exchange:
   tokenEndpoint: https://login.example.com/token
   clientId: <gateway-exchange-client-id>
@@ -344,52 +182,10 @@ rateLimits:
     burst: 100
 ```
 
-The table below gives each key. Rules that span keys or services:
-
-- `registry.audience` is BReg's audience and must differ from `resourceServer.resource`, or
-  `check` reports `breg.mcp-runtime.audience-reused`.
-- `exchange.clientId` is the client BReg's `trustedActors` names. Listing it in
-  `resourceServer.issuers.<id>.allowedClients` is refused with
-  `breg.mcp-runtime.exchange-client-admitted-inbound`.
-- Each `resourceServer.issuers.<id>` entry names a distinct `issuer`. A token is verified only by
-  the entry whose `issuer` matches its `iss` claim.
-- `registry.accessProfile` names the task-grant agent profile. `service.application.targetInput`
-  takes the input's identifier, not its API name.
-- `service.reviewBaseUrl` is the review page's `publicOrigin`. Review links take the form
-  `<reviewBaseUrl>/proposals/<applicationId>`.
-- The gateway and review service default to production. For a laptop run, start with
-  `rstack dev`, set `REGISTRY_STACK_POSTURE=development`, or pass `--posture development`.
-  Use one posture across the deployment. In production, Registry MCP's Live Adapter client
-  refuses Adapter responses marked as development.
-- Use `tlsTermination: loopback-plaintext` behind a TLS proxy on the same host.
-  Production keeps HSTS and the review page uses secure cookies with `__Host-` names.
-  Only development on a loopback listener omits HSTS.
-  Use HTTPS for `resourceServer.resource`, `resourceServer.issuers.<id>.issuer`,
-  `service.reviewBaseUrl`, the review page's `publicOrigin`, and the issuer's discovered
-  `authorization_endpoint`.
-  The review page can fetch discovery from a loopback HTTP `signIn.issuer`. In production this
-  works only when the discovery document publishes an HTTPS `authorization_endpoint`. A typical
-  local issuer publishes an HTTP one, which production refuses.
-- `resourceServer.issuers.<id>.allowInsecureHttp: true` requires development and permits plain HTTP
-  to a non-loopback issuer and to a configured JWKS URI for that entry.
-- For an explicitly configured JWKS URI, HTTPS can reach loopback and private addresses.
-  Plain HTTP works on loopback, and beyond loopback requires
-  `resourceServer.issuers.<id>.allowInsecureHttp: true`.
-  The fetch policy blocks cloud-metadata addresses.
-
-{/* Evidence: crates/registry-breg-mcp/src/config.rs, RuntimeConfig, REMOVED_KEYS, findings,
-    cross_member_findings, audience-reused, exchange-client-admitted-inbound;
-    crates/registry-platform-oidc/src/lib.rs, IssuerSet, declared_jwks_fetch_policy;
-    crates/registry-mcp-edge/src/server.rs, METADATA_PREFIX;
-    crates/registry-mcp-edge/src/config.rs, ResourceServerConfig, development_settings;
-    crates/registry-platform-config/src/caller_issuers.rs, CallerIssuers;
-    crates/registry-platform-config/src/posture.rs, diagnostics;
-    crates/registry-mcp/src/adapter.rs, response_bytes;
-    crates/registry-mcp/src/runtime.rs, build_with_posture;
-    crates/registry-breg-review/src/lib.rs, build;
-    crates/registry-breg-mcp/src/runtime.rs, build_with_posture;
-    crates/registry-breg-mcp/src/gateway.rs, prepare_review;
-    crates/registry-platform-config/src/blocks.rs, PrivateListenerConfig, deserialize_insecure_http. */}
+Cross-key rules: `registry.audience` must differ from `resourceServer.resource`
+(`audience-reused`). `exchange.clientId` cannot appear in inbound `allowedClients`
+(`exchange-client-admitted-inbound`). `targetInput` uses the input ID (not API name).
+`allowInsecureHttp: true` requires development posture. JWKS fetch blocks cloud-metadata IPs.
 
 {/* Generated from products/breg/generated/mcp-runtime/mcp-runtime.schema.json,
     through src/data/generated/breg-configuration.json, by
@@ -397,9 +193,7 @@ The table below gives each key. Rules that span keys or services:
 
 <ConfigurationReference contracts={reference.services.filter((contract) => contract.id === 'mcp-runtime')} prefix="breg-mcp" compact />
 
-## Configure the review page
-
-`breg-review` reads its own document under the same rules.
+### Review page runtime (`breg-review`)
 
 ```yaml
 apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1
@@ -416,8 +210,7 @@ signIn:
   issuer: https://login.example.com
   clientId: <review-page-client-id>
   clientKeyRef: secret:file/client-key.jwk
-  scopes:
-    - address-correction:self
+  scopes: [address-correction:self]
 registry:
   baseUrl: https://registry.example.com
   resource: https://registry.example.com/citizen-address-correction
@@ -430,32 +223,12 @@ audit:
   hashKeyRef: secret:file/audit-key
 ```
 
-Rules that span keys or services:
-
-- Register `publicOrigin` followed by `/signin/callback` as the client's redirect URI.
-- The private JWK that `signIn.clientKeyRef` names must carry a `kid`. The page always requests
-  `openid`, so listing it in `signIn.scopes` is refused.
-- `registry.resource` equals the gateway's `registry.audience`. `registry.action` and
-  `registry.targetInput` match its `service.application`, and `registry.accessProfile` names the
-  human profile.
-- The page fetches the issuer's discovery document over HTTPS at any address except a
-  cloud-metadata address, or over plain HTTP on loopback. An endpoint that discovery names on
-  another origin must use HTTPS at a public address.
-- Set `rateLimits.globalSignIn.burst` to at least 2. The page counts `/signin` and
-  `/signin/callback` separately.
-- `session.maximumPendingSignIns` must hold every sign-in that `rateLimits.globalSignIn` admits
-  within `session.signInLifetimeSeconds`.
-- Set `session.maximumSessions` to at least 3. Each citizen can hold up to three sessions.
-  A fourth sign-in ends their oldest session.
-- An HTTP `publicOrigin`, which only development accepts, drops the `Secure` attribute and the
-  `__Host-` prefix from the session cookie.
-
-{/* Evidence: crates/registry-breg-review/src/config.rs, RuntimeConfig, REMOVED_KEYS, CALLBACK_PATH,
-    findings, openid-scope, pending-sign-ins-fillable, MINIMUM_SIGN_IN_BURST,
-    the_session_store_must_hold_one_citizens_full_share;
-    crates/registry-breg-review/src/session.rs, MAXIMUM_SESSIONS_PER_CITIZEN, insert;
-    crates/registry-breg-review/src/lib.rs, router_with_posture, FetchUrlPolicy, Cookies;
-    crates/registry-platform-oidc/src/lib.rs, issuer_fetch_policy, discovered_endpoint_fetch_policy. */}
+Cross-key rules: register `<publicOrigin>/signin/callback`. `clientKeyRef` JWK must carry `kid`.
+Omit `openid` from `signIn.scopes` (added automatically). Set `rateLimits.globalSignIn.burst >= 2`,
+`session.maximumSessions >= 3` (max 3 sessions per citizen, in-memory, so run one replica or sticky
+sessions), and `session.maximumPendingSignIns` large enough for `globalSignIn` across
+`signInLifetimeSeconds`. Production keeps HSTS and `__Host-` `Secure` cookies (loopback HTTP
+discovery works in production only if the discovered `authorization_endpoint` is HTTPS).
 
 {/* Generated from products/breg/generated/review-runtime/review-runtime.schema.json,
     through src/data/generated/breg-configuration.json, by
@@ -463,9 +236,11 @@ Rules that span keys or services:
 
 <ConfigurationReference contracts={reference.services.filter((contract) => contract.id === 'review-runtime')} prefix="breg-review" compact />
 
-## Run and check
+## Run, proxy, and operate
 
-Check each document with the binary you will serve, then start both:
+Check offline (exit 0 ok, 1 refusal, 2 usage, 3 unreadable, `--format json`, `--deny-warnings`,
+`--environment`), then serve (binaries and Distroless `ghcr.io/registrystack/` images ship per
+release, bind `0.0.0.0` with `networkExposure: container-private` in containers):
 
 ```sh
 breg-mcp --runtime-config /etc/breg-mcp/runtime.yaml check
@@ -474,290 +249,68 @@ breg-mcp --runtime-config /etc/breg-mcp/runtime.yaml serve
 breg-review --runtime-config /etc/breg-review/runtime.yaml serve
 ```
 
-`check` reads the file offline: no secret, no socket, no audit file. It exits 0 when the file is
-accepted, 1 when something is refused, 2 on a usage error, and 3 when the file cannot be read.
-`--format json` prints one report, `--deny-warnings` makes a warning exit 1, and `--environment`
-substitutes `${NAME}` expressions first.
-
-`serve` then refuses an unsafe or missing secret, or an unwritable audit directory, before it
-binds. Only the first real call proves the issuer and BReg accept the configuration.
-
-{/* Evidence: crates/registry-breg-mcp/src/check.rs, run, CTL_REPORT_KIND, DOMAIN_REFUSAL_EXIT,
-    OPERATIONAL_FAILURE_EXIT; crates/registry-breg-review/src/check.rs, run, CTL_REPORT_KIND;
-    crates/registry-breg-review/tests/binary.rs;
-    crates/registry-platform-audit/src/writer.rs, check_writable. */}
-
-### Put a proxy in front
-
-Neither service terminates TLS. Your proxy forwards plain HTTP to the private listeners, and:
-
-- Serves the review page at exactly `publicOrigin`.
-- Keeps the gateway's `Host`, or rewrites it to the authority of `resourceServer.resource`. Any
-  other `Host` gets 403.
-- Never adds an `Origin` header, which the gateway refuses before it verifies the token, and passes
-  `Authorization` unchanged.
-- Rate limits by client address, more tightly on `/signin` and `/signin/callback`. The review page
-  reads no peer address, so its `rateLimits.globalSignIn` is shared by everyone.
-
-`GET /health` answers 200 with `status: "alive"`. While the audit journal is writable,
-`GET /ready` answers 200 with `status: "ready"`, `posture`, and `developmentSettings`.
-Each development setting has a `code` and a configuration `pointer`. When the journal is
-unwritable, readiness answers 503 with `status: "not-ready"`. The probes use local state.
-In development, both services include `Registry-Posture: development` on every response.
-
-{/* Evidence: crates/registry-mcp-edge/src/server.rs, require_resource_host, forbidden, health, ready;
-    crates/registry-mcp-edge/src/inbound.rs, authenticate;
-    crates/registry-breg-review/src/lib.rs, health, ready;
-    crates/registry-breg-review/src/config.rs, default_global_sign_in. */}
-
-### Install or run the images
-
-Each release publishes both services as binaries for Linux amd64, Linux arm64, and macOS arm64,
-verified as [Obtain the runtime](../../operate/breg/#obtain-the-runtime) describes, and as images under
-`ghcr.io/registrystack/`. Deploy both from one tag, and images by digest.
-
-Each image runs as the Distroless `nonroot` user and reads `/etc/<service>/runtime.yaml`. Mount
-configuration and secrets read-only, and a volume at `/var/lib/<service>` for the journal. Bind
-`0.0.0.0` with `networkExposure: container-private`. The image has no shell, so probe it from your
-platform.
-
-{/* Evidence: release/scripts/release_roster.py, BREG_SERVICES_FIRST_RELEASE and
-    breg_services_in_release; release/docker/Dockerfile.breg-mcp, WORKDIR, ENTRYPOINT, CMD;
-    release/docker/Dockerfile.breg-review;
-    crates/registry-platform-config/src/blocks.rs, PrivateListenerConfig. */}
-
-## Operate
+Put a TLS proxy in front that serves `breg-review` at exact `publicOrigin`, forwards the gateway's
+`Host` matching `resourceServer.resource` (other hosts get 403), strips/never adds `Origin` on
+gateway calls (any `Origin` gets 403), preserves `Authorization`, and rate-limits by client IP
+(especially `/signin` and `/signin/callback`). `GET /health` returns `200 alive`. `GET /ready`
+returns `200 ready` with `posture` and `developmentSettings` while the audit writer is healthy
+(`503 not-ready` otherwise).
 
 ### Handle secrets
 
-Every credential is a reference. `secret:file/<name>` reads a file under
-`secretProviders.file.root`, and `secret:env/<NAME>` reads a variable once
-`secretProviders.environment` is declared. Secret files follow the ownership and mode rules in
-[Create the secret files](../../operate/breg/#create-the-secret-files). Each service needs its own
-private JSON Web Key (JWK) and an audit key of at least 32 bytes.
+Follow [Create the secret files](../../operate/breg/#create-the-secret-files) (at least 32 bytes
+for `audit.hashKeyRef`). Rotate client keys by registering the new public key beside the old one,
+replacing the file, restarting, and retiring the old key. Keep `audit.hashKeyRef` stable because it
+keys both pseudonyms and gateway retry identity (change only with no retries outstanding and a
+fresh `audit.path`).
 
-Secrets are read at startup. To rotate a client key, register the new public key beside the old
-one, replace the file, restart, and then retire the old key. A fetched issuer key set picks up a new
-key by itself; with `jwksSource.type: static`, add it and restart before the issuer uses it.
+Both services use the fail-closed
+[shared audit writer](../../security/hardening-checklist/#audit-destination-and-retention) (no
+PostgreSQL needed, ship sealed files before `retentionDays`, `service-unavailable`/`audit-unavailable`
+on write failure, outcomes `ok`, `refused`, or `unfinished`, value-free). Set `BREG_MCP_LOG` or
+`BREG_REVIEW_LOG` to `error`, `warn`, or `info` (invalid values exit 2, collect both stdout and
+stderr for startup errors). After a BReg Action change, `breg-review` answers older drafts with
+`409 action-changed`.
 
-Keep the audit key stable, because it keys the pseudonyms and the gateway's retry identity. To
-change it, restart with no retry outstanding and write to a fresh `audit.path`.
+### Tool and pre-tool errors
 
-{/* Evidence: crates/registry-platform-config/src/blocks.rs, SecretProvidersConfig,
-    InvalidSecretReference; crates/registry-platform-audit/src/lib.rs, MIN_AUDIT_SECRET_BYTES;
-    crates/registry-breg-mcp/src/runtime.rs, assemble;
-    crates/registry-platform-oidc/src/lib.rs, JwksFetcher. */}
+Tool failures return `{"error":{"code":"<code>","message":"<text>"}}` (plus `traceId`):
+`invalid-arguments`, `record-not-resolved`, `not-found`, `application-not-editable`,
+`stale-application`, `change-refused` (covers failed conditions, withdrawn grants, and expired
+receipts alike), `idempotency-conflict`, `not-permitted`, `authorization-failed`,
+`authorization-refused`, `registry-unavailable`, `service-unavailable`, `unexpected-response`.
+Pre-tool HTTP problems return `401` (`unauthorized`, `invalid-token`,
+`platform.task-grant.development-assertion`), `403` (`insufficient-scope`, `forbidden`), `404`
+(`not-found`), `429` (`rate-limited`), or `503` (`temporarily-unavailable`), adding `failedCheck`
+in development posture only.
 
-### Keep the audit journal
-
-Both MCP gateways write tool-call audit events through the shared audit writer.
-It writes to a configured JSON Lines file or standard output.
-Neither gateway needs a PostgreSQL database.
-
-{/* Evidence: crates/registry-mcp/src/runtime.rs, AuditWriter::open;
-    crates/registry-breg-mcp/src/runtime.rs, AuditWriter::open;
-    crates/registry-platform-audit/src/writer.rs, AuditDestinationKind. */}
-
-Each service writes its own journal through the
-[shared audit writer](../../security/hardening-checklist/#audit-destination-and-retention), which
-owns rotation, retention, and fail-closed behaviour. BReg audits the delegated calls separately.
-Give each process its own `audit.path` on durable storage, and ship sealed files before
-`audit.retentionDays` removes them.
-
-Each gateway tool call ends with an `outcome`: `ok`, `refused` with no registry effect, or
-`unfinished` when a sent start or edit has an unknown effect. Citizens and clients appear only as
-keyed pseudonyms. No field value, tool argument, token, or cookie is written. When the journal
-refuses an entry, the gateway answers `service-unavailable` and the review page `audit-unavailable`.
-
-{/* Evidence: crates/registry-platform-audit/src/writer.rs, AuditWriter;
-    crates/registry-breg-mcp/src/gateway.rs, call;
-    crates/registry-breg-mcp/src/problems.rs, after_mutation;
-    crates/registry-breg-mcp/src/runtime.rs, assemble;
-    crates/registry-mcp-edge/src/inbound.rs, authenticate;
-    crates/registry-breg-review/src/journal.rs, PRINCIPAL_CLASS;
-    crates/registry-breg-review/src/pages.rs, AuditUnavailable. */}
-
-### Read the logs
-
-Both services write JSON lines on standard output. `BREG_MCP_LOG` or `BREG_REVIEW_LOG` sets the
-level to `error`, `warn`, or `info`, the default; any other value exits 2. A refused configuration
-exits 1 on standard error. Later startup failures go to standard output from `breg-mcp` and to
-standard error from `breg-review`, so collect both.
-
-| Service | Level | Message |
-|---|---|---|
-| `breg-mcp` | info | `tool call`, with `request_id`, `tool`, and `outcome` |
-| `breg-mcp` | info | `request refused`, with `failed_check` (the check that refused the request) and `suppressed`. At most five lines per check per minute |
-| `breg-mcp` | error | `the gateway could not admit a request`, at most once a minute |
-| `breg-mcp` | error | `the static key set was refused`, with the reason, at startup |
-| `breg-mcp` | error | `tool audit request refused` or `tool audit response refused` |
-| `breg-review` | warn | `a rate limit refused a request` |
-| `breg-review` | warn | `the registry declined a review request` or `the registry could not answer a review` |
-| `breg-review` | error | Any message ending `could not be audited` |
-
-Neither service logs a token, secret, cookie, or field value.
-
-{/* Evidence: crates/registry-breg-mcp/src/main.rs, LOG_VARIABLE, main;
-    crates/registry-breg-review/src/main.rs, LOG_VARIABLE;
-    crates/registry-breg-mcp/src/gateway.rs, call;
-    crates/registry-mcp-edge/src/inbound.rs, authenticate, refuse;
-    crates/registry-mcp-edge/src/server.rs, require_resource_host;
-    crates/registry-breg-mcp/src/runtime.rs, static_key_fetcher;
-    crates/registry-breg-review/src/pages.rs, review, submit;
-    crates/registry-breg-review/src/lib.rs, Problem. */}
-
-### Upgrade
-
-Run the new binary's `check` before you replace the old one. Both services finish requests in
-flight on `SIGTERM` or `SIGINT`. The gateway keeps no state, but the review page holds sessions in
-memory, so a restart signs every citizen out. Run one review page instance, or pin each browser to
-one, because every limit counts per instance. After a registry package changes the Action, the
-review page answers older drafts with 409 `action-changed`.
-
-{/* Evidence: crates/registry-breg-mcp/src/main.rs, shutdown_signal;
-    crates/registry-mcp-edge/src/server.rs, NeverSessionManager;
-    crates/registry-breg-review/src/lib.rs, SIGTERM;
-    crates/registry-breg-review/src/registry.rs, ActionChanged, load. */}
-
-## Tool errors
-
-A failed tool call answers `{"error":{"code":"<code>","message":"<text>"}}`, with a `traceId` when
-BReg supplied one. Each code has one fixed message:
-
-| Code | Cause |
-|---|---|
-| `invalid-arguments` | The arguments do not fit the tool |
-| `record-not-resolved` | BReg returned no single Record for the citizen |
-| `not-found` | No such application for this citizen |
-| `application-not-editable` | The application is no longer a draft |
-| `stale-application` | The gateway compared revisions and found the application or its Action definition changed |
-| `change-refused` | BReg refused a required condition, a current-state conflict, or an expired idempotency receipt |
-| `idempotency-conflict` | An earlier request with the same key is running or differed |
-| `not-permitted` | The Action refused the request |
-| `authorization-failed` | A credential is missing, unusable, or no longer accepted; signing in again resolves it |
-| `authorization-refused` | The issuer refused delegated access or granted too few scopes; signing in again alone may not resolve it |
-| `registry-unavailable` | BReg, the issuer, or the task authority did not answer |
-| `service-unavailable` | The gateway cannot record or run the call |
-| `unexpected-response` | BReg answered in a form the gateway cannot use |
-
-`change-refused` establishes neither a stale revision nor a withdrawn grant. BReg answers a
-withdrawn grant with the same value-free `412` as any other failed condition, so the gateway
-cannot tell the two apart and never reports a withdrawn grant as `stale-application`.
-
-Generate one `startAttemptId` for each application the citizen intends, and reuse it on every
-retry, including after an uncertain answer. The same ID replays the original Start, and a new ID
-opens another application even with identical input. The task authority must reissue the original
-grant for the retry, because a new or widened grant cannot replay the earlier Start.
-
-A request refused before any tool runs gets an RFC 9457 problem:
-
-| Status | `code` |
-|---|---|
-| 401 | `unauthorized`, `invalid-token`, or `platform.task-grant.development-assertion` (for a development-marked token in production), with a `WWW-Authenticate` challenge |
-| 403 | `insufficient-scope`, or `forbidden` for a wrong `Host` or any `Origin` header |
-| 404 | `not-found` |
-| 429 | `rate-limited`, with `Retry-After` |
-| 503 | `temporarily-unavailable` |
-
-In development posture (`--posture development` or `REGISTRY_STACK_POSTURE=development`), pre-tool
-refusal bodies also include a `failedCheck` member naming the check that refused the request.
-Production omits `failedCheck`.
-
-{/* Evidence: crates/registry-breg-mcp/src/problems.rs, ToolErrorCode, ToolError, problem_code,
-    token_code; crates/registry-breg/src/mutation.rs, check_task_authority;
-    crates/registry-breg-mcp/tests/mcp_gateway.rs,
-    exchange_refusals_and_unavailability_have_distinct_bounded_recovery,
-    runtime_condition_refusal_is_distinct_from_a_locally_stale_revision;
-    crates/registry-breg-mcp/src/gateway/tests.rs,
-    terminal_retries_keep_the_attempt_and_a_fresh_attempt_opens_an_identical_draft;
-    crates/registry-breg-mcp/src/idempotency.rs; crates/registry-breg/src/idempotency.rs;
-    crates/registry-mcp-edge/src/server.rs, require_resource_host, forbidden;
-    crates/registry-mcp-edge/src/inbound.rs, require_caller. */}
+{/* Evidence: crates/registry-breg-mcp/src/config.rs; crates/registry-breg-review/src/config.rs;
+    crates/registry-breg-mcp/src/problems.rs; crates/registry-breg-mcp/src/main.rs;
+    crates/registry-breg-review/src/main.rs; crates/registry-platform-audit/src/writer.rs;
+    crates/registry-breg-mcp/tests/mcp_gateway.rs. */}
 
 ## What the design guarantees
 
-Whatever the chat host does:
-
-- The gateway never submits, cancels, or applies a Proposal, or writes a Record. Its lint
-  configuration disallows those client methods, and a boundary check proves it.
-- BReg holds the same line: the gateway's task-grant profile cannot write Records and stays within
-  the grant.
-- The target comes from the citizen's own Record. BReg checks the `targets` row boundaries on every
-  Start, edit, and submit, and takes ownership from the verified caller.
-- The chat host's token is never forwarded, and no delegated token outlives the citizen's own.
-- BReg checks the grant's status before every Proposal read and change.
-- The review page re-reads the target under the citizen's own token before it submits.
-- BReg keeps the Proposal state and the application evidence. Neither the gateway nor the review
-  page keeps a parallel workflow, and where the Action requires review, external policy decides it.
-  BReg then applies the exact frozen Plan, automatically by default under its restricted system
-  grant or manually when you configure that. See [Actions and Proposals](../breg-proposals/).
-- Neither service retries a mutation on its own. After an uncertain submit the citizen retries from
-  the retained view under the same key, and a later read does not settle an uncertain command or
-  follow a successor submission.
-- Boundaries, linked reads, target scope, and Proposal permissions belong in the registry project,
-  not in the gateway or review page configuration.
-
-The configurable, source-built `registry-mcp` service can bind this same citizen provider, or a
-separate Casework delegated staff reader. Keep `breg-mcp` for existing citizen deployments. Config
-checks validate documents offline; a passing check does not prove an issuer exchange or a registry
-grant.
+- `breg-mcp` never submits, cancels, or applies Proposals or writes Records (enforced by
+  `clippy.toml` + `products/breg/scripts/check-mcp-gateway-boundary.sh` and BReg's task-grant
+  profile).
+- Target IDs come strictly from the citizen's linked Record and verified caller identity. Inbound
+  tokens are never forwarded. Delegated tokens never outlive the citizen's token. BReg checks
+  task-grant status on every Proposal read/write. `breg-review` re-reads under the citizen's human
+  token before submit. Neither service auto-retries mutations.
+- Configurable `registry-mcp` (source-build-only, with no release asset, installer, or image, so keep
+  `breg-mcp` for citizen deployments) requires separate configs for citizen vs Casework staff
+  personas (`mixed-personas` refused). Its experimental Adapter binding requires an executable
+  effective contract (`adapter effective-contract`), refuses writes, treats `dataClass:
+  non-personal` as your own unchecked attestation, shares one machine authority across admitted
+  callers, and reads its static machine token once at startup (replace and restart before expiry,
+  in production it refuses development Adapter responses).
 
 {/* Evidence: crates/registry-breg-mcp/clippy.toml;
     products/breg/scripts/check-mcp-gateway-boundary.sh;
-    crates/registry-breg/tests/standing_agent_ceiling.rs;
-    crates/registry-breg/src/compiler.rs, task-grant-direct-mutation-forbidden;
-    crates/registry-breg/src/postgres/proposal_context.rs, ProposalAuthority, authorizes_snapshot,
-    install_target; crates/registry-breg/src/postgres/context.rs, snapshot_matches_boundaries;
-    crates/registry-mcp-edge/src/authorization.rs, authorize, authorization_with_actor;
-    crates/registry-platform-httputil/src/client/exchange_authorization.rs,
-    an_upstream_token_is_not_held_past_the_subject_token_expiry;
-    crates/registry-breg/src/mutation.rs, check_task_authority;
-    crates/registry-breg-review/src/pages.rs, review, submit;
-    crates/registry-breg-mcp/src/client.rs, with_maximum_mutation_retries;
-    crates/registry-breg-review/src/lib.rs, with_maximum_mutation_retries. */}
-{/* TODO[evidence]: the automatic-or-manual application default and the claim that a later read
-    does not reconcile an uncertain command or follow a successor submission have no cited test. */}
-
-### Configurable MCP gateway
-
-- `registry-mcp` is built from source only. No numbered release asset, installer, `rstack` component, or
-  container image ships it, so build it from the exact source revision you operate. `breg-mcp`
-  remains the maintained citizen deployment.
-- Citizen and staff access need separate configurations, each with its own resource, admitted
-  clients, scopes, and credentials. The config check refuses one configuration that binds both the
-  BReg citizen provider and the Casework staff reader, and the service never forwards the caller's
-  inbound token as a provider credential.
-- The Adapter binding is experimental. It needs a compatible Adapter that exports an executable
-  effective contract (`adapter effective-contract`), and it runs only the configured operations
-  that contract serves as GET or as explicitly read-only POST. The config check refuses a
-  configured write.
-- `dataClass: non-personal` is your own unchecked attestation. It is not a data classifier, a grant
-  to read personal data, or a substitute for source authorization. Person-level access and external
-  effects are outside what the binding supports.
-- Every admitted caller of a configured Adapter tool uses that binding's machine authority.
-  Review the full reachable projection for each exposed operation, including free text, before you
-  admit clients. The schema and contract pin check the response shape and contract identity.
-- The Adapter binding reads one machine token from the secret reference you supply, once at
-  startup. Nothing renews it: before it expires, replace the referenced token and restart the
-  service. Do not lengthen the token's lifetime as a workaround.
-
-{/* Evidence: release/manifests/registry-stack-beta-58.yaml, artifacts;
-    release/scripts/check-release-source-model.sh;
-    crates/registry-mcp/src/config.rs, findings, mixed-personas, adapter-operation-not-read,
-    AdapterDataClass, NonPersonal;
-    crates/registry-mcp/tests/configuration.rs,
-    citizen_and_staff_bindings_cannot_share_one_inbound_resource;
-    crates/registry-mcp-edge/src/authorization.rs, FixedAuthorizationFactory, Delegation;
-    crates/registry-mcp/src/adapter.rs, parse_bound_classified, UnsupportedSelection;
-    crates/registry-mcp/tests/adapter_contract.rs,
-    adapter_contract_is_pinned_and_only_effective_reads_can_be_bound,
-    checked_loader_distinguishes_unreadable_malformed_and_digest_mismatch;
-    crates/registry-mcp/tests/adapter_provider_contract.rs,
-    provider_rejects_an_undeclared_output_member_after_accepting_request_identity;
-    crates/registry-mcp/src/runtime.rs, build_with_posture, assemble_router, machine_token_ref, StaticToken. */}
-{/* TODO[evidence]: no test holds `registry-mcp` out of the release artifacts, asserts that the
-    outbound provider credential is never the inbound bearer, refuses a `dataClass` value other than
-    `non-personal`, or proves the machine token is read only at startup and never renewed. */}
+    crates/registry-mcp/src/config.rs; crates/registry-mcp/tests/configuration.rs;
+    crates/registry-mcp/tests/adapter_contract.rs;
+    crates/registry-platform-httputil/src/client/exchange_authorization.rs. */}
 
 ## Next
 

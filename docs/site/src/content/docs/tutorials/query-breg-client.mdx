@@ -21,12 +21,14 @@ tutorial_test:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-Connect your application to the Base Registry Engine (BReg) directory from
-[Change a registry with an Action](../change-a-registry-with-an-action/).
-Choose Python, Node.js or Rust. You'll add Ada Lovelace, change her email address and register Grace Hopper through a Proposal.
+Connect your application to the Base Registry Engine (BReg) directory from [Change a registry with an Action](../change-a-registry-with-an-action/).
+Choose Python, Node.js or Rust to add Ada Lovelace in `zone-a`, change her email address and register Grace Hopper through a Proposal.
+
+For the local exercise, your program reads a short-lived token from the file named by `EDITOR_FILE`.
+For a deployed registry, use [client credentials](../../configure/request-an-access-token/) and [refuse development peers](../../reference/client-api/#deployment-peer-policy).
 
 <QuickstartMeta
-  outcome="Your program reads three contacts and adds two more."
+  outcome="Your program reads three contacts, adds two more and handles refusals and unknown writes safely."
   time="About 20 minutes"
   level="Application developer"
   prerequisites={['Python, Node.js or Rust', 'Linux or macOS', { label: 'Running contacts project', href: '/tutorials/change-a-registry-with-an-action/' }]}
@@ -34,9 +36,8 @@ Choose Python, Node.js or Rust. You'll add Ada Lovelace, change her email addres
 
 ## Set the registry address and editor file
 
-In `contacts`, use the `run_id` you set for [the running register](../change-a-registry-with-an-action/#find-the-running-register).
-If you opened a new terminal or restarted the register, set `run_id="<run-id>"` with the ID from `rstack dev status .`.
-If the register is stopped, use the ID from `rstack dev start`.
+In `contacts`, use the `run_id` from [the running register](../change-a-registry-with-an-action/#find-the-running-register).
+If you opened a new terminal or restarted the register, run `rstack dev status .` (or `rstack dev start` if stopped) and set `run_id="<run-id>"`.
 
 Check the address for that run.
 
@@ -48,7 +49,8 @@ rstack dev status "$run_id"
   breg <breg-url>
 ```
 
-Request an editor token for that run.
+Request a token for the local test identity `editor` (`zone-a` in `dev.yaml`).
+`rstack dev token` writes an owner-only header file containing one `Authorization: Bearer ...` line.
 
 ```sh
 rstack dev token "$run_id" --as editor
@@ -58,8 +60,8 @@ rstack dev token "$run_id" --as editor
   breg headers <editor-file>
 ```
 
-Use the address after `breg` and the file path after `breg headers` below.
-Keep the quotes around both values.
+Export the address after `breg` and the file path after `breg headers`, keeping the quotes around both values.
+Handing the file path to your program via `EDITOR_FILE` keeps the bearer token out of source code and command arguments.
 
 :::caution[Keep the editor file private]
 Anyone who can read the file can use its bearer token until it expires.
@@ -71,10 +73,8 @@ export REGISTRY_URL="<breg-url>"
 export EDITOR_FILE="<editor-file>"
 ```
 
-The token expires after one hour or when the run expires, whichever comes first.
-If the token expires, your program gets a `401`.
-Request another token with `rstack dev token "$run_id" --as editor` while the registry is running.
-Set `EDITOR_FILE` to the path it prints.
+The token expires after one hour or when the run stops, whichever comes first.
+On `401`, run `rstack dev token "$run_id" --as editor` again and update `EDITOR_FILE`.
 
 {/* Evidence: crates/registry-rstack-dev/src/issuer.rs token_expiry,
     a_token_expires_one_hour_after_issue_or_with_the_run;
@@ -82,7 +82,7 @@ Set `EDITOR_FILE` to the path it prints.
 
 ## Set up the application
 
-Check which client version matches your registry.
+Check which client version matches your installed registry.
 
 ```sh
 rstack breg --version
@@ -92,8 +92,7 @@ rstack breg --version
 bregctl <version>
 ```
 
-Create a directory beside `contacts` for your application.
-Replace `<version>` with the number after `bregctl`.
+Create a directory beside `contacts` for your application and replace `<version>` with the number after `bregctl`.
 
 ```sh
 mkdir ../contacts-app
@@ -103,10 +102,9 @@ version="<version>"
 
 ## Read the contacts
 
-The program sends the editor's token and selects the
-[`directory-editor` access profile](../../reference/glossary/#access-profile).
-The profile determines which operations the editor can use.
-The program reads the registry name and version from the contract.
+The **contract** lists the record types, Actions and permissions available to the editor.
+Each program requests it with `registry_contract` or `registryContract` for the [`directory-editor` profile](../../reference/glossary/#access-profile).
+Before a write, select the operation from that contract. The client uses the returned handle to build the request.
 
 <Tabs syncKey="native-client">
 <TabItem label="Python">
@@ -222,9 +220,8 @@ cargo add serde_json
 cargo add tokio --features macros,rt,time
 ```
 
-Save the [contacts program](../../examples/breg-contacts.rs) as `src/main.rs`.
-Use this file for all the steps below.
-The program reads the editor token from `EDITOR_FILE` and asks for the contacts the profile allows.
+Save the [contacts program](../../examples/breg-contacts.rs) as `src/main.rs` and use it for the remaining steps.
+The program reads the editor token from `EDITOR_FILE` and requests the contacts the profile allows.
 
 ```rust
 let request = BRegListRequest::default().options(options);
@@ -251,9 +248,9 @@ Registered contact registered@example.test
 
 ## Add a contact
 
-Select the create operation from the contract and add Ada Lovelace.
+Select the create handle from the contract and add Ada Lovelace in `zone-a`.
 Keep the identifier the program prints.
-If the request times out, retry with the same key, `add-ada-lovelace`, to avoid adding a second contact.
+The key `add-ada-lovelace` identifies this write. If you lose the response, repeat the same request with the same key to avoid creating Ada twice.
 
 <Tabs syncKey="native-client">
 <TabItem label="Python">
@@ -447,7 +444,16 @@ let receipt = client.invoke_action(&action, &request, &key).await?;
 
 The registry checks that the contact still matches the target conditions before applying the change.
 If another caller edited the contact, read it again before deciding whether to retry.
-The idempotency key includes the revision so each edit can have a distinct key.
+The idempotency key includes the revision so each edit gets its own key.
+
+A timeout, dropped connection or gateway error (`502`, `503`, `504`) can hide a successful write.
+By default the client retries a keyed write up to twice with the same request.
+If the outcome is still uncertain, `BaseRegistryClientError` sets `outcome_unknown` (Python), `outcomeUnknown` (Node.js) or `is_outcome_unknown()` (Rust).
+Do not invent a new idempotency key after an unknown write.
+Read the contact first, or retry with the **same** key and identical body.
+Receipts stay available for 7 days by default.
+`410 idempotency.expired` means the write committed but its receipt has expired. Read the contact to check the result.
+`409 idempotency.key-reused` means this key already identifies a different request.
 
 Replace `<record-id>` with the identifier your program printed when you added Ada.
 
@@ -462,7 +468,7 @@ python change_email.py "<record-id>" ada@lovelace.example.test
 <TabItem label="Node.js">
 
 ```sh
-node change_email.mjs "<record-id>" ada@analytical.example.test
+node change_email.mjs "<record-id>" ada@lovelace.example.test
 ```
 
 </TabItem>
@@ -639,8 +645,7 @@ Look for the Proposal ID, `draft`, then `applied` with Grace's record ID.
 </TabItem>
 </Tabs>
 
-The last line explains why you can no longer cancel the Proposal.
-`receipt-only` means you can still inspect the outcome.
+Look for `already-applied` in the result. You can still inspect the outcome (`receipt-only`), but you can no longer cancel the Proposal.
 If the Proposal is still `submitted` after 30 checks, keep its ID and [check the worker](../../operate/breg-monitor/#watch-the-background-workers).
 
 Read the directory again.
@@ -669,17 +674,17 @@ cargo run -- read
 </TabItem>
 </Tabs>
 
-Look for five contacts, including **Grace Hopper** with `grace@example.test`.
-Check **Ada Lovelace** against the last email change you ran.
-Python and Rust set `ada@lovelace.example.test`. Node.js sets `ada@analytical.example.test`.
+Look for five contacts, including **Ada Lovelace** with `ada@lovelace.example.test` and **Grace Hopper** with `grace@example.test`.
 
 {/* Evidence: `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`;
     crates/registry-breg-client-node/client.d.ts; crates/registry-breg-client/src/actions.rs;
-    crates/registry-breg-client/src/proposal.rs; products/breg/examples/minimal/registry.yaml; crates/registry-rstack-dev/src/lib.rs. */}
+    crates/registry-breg-client/src/proposal.rs; products/breg/examples/minimal/registry.yaml;
+    crates/registry-rstack-dev/src/lib.rs;
+    crates/registry-platform-httputil/src/client/retry.rs, retry_keyed_mutation. */}
 
 ## Stop the registry
 
-From `contacts-app`, return to the `contacts` directory and stop the development run.
+From `contacts-app`, return to `contacts` and stop the development run.
 Stopping leaves your local data and keys in place.
 
 ```sh
@@ -691,12 +696,15 @@ rstack dev stop
 Run <run-id> stopped
 ```
 
-To resume, run `rstack dev start` in `contacts`.
-The port can change and a fresh editor token has its own header file.
-Use the new run ID to [set `REGISTRY_URL` and `EDITOR_FILE` again](#set-the-registry-address-and-editor-file)
-before returning to `contacts-app`.
-If you're using Python in a new terminal, run `. .venv/bin/activate` before `python read.py`.
-For other operations, see the [client reference](../../reference/breg-client-capabilities/).
+To resume later, run `rstack dev start` in `contacts`.
+Because the port and token file change on each start, [set `REGISTRY_URL` and `EDITOR_FILE` again](#set-the-registry-address-and-editor-file) before returning to `contacts-app`.
+In a new Python terminal, run `. .venv/bin/activate` before `python read.py`.
 
 {/* Evidence: crates/registry-rstack-dev/src/products.rs, start;
     crates/registry-rstack-dev/src/lib.rs, token_from_report. */}
+
+## Next
+
+- [Client API reference](../../reference/client-api/#base-registry-engine) for `PrivateKeyJwt` authentication, development-peer refusal and webhook verification.
+- [BReg client reference](../../reference/breg-client-capabilities/) for spatial queries, history reads and recovery after a restart.
+- [Start a facility register](../../configure/breg/) or [derive a register from PublicSchema](../derive-a-registry-from-publicschema/) to define your own register, or [Deploy and serve](../../operate/breg/) for production operation.

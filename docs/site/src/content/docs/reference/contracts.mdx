@@ -21,35 +21,9 @@ standards_referenced:
 
 import ContractsTable from '../../../components/ContractsTable.astro';
 
-Use this page to find the machine-readable surfaces you can build against: their current maturity, and where each artifact lives upstream.
+Use this page to locate Registry Stack's machine-readable contracts (OpenAPI documents, authoring grammars, sealed package formats, `registry-manifest/v1` schemas, and [static discovery bundles](../glossary/#static-discovery-bundle)), their maturity, and their upstream source of truth. Each owning repository is authoritative. Workspace Rust crates (`publish = false`) are internal implementation detail and not public contracts.
 
-A contract is a machine-readable surface that integrators can depend on:
-
-- **OpenAPI document**: describes HTTP routes, request and response shapes, and authentication for a service.
-- **Authoring grammar**: a closed YAML shape an adopter writes and a compiler accepts.
-- **Sealed package format**: the versioned directory a compiler produces and a runtime verifies before it activates.
-- **Portable metadata schema**: the `registry-manifest/v1` YAML schema defining datasets, fields, policies, and evidence offerings.
-- **[Static discovery bundle](../glossary/#static-discovery-bundle)**: a manifest-generated directory of catalogue, SHACL, schema, policy, and evidence offering files that can be hosted without running any service.
-
-Each contract has one owning project. When a contract changes, the owning repo is the source of
-truth. Registry Platform crates provide workspace-internal implementation reuse. Every workspace
-crate is `publish = false`, and crate APIs are not public compatibility contracts.
-
-The table is generated from `src/data/contracts.yaml`.
-
-## Column guide
-
-- **Contract** shows the display name and a stable identifier (`id`).
-- **Owner** names the repo whose source artifact defines the contract.
-- **Status** describes the maturity of the contract artifact:
-  - `current-source` means the artifact is present in and maintained by current source.
-  - `pinned-generated-snapshot` means the artifact was generated from the owning repo and pinned here for stable publication.
-- **Source of truth** links to the module, file, or CLI that produces the artifact.
-- **Consumer note** records the current limitation or regeneration path.
-
-`pinned-generated-snapshot` artifacts were produced from the owning repo's pinned source and do not
-change without an explicit re-pin. Their compatibility still follows the owning surface's published
-policy.
+In the table below (generated from `src/data/contracts.yaml`), `current-source` artifacts live in maintained source, while `pinned-generated-snapshot` artifacts are pinned snapshots whose compatibility still follows the owning surface's policy.
 
 <ContractsTable />
 
@@ -66,64 +40,14 @@ policy.
 
 ## Machine identifiers
 
-Registry Stack defines stable machine identifiers under `https://id.registrystack.org/`: RFC 9457
-problem types, JSON-LD namespaces and vocabulary terms, and JSON Schemas. The generated
-`products/identifiers/generated/catalog.v1.json` file in `registry-stack` is the source of truth for
-identifiers owned by current source. Publication is a separate synchronisation and deployment, so
-the resolver can lag until a publisher update is merged and deployed.
+Stable machine identifiers under `https://id.registrystack.org/` (RFC 9457 problem types, JSON-LD namespaces/vocabularies, and JSON Schemas) are generated into `products/identifiers/generated/catalog.v1.json` with owner, active status, compatibility line, source path, and SHA-256 digests. Publication through `registrystack-id` is a separate deployment, so the online resolver can lag behind source.
 
-The generator derives that catalogue from the declared product problem inventories, current JSON
-Schema groups, and an explicit namespace and vocabulary inventory.
-It also classifies repository references that are fixtures, external demo values, or retired
-source so an unclassified `id.registrystack.org` reference fails generation.
-Each entry records its owner, active status, compatibility line, source path, and source SHA-256 digest.
-Schema entries also bind the published artifact path and artifact SHA-256 digest.
+- **No runtime dependency**: services never call the resolver for auth or disclosure decisions. Running responses and owning source stay authoritative. [Registry Evidence](../../products/registry-evidence/) owns assertions and signing keys, while Registry Manifest only describes services and offerings.
+- **Kind stability**: the publisher rejects in-place kind changes (permanent protection against remove-and-reintroduce is tracked in [registry-stack issue #636](https://github.com/registrystack/registry-stack/issues/636)).
+- **JSON-LD namespaces**: `registry-manifest/v1` holds active Manifest terms. `vocab/core` and `vocab/handling` are retained deprecated Relay vocabularies unused by current runtimes (child identifiers under `vocab/core/` are unreviewed adopter predicates).
+- **Compatibility**: pre-1.0 rules apply, historical Relay identifiers are never reassigned, and clients must ignore unrecognised additive response members ([Clients and servers](../api-stability/#clients-and-servers)). Signed payloads and digest-verified artifacts stay closed.
 
-The generated catalogue contains the source paths and artifact digests a downstream publisher needs
-to bind a deployment to one reviewed `registry-stack` revision. The `registrystack-id` importer,
-build, and deployment behaviour live in that separate repository and are not reproduced by this
-checkout's documentation gates.
-
-The intended publisher contract rejects a kind change while an identifier remains in its current
-catalogue. Permanent protection against a later remove-and-reintroduce kind change remains part of
-[registry-stack issue #636](https://github.com/registrystack/registry-stack/issues/636).
-
-The resolver describes identifiers and serves their artifacts. Runtime services do not fetch the
-resolver to make authentication, authorisation, or disclosure decisions. The running service
-response and its owning source remain authoritative for runtime behaviour.
-
-### Credential contract ownership
-
-[Registry Evidence](../../products/registry-evidence/) owns signed assertions and the public
-verification keys it serves. Registry Manifest describes services and evidence offerings but does
-not issue a credential or grant access.
-
-### JSON-LD namespaces
-
-The identifier catalogue records these JSON-LD namespaces and vocabularies:
-
-- `registry-manifest/v1`: active Registry Manifest terms.
-- `vocab/core` and `vocab/handling`: retained deprecated vocabulary from Registry Relay. Current
-  runtimes do not publish or consume these Relay vocabularies.
-
-Child identifiers under `vocab/core/` are adopter-defined semantic predicates.
-Resolving one of those child identifiers identifies the Registry-owned vocabulary base; it does
-not register or review the adopter-defined term.
-
-Their canonical home is `id.registrystack.org/ns/...` or `id.registrystack.org/vocab/...`, as
-recorded in the generated catalogue.
-
-## Compatibility boundaries
-
-Current contracts follow the pre-1.0 compatibility policy. Historical Relay identifiers and
-released artifacts keep their recorded identity, but they are not current runtime contracts and
-must not be reassigned to another product.
-
-Where a published response schema is closed, it describes the members emitted by a given release.
-Several response schemas are open by design.
-A later minor release may add response members. Clients tolerate them by ignoring members they
-do not recognise, as described in [clients and servers](../api-stability/#clients-and-servers).
-Signed payloads and digest-verified artifacts keep their own closed formats.
+## Next
 
 - [API stability and versioning](../api-stability/)
 - [Registry Relay retirement](../../decisions/registry-relay-retirement-2026-10-03/)

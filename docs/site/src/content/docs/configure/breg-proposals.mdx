@@ -1,6 +1,6 @@
 ---
 title: Configure Proposals
-description: Declare review and application for a Proposal Action, separate its grants, follow whose turn it is, and recover blocked or refused work.
+description: Declare review and application for a Proposal Action, separate its grants, handle supporting files, asks, and messages, and recover blocked work.
 status: current
 owner: registry-docs
 source_repos:
@@ -11,13 +11,10 @@ locale: en
 standards_referenced: []
 ---
 
-Use an Action with `execution.mode: proposal` when a change must remain as durable work before application.
-Base Registry Engine (BReg) owns the draft, the frozen Plan, target authorisation, guards, local application, the receipt, audit, and retention.
+Use an Action with `execution.mode: proposal` when a change must stay as durable work before application.
+Base Registry Engine (BReg) owns drafts, frozen Plans, target authorisation, guards, application, receipts, audit, and retention.
 An external review authority owns review policy and decisions.
-
-The facility template declares generated CRUD for its directory, immediate registration of a facility and an assignment, and two Proposal Actions.
-The reviewed-change example uses a fixed Plan when the effects are known at authoring time.
-[Actions and Proposals](../breg-actions/) introduces both Action modes; this page is the Proposal reference for adopters and operators.
+[Actions and Proposals](../breg-actions/) introduces both Action modes.
 
 {/* Evidence: crates/registry-breg/src/contract.rs ActionSource;
     crates/registry-breg/tests/postgres_facility_proposal.rs pending-review;
@@ -25,8 +22,8 @@ The reviewed-change example uses a fixed Plan when the effects are known at auth
 
 ## Declare review and application
 
-The Action owns its execution mode.
-Callers cannot turn an immediate Action into a Proposal or choose an application mode at invocation.
+The Action owns its execution mode, review requirement, application mode, and retention policy.
+Callers cannot override any of them at invocation.
 
 ```yaml
 execution:
@@ -42,333 +39,89 @@ execution:
       mode: retain
 ```
 
-An ID-only policy delegates selection to the configured authority.
-The provider atomically records its current concrete policy with the first acceptance.
-Later retries use the original request and recover that acceptance, even if the active policy has changed.
-BReg keeps the original selection in the frozen Proposal, stores the accepted policy separately, and requires results to match it exactly.
+- Set `review.type: none` for durable work without external review.
+- Set `review.source` to the provider's configured source namespace.
+- An ID-only `policy` lets the provider pick its current policy at first acceptance and lock it for that submission. Add both `version` and `digest` (partial pins are refused) when the registry owner must approve every policy change.
+- Application defaults to automatic execution under a compiled system grant for the exact frozen submission. Add `application: { mode: manual }` to require an explicitly authorised caller to invoke Apply.
 
-Set `review.source` to the source namespace configured in the Review provider.
-It may differ from the registry's `project.id`.
-BReg and the provider use that namespace for the Review subject and delivery digest; the opaque BReg context reference still identifies the registry.
-Retrying an unsettled request also repairs the legacy registry-id digest without changing its request or idempotency key.
-The first delivery and its accepted settlement are logged at `info`.
-Uncertain deliveries warn with the SHA-256 of the Proposal id string, the authority, the attempt count, and a bounded outcome code; request values and credentials are not logged.
-
-This default lets the provider administrator evolve review policy for future submissions, including choosing human review or automatic assessment.
-When the registry owner must separately approve policy changes, supply both `version` and `digest` alongside `id` from the provider's exported policy binding.
-Partial pins are refused.
-An unavailable or mismatched policy never grants approval.
-
-Use an exact pin when the policy version chosen at submission must decide the review.
-With an ID-only selector, provider changes before first acceptance can affect pending deliveries throughout the recovery window (30 days by default); an operator resubmit restarts that window without replacing an existing acceptance.
-A new submission after changes-requested selects the provider's current policy again unless pinned.
-
-Omitting `application` selects automatic application by the built-in executor.
-It receives only the compiled system grant for the exact frozen submission, never an author or reviewer identity or a general Record grant.
-
-For explicit application by a separately authorised caller:
-
-```yaml
-    application:
-      mode: manual
-```
-
-For durable work without external review, declare `review.type: none`.
-Review, application mode, and retention are separate choices.
-Such a Proposal has no review outcome: follow it to `applied` or `cancelled`.
-A blocked application is a turn change, not an outcome.
-The caller corrects the work with Retry, Revise or Rebase, or cancels it.
-
-Runtime metadata tells callers only whether review is `none` or `required` and whether application is `manual` or `automatic`, so a form can explain what follows Submit.
-The review authority, source, policy and application attempt limit stay in the build-time Action contracts.
-[Actions in metadata](../../reference/breg-api/#actions-in-metadata) describes the members.
+Runtime metadata exposes only whether review is `none` or `required` and whether application is `manual` or `automatic`.
+See [Actions in metadata](../../reference/breg-api/#actions-in-metadata).
 
 {/* Evidence: crates/registry-breg/src/artifacts.rs public_action_metadata_entry, action_contracts;
     crates/registry-breg/src/contract.rs ProposalPolicySource;
-    crates/registry-breg/src/review_store.rs review-ended;
-    crates/registry-breg/tests/postgres_proposal_review_delivery.rs producer-identity-mismatch;
     crates/registry-breg/src/proposal_workflow.rs ProposalState. */}
 
 ## Govern targets and plans
 
-A Record type can require Proposals independently of profile grants:
+Require Proposals on a Record type with `mutationPolicy` (for example `patch: proposal-required`).
+Direct Patch and immediate Actions cannot bypass that rule.
 
-```yaml
-mutationPolicy:
-  patch: proposal-required
-```
+Proposal Plans are input-only (`type: fixed` or Rhai `type: scripted`).
+BReg refuses plan-time `evidence` and WASM handlers on Proposal Actions (`breg.action.proposal-capability-unsupported`, `breg.action.evidence-ceiling-invalid`).
+Draft operations (Start, Edit, Revise, Rebase) allow omitting required inputs, authorise supplied reference targets, and never run the planner.
+Submit validates every required input, runs the Plan once (capturing `today()` once if used), checks target `commitGuards`, and freezes inputs, effects, target revisions, Action revision, and any `commitGuards.evidence` selectors.
+In a fixed Plan, omitted optional inputs are skipped, and Submit returns `400 request.invalid` (`fieldPath`) if a required input is missing or an effect has nothing to write.
 
-A direct Patch or immediate Action cannot bypass that rule.
-Proposal planning is input-only: the Action's `plan` is either `type: fixed` with ordered effects or `type: scripted` with an input-only Rhai `actionPlan` and write ceiling.
-Proposal Actions cannot declare plan-time `evidence` or a WASM `actionPlan`.
-`bregctl check` refuses a scripted Proposal Action with `evidence` or a non-Rhai runtime (`breg.action.proposal-capability-unsupported`).
-It also refuses `evidence` on a fixed Plan (`breg.action.evidence-ceiling-invalid`).
-Effects use `fromInput`, `fromEffect`, literal `value`, and explicit clear operations.
-The script computes effects within that ceiling, and BReg retains mutation and review enforcement.
-The facility Action Plan uses `registry.action-plan/v1` and `ctx.inputs`.
+Proposal Evidence checks belong in `commitGuards.evidence` and run at Apply (manual or automatic) against the frozen selectors while confirming locked live rows still match them.
+Commit-time Evidence only admits or refuses frozen effects and never alters them.
 
-A Proposal draft may omit an input declared `required: true` during Start, Edit, Revise, or Rebase.
-Every value that is present must still match its declared type, nullability, and the caller's `writableInputs` authority.
-Start, Edit, Revise, and Rebase never run the planner or evaluate `today()`.
-Submit and immediate Invoke check all required inputs before running the Plan.
-Submit runs the Plan once and captures the registry-local date once for `today()` if used.
-A fixed Plan does not call `today()`.
-An incomplete or mismatched draft runs no Plan and discloses no target existence.
-Start, Edit, Revise, and Rebase still authorise any supplied reference targets.
+- Automatic Apply retries transport errors, valid `429`/`5xx` Problems, and stale-before-commit Evidence after 5 seconds while attempts remain.
+- Unverifiable or malformed responses (including bare proxy `502`), expired or future-dated observations, and exhausted outage retries block the job (`state: blocked`, `reason: dependency-outage`, `recovery: retry`) for human Retry or operator `retry-application` (up to 1,000 attempts total, after which only manual Apply remains).
+- A provider `422` (no Evidence), rejected selector, or unmet predicate blocks with `reason: application-refused` and `recovery: revise` (`attempts-exhausted` with `correct-input` on the final attempt) with no automatic retry.
+- Manual Apply makes no automatic retry: provider failures return `503 action.evidence-failed`, deadlines return `503 service.unavailable`, unmet predicates return `412 precondition.failed`, and the submitted Proposal remains unblocked.
 
-In a fixed Plan, Submit and Invoke skip assignments from omitted optional inputs to optional fields.
-The frozen changes include only the fields the effect writes.
-If a required input is missing or a fixed effect has nothing to write, Submit returns `400 request.invalid`.
-The `fieldPath` names the missing required input or the first declared optional input the effect reads (`/input/<apiName>`).
-The Proposal stays in draft. Edit the draft to supply the input and submit again.
-
-{/* Evidence: crates/registry-breg/src/proposal_prepare.rs (validate_inputs, omitted_optional_input_index);
-    crates/registry-breg/src/proposal_prepare/tests.rs (omitted_optional_patch_field_is_absent_from_the_frozen_changes,
-    omitted_optional_create_field_is_absent_from_the_frozen_changes);
-    crates/registry-breg/tests/postgres_proposal.rs (submit_with_nothing_to_write_is_refused_at_the_first_optional_input_and_the_draft_stays_editable) */}
-
-Submit checks target field `commitGuards` against current Records.
-It freezes exact inputs, effects, target revisions, the Action revision, the review selection, and the effect digest.
-It also freezes any `commitGuards.evidence` guard and its referenced target fields without calling the Evidence provider.
-Proposal Evidence checks belong in `commitGuards.evidence` and run at Apply, for both manual and automatic application.
-Before writing the frozen effects, BReg resolves the declared Evidence under explicit operator trust from the frozen inputs and frozen target selector fields.
-It then verifies the signed assertion, observation age, and predicates, and confirms locked live target rows still match those frozen selector fields.
-Commit-time Evidence only admits or refuses the already frozen effects and never changes them.
-Apply never reruns a changed planner to alter approved work.
-
-Automatic Apply counts each attempt, including a failed Evidence check.
-
-- BReg retries connection failures, timeouts, and valid `429` or `5xx` Problems while attempts remain.
-  The same rule applies if accepted Evidence goes stale before commit.
-  After five seconds the worker can send a fresh request with the same frozen selectors.
-- If BReg cannot verify the answer or receives a malformed response, the worker normally holds the job without scheduling a retry.
-  This includes a `429` or `5xx` response without a valid Problem, such as a proxy's bare `502`.
-  BReg also holds the job if the observation is too old or dated in the future when the assertion arrives.
-  The application reads `state: blocked`, `reason: dependency-outage`, `recovery: retry`.
-  An official or operator can [retry after fixing the fault](../../operate/breg-changes/#recover-a-blocked-proposal).
-- If the provider reports no Evidence for the frozen input (`422`), BReg refuses the application.
-  A rejected selector argument or an unmet Evidence predicate has the same result.
-  While attempts remain, the application reads `reason: application-refused`, `recovery: revise`.
-  On the last attempt it reads `attempts-exhausted` with `correct-input`.
-  The worker schedules no retry for a recorded refusal.
-
-If another worker reclaims an expired lease or the audit journal cannot record the refusal, [another attempt can still occur within the budget](../../security/breg/#operator-obligations).
-
-Immediate Actions and manual Apply make no automatic retry.
-Provider outages, invalid answers, rejected selector arguments, and a provider's valid `422` Problem all give the caller `503 action.evidence-failed`.
-An acquisition deadline or cancellation gives `503 service.unavailable`.
-An unmet predicate gives `412 precondition.failed`.
-These failures leave a submitted Proposal unblocked. A fresh manual Apply requests Evidence again.
-
-{/* Evidence: crates/registry-breg/src/action_evidence_client.rs map_client_failure(), validate_observation_age();
-    crates/registry-evidence-client/src/problem.rs map_problem();
-    crates/registry-breg/src/action_evidence_validation.rs recovery_class();
+{/* Evidence: crates/registry-breg/src/immediate_actions.rs breg.action.proposal-capability-unsupported;
+    crates/registry-breg/src/action_evidence_contracts.rs breg.action.evidence-ceiling-invalid;
+    crates/registry-breg/src/proposal_prepare.rs validate_inputs, omitted_optional_input_index;
     crates/registry-breg/src/commit_evidence.rs verify();
-    crates/registry-breg/src/mutation.rs stale_evidence();
-    crates/registry-breg/src/postgres/proposal.rs run_automatic_proposal_once();
-    crates/registry-breg/src/api/mod.rs EvidenceFailure;
-    crates/registry-breg/tests/postgres_action_evidence.rs immediate_action_evidence_failures_keep_the_static_503_for_every_class_and_are_not_retried;
-    crates/registry-breg/tests/postgres_proposal_guard_failure.rs manual_apply_evidence_failures_keep_the_static_503_and_leave_the_proposal_submitted_and_unblocked,
-    automatic_proposal_evidence_outage_retry_sends_a_fresh_request_for_the_frozen_selector_and_applies_once,
-    automatic_proposal_evidence_503_without_a_valid_problem_holds_with_no_scheduled_retry,
-    automatic_proposal_evidence_not_available_answer_blocks_for_revise_without_retry;
-    crates/registry-breg/src/mutation/proposal.rs automatic_application_recovery(). */}
-
-{/* Evidence: crates/registry-breg/src/package/tests/immediate_actions.rs proposal-required;
-    crates/registry-breg/src/immediate_actions.rs breg.action.proposal-capability-unsupported;
-    crates/registry-breg/src/immediate_actions/commit_evidence.rs compile;
-    crates/registry-breg/src/action_evidence_contracts.rs compile_evidence, compile_commit_evidence, breg.action.evidence-ceiling-invalid;
-    crates/registry-breg/src/action_handler.rs evaluate_plan_detailed, admit_handler, trusted_evaluation_date;
-    crates/registry-breg/src/proposal_prepare.rs FrozenPlanningBinding, FrozenApplicationPreconditions;
-    crates/registry-breg/src/proposal_workflow.rs ProposalState;
-    crates/registry-breg/src/postgres/proposal.rs proposal_mutation_with_deadline;
-    crates/registry-breg/src/mutation/proposal.rs authorize_start_inputs, trusted_evaluation_date, load_submission_bases, preflight_proposal_apply, verify_proposal_evidence, verify_frozen_guards;
-    crates/registry-breg/src/commit_evidence.rs requests, verify;
-    crates/registry-breg/tests/action_evidence_compiler.rs proposal_apply_declares_commit_evidence_failure_but_submit_does_not;
-    crates/registry-breg/tests/postgres_proposal.rs writable_inputs, holder_identity_is_a_draft_value_but_submit_authority_remains_server_owned, required_inputs_are_completed_at_submit_and_supplied_draft_values_stay_typed. */}
+    crates/registry-breg/src/mutation/proposal.rs automatic_application_recovery(), preflight_proposal_apply, verify_frozen_guards. */}
 
 ## Separate the grants
 
 Profiles declare `permissions.records`, `permissions.actions`, and `permissions.proposals` independently.
-Start authorises creation of a draft.
-Proposal Get, List, Edit, Submit, Revise, Rebase, Retry, Cancel, Apply, Add, and Answer each need their own grant.
-`get-application-actor` is a supplemental disclosure grant and must appear with Get in the same Proposal grant.
-List requires List authority and conceals other owners' and jurisdictions' work before filters or counts.
-Record and changes projections in review context also require current Record disclosure.
-Frozen input and document projections use their declared review-context grants and current applicable checks.
-A review-status service grant is restricted to its named authority and returns no display values.
-
-{/* Evidence: crates/registry-breg/src/immediate_actions.rs get-application-actor;
-    crates/registry-breg/tests/postgres_proposal_security.rs get-application-actor. */}
+Start, Get, List, Edit, Submit, Revise, Rebase, Retry, Cancel, Apply, Add, Answer, and Message each require their own operation grant.
+`get-application-actor` is a supplemental disclosure grant paired with Get that adds `appliedBy` (a database-and-issuer-scoped keyed pseudonym, never raw `iss`/`sub`) and `appliedAt` to Get and per-version submission reads (never List).
 
 ### Limit the inputs a profile writes
 
-A Proposal grant may name `writableInputs`, the Action inputs that profile may set.
-Without it, every declared input stays writable.
-With it, Start refuses a value for any other input.
-Edit, Revise and Rebase must restate every other input exactly as the current draft or submitted version holds it, including whether an optional input is absent or explicitly `null`.
-A refusal answers `400 request.invalid` with `fieldPath` naming the first such input, for example `/input/licenceNumber`.
-The draft stays unchanged and the refusal is audited without the value.
-
-The list must name declared inputs and needs Start, Edit, Revise or Rebase authority.
-When the grant holds Edit, Revise or Rebase, every input outside the list must be in `readableInputs`, so the equality check never reveals a value the caller cannot read.
-Attachments keep their own `writableAttachments` grant.
-
-A grant that holds Edit, Revise or Rebase must also read every input it may write: `readableInputs` has to cover `writableInputs`, or every declared input when `writableInputs` is absent.
-Get and List serve `input` projected to `readableInputs`, while a write replaces the stored input as a whole, so a client that merges its change into what it read would otherwise clear the inputs it could not see.
-With the rule for inputs outside `writableInputs` above, such a grant reads every declared input, whatever `writableInputs` names.
-`readableInputs` requires Get, so a grant that holds Edit, Revise or Rebase without `get` must add it.
-The compiler refuses the grant with `breg.proposal.input-write-unreadable`, naming the access profile, the Action and the missing inputs.
-An agent profile without a task grant cannot hold Get, drafts blind and is exempt.
-
-For an Action whose inputs are `holder`, `statement` and `licence-number`, an applicant may write the first two while an officer, under a grant without the list, records the licence number:
+Add `writableInputs` to a Proposal grant to restrict which inputs that profile may set.
+Edit, Revise, and Rebase must restate every other input unchanged (`400 request.invalid` on mismatch).
+Because writes replace stored inputs as a whole, any profile with Edit, Revise, or Rebase (except blind-drafting agent profiles without task grants) must hold `get` and cover every declared input in `readableInputs` (`breg.proposal.input-write-unreadable` otherwise).
+Edit, Revise, and Rebase audit only changed input IDs, never values.
 
 ```yaml
 proposals:
   - action: apply-for-licence
-    operations:
-      - get
-      - list
-      - edit
-      - submit
-      - revise
-      - cancel
+    operations: [get, list, edit, submit, revise, cancel]
     party: owner
-    readableInputs:
-      - holder
-      - statement
-      - licence-number
-    writableInputs:
-      - holder
-      - statement
+    readableInputs: [holder, statement, licence-number]
+    writableInputs: [holder, statement]
 ```
 
-A standing human officer grant can hold Edit, Revise, Submit, and a bounded `writableInputs` list.
-Revise increments `submissionVersion`; a later Submit records that authenticated submitter and, when Review is required, creates a new exact Review.
-Edit, Revise, and Rebase audit only the IDs in `changedInputs`, never their values.
-The earlier version remains available through `readProposalSubmission`, including its retained `decision` and `publicReason`, while its Review result or application receipt remains retained.
-
 {/* Evidence: crates/registry-breg/src/model.rs writable_inputs, readable_inputs;
-    crates/registry-bregctl/tests/cli.rs writable_inputs;
-    crates/registry-breg/tests/postgres_proposal.rs writable_inputs. */}
+    crates/registry-breg/src/immediate_actions.rs get-application-actor;
+    crates/registry-breg/tests/postgres_proposal.rs writable_inputs, appliedBy. */}
 
 ### Owners and subjects
 
-A Proposal has two parties.
-Its owner is the caller who filed it, recorded from the authenticated request.
-Its subject is the person it is about, named by an Action input.
-A Proposal grant written with `party: owner` admits only the owner, and one written with `party: subject` admits only the subject.
-A grant without `party` is bound to no party, as an officer's or reviewer's grant is. It can also govern the caller who drafts a Proposal through it. On a Proposal that records an acting-for party, a membership-bounded grant must name that party whatever its `party` (see [Act for a named party](../breg-access/#act-for-a-named-party)).
+A Proposal has an owner (the authenticated filer) and an optional subject (the person it concerns), declared under `execution.proposal.subject` as either a required string/text/uuid `input` or a referenced Record field (`{ input: licence, field: holder }`).
 
-The Action names its subject's input under `execution.proposal.subject`:
+- BReg binds the subject once at the first Submit, never at Start. After Submit, changing the subject is refused (`400 request.invalid` or `409 proposal.subject-changed`): cancel and start a new Proposal instead.
+- Submit refuses if the subject differs from the submitter's verified principal (`403 proposal.subject-not-caller`) unless the submitting grant declares `submitsFor: anyone`.
+- Because writing a subject field controls who can follow Proposals about a Record, `bregctl check` refuses broad writes to that field (`breg.proposal.subject-field-write`) on direct writes, immediate Actions, and unreviewed automatic Proposals unless the grant is unrestricted or bounded to the caller's principal claim.
+- A Proposal grant with `party: owner` admits the filer, `party: subject` admits the verified person acting for themselves whose principal matches the bound subject (no agents, services, or delegated actors), and omitting `party` admits staff or reviewers.
+- A `party: subject` entry allows only `get`, `list`, `get-review-status`, `answer`, `add`, `message`, and `cancel`. It never lets the subject edit what someone else filed.
+- Target row boundaries still apply to both parties. When a target leaves a caller's row boundary, Get returns concealed `404`, List omits the Proposal, and transitions return `412`.
+- Erasing Proposal detail erases the bound subject, so the subject can no longer follow it while the owner still reads its state.
 
-```yaml
-actions:
-  apply-for-licence:
-    execution:
-      mode: proposal
-      proposal:
-        subject:
-          input: holder
-```
-
-The input must be a required string, text or uuid input.
-For work on an existing Record, name a required reference input and the field of the referenced Record that holds the person, for example `{input: licence, field: holder}`.
-The field must be a plaintext string or text field.
-BReg reads it inside the Submit transaction, as a commit guard reads its field, and never returns its value to the submitter.
-A submitter who files only for themselves learns one thing: whether it names them.
-An empty field and another person's identifier both answer `403 proposal.subject-not-caller`.
-
-Whoever writes that field chooses who may follow Proposals about the Record, so the compiler treats it as authority.
-A direct Create, Batch, Import or Patch grant that may write it is refused with `breg.proposal.subject-field-write` when its row boundaries let the writer name anyone.
-The same check applies to the target grant of an immediate Action whose Plan can set the field.
-For a Proposal Action whose Plan can set the field, the same check applies when `review.type: none` and application is automatic.
-It covers both the Action target grant and the separate target grant under `permissions.proposals` that allows `submit`.
-An unrestricted grant stays admitted, for staff who may decide who a Record is about.
-So does a grant bounded on that field by the profile's own principal claim.
-This Plan-based check permits Proposal Actions with required review or manual application.
-
-BReg binds the subject once, at the first Submit, not at Start.
-A draft binds no one, so the person it names cannot see it.
-After that Submit, Edit, Revise and Rebase must restate the subject input exactly.
-A different value answers `400 request.invalid` with `fieldPath` naming the input.
-For the field form, a later Submit that reads a different value answers `409 proposal.subject-changed`.
-To name someone else, cancel the Proposal and file a new one.
-Declaring or changing `subject` changes the Action's revision, so a Proposal submitted before it needs Rebase and Submit before it has a subject.
-Existing Proposals have none and behave as before.
-
-At Submit, BReg compares the subject with the submitter's verified principal.
-When they differ, Submit answers `403 proposal.subject-not-caller` unless the submitting grant says `submitsFor: anyone`.
-A registry reads one principal claim, so the identifier a clerk types is the value of that same claim in the citizen's token.
-A self-service profile therefore files only for its caller, and a desk profile that files for others says so:
-
-```yaml
-accessProfiles:
-  licence-desk:
-    principalClaim: holder_ref
-    requiredScopes: ["registry:licence:intake"]
-    permissions:
-      proposals:
-        - action: apply-for-licence
-          party: owner
-          submitsFor: anyone
-          operations: [get, list, edit, submit, revise, cancel]
-          readableInputs: [holder, statement, licence-number]
-  citizen:
-    principalClaim: holder_ref
-    requiredScopes: ["registry:licence:self"]
-    permissions:
-      proposals:
-        - action: apply-for-licence
-          party: owner
-          operations: [get, list, edit, submit, revise, cancel]
-          readableInputs: [holder, statement]
-        - action: apply-for-licence
-          party: subject
-          operations: [get, list, get-review-status, answer, add, cancel]
-          readableInputs: [holder]
-```
-
-A caller is the subject when the verified principal of their access profile equals the bound value exactly.
-No other claim, input or header takes part.
-No issuer takes part either: any issuer admitted to the profile whose token carries that principal matches.
-So `authentication.oidc.issuers.<id>.accessProfiles` decides which issuers may.
-Only a verified person acting for themselves, under no task grant and with no delegated actor, is matched.
-An agent, a service or a delegated token with the subject's principal is not.
-A caller whose principal only happens to equal an ordinary input of an Action without `subject` gains nothing.
-
-A profile holds at most one entry for each party of an Action, and an entry without `party` cannot sit beside them.
-For one Proposal, the owner entry governs a caller who filed it, then the subject entry a caller who is its subject.
-The governing entry alone decides the operation and the projection, including `readableInputs` and attachments, so a self-filer always sees the owner entry's view.
-A subject entry may hold only `get`, `list`, `get-review-status`, `answer`, `add`, `message` and `cancel`.
-The subject cannot change what someone else filed.
-An operation the subject entry does not hold answers `403 profile.not-authorized` while the subject can still read the Proposal.
-A subject whose target has left their row boundary, and every other caller refused after a Proposal is found, gets a concealed `404 resource.not-found`.
-A subject's `target` filter on the list matches only reference inputs the subject entry reads.
-The profile's `actorKind` must be `human` or unset, and an open profile with a subject entry must use `sub` as its principal.
-Target row boundaries still apply to both parties.
-
-The Proposal document carries `partyRole: owner` or `partyRole: subject` when a party entry admitted the caller.
-Officers' reads carry none.
-`GET /v1/proposals` lists the Proposals the caller filed and those filed about them, each under its own entry, and `turn=party` keeps the ones waiting for either.
-Audit records a keyed subject pseudonym on the Submit that binds it, never the identifier, and `partyRole` on every request a party entry admitted.
-Erasing a Proposal's detail also erases its stored subject, so the subject no longer follows it.
-The owner still reads its state.
-
-Nothing here records a mandate or lets a party delegate.
-The filer keeps the owner access their own profile gives, and BReg does not check that they had the right to act for the subject.
-That is the job of the profile that says `submitsFor: anyone`.
-
-{/* Evidence: crates/registry-breg/tests/proposal_party_compiler.rs a_proposal_applied_with_no_one_in_the_loop_cannot_set_a_subject_field;
-    crates/registry-breg/tests/postgres_proposal_subject.rs;
-    crates/registry-breg/src/api/proposals.rs select_proposal_grant;
+{/* Evidence: crates/registry-breg/src/api/proposals.rs select_proposal_grant;
     crates/registry-breg/src/mutation/proposal.rs bind_proposal_subject;
-    crates/registry-breg/src/proposal_subject.rs validate_field_writes, plan_targets_include_action_and_proposal_write_permissions. */}
+    crates/registry-breg/src/proposal_subject.rs validate_field_writes;
+    crates/registry-breg/tests/postgres_proposal_subject.rs. */}
 
 ### Require a filing channel to attest identity
 
-Use `execution.proposal.submitGuards.identity` when an Action requires a filing channel to establish
-the applicant's identity. Declare the subject as a required string input.
+Add `execution.proposal.submitGuards.identity` with a required subject input when every filing channel must attest that it checked the applicant's identity:
 
 ```yaml
 execution:
@@ -386,698 +139,92 @@ execution:
           label: Applicant identity
 ```
 
-Add an `attests` entry to each Proposal grant with `submit`. Give it a source label that describes the
-channel's identity check. A channel is a portal connector, a service desk, or a self-service sign-in.
-The examples grant access to `venue` Records in the caller's verified jurisdiction.
-All three use `registry_principal`. Set `authentication.authorityClaims.principal` to the same claim in the runtime file.
+Each human or service Submit grant (never an agent or task-grant profile) must declare a matching `attests` entry with `guard` and `sourceLabel`:
 
-A portal connector is a service that files for the applicant the portal signed in.
-Set `principalClaim` to the verified connector claim. The named client limits this profile to the portal connector.
+- Portal connector (`actorKind: service`, pinned `requesterClients`, `submitsFor: anyone`): attests after the portal authenticates the applicant.
+- Service desk (`actorKind: human`, scoped to desk staff, `submitsFor: anyone`): attests after staff verify identity in person.
+- Self-service (`actorKind: human`, no `submitsFor`, dedicated scope): attests only when its issuer issues sign-ins solely at the required assurance level.
 
-```yaml
-accessProfiles:
-  portal-intake:
-    principalClaim: registry_principal
-    actorKind: service
-    requiredScopes: unrestricted
-    requesterClients: [portal-connector]
-    permissions:
-      proposals:
-        - action: register-venue
-          party: owner
-          submitsFor: anyone
-          operations: [get, submit]
-          targets:
-            - recordType: venue
-              rowBoundaries:
-                - field: jurisdiction
-                  claim: jurisdiction
-                  operator: equals
-          attests:
-            - guard: applicant-identity
-              sourceLabel: Municipal permit portal sign-in
-```
+In multi-issuer deployments, bind each attesting profile to at most one issuer entry.
+BReg never checks the applicant's identity itself: it records the channel's attestation on the frozen submission.
+Run `bregctl check` and `bregctl explain actions` to verify coverage, and rebase open drafts after adding a guard.
 
-A service desk is a person who checks the applicant's identity and files for them:
-
-```yaml
-accessProfiles:
-  service-desk:
-    principalClaim: registry_principal
-    actorKind: human
-    requiredScopes: [permits:desk]
-    permissions:
-      proposals:
-        - action: register-venue
-          party: owner
-          submitsFor: anyone
-          operations: [get, submit]
-          targets:
-            - recordType: venue
-              rowBoundaries:
-                - field: jurisdiction
-                  claim: jurisdiction
-                  operator: equals
-          attests:
-            - guard: applicant-identity
-              sourceLabel: Municipal service desk
-```
-
-A self-service profile files only for the person signed in, so it has no `submitsFor`.
-State `actorKind: human` and require a scope that only this channel's sign-in carries:
-
-```yaml
-accessProfiles:
-  applicant:
-    principalClaim: registry_principal
-    actorKind: human
-    requiredScopes: [permits:apply]
-    permissions:
-      proposals:
-        - action: register-venue
-          party: owner
-          operations: [get, submit]
-          targets:
-            - recordType: venue
-              rowBoundaries:
-                - field: jurisdiction
-                  claim: jurisdiction
-                  operator: equals
-          attests:
-            - guard: applicant-identity
-              sourceLabel: National eID sign-in
-```
-
-Use a named client or required scopes to limit each attesting profile to its channel.
-In a deployment with multiple issuers, list each attesting profile in at most one issuer entry, the one that serves its channel.
-Only human or service profiles may attest.
-
-Set the sign-in or identity-check procedure in the filing channel. A desk can attest after checking the
-applicant's identity. A portal connector can attest after the portal establishes the applicant's identity.
-A self-service profile can attest when its provider issues only sign-ins at the required assurance level.
-A provider that also issues weaker sign-ins needs a different filing profile or a different channel.
-
-Run `bregctl check` to find Submit grants that need `attests` or should lose `submit`.
-Run `bregctl explain actions` to inspect the guard and its attesting grants.
-If you add a guard to an Action with open drafts, rebase those drafts before Submit.
-Finish in-flight connector drafts before activation if the connector lacks Rebase.
-
-Read the exact submission to show wording such as **Applicant identity attested by Municipal permit portal sign-in**.
-BReg does not check the applicant's identity.
-The filing channel performs the identity check. BReg records the institution's attestation for that channel.
-[Read one submission](#read-one-submission) explains the receipt.
-
-{/* Evidence: crates/registry-breg/src/contract.rs ProposalPolicySource;
-    crates/registry-breg/src/mutation/proposal.rs submit_guard_results, proposal_submission_value;
-    crates/registry-breg/src/immediate_actions.rs attestation grant rules;
+{/* Evidence: crates/registry-breg/src/mutation/proposal.rs submit_guard_results, proposal_submission_value;
     crates/registry-breg/tests/proposal_submit_guards.rs only_bounded_human_or_service_profiles_without_task_grants_attest;
     crates/registry-breg/tests/postgres_proposal_subject.rs attesting_human_and_service_grants_freeze_their_own_labels. */}
 
-### Access after a target leaves the row boundary
-
-A party binding alone does not preserve access after a target leaves the caller's current row boundary.
-Proposal Get then returns a concealed 404, List omits the Proposal, and transitions such as Cancel return the generic precondition refusal.
-The saved Proposal remains governed work, but that caller can no longer view, cancel or recover it.
-Explain this loss of access to users and provide a service contact path; do not retain a private copy as substitute authority.
-
-{/* TODO[evidence]: no single test named for the concealed-404 and generic-refusal behaviour after a target leaves the row boundary. */}
-
 ## Read review status
 
-A Proposal offers its `reviewStatus` link in every state except `draft`, including after it was rejected, applied or cancelled, so a client that follows links can still reach a retained result.
-The link is absent once the current submission's detail was erased.
-
-An authorised review-status read includes `requestId` after the Review provider has accepted that exact submission.
-Before acceptance the member is absent.
-Use this provider-issued ID to correlate independently authorised Casework history, clocks or notes reads, including a changes-requested explanation.
-The ID grants no Casework access and is absent from human review-context reads.
-
-The same read carries `handoff`, which says where the submission stands with the Review provider, so a client need not infer it from `requestId` and an unchanged `result`:
+Every non-draft Proposal offers a `reviewStatus` link until its submission detail is erased.
+An authorised `get-review-status` read returns `requestId` once the provider accepts that submission, `result` once decided, and `handoff`:
 
 | `handoff.state` | Meaning |
-|---|---|
-| `pending` | Queued, in flight, or retrying after an uncertain exchange, with no `requestId` or `handoff.reason`. |
-| `accepted` | Accepted by the provider with `requestId` present, including when a later poll or cancellation stage fails. |
-| `failed` | Ended without an acceptance, or contradicted a recorded acceptance, with `handoff.reason` naming the cause. |
-| `withdrawn` | Withdrawn before the provider accepted it, such as after Cancel, Revise, or Rebase. |
+| --- | --- |
+| `pending` | Queued, in flight, or retrying before acceptance. No `requestId`. |
+| `accepted` | Accepted by the provider with `requestId` present. |
+| `failed` | Ended without acceptance or contradicted acceptance. `handoff.reason` names one of 7 closed causes (`remote-refused`, `producer-identity-mismatch`, `review-acceptance-changed`, `review-policy-changed`, `submission-recovery-expired`, `operator-closed`, `unspecified`). |
+| `withdrawn` | Withdrawn before acceptance (Cancel, Revise, Rebase, or package change). |
 
-When `handoff.state` is `accepted`, `result` carries the review outcome.
-A later review failure outside the handoff-failure list, such as an exhausted result-poll budget, leaves `handoff.state` as `accepted`.
-A provider answer that contradicts the recorded acceptance moves `handoff.state` to `failed` with `review-acceptance-changed`.
+A failed handoff is never a review decision (`decision` stays absent, and the Proposal stays `submitted`, not `rejected`).
+Always refetch status after Revise or Rebase instead of reusing an earlier `requestId`.
 
-`handoff.reason` appears only when `handoff.state` is `failed`.
-It uses a closed seven-value vocabulary so stored error text never reaches the caller:
+To expose stage progress codes to applicants, set `readableReviewProgress: true` on the party-bound grant with `get-review-status`, configure `publicProgressCode` in Casework, and call `reviewStatus` with `include=progress` (response omits ETag because Casework advances independently).
+For audit correlation, match Proposal ID, Action revision, submission version, `effectDigest`, `requestId`, and `resultId` across products under each product's own authority.
 
-- `remote-refused`: the Review provider refused the submission for good, or a terminal failure happened on BReg's side before acceptance.
-- `producer-identity-mismatch`: the provider acceptance named a different producer ID than BReg's configured authority.
-- `review-acceptance-changed`: the provider contradicted a previously recorded acceptance.
-- `review-policy-changed`: the provider accepted a policy that does not match the expected policy.
-- `submission-recovery-expired`: the submission recovery window ended before the provider accepted the request.
-- `operator-closed`: an operator closed the submission through review recovery.
-- `unspecified`: the handoff failed without an acceptance and the stored cause is absent or outside those six reasons.
+To bind the review authority at runtime, configure `reviewAuthorities` in BReg's runtime file with secret references (`privateKeyJwt` preferred).
+When unbound, the runtime still starts for unrelated operations while required-review Submits are unavailable (`bregctl doctor` reports `proposal.submit.review-authority-unbound`).
 
-`handoff.reason` describes why the handoff failed.
-Proposal reads separately carry `handoffRefusal.code` only for an unwithdrawn remote refusal with a stored provider problem code, so the two fields have no one-to-one mapping.
-[When the review authority refuses the hand-off](#when-the-review-authority-refuses-the-hand-off) gives the four refusal codes, when `handoffRefusal` is absent, and how the two reads relate.
+{/* Evidence: crates/registry-breg/src/review_store.rs HANDOFF_FAILURE_REASONS, load_handoff_status;
+    crates/registry-breg/src/model.rs readable_review_progress;
+    crates/registry-bregctl/src/lib.rs proposal.submit.review-authority-unbound. */}
 
-A failed handoff is not a review decision, so it records no `decision` and does not move a submitted Proposal to `rejected`.
-`handoff` is absent from human review-context reads and from submissions whose Action requires no review.
-Refetch status for the intended submission after Revise or Rebase.
-Do not use a previous submission's request ID for new work.
+## Inspect, act, and recover
 
-{/* Evidence: crates/registry-breg/src/review_store.rs HANDOFF_FAILURE_REASONS, load_handoff_status, terminal_submission_error, public_refusal_code;
-    crates/registry-breg/src/mutation/proposal.rs handoff_refusal;
-    crates/registry-breg/src/proposal_artifacts.rs review_document_schema;
-    crates/registry-breg/tests/postgres_proposal_review_delivery.rs review_status_reports_the_handoff_state_before_and_after_acceptance, a_handoff_refusal_is_named_only_while_the_refused_submission_is_current. */}
+Inspect Proposal configuration offline with `bregctl check`, `bregctl --format json explain proposals`, and `bregctl --format json explain lifecycle`.
+At runtime, follow promoted links and refetch after every transition:
 
-### Show review progress to the applicant
-
-To show an applicant where their current submission is in review, set `readableReviewProgress: true` on the Action's party-bound Proposal grant (`party: owner` or `party: subject`) that includes `get-review-status`.
-Have the Review provider declare the codes it can release.
-With Casework, set `publicProgressCode` on the stages the applicant sees.
-
-Follow the Proposal's `reviewStatus` link with `include=progress` and the applicant's BReg credential.
-In the SDK, use `read_proposal_review_status_with_progress` or `readProposalReviewStatusWithProgress`.
-A successful response can add `progressCode`, a local identifier you can map to a translated label.
-BReg checks current Proposal visibility, fetches the code for the exact accepted review under its own producer credential, and checks the current round again before release.
-The ordinary read and the Review authority's machine status read use the local status projection.
-When the selected grant enables progress, the opt-in response omits the Proposal ETag because Casework can advance independently of the Proposal revision.
-Use the ordinary Proposal read for lifecycle conditions.
-
-When the active stage has no code, the handoff is pending, the round has ended, or the provider cannot answer promptly with the exact binding, the response omits `progressCode`.
-Render the current handoff and result in that case.
-After a return and resubmission, read status again for the new round.
-Use `progressCode` for display.
-The terminal result and BReg's application state govern any follow-up that depends on a decision or committed change.
-[Review a Proposal in Casework](../../tutorials/review-breg-changes-in-casework/) pairs this read with a Casework stage.
-
-{/* Evidence: crates/registry-breg/src/model.rs readable_review_progress;
-    crates/registry-breg/src/contract.rs readable_review_progress;
-    crates/registry-breg/tests/refactor_contract.rs readable_review_progress. */}
-
-### Correlate for an audit
-
-For an audit investigation, correlate the exact Proposal, Action revision, submission version and effect digest with the accepted `requestId` and retained `resultId`.
-Read Casework's request history and Decisions under separate current Casework authority.
-Automatic application records BReg's system executor, not the human reviewer; an application receipt does not embed the officer's Decision.
-Retain the needed evidence under each product's retention policy before detail or receipts expire.
-This correlation does not bypass either product's disclosure checks or recover erased history.
-
-An external Apply or Retry of automatic work requires a verified human with an explicit grant.
-Automatic execution never impersonates that human.
-Manual Apply uses its separately configured current caller authority.
-
-Automatic application is the default.
-Explicit manual mode has no apply-task queue, assignee or due date, and an approval does not open a Casework task to apply the change.
-You own the follow-up: list submitted Proposals, inspect their current Apply availability, and arrange who acts before approval expires.
-Casework remains the review provider; BReg owns and authorises application.
-
-{/* TODO[evidence]: audit-correlation guidance (resultId, system executor in the receipt) is operating guidance with no single test; closest is postgres_proposal.rs applied_by. */}
-
-## Bind an optional review authority
-
-Deployment `reviewAuthorities` maps the authored logical authority to its exact endpoint, producer identity, profile, and credential.
-Use secret references and a renewable `privateKeyJwt` credential where your issuer supports it.
-[Run a project with rstack dev](../run-a-project-with-rstack-dev/) shows the local client binding.
-No executor credential or self-HTTP binding is needed.
-
-With the binding absent, only operations requiring that authority are disabled.
-The runtime still starts, and unrelated CRUD, immediate Actions, no-review Proposals, and draft Start or Edit remain available.
-Submit for a Proposal that requires the unbound authority is unavailable.
-`bregctl doctor` reports the advisory `proposal.submit.review-authority-unbound`; restore the binding to resume retained work.
-Approval must be freshly authenticated and unexpired before any uncommitted manual or automatic application.
-Already committed receipt recovery follows the local retention contract.
-
-BReg submits every Proposal with `subjectType: proposal`.
-The Action identity comes from the Proposal's `actionId`, not from the subject type.
-Treat `context.reference` as opaque: preserve it for exact correlation and use the declared context contract rather than parsing its current spelling.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs proposal.submit.review-authority-unbound;
-    crates/registry-breg/src/runtime_config.rs RawReviewAuthorityConfig. */}
-
-## Inspect and resume work
-
-```sh
-bregctl check ./registry
-bregctl --format json explain actions ./registry
-bregctl --format json explain proposals ./registry
-bregctl --format json explain lifecycle
-```
-
-These commands inspect configuration without a database or review decision.
-The lifecycle explanation needs no project.
-Each state lists every `turn` the runtime can derive and the condition for it, using the same pure rule that serves Proposal documents and lifecycle events.
-These turns describe whose move the work waits on.
-They do not grant an operation; current links and runtime checks continue to decide caller authority.
-
-At runtime, select the Action from caller-filtered metadata, Start a draft, then use its promoted Proposal links.
-Refetch after each transition.
-Keep lifecycle conditions separate from record ETags.
-
-An authorised Proposal Get identifies `actionId`, `actionRevision`, `submissionVersion`, `effectDigest`, the current revision, and `applicationStatus`.
-Preserve that exact frozen binding while observing progress.
-Revise or Rebase makes the earlier binding stale; do not silently follow its successor.
-Applied work carries retained application evidence.
-Blocked work carries a safe reason, a recovery hint, and currently authorised links.
-Observation cannot establish whether an earlier uncertain Start or Submit executed; recover that command with its original prepared request and idempotency key.
-
-`applicationStatus` reports application progress only.
-Under required Review it reads `awaiting-review` until an approved result exists, then `pending`, `applying`, `blocked`, `applied`, `cancelled` or `rejected`.
-Its `application-refused` reason means an executor refused the frozen effects; a review outcome never appears there.
-
-When a dependency outage spends the last automatic attempt, `applicationStatus` stays `blocked` with reason `dependency-outage` and recovery `retry`.
-The turn stays with officials. An outage never calls for `correct-input`.
-After the dependency recovers, a verified human with the `retry` grant can use Retry, or an operator can run `retry-application`.
-Each accepted decision grants one further attempt on the same job.
-`automaticRetry.maximumAttempts` shows the job's current limit.
-For example, if an outage uses both configured attempts, Retry raises the limit to three.
-The worker cannot extend its own budget.
-After 1,000 attempts the status stays the same, but HTTP Retry returns `412` and the operator command refuses to requeue the job.
-A verified human with separate `apply` authority can still use manual Apply.
-
-A refusal such as `application-refused` on the last attempt gives `attempts-exhausted` with `correct-input`.
-Retry cannot extend that budget.
-Party refusals such as `transfer-refused` keep their own reason and require Cancel.
-
-{/* Evidence: crates/registry-breg/src/mutation/proposal.rs automatic_application_recovery(), proposal_application_status(), non_outage_exhaustion_preserves_refusals;
-    crates/registry-breg/src/review_store.rs requeue_application();
-    crates/registry-breg/tests/postgres_proposal_human_recovery.rs automatic_retry_requires_human_and_preserves_the_exact_job_and_budget;
-    crates/registry-breg/tests/postgres_native_retention.rs native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exhausted_work;
-    crates/registry-breg/tests/postgres_proposal_guard_failure.rs outage_exhausted_job_reads_dependency_outage_retry_and_each_human_retry_grants_one_attempt,
-    a_job_at_the_stored_attempt_ceiling_refuses_retry_and_still_allows_manual_apply. */}
-
-{/* Evidence: crates/registry-breg/src/mutation.rs ApplicationRefusal;
-    crates/registry-breg/src/mutation/proposal.rs check_proposal_document(), apply_frozen_proposal();
-    crates/registry-breg/tests/postgres_proposal.rs manual_apply_unique_conflict_and_stale_revision_offer_party_recovery, admitted_apply_outside_the_callers_write_boundary_persists_nothing;
-    crates/registry-breg/tests/postgres_proposal_guard_failure.rs apply_names_a_failed_field_guard_and_keeps_stale_revisions_generic. */}
-
-A unique-constraint failure during manual Apply returns `409 mutation.conflict` without retaining any Record effects.
-Subsequent reads report `applicationStatus.state: blocked`, `reason: application-refused`, and `recovery: revise`.
-Apply is unavailable. Revise can correct the input, and Rebase can inspect the current target and prepare a fresh submission.
-A stale Record revision returns `412 precondition.failed` and records the same application block with `recovery: rebase`.
-A failed frozen field guard also needs Rebase.
-So does a locked target whose frozen Evidence selector field has changed since Submit.
-Manual Apply returns the generic `412 precondition.failed` for that change.
-Automatic Apply reports `application-refused` with `rebase` while attempts remain.
-Rebase and submit again to freeze the current selector value.
-A frozen Create outside the applying caller's row boundary fails admission with `412 precondition.failed`.
-If Apply admits a Patch target and the resulting row crosses that caller's boundary, it returns `403 write.outside-boundary`.
-These row-boundary refusals leave the Proposal unchanged, so a caller whose boundary covers the result can still Apply.
-Read the current Proposal before choosing the next authorised operation.
-
-Submit and Apply check the Action's field commit guards against the current target Record.
-A failed field guard answers `412 action.guard-failed`, with `guardReason` when the guard declares one.
-That answer appears only when the selected profile can perform the ordinary target Get, read the guard field and every row-boundary field, and the guard still fails against the value that Get returns.
-The response names no guard ID and no Record value.
-A profile without that authority, a guard that no longer fails on the re-read, and every revision mismatch answer `412 precondition.failed`.
-A revision guard is concurrency, not a business-state blocker, so it never answers `action.guard-failed`.
-
-The `apply` link's availability reports Review separately:
-
-| Review of the current submission | Apply availability |
-|---|---|
-| Delivered and awaiting a decision | `pending-review`, recovery `refresh` |
-| Delivery or result lookup failing | `dependency-outage`, recovery `retry`; Retry resumes it |
-| `changes-requested` | `review-changes-requested`, recovery `revise` |
-| Approval past its `availableUntil` | `review-ended`, recovery `revise` |
-| Review submission failed for good | `review-ended`, recovery `revise` |
-| `answered`, or cancelled or superseded by the provider | `review-ended`, recovery `revise` |
-
-Withdrawal ends the current round immediately, including while remote cancellation is pending or a late approval remains as historical evidence.
-Apply reads `review-ended` and the turn returns to `party`; a package block still takes precedence.
-When Revise is the recovery, the Retry link reports the same reason instead of `invalid-input`.
-
-{/* Evidence: crates/registry-breg/tests/postgres_proposal.rs pending-review;
-    crates/registry-breg/tests/postgres_proposal_guard_failure.rs apply_names_a_failed_field_guard_and_keeps_stale_revisions_generic;
-    crates/registry-breg/src/problem.rs action.guard-failed;
-    crates/registry-breg/src/review_store.rs review-ended. */}
-
-### Complete required attachment slots
-
-Upload a file into each required attachment slot before submitting the Proposal.
-BReg makes the Submit link unavailable while any required slot is empty.
-The link names `attachment-required` with recovery `correct-input`.
-BReg checks storage even when your profile may upload to a slot but cannot read its value.
-A profile can hold Submit without permission to write a required slot.
-Different people can fill the slot and submit the Proposal. A missing-file
-problem tells the submitter only the slot's ID, without file metadata.
-
-A direct Submit request with an empty required slot answers `422 attachment.required`.
-Its `fieldPath` names the slot, such as `/attachments/supporting-document`.
-Upload the missing file and read the updated Proposal.
-Follow the Submit link when it becomes available.
-You do not need to infer availability from attachment values.
-An upload with the wrong media type answers `415 attachment.content-type`.
-A file larger than its slot's limit answers `413 attachment.too-large`.
-
-A required file rejected by verification counts as empty.
-While verification is pending, Submit is unavailable with `attachment-pending`
-and recovery `refresh`. A direct call answers `409 attachment.verification-pending`.
-Refresh the Proposal until verification finishes.
-A rejected file in an optional slot makes Submit unavailable with `invalid-input`
-and recovery `correct-input`. A direct call answers `422 attachment.verification-rejected`.
-Replace or remove that file before submitting. These problems identify only
-the slot in `fieldPath`, including when you cannot read its metadata.
-With several empty required slots, the response identifies the first in
-compiled slot order. Correct that slot and read the Proposal again.
-
-{/* Evidence: crates/registry-breg/tests/support/proposal_required_attachment.rs
-    submit_names_an_empty_required_attachment_and_recovers_after_upload,
-    submit_checks_required_attachments_the_writer_cannot_read,
-    submit_and_link_agree_for_pending_verification,
-    submit_and_link_treat_a_rejected_required_file_as_empty,
-    submit_and_link_name_a_rejected_optional_file_without_metadata,
-    submit_without_slot_write_authority_names_the_first_empty_slot_only,
-    required_file_precedes_plan_evaluation, slot_upload_names_media_and_size_refusals;
-    crates/registry-breg/src/problem.rs AttachmentRequired, AttachmentVerificationPending, AttachmentVerificationRejected. */}
-
-### Whose turn it is
-
-Every Proposal document and lifecycle event carries a derived `turn`:
-
-- `party`: the caller who drives the Proposal acts next. A draft, a blocked application that needs corrected input, a submission whose Review ended without an approval it can use (changes requested, an expired approval, a failed review submission, a provider end), and an open Proposal with an office message the party has not read are the party's turn.
-- `official`: a reviewer or applier acts next. Review in progress or being retried, an approved or review-free manual submission awaiting Apply, and an automatic application blocked on a dependency outage are an official's turn.
-- `nobody`: no one needs to act. The Proposal is `applied`, `cancelled` or `rejected`, or its automatic application is queued or running.
-
-Proposal Get, list items and command responses also serve a derived `status` whenever the caller has claims, including for a draft:
-
-- `draft`: not yet submitted.
-- `awaiting-party`: submitted and the party must act next, for example after a send-back, an ended review or a package or application block.
-- `in-review`: with the review provider, with no open ask.
-- `approved`: approved by review, with the change not yet in force.
-- `processing`: submitted under an Action with no review, with the change not yet in force.
-- `applied`: the change is in force.
-- `rejected`: refused by review.
-- `cancelled`: cancelled without applying the change.
-
-`status` and `turn` come from one pure rule over the lifecycle state, the current submission's review progress and its application status. Nothing stores either value.
-Lifecycle events carry `turn` but do not carry `status`. An older retained command receipt can replay without `status`.
-`bregctl explain lifecycle` lists each state's possible statuses and turns with their conditions in its `v1alpha10` explanation format.
-An unread office message changes only the turn: the status and every offered command stay as they were.
-It says whose move the work waits on, not who is authorised to make it: the links still decide what the current caller may do.
-List Proposals by turn with `GET /v1/proposals?turn=party` (or `official`, `nobody`).
-There is no `status` query filter.
-A page may hold fewer than `limit` items, so keep paging while `nextCursor` is present.
-
-{/* Evidence: crates/registry-breg/src/lifecycle.rs proposal_status_and_turn_follow_the_exhaustive_lifecycle_table;
-    crates/registry-breg/tests/support/proposal_status.rs proposal_status_is_served_on_draft_review_approval_and_application. */}
-
-Every Proposal document carries `createdAt`, the UTC time its draft was started (RFC 3339, microsecond precision).
-It does not change when the Proposal is submitted, revised or applied, so it orders attempts on the same target chronologically; the list itself is ordered by Proposal id, not by time.
-A command receipt stored before this member was served replays without it.
-
-The `action` and `state` filters narrow candidates before BReg spends the authorization budget.
-For owner and unbound grants, `target` also narrows candidates through the stored reference inputs.
-For subject grants, BReg spends the authorization budget before matching the target against each Proposal's readable reference inputs.
-A regular page authorizes up to twice its `limit` and can return fewer items when it reaches that budget or the 4 MiB page ceiling.
-
-To look up known Proposals, repeat `id` for each of 1 to 100 distinct UUIDs.
-The default `limit` is the number of submitted IDs for lookup and 50 for other lists.
-Each lookup page's `notFound` lists the requested IDs that the page did not return. Missing and concealed IDs have the same result.
-It covers IDs after the incoming cursor up to and including `nextCursor`.
-The final page accounts for all remaining requested IDs.
-An explicit smaller `limit` or the 4 MiB ceiling can defer IDs to a later page.
-
-Use `include=targets` to return the reference inputs visible in each list item's `input`.
-Each target names the input, Record type and Record ID.
-Its title comes from the first title field the selected profile can read through ordinary Record Get.
-If that read yields no title, BReg omits the member.
-The access log records each title read released with the page.
-
-{/* Evidence: crates/registry-breg/src/postgres/proposal.rs list_proposals_in;
-    crates/registry-breg/tests/postgres_proposal_subject.rs owner_target_page_in_a_dual_party_profile;
-    crates/registry-breg/tests/postgres_proposal.rs proposal_list_pages_valid_large_inputs_without_losing_later_proposals and target_title_page_counts_only_returned_titles. */}
-
-Use `GET /v1/proposals?pendingManualApplication=true` for a work queue of submitted manual Proposals that the caller may see and whose local application status is pending.
-The filter includes review-free submissions and required-review submissions with a current, approved, unexpired, and non-withdrawn result.
-BReg filters its retained local Proposal and Review state before paging; listing makes no remote Review calls.
-Keep paging while `nextCursor` is present.
-
-{/* Evidence: crates/registry-breg/src/api/proposals.rs pendingManualApplication;
-    crates/registry-breg/src/proposal_artifacts.rs pendingManualApplication;
-    crates/registry-bregctl/tests/cli.rs turn. */}
+- Derived `turn` (`party`, `official`, `nobody`) and `status` (`draft`, `awaiting-party`, `in-review`, `approved`, `processing`, `applied`, `rejected`, `cancelled`) come from one pure rule and never grant operations by themselves. List by turn with `GET /v1/proposals?turn=party` (`pendingManualApplication=true` lists manual work ready to apply, `id=...` looks up a maximum of 100 UUIDs with `notFound`, `include=targets` adds readable target titles).
+- Required attachment slots block Submit (`attachment-required` / `422 attachment.required` with `fieldPath`) while empty or rejected, and `attachment-pending` / `409 attachment.verification-pending` while verification runs.
+- `decision` (`approved`, `rejected`, `changes-requested`, or `answered`, plus optional `publicReason`) appears on Get, List, per-version submission reads, and command responses for Get holders. Reviewer notes and identity stay in Casework.
+- `rejected` is terminal (`409 proposal.rejected` on every mutation): start a new Proposal. `changes-requested` returns the turn to `party` for Revise and fresh Submit.
+- Unique conflicts on manual Apply return `409 mutation.conflict` (`recovery: revise`). Stale target revisions, failed commit guards (`412 action.guard-failed` when the caller can read the guard field, otherwise `412 precondition.failed`), and changed Evidence selectors block with `recovery: rebase`.
+- Read historical submission versions at `GET /v1/proposals/{id}/submissions/{version}` (`410 proposal.submission-expired` once neither result nor receipt remains). Settle followed Proposals from BReg submission reads, never from Casework directly.
 
 ### When the review authority refuses the hand-off
 
-When the review authority refuses to accept the current submission for good, Apply reads `review-ended` with recovery `revise`.
-Proposal Get and Proposal List carry `handoffRefusal` while the Proposal is `submitted` and its current submission has an unwithdrawn remote refusal:
+When the provider permanently refuses a submission, Proposal Get, List (while `submitted`), and per-version submission reads include `handoffRefusal.code` from a closed four-value allowlist: `review.initiator-required`, `review.initiator-excluded`, `review.policy-mismatch`, or `review.refused`.
+BReg never copies raw provider error text.
+`review.initiator-required` and `review.initiator-excluded` normally mean a service submitted work that a person must file.
+`handoffRefusal` is absent for local BReg failures, withdrawn submissions, and non-refusal handoff failures.
 
-```json
-"handoffRefusal": {"code": "review.initiator-required"}
-```
+### Package activation blocks and apply authority
 
-The per-version submission read (`GET /v1/proposals/{id}/submissions/{version}`) checks that requested version's submission row without filtering on the Proposal's current state.
-It returns `handoffRefusal` whenever that version's review submission remains failed, `remote-refused`, unwithdrawn, and has a stored refusal code.
+Activating a package that changes an Action's revision marks open submitted Proposals `package-changed`, closes their queued or blocked application jobs, and withdraws their open Reviews in the same transaction.
+Rolling back the package never revives a withdrawn round or closed job: the requester must Rebase and Submit (or Cancel).
+`bregctl review-recovery resubmit` and `retry-application` refuse Proposals blocked by `package-changed` or `application-refused`.
+Track affected jobs via the `breg_proposal_application_blocked_jobs` metric.
 
-The four allowlisted codes are:
+Review approval never grants BReg Apply authority:
 
-- `review.initiator-required`: the review policy requires a person as initiator.
-- `review.initiator-excluded`: the review policy excludes this initiator.
-- `review.policy-mismatch`: the submission's policy selection did not match what the authority accepts.
-- `review.refused`: fallback for any other non-429 4xx problem code the review authority returned.
+- Manual Apply checks the applying caller's current BReg Apply grant and membership rows.
+- Automatic Apply runs under the compiled system grant for the frozen submission and checks target revisions, guards, commit Evidence, package compatibility, and frozen `Registry-Acting-For` party scope (`409 acting-for.target-outside-party`, `409 acting-for.transfer-refused`).
 
-BReg never copies the review authority's error text or unknown problem codes into the Proposal.
-`review.initiator-required` and `review.initiator-excluded` usually mean a service submitted work that a person must submit.
-Have the person start or submit the Proposal instead of removing the policy's exclusion.
+:::caution[Ending a submitter's mandate does not stop a submitted Proposal]
+In v0.60.0, Apply does not recheck the submitter's mandate or membership, and review context carries no mandate status.
+Queued automatic work can still commit and an authorised manual caller can still apply.
+To stop a submitted Proposal after a mandate ends, a caller with Cancel authority must cancel it, or a reviewer must reject the open review.
+:::
 
-`handoffRefusal.code` and `handoff.reason` on [review status](#read-review-status) keep separate vocabularies with no one-to-one mapping.
-Every `handoffRefusal.code` maps to `handoff.state: failed` with `handoff.reason: remote-refused`.
-The reverse does not always carry `handoffRefusal`, which is absent in these cases:
-
-- The submission's hand-off is `pending`, `accepted`, or retrying after an uncertain exchange.
-- The submission was withdrawn (for example by Revise, Rebase, Cancel, or a package change). An earlier submission's refusal never carries onto a later version, which gets its own `handoffRefusal` only if that version is refused itself.
-- A terminal local failure happened on BReg's side, such as invalid configuration or an unusable review profile. `handoff.reason` still reads `remote-refused`, without `handoffRefusal`, because the review authority never judged the Proposal.
-- The hand-off failed with another `handoff.reason`: `producer-identity-mismatch`, `review-acceptance-changed`, `review-policy-changed`, `submission-recovery-expired`, `operator-closed`, or `unspecified`.
-- The Action requires no review, or on Proposal Get and List the Proposal is no longer `submitted`.
-
-A current remote refusal is not a review decision.
-It leaves the `submitted` Proposal in `submitted` with `turn: party` and no `decision`, never `rejected`.
-Only a reviewer's `rejected` decision ends the Proposal in `rejected`, as [The decision](#the-decision) describes.
-The Rust, Node.js, and Python clients accept only the four allowlisted codes on `handoffRefusal` and refuse it on a `draft` Proposal.
-
-{/* Evidence: crates/registry-breg/src/review_store.rs PUBLIC_REFUSAL_CODES, public_refusal_code, allowlisted_refusal_code, terminal_submission_error, a_hand_off_refusal_names_only_an_allowlisted_authority_code;
-    crates/registry-breg/src/mutation/proposal.rs proposal_submission_value, handoff_refusal, review_decision;
-    crates/registry-breg/src/artifacts.rs proposal_handoff_refusal_schema;
-    crates/registry-breg/tests/postgres_proposal_review_delivery.rs native_submission_remote_refusal_names_only_an_allowlisted_reason_on_the_proposal, a_handoff_refusal_is_named_only_while_the_refused_submission_is_current;
-    crates/registry-breg-client/tests/proposal_document_boundary.rs handoff_refusal_reads_only_an_allowlisted_code_on_a_submitted_proposal, submission_read_carries_only_an_allowlisted_handoff_refusal. */}
-
-### After a Review result
-
-A result settles only the submission version it was recorded for.
-A rejection of the current submission ends the Proposal: it moves to `rejected` in the transaction that records the result, with a `rejected` lifecycle event.
-Any other result leaves the Proposal `submitted` until it is applied or cancelled; a changes-requested result records a `review-returned` event.
-
-| Result | What follows |
-|---|---|
-| `approved`, automatic application | The built-in executor applies the frozen effects. `applicationStatus` reads `applied`, or `blocked` with a recovery hint when an executor refuses them. |
-| `approved`, manual application | The `apply` link becomes available. An authorised caller applies before the approval's `availableUntil`. |
-| `rejected` | The Proposal is `rejected`, a terminal state. Every command link reads `review-rejected` with recovery `receipt-only`: Submit, Edit, Revise, Rebase, Apply, Retry and Cancel answer 409 `proposal.rejected`, also after a package activation changes the Action revision; an attachment upload or removal is an Edit and answers the same. Start a new Proposal to propose the work again. |
-| `changes-requested` | The Proposal stays `submitted`. Apply reads `review-changes-requested` with recovery `revise`. Revise returns the Proposal to `draft` under a new submission version. The caller corrects it, and Submit sends the corrected version for a new Review. |
-| `answered` | Apply reads `review-ended` with recovery `revise`. An answer is not a decision on a change. |
-| `cancelled` or `superseded` by the provider | Apply reads `review-ended` with recovery `revise`. A round BReg withdrew also reads as ended; a late approval cannot restore Apply authority. |
-
-{/* Evidence: crates/registry-breg/src/proposal_workflow.rs ProposalState;
-    crates/registry-breg/tests/postgres_proposal.rs review-ended;
-    crates/registry-breg/src/problem.rs proposal.rejected. */}
-
-### The decision
-
-Proposal Get, each Proposal in a list, the per-version submission read and, under Get authority, each command response carry `decision` once the reviewer decided the submission:
-
-```json
-"decision": {
-  "status": "rejected",
-  "decidedAt": "2026-10-16T09:12:44.000000Z",
-  "publicReason": "The certificate on file expired."
-}
-```
-
-`status` is `approved`, `rejected`, `changes-requested` or `answered`.
-`publicReason` appears only when the reviewer wrote one for the subject; it is the only reviewer text BReg serves.
-Notes, internal reasons and the reviewer's identity stay with the review provider.
-A provider-side end (`cancelled`, `superseded`) is not a decision and has no `decision`; neither has a result whose content retention erased.
-Every Proposal command response, and each attachment upload or removal, carries `decision` and `input` exactly as a Get by the same caller would right after the command, so a client need not read the Proposal again.
-A profile that may run a command but holds no Get grant on the Proposal gets neither, because command authority is not read authority.
-A replay with the same `Idempotency-Key` returns the stored response of the first execution, not the Proposal's current state.
-A command receipt stored before this release replays without `decision` and `input`.
-A later package that narrows the grant's `readableInputs` makes an earlier key conflict instead of replaying an input a Get now withholds.
-Each response that serves a public reason, a read, a command or a replay, records a fixed `proposal-review-public-reason` marker in its audit entry, never the text.
-
-Revise and Rebase of a submitted Proposal are available only at `awaiting-party` or `in-review`, subject to their other authority and package checks.
-At `approved` or `processing`, both links are unavailable with `application-pending` and recovery `refresh`, and both commands answer 412.
-Apply the current submission or Cancel it.
-Manual Apply records a block with recovery `rebase` if the target revision changed or a frozen field guard failed.
-The same applies if a frozen Evidence selector field changed.
-A unique constraint conflict records recovery `revise`, so the party can correct its inputs.
-A result outside the applying caller's row boundary records nothing: that caller is refused and the Proposal stays approved for a caller whose boundary covers it.
-These blocks return the Proposal to `awaiting-party`, where Revise and Rebase can open a draft for a new submission.
-An expired approval also returns the turn to the party and allows a new draft.
-Manual Apply keeps deleted targets and targets outside your current row boundary concealed.
-It returns a generic `412` without recording a block, even if a selector changed.
-The refusal does not make the Proposal visible to you.
-BReg checks access before requesting Evidence and again when it locks the target.
-The automatic executor uses its own grant for the frozen targets, independent of your row boundary.
-For a deleted target the job reads the same as for an unmet Evidence predicate.
-Rebase of a draft is unchanged. A revised or rebased version needs its own Review when the Action requires one.
-
-{/* Evidence: crates/registry-breg/src/mutation/proposal.rs check_proposal_document(), verify_frozen_guards();
-    crates/registry-breg/tests/postgres_proposal_guard_failure.rs manual_proposal_changed_target_selector_returns_the_generic_412_and_blocks_for_rebase,
-    automatic_proposal_changed_target_selector_blocks_for_rebase,
-    rebase_after_selector_drift_refreezes_the_selector_and_the_next_apply_asks_with_the_live_value,
-    manual_apply_on_a_concealed_target_with_a_changed_selector_returns_the_same_412_as_an_unmet_predicate_and_records_no_block,
-    automatic_apply_on_a_concealed_target_reads_the_same_as_an_unmet_predicate. */}
-
-Cancel closes the Proposal's queued, applying or blocked automatic application job in the same transaction.
-An allowed Revise or Rebase also closes the old submission's job. Queued or running work at `approved` or `processing` cannot be revised or rebased.
-The job reads `cancelled`; it never applies a superseded version.
-
-{/* Evidence: crates/registry-breg/tests/postgres_proposal.rs proposal-review-public-reason;
-    crates/registry-breg/src/mutation/proposal.rs proposal-review-public-reason. */}
-
-### When activation blocks submitted work
-
-A successful package activation that marks a submitted Proposal `package-changed` closes its queued, applying or blocked application jobs and withdraws its Review in the same transaction.
-A never-sent Review is cancelled locally.
-An accepted Review uses the existing producer cancellation operation.
-An already-sent request with an uncertain outcome recovers the same request and idempotency key only to obtain its acceptance and cancel it.
-Cancellation may remain pending while the authority is unavailable.
-Failed rounds are withdrawn too: a retained acceptance can be cancelled, while an exhausted delivery without an acceptance stays closed.
-
-A late exact result is retained under the existing retention rules, but cannot queue an application or advance the withdrawn round.
-Rebase and Submit create a fresh version and Review.
-Rolling back to the frozen Action revision can clear `blockedReason`; it never revives a cancelled round or a closed job, including when no application job existed before withdrawal.
-A closed automatic application remains observable as `blocked` with `package-changed`, `rebase`, and `automaticRetry.scheduled: false`, including after rollback clears the package block.
-The Proposal stays submitted and its authorised requester can still Rebase or Cancel; observing it never requeues the old application.
-This includes an approved result received after withdrawal when no application job exists: Get, List and turn filtering keep the Proposal recoverable, while its retained decision remains historical evidence.
-Manual rounds also return the turn to the requester and refuse Apply after a restoring package clears the block.
-
-A Proposal blocked by a refused manual Apply (`application-refused`) keeps its refusal and recovery through every package activation. An authorised Revise or Rebase clears the block when it opens the next draft.
-A compatible activation leaves the block, its Review and its Apply refusal in place.
-An activation that changes the Action withdraws the Review as described but keeps `application-refused` as the reason, and a later restoring package neither clears the refusal nor reopens the withdrawn round.
-
-`bregctl review-recovery resubmit` and `retry-application` refuse a currently blocked, still-submitted Proposal with reason `package-changed` or `application-refused` and direct its requester to Rebase for fresh Review or Cancel.
-Once cancelled, it receives the existing terminal or withdrawn refusal instead.
-The recovery operations keep their authority and cannot reopen a withdrawn round after rollback.
-
-The private metrics listener exposes `breg_proposal_application_blocked_jobs`: the count of application jobs closed or held by a package change on the current submitted Proposal.
-These jobs do not age the runnable application queue.
-The count drops when that version is no longer current, its Proposal is cancelled, or rollback clears the block.
-A failed database sample omits the series.
-Database operators can list the same retained jobs without reading source values:
-
-```sql
-SELECT q.action_id, q.proposal_id, q.submission_version, q.state
-FROM registry_internal.registry_proposal_application_jobs q
-JOIN registry_internal.registry_proposal_state p USING (action_id, proposal_id)
-WHERE p.state = 'submitted' AND p.submission_version = q.submission_version
-  AND p.blocked_reason = 'package-changed'
-  AND q.state IN ('queued', 'applying', 'blocked', 'cancelled');
-```
-
-A distinct handoff failure, `producer-identity-mismatch`, means a valid provider acceptance explicitly named a different producer ID.
-The bounded warning names BReg's configured `reviewAuthorities` `producerId` and the provider's admitted producer ID.
-Align them with the provider's `trustedProducers` configuration before submitting new work.
-The provider may retain the mismatched Review; this diagnosis does not mean its mutation rolled back.
-Transport failures, missing metadata with a wrong digest, and malformed acceptances retain uncertain effect handling.
-Submission bodies and credentials are excluded from the warning.
-
-{/* Evidence: crates/registry-breg/src/review_recovery.rs PackageChanged;
+{/* Evidence: crates/registry-breg/src/review_store.rs PUBLIC_REFUSAL_CODES, public_refusal_code;
+    crates/registry-breg/src/lifecycle.rs proposal_status_and_turn_follow_the_exhaustive_lifecycle_table;
+    crates/registry-breg/src/review_recovery.rs PackageChanged;
     crates/registry-breg/src/metrics.rs breg_proposal_application_blocked_jobs;
-    crates/registry-breg/tests/postgres_proposal_review_delivery.rs producer-identity-mismatch;
-    crates/registry-breg/src/proposal_ddl.rs registry_proposal_application_jobs. */}
-
-### Read one submission
-
-`GET /v1/proposals/{id}/submissions/{version}` reads one submitted version under Proposal Get authority.
-It returns that version's frozen `effectDigest`, its review result, its `decision` when one was made, and its application status as separate members, and `current` says whether it is still the Proposal's latest version.
-The Rust, Node.js and Python clients read it with `read_proposal_submission` (`readProposalSubmission` in Node.js).
-An unknown or non-canonical version is concealed like an unknown Proposal.
-Once neither the review result nor the application receipt is retained, the read answers 410 `proposal.submission-expired`, and its audit entry records a result count of zero.
-
-Settle a followed Proposal only from this per-version read, or from the current Proposal Get for the current version.
-Never settle it from a Casework result for the Proposal subject.
-Revise and Rebase are allowed while a review submission is uncertain or cancelling, so a late Casework result for an earlier version can still arrive after BReg has moved on.
-
-{/* Evidence: crates/registry-breg/src/problem.rs proposal.submission-expired;
-    crates/registry-breg/tests/postgres_proposal.rs proposal.submission-expired. */}
-
-### Apply authority
-
-BReg keeps review decisions, manual application, automatic execution, and frozen party scope distinct.
-
-- A Casework reviewer decides the review in Casework.
-  Approving a review supplies fresh, unexpired approval evidence that Apply checks when review is required.
-  That evidence is one precondition, not a guarantee that Apply will commit, and approval does not grant BReg Apply authority.
-  Not every reviewer can apply a Proposal.
-- A manual applying caller, including a reviewer who applies manually, needs current BReg Apply authority on their selected profile.
-  Manual recovery of an automatic-mode Proposal also requires a verified human token.
-  When the applying caller's grant has membership boundaries, BReg checks and locks that caller's current membership rows during Apply.
-  On a Proposal started with `Registry-Acting-For`, a membership-bounded or `party: owner` Apply grant must name the recorded party.
-  An own-right Apply grant with no `party` and no membership boundary acts without the header and locks no membership rows.
-- The automatic system executor runs queued jobs for automatic-mode Proposals under the compiled system grant for the exact frozen submission.
-  The executor never uses the submitter's or a Casework reviewer's identity and has no caller membership to lock.
-  Automatic execution queues on Submit when review is `none`, or once an approved result is recorded, rather than committing inside Submit.
-  When the worker runs, all other Apply checks still apply, including target revisions, commit guards, commit-time Evidence, package compatibility, and frozen party scope.
-  A queued job can still be blocked if any check fails.
-  - While attempts remain, an Evidence outage reads `pending` with `dependency-outage`, `retry` and `scheduled: true` under `automaticRetry`.
-    A held fault reads `blocked` with the same reason and recovery but `scheduled: false`.
-    An unsatisfied Evidence guard reads `blocked` with `application-refused`, `revise` and `scheduled: false`.
-    {/* Evidence: crates/registry-breg/tests/support/proposal_commit_evidence.rs assert_automatic_requeued_for_dependency_outage(), assert_blocked_dependency_outage();
-        crates/registry-breg/tests/postgres_proposal_guard_failure.rs assert_automatic_evidence_blocks_for_revise(). */}
-- The frozen party scope from Start bounds every manual or automatic Apply on a Proposal started with `Registry-Acting-For`.
-  Apply checks targets before and after the change: out-of-party targets answer `409 acting-for.target-outside-party`, and transfers answer `409 acting-for.transfer-refused`.
-  Committed Record history still records `changeContext.actingFor` as the party named at Start, while receipts and audit identify the applying actor.
-
-In v0.60.0, Apply does not recheck the submitter's mandate or membership.
-In this release, the reviewer is not told when that mandate ends.
-The review request and review context carry no submitter mandate status.
-If the submitter loses their last active, in-window membership for that party after Submit, they lose access through that membership-bounded grant.
-For example, Proposal Get under that grant answers `403 acting-for.not-held` with `Registry-Acting-For`, or `404 resource.not-found` without it on a Proposal started for a party.
-Any separate grant that does not depend on that ended membership is unaffected.
-Ending that mandate does not cancel the submitted Proposal or guarantee that the change is stopped.
-Queued automatic work can still run and commit when its other Apply checks pass, and a separately authorised caller can still apply a manual Proposal.
-To stop a submitted Proposal before Apply commits, a caller with current Cancel authority must cancel it.
-While review is open, a Casework reviewer can also stop the Proposal by rejecting the review.
-See [Act for a named party](../breg-access/#act-for-a-named-party) for header and scope rules.
-
-{/* Evidence: crates/registry-breg/src/api/proposals.rs authorize_target, external_recovery_actor_allowed, held_proposal_grants;
-    crates/registry-breg/src/mutation/proposal.rs preflight_proposal_apply, lock_apply_memberships, apply_frozen_proposal, proposal_party_mismatch, proposal_change_context, proposal_review_value;
-    crates/registry-breg/src/mutation/proposal/context_projection.rs ProposalContextValueSource;
-    crates/registry-breg/src/proposal_artifacts.rs review_document_schema;
-    crates/registry-breg/src/postgres/proposal.rs proposal_mutation_with_deadline;
-    crates/registry-breg/src/postgres/proposal_context.rs for_system, locks_membership, SystemApplyAuthority;
-    crates/registry-breg/src/review_store.rs enqueue_submission, enqueue_automatic_application, load_accepted_binding, approved_evidence;
-    crates/registry-breg/src/acting_for.rs check_party_scope;
-    crates/registry-review-protocol/src/lib.rs ReviewCreateRequest, schemas_follow_the_wire_shape;
-    crates/registry-casework-breg/src/lib.rs display_observation;
-    crates/registry-breg-client/tests/proposal_document_boundary.rs review_context_and_status_preserve_their_distinct_result_projections;
-    crates/registry-breg/tests/postgres_proposal.rs reviewed_apply_requires_fresh_exact_approval_and_receipt_recovery_is_local;
-    crates/registry-breg/tests/support/membership_write_journeys.rs automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock;
-    crates/registry-breg/tests/support/postgres_acting_for.rs real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships, real_postgres_acting_for_system_apply_after_the_submitters_membership_expired, real_postgres_acting_for_proposal_oracle_messages_attachments_submission_and_apply_expiry. */}
-
-### Who applied a Proposal
-
-The application receipt records who applied the Proposal, as a keyed actor pseudonym scoped to the database and issuer, and when.
-The audit journal records the same pseudonym on the application request.
-A profile holding both `get` and `get-application-actor` receives `appliedBy` and `appliedAt` in the application member of Proposal Get and the per-version submission read.
-Both members are absent without that supplemental operation, and Proposal List omits them even for a holder.
-No response carries the raw issuer or subject.
-The pseudonym lets a holder link Proposals applied by the same actor within one database and issuer.
-A holder who knows the applier of one Proposal from another source can associate that actor with other matching pseudonyms.
-An audit hash-key holder can also recompute it for a known issuer and subject.
-
-Mutation refusals intentionally share a generic 412 for unavailable authority and failed preconditions; the one distinct 412 is `action.guard-failed` for a field commit guard the selected profile can read.
-To show or test why Apply is unavailable, first read the authorised Proposal and inspect `links.apply.availability.reason`, such as `pending-review`.
-Check the expected Proposal revision as well.
-A 412 alone does not prove that Review is pending, and availability is an observation, not a promise that a later mutation will pass its current checks.
-
-{/* Evidence: crates/registry-breg/src/proposal_workflow.rs appliedBy;
-    crates/registry-breg/tests/postgres_proposal_security.rs get-application-actor;
-    crates/registry-breg/tests/postgres_proposal.rs appliedBy. */}
+    crates/registry-breg/src/problem.rs proposal.rejected, proposal.submission-expired, action.guard-failed;
+    crates/registry-breg/tests/support/postgres_acting_for.rs real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
 
 ## Show the frozen changes
 
-Declare the fields a reviewer may inspect in the Action's `reviewContext`:
+Declare `reviewContext` on the Action to expose selected frozen changes (`type: changes`), live referenced fields (`type: record`), or frozen inputs (`type: input`):
 
 ```yaml
 reviewContext:
@@ -1086,113 +233,32 @@ reviewContext:
     changes:
       type: changes
       recordType: facility
-      fields:
-        - address-line
-        - city
-        - postal-code
+      fields: [address-line, city, postal-code]
 ```
 
-Each matching frozen effect exposes its record ID, operation, and selected `before` and `after` values.
-A create has `before: null`.
-These values come from the stored submission, including computed changes.
-Inspection does not run the planner or apply the change.
-A `type: record` mapping selects a current field through a reference input; a `type: input` mapping selects one frozen input.
-Either field is `null` when its optional input was omitted at preparation, and a `type: record` field is also `null` when its optional Record field is empty.
+Reviewers need `get-review-context` with matching `readableContextFields`, plus ordinary Record Get authority (including current row boundaries, membership, and consent) for `record` and `changes` fields.
+`input` fields disclose only caller-supplied frozen inputs without inferring Record consent.
+Review context requires the active Action revision to match the frozen submission (concealed after an Action contract change until Rebase).
 
-The reviewer needs `get-review-context` with the named `readableContextFields`.
-Record and changes projections also require an ordinary Record Get grant for the selected fields.
-Current row boundaries, membership, and consent govern those values, including subjects named by frozen before and after snapshots.
-Use a separate profile for lifecycle operations when Record reads require consent.
-
-Input projections disclose only the selected caller-supplied frozen inputs under the context grant.
-They do not infer Record permissions or consent from an input's meaning.
-Use a record or changes projection when displaying authoritative Record values that must follow those current disclosure rules.
-
-Review context and its document downloads require the active Action revision to match the frozen submission.
-After an Action contract changes, BReg conceals the old display rather than mapping its inputs or effects through the new definition.
-Where Rebase is available, an authorised caller can explicitly Rebase and submit new work under the current Action for fresh Review.
-Refetching alone does not replace the frozen submission.
-Display-free review status remains independently authorised for exact retained submission correlation.
+For batch inbox reads, `get-review-context` also serves up to 100 UUIDs at `GET /v1/proposals/review-context?accessProfile=<profile>&ids=...` (8 MiB response cap, conceals unknown/unauthorised IDs, omits `context.asks`).
+For Casework task-grant context, grant a separate service profile `get-task-grant-context` (`POST /v1/proposals/{proposal_id}/task-grant-context`): BReg verifies the frozen Action, subject, context contract, accepted review policy, and non-withdrawn acceptance before resolving only the requested fields under current disclosure rules.
 
 {/* Evidence: crates/registry-breg/src/compiler/review_context.rs review_context;
-    crates/registry-breg/tests/postgres_reviewed_change_example.rs review-context;
-    crates/registry-breg/tests/postgres_facility_proposal.rs public_reason. */}
-
-## Serve field-limited task-grant context
-
-A service profile can grant `get-task-grant-context` for one Proposal Action and a nonempty `readableContextFields` subset.
-Keep this profile distinct from human `get-review-context` and service `get-review-status` profiles.
-The caller uses `POST /v1/proposals/{proposal_id}/task-grant-context?accessProfile=<profile>`; task identifiers and requested fields stay in the body.
-Distinct means the caller explicitly selects the separately authored task-context operation and profile.
-It does not require that profile to contain no other independently authored permissions.
-
-The request binds the expected Action, frozen subject identity, context contract, exact accepted review policy, Casework request and task correlation, purpose, and requested field set.
-Correlation, purpose, and expected identity are not grants, and BReg does not infer that Casework has verified a task from them.
-BReg first matches the frozen identity and contract, the provider-issued request ID and exact policy from the accepted review binding, and the source's current non-withdrawn acceptance.
-The task ID and purpose remain Casework correlation that BReg echoes without treating it as authority.
-BReg then resolves only the requested context fields under their current Record, row-boundary, membership, and consent rules.
-Any mismatch is concealed before those values are resolved.
-The accepted source row is locked through the read, so a concurrent withdrawal either wins and conceals the context, or waits for the already admitted read to finish.
-
-The response wraps the ordinary Proposal review document with the exact request binding.
-Its `context.fields` member contains only the requested keys.
-A provider validates those selected values against their owning properties in the exported review-context schema; the subset is not a complete instance of that schema and need not contain its unrelated required properties.
-
-{/* Evidence: crates/registry-breg/tests/postgres_proposal_security.rs task_grant_context_malformed_requests_are_audited_and_fail_closed;
     crates/registry-breg/src/proposal_ddl.rs get-task-grant-context;
-    crates/registry-breg/src/audit.rs get-task-grant-context. */}
+    crates/registry-breg/src/api/proposals.rs review-context. */}
 
 ## Show a supporting document
 
-An Action can project a declared document slot into its review context:
+Project a declared attachment slot into `reviewContext` with `type: document` and `slot: <slot-id>` and include the field in the reviewer's `readableContextFields`.
+Use the maintained client (`selectProposalReviewContext`, `readProposalReviewById`, `downloadProposalReviewDocument`) to verify the frozen binding and download bytes.
+Every download rechecks current authority, complete context disclosure, and byte verification.
+Because a document projection cannot infer subjects inside an opaque file, pair it with a `record` or `changes` projection whenever consent governs review.
 
-```yaml
-reviewContext:
-  id: facility-address-context
-  fields:
-    supportingDocument:
-      type: document
-      slot: supporting-document
-```
-
-Grant the reviewer `get-review-context` and include `supportingDocument` in `readableContextFields`.
-The field is `null` when that optional slot was empty at submission.
-Otherwise it contains the frozen document's slot ID, SHA-256, media type, byte size and an exact source download link.
-Proposal `get` and `readableAttachments` are separate grants and are unnecessary for this review.
-
-Use the maintained client to select the review binding and download explicitly:
-
-```js
-const metadata = await client.registryContract('proposal-reviewer');
-const binding = metadata.selectProposalReviewContext(
-  'proposal-reviewer', 'correct-address',
-);
-const context = (await client.readProposalReviewById(binding, proposalId)).value;
-const document = await client.downloadProposalReviewDocument(
-  binding, context, 'supportingDocument',
-);
-// document.body contains the verified bytes; document.mediaType identifies them.
-```
-
-Each download requires the exact submission, effect and context schema and rechecks current authorisation and the complete context's Record and changes disclosure before releasing bytes.
-Revise, Rebase, erased detail or unavailable document verification can make a saved link unusable.
-Refetch the intended context explicitly; the client never follows a successor or an external URL.
-
-A document projection cannot infer the subjects described inside an opaque PDF.
-For consent-sensitive review, also declare the authoritative Record or changes projection whose current disclosure must hold.
-A document-only context grants the selected frozen content without adding an inferred consent relationship.
-The facility template combines supporting-document display with current Record and frozen changes projections.
-
-{/* Evidence: crates/registry-breg/tests/postgres_facility_proposal.rs supporting-document;
-    crates/registry-breg/src/compiler/review_context.rs review_context. */}
+{/* Evidence: crates/registry-breg/tests/postgres_facility_proposal.rs supporting-document. */}
 
 ## Accept supporting files during review
 
-Declare `additions` when your applicant or an authorised officer needs to supply files after Submit.
-Configure required review before declaring this slot.
-BReg refuses an additions slot with `review.type: none` (`breg.addition.review-required`).
-BReg keeps these files beside the current submission.
-An addition changes the Proposal revision and ETag while preserving its submission version and frozen effect digest.
+Declare one `execution.proposal.additions` slot (1 to 32 files per submission, required review only, distinct from attachment slots) to accept files while review is pending without changing the submission version or frozen effect digest:
 
 ```yaml
 execution:
@@ -1206,152 +272,36 @@ execution:
       classification: restricted
 ```
 
-You can declare one additions slot with a limit of 1 to 32 files per submission.
-Give it an ID distinct from every attachment slot.
-The byte and media-type rules match attachment slots.
-Each accepted file consumes one place for that submission.
-This release offers no operation to remove an addition.
-BReg trusts the declared media type as it does for other attachments.
-Downloads use `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`.
-
-Declaring or changing the slot changes the Action revision.
-An existing submitted Proposal needs Rebase, then Submit, before the changed slot accepts files.
-BReg withdraws the previous review and starts review for the rebased submission.
-
-Grant `add` and list the slot in `writableAttachments` to allow uploads.
-Grant `get` and list it in `readableAttachments` to disclose its files and download links.
-These grants remain independent.
-BReg records the authenticated actor who added each file.
-
-Follow `additions.<slotId>.links.add` and send the file as the raw request body.
-Use the declared media type and the link's `ifMatch` value.
-Choose an idempotency key and retain the exact request for uncertain-outcome recovery.
-The response contains the full Proposal and its changed ETag.
-Refetch before adding another file from a second tab.
-
-BReg accepts additions only while the current submission's review is pending or retrying.
-BReg closes the slot when review ends or the Proposal leaves `submitted`.
-A blocked Proposal also refuses additions.
-The descriptor retains an unavailable Add link when you have write authority.
-At the file limit, its reason is `limit-reached` and its recovery is `receipt-only`.
-
-To show the files to your reviewer, declare a review-context field:
-
-```yaml
-reviewContext:
-  id: supporting-review
-  fields:
-    otherDocuments:
-      type: additions
-      slot: other-documents
-```
-
-BReg serves an array of verified document descriptors for the bound submission.
-Each download link uses the reviewer's own authority and carries the exact review-context binding.
-Additions follow Proposal detail retention and share attachment byte verification and cleanup.
-Revise starts a submission version with no additions.
-Use the `added` hook transition to observe the value-free `proposal.added` event.
-Proposal hooks without a `transitions` filter also receive `added`, `asked`, `answered` and `messaged`.
-Configure an explicit transition filter if your receiver cannot accept those events.
+Grant `add` with `writableAttachments` for uploads and `get` with `readableAttachments` for disclosure (no removal operation exists in this release, files follow attachment byte verification and Proposal detail retention).
+Expose additions to reviewers with a `type: additions` `reviewContext` field.
+Proposal hooks without a `transitions` filter also receive `added`, `asked`, `answered`, and `messaged`, so set an explicit `transitions` filter if your receiver handles only a subset.
 
 {/* Evidence: crates/registry-breg/src/contract.rs AdditionSlotSource;
-    crates/registry-breg/src/immediate_actions.rs breg.addition.review-required, definition_revision;
-    crates/registry-breg/src/api/attachments.rs;
-    crates/registry-breg/src/mutation/proposal/additions.rs append_additions;
-    crates/registry-breg/src/mutation/proposal/context_projection.rs;
-    crates/registry-breg/src/proposal_hooks.rs matching_transitions;
-    crates/registry-breg/tests/support/proposal_additions.rs;
-    crates/registry-breg/src/proposal_retention.rs. */}
+    crates/registry-breg/src/immediate_actions.rs breg.addition.review-required;
+    crates/registry-breg/src/proposal_hooks.rs matching_transitions. */}
 
 ## Answer a reviewer's ask
 
-A reviewer can ask for an explanation, supporting files, or both while the review stays open.
-BReg learns of asks by polling the review authority within its configured worker cadence.
-The Proposal's `asks` array shows the current submission's questions newest first, with their wants, absolute `askedAt` and optional `dueAt`, state and answer link.
-Each submission version retains at most 50 asks. BReg skips and counts further distinct announcements.
-An announcement that arrives before BReg records acceptance waits as value-free identifiers and time until BReg can match the review request.
-It expires within the submission recovery window without retaining question text.
-The `asks` member, on Get, list items and command responses, goes only to a caller who may answer on this Proposal: the selected profile holds Get and `answer` for it, and the caller passes the same human test as review answers below.
-Every other caller gets no `asks` member at all: another Get holder, a status profile, a standing or task-granted agent, a delegated actor and a service.
-Status and turn still show them that an ask is open.
-An open, unanswered ask changes the same derived status and turn to `awaiting-party` and `party`.
-After the local answer commits, they return to `in-review` and `official` when review remains pending.
+While review is open, a reviewer can request an explanation (`text`, up to 2,000 UTF-8 bytes), uncited submission `additions` (up to 32 IDs), or additional form entries.
+Each submission retains up to 50 asks.
+Grant `answer` (and `add` for documents) on a human or unrestricted profile.
+Only a verified human acting for themselves without a task grant may see `asks` or answer.
+An open ask moves `status` to `awaiting-party` and `turn` to `party` until answered.
 
-Grant `answer` in the applicant profile's Proposal operations.
-Only a verified human caller acting for no one else, under no task grant, on a profile written for humans or for any kind, may answer. Any other caller is refused, whatever its grant says.
-If the ask wants documents, also grant `add` with the additions slot in `writableAttachments`, as described above.
-Follow the ask's promoted `links.answer` with the current `If-Match` and a caller-chosen `Idempotency-Key`:
-
-```http
-POST /v1/proposals/{proposal_id}/asks/{ask_id}/answer?accessProfile=applicant
-Content-Type: application/json
-If-Match: "<current-proposal-etag>"
-Idempotency-Key: <caller-chosen-key>
-
-{"text":"The explanation","additions":["<addition-uuid>"]}
-```
-
-`text` is required for an `answer` want, must be nonblank and is bounded to 2,000 UTF-8 bytes.
-A `document` want requires at least one addition ID from the current submission that no other answer cites.
-An uncited file already on the submission can satisfy it, even when the additions slot is full.
-The list holds at most 32 distinct IDs. Unknown body members are refused.
-Every answer needs text or at least one cited file, even when the ask has no wants.
-Use `request.invalid` and its `fieldPath` to correct the body.
-The successful response is the full caller-filtered Proposal with a new ETag, unchanged submission version and unchanged frozen effects.
-Resending the same key and request returns the stored response. Changing the body with that key conflicts.
-
-Page authors must tell applicants before they answer:
+Page authors must inform applicants before they submit an answer:
 
 > Your answer and any file you attach go to the reviewers of this application.
 
-Answering discloses the answer and its cited files to reviewers of this review even when the Action declares no additions context field.
-BReg serves them live in the reserved `context.asks` sibling beside authored `context.fields`.
-Casework joins validated answers onto its own asks by ask ID and does not store their text or file descriptors.
-Only human reviewers receive answers. A reviewer uses their own review-context authority and token.
-Agents, standing or task-granted, delegated reads and services receive neither asks nor answers, even with a `get-review-context` grant, and get no ask-bound download.
-A file they can reach through an authored additions context field follows that field's grant as before.
-The batch review-context read used for inboxes carries no asks.
-The single review-context route includes them only with `include=answers`, which the BReg client's display read supplies.
-Casework omits that option for claim, ask and decide preflight, so those reads neither disclose answers nor audit an answer disclosure.
-A cited file is not limited by the reviewer's readable context fields, because it is admitted in place of an authored additions field.
-A cited file's download remains bound to the current review request, submission version, frozen effect and context schema, and its bytes must pass verification.
-A file not cited by an answer still needs an authored additions context field.
+Post answers to `links.answer` (`POST /v1/proposals/{proposal_id}/asks/{ask_id}/answer`) with `If-Match` and `Idempotency-Key`.
+BReg keeps answer text and files inside BReg, sends only the subject and `answeredAt` timestamp to the provider (keep BReg and Casework clocks within 5 minutes, or delivery fails with `review.ask-answer-time-invalid`), and discloses `context.asks` exclusively to verified human reviewers on single-context `include=answers` reads (never agents, services, or batch inbox reads).
 
-The answer link becomes unavailable with `ask-answered`, `ask-closed` or `ask-due-passed`, each with recovery `receipt-only`.
-Shared lifecycle refusals still apply. Availability is an observation, so refetch after a refusal.
-The due date is absolute from the provider's ask, not from when BReg polls it.
-Closing or expiring an ask through the feed advances the Proposal revision and ETag once.
-The clock passing `dueAt` changes answer-link availability without changing the ETag. Pages must check the link's current availability before answering.
-BReg refuses answers after that date by its own clock. The provider judges an answer by its stored `answeredAt`.
-An on-time answer can therefore be delivered after the provider has marked the ask expired.
-BReg rounds a higher-precision ask time up to a microsecond and uses the later of that instant and its own commit clock for `answeredAt`.
-
-The worker sends the provider only the frozen subject and stored answer time, using BReg's producer credential.
-Answer text and files stay in BReg.
-Transient failures retry with the same key and timestamp until this answer's recovery deadline, measured from `answeredAt`.
-A deterministic refusal ends delivery and preserves the local answer. `review.ask-not-open` records that the provider no longer accepts it.
-Keep BReg and Casework clocks synchronized within five minutes: a future `answeredAt` beyond that tolerance is permanently refused as `review.ask-answer-time-invalid` and raises `review.result_lookups.unavailable`.
-Revise, Rebase and Cancel close open asks and supersede pending deliveries for that submission.
-The `asked` and `answered` hook transitions carry value-free lifecycle events.
-Question disclosure and ask-bound downloads are audited, and the answer audit records only cited file IDs.
-Answers and added files follow the Action's `retention` mode and are erased per submission version by operator erasure.
-Separately, review maintenance prunes value-free feed deduplication receipts after the authority's recovery window, measured from observation.
-A feed cursor reset checks stored asks before fetching them again, including after those receipts expire.
-
-{/* Evidence: crates/registry-breg/tests/support/proposal_review_asks.rs
-    asks_reach_only_a_human_caller_who_may_answer_this_proposal,
-    a_human_reviewer_without_answer_reads_answers_only_through_the_review_context;
+{/* Evidence: crates/registry-breg/tests/support/proposal_review_asks.rs asks_reach_only_a_human_caller_who_may_answer_this_proposal, a_human_reviewer_without_answer_reads_answers_only_through_the_review_context;
     crates/registry-breg/src/review_store/asks.rs answer_time;
-    crates/registry-breg/src/review_store/asks/delivery.rs;
     crates/registry-casework/src/review/source_answers.rs. */}
 
 ## Ask for an additional form
 
-Declare `additionalForms` when a reviewer may need a few structured answers that the original
-request did not ask for.
-The applicant adds an entry to the current submission while its review is open; the submission
-version, the frozen effects and the effect digest stay the same.
-An applicant who needs to change the effects revises the submission instead.
+Declare up to 8 `execution.proposal.additionalForms` (1 to 16 typed inputs each, `maximumCount` 1 to 32, default 8, required review only) to collect structured answers during open review without changing frozen effects:
 
 ```yaml
 execution:
@@ -1367,175 +317,38 @@ execution:
             classification: restricted
 ```
 
-An Action declares at most 8 forms, each with 1 to 16 inputs typed and validated like Action inputs,
-and `maximumCount` from 1 to 32 entries per submission, 8 by default.
-Forms need required review.
-A form's contract digest covers its input IDs, API names, types, classifications and schema, but
-not labels: the input ID carries the meaning, so a label-only change keeps earlier values visible.
-A changed contract withholds earlier values and marks those entries `contractChanged`.
-
-Grant `add` and list the form in `writableForms` to allow entries.
-Grant `get` and list it in `readableForms` to serve its entries on the Proposal document.
-These grants are independent: a profile that writes a form it cannot read sees the form without
-its entries.
-Follow `additionalForms.<formId>.links.add` with `If-Match` and `Idempotency-Key` and a body of
-`{"input":{...}}` keyed by each input's API name.
-The response carries the updated Proposal, its new ETag and `formEntryId`.
-An undeclared form gets `404 proposal.form-undeclared`. An entry after the review is decided or
-the submission is revised gets `412 precondition.failed`. See the
-[additional forms API reference](../../reference/breg-api/#additional-forms) for the shared byte budget
-and count refusals.
-
-A reviewer can name a form in a Casework ask with a `form` want, and the applicant answers by
-citing an uncited entry of the current submission in the answer's `formEntries`.
-To show entries in the review context, declare a field of type `additional-form`:
-
-```yaml
-reviewContext:
-  id: household-review
-  fields:
-    household:
-      type: additional-form
-      form: household-details
-```
-
-BReg serves that field only to a person reviewing for themselves.
-`bregctl check` refuses the field in the `readableContextFields` of an agent, service or task-grant
-profile with `breg.additional-form.context-reader-invalid`, and any other reader who is not a person
-reading for themselves is refused the review context.
-Form inputs stay out of audit and lifecycle events, and Proposal detail erasure covers the entry,
-its citations and the held responses that could replay it.
-
-{/* Evidence: crates/registry-breg/src/contract.rs AdditionalFormSource;
-    crates/registry-breg/src/immediate_actions.rs breg.additional-form.context-reader-invalid;
-    crates/registry-breg/src/api/proposals/forms.rs;
-    crates/registry-breg/src/mutation/proposal/forms.rs;
-    crates/registry-breg/tests/support/proposal_additions.rs;
-    crates/registry-breg/tests/proposal_additional_forms.rs. */}
+Grant `add` with `writableForms` and `get` with `readableForms`, and expose entries to reviewers with a `type: additional-form` `reviewContext` field.
+Only a verified person reviewing for themselves may read additional forms in review context (`breg.additional-form.context-reader-invalid` refuses agent, service, and task-grant profiles).
+A contract change marks earlier entries `contractChanged` and withholds their values.
+See [additional forms in the BReg API reference](../../reference/breg-api/#additional-forms) for size and count limits.
 
 ## Exchange messages with the office
 
-Declare `messages` to give each Proposal one thread between its party, the owner or the subject,
-and the office.
-The thread needs no review and stays with the Proposal across submissions.
+Declare `execution.proposal.messages` (`maximumCount` 1 to 1,000 per side, default 200, requires no review and does not change Action revision) for a plain-text thread (`text` up to 2,000 UTF-8 bytes, never render as markup) between `party` and `official` from first Submit until terminal state.
+Grant `message` only to verified humans acting for themselves (`bregctl check` refuses agents and services).
+Use `POST /v1/proposals/{id}/messages`, `GET /v1/proposals/{id}/messages`, and `POST /v1/proposals/{id}/messages/read` (`{"through":"<message-id>"}`), refetching the Proposal ETag after writes or read-position advances.
+An unread official message flips `turn` to `party` without changing `status`.
 
-```yaml
-execution:
-  mode: proposal
-  proposal:
-    messages:
-      maximumCount: 200
-```
-
-`maximumCount` is 1 to 1000 messages for each side, 200 by default, so neither side can fill the
-thread and close it for the other.
-Declaring the thread does not change the Action revision, so Proposals in flight get it at
-activation.
-
-Grant `message` on a Proposal grant to read and write the thread.
-A message written under a party-bound entry comes `from: party`, under any other grant
-`from: official`; readers never learn which officer wrote.
-Only a verified person acting for themselves reads or writes, and `bregctl check` refuses `message`
-on an agent or service profile.
-The thread opens at the first Submit and closes for writes when the Proposal is applied, rejected or
-cancelled.
-
-Follow the promoted links in the Proposal's `messages` member, or in `context.messages` on a review
-context read with `include=messages`:
-
-- `POST /v1/proposals/{proposal_id}/messages` with `If-Match`, `Idempotency-Key` and `{"text":"..."}`.
-  Text is at most 2,000 UTF-8 bytes that display as written: no control character but a line break
-  or tab, a carriage return only before a line feed, and no reordering, zero-width or tag character.
-- `GET /v1/proposals/{proposal_id}/messages` pages newest first and carries the thread's links.
-  Use `limit` to set the page size and pass the response's `nextCursor` as `cursor` to continue.
-  The last page omits `nextCursor`.
-- `POST /v1/proposals/{proposal_id}/messages/read` with `{"through":"<message-id>"}`.
-
-A message write advances the Proposal revision and ETag.
-Mark Read moves your side's read position only if `through` points to a message beyond that position.
-Repeating Mark Read for the same or an earlier message leaves the read position as it was.
-Mark Read advances the Proposal revision and ETag only when the position moves and the Proposal is
-open (`draft` or `submitted`).
-After writing a message or marking it read, refetch the Proposal ETag before your next conditional command.
-A reviewer whose profile holds `message` without `get` receives the review context when it is readable and fits the 3 MiB receipt limit.
-BReg returns the thread alone if the Proposal has no current frozen submission, the Action has
-changed, or the complete response exceeds that limit.
-Use the review-context read to fetch any context you can still access.
-A receipt that includes the thread requires current `message` authority for the original thread side on replay.
-An office message the party has not read makes it the party's turn without changing the status.
-Show message text as plain text, never as markup.
-Writes emit `proposal.messaged` with `messageFrom` and no text; marking read emits no event.
-Messages follow the Proposal's retention, and erasing a submission clears its message text.
-
-{/* Evidence: crates/registry-breg/src/contract.rs ProposalMessagesSource;
-    crates/registry-breg/src/proposal_messages.rs valid_text, mark_read();
-    crates/registry-breg/src/api/proposals/messages.rs page_inputs(), mark_read();
-    crates/registry-breg/src/postgres/proposal_messages.rs proposal_messages_page();
-    crates/registry-breg/tests/proposal_messages_compiler.rs message_openapi_describes_the_three_routes_and_their_preconditions();
-    crates/registry-breg/src/mutation/proposal/messages.rs hold_proposal_response, replay_proposal_disclosure, record_messages_read();
-    crates/registry-breg/tests/postgres_proposal_messages.rs. */}
+{/* Evidence: crates/registry-breg/src/contract.rs AdditionalFormSource, ProposalMessagesSource;
+    crates/registry-breg/src/immediate_actions.rs breg.additional-form.context-reader-invalid;
+    crates/registry-breg/src/proposal_messages.rs valid_text, mark_read(). */}
 
 ## Keep a supporting document on the record
 
-A Proposal file can stay with the record that the Proposal writes.
-The record type declares a file slot, as [Keep a file with a Record](../breg/#keep-a-file-with-a-record) explains.
-A create or patch effect then names the Proposal slot that fills it:
+Promote a Proposal attachment slot into a target Record file slot inside a create or patch effect using `attachments: { <record-slot>: { fromAttachment: <proposal-slot> } }` (see [Keep a file with a Record](../breg/#keep-a-file-with-a-record)).
+Apply links the already-stored verified bytes atomically with the Record revision without copying.
+`bregctl check` refuses mismatched media types, larger byte limits, weaker classifications, or duplicate promotions (`breg.action.attachment-invalid`).
+Record slots are write-once (`409 attachment.slot-write-once` rolls back the entire Apply), and pending or rejected verification answers `412 precondition.failed`.
+Operator erasure of the Proposal preserves bytes referenced by a Record.
 
-```yaml
-    plan:
-      type: fixed
-      effects:
-        - id: application
-          target:
-            fromInput: application
-          operation: patch
-          set:
-            status:
-              fromInput: status
-          attachments:
-            evidence:
-              fromAttachment: supporting-document
-```
-
-The key is the record slot. `fromAttachment` names the Proposal slot.
-Applying the Proposal promotes the file it froze at submission.
-The record slot then refers to the same stored bytes, so nothing is copied.
-The reference commits with the record revision the effect writes, or nothing commits.
-An optional Proposal slot that was empty at submission leaves the record slot empty.
-
-`bregctl check` refuses a promotion when:
-
-- the Action does not declare the Proposal slot
-- the target record type does not declare the record slot
-- the Proposal slot accepts a media type that the record slot does not
-- the Proposal slot accepts files larger than the record slot's `maximumBytes`
-- the record slot's `classification` is less restricted than the Proposal slot's, such as `internal` for a `restricted` file
-- two promotions fill one slot of one record
-
-Each refusal is `breg.action.attachment-invalid`.
-
-Record slots are write-once.
-When the record slot already holds a file, Apply answers `409 attachment.slot-write-once`.
-When verification of the Proposal file is pending or has rejected it, Apply answers `412 precondition.failed`.
-In both cases nothing from the apply commits.
-
-Callers read the promoted file through the record, under the record grant's `readableAttachments`.
-Operator erasure of the Proposal keeps bytes that a record refers to.
-
-{/* Evidence: crates/registry-breg/src/immediate_actions.rs, compile_attachment_promotions;
-    crates/registry-breg/src/mutation/proposal.rs, promote_proposal_attachments;
-    crates/registry-breg/tests/attachment_promotion_compiler.rs;
-    crates/registry-breg/tests/postgres_record_attachments.rs,
-    an_applied_proposal_promotes_its_file_by_reference_and_erasure_keeps_it,
-    promotion_into_a_filled_slot_answers_409_and_rolls_back_the_whole_apply;
-    crates/registry-breg/tests/postgres_proposal_s3.rs,
-    promotion_references_the_verified_s3_object_and_refuses_unverified_bytes. */}
+{/* Evidence: crates/registry-breg/src/immediate_actions.rs compile_attachment_promotions;
+    crates/registry-breg/src/mutation/proposal.rs promote_proposal_attachments;
+    crates/registry-breg/tests/postgres_record_attachments.rs an_applied_proposal_promotes_its_file_by_reference_and_erasure_keeps_it. */}
 
 ## Retain or erase detail
 
-`retain` keeps detail.
-`operator-erase` makes eligible terminal detail removable through the operator workflow.
-List retained Proposals, then preview one exact submission version without `--apply`:
+Set `retention.mode` to `retain` or `operator-erase`.
+Preview an exact submission erasure before applying:
 
 ```sh
 bregctl proposal-retention list --runtime-config /etc/breg/runtime.yaml
@@ -1543,30 +356,16 @@ bregctl proposal-retention erase --runtime-config /etc/breg/runtime.yaml \
   --action-id correct-address --proposal-id "<proposal-uuid>" --submission-version "<version>"
 ```
 
-Erasure removes retained payload detail and cannot be undone.
-Review the preview eligibility and counts before rerunning `bregctl proposal-retention erase` with the same binding and `--apply`.
-See [Erase Proposal detail](../../operate/breg-retention/#erase-proposal-detail) for the preview notice, JSON `applied` report, eligibility and applied-only external-storage figures, lock behaviour, and `cleanup-attachments`.
-History, Proposal detail, Evidence uses, attachments, and idempotency responses have separate retention scopes.
-Expired or erased receipts cannot execute again.
+:::danger[Proposal detail erasure cannot be undone]
+Review the preview output before rerunning with `--apply`.
+Erased payloads, asks, answers, forms, messages, and receipts cannot be recovered or executed again.
+:::
+
+See [Erase Proposal detail](../../operate/breg-retention/#erase-proposal-detail) for preview fields, lock behaviour, and `cleanup-attachments`.
 
 {/* Evidence: crates/registry-breg/src/model.rs OperatorErase;
-    crates/registry-breg/tests/postgres_proposal_human_recovery.rs operator-erase;
-    crates/registry-bregctl/src/lib.rs ProposalRetentionCommand, ProposalRetentionExactArgs;
+    crates/registry-bregctl/src/lib.rs ProposalRetentionCommand;
     crates/registry-breg/tests/postgres_native_retention.rs proposal_retention_erase_previews_then_applies_through_configured_bregctl. */}
-
-### Bounded review-context reads
-
-A caller with the existing `get-review-context` grant can request up to 100 distinct canonical Proposal UUIDs in one exchange: `GET /v1/proposals/review-context?accessProfile=<profile>&ids=<uuid>,<uuid>`.
-Batch items never carry `context.asks`.
-The ordered `items` contain the requested `id` and either `status: visible` with the ordinary `context` document, or `status: concealed` with no document.
-Unknown and currently unauthorised Proposals have the same concealed result.
-Every item retains its own current Proposal and Record disclosure checks, transaction, and paired audit entries.
-Batch transport adds no authority.
-Operational failures refuse the entire batch; the aggregate response is bounded at 8 MiB.
-Use smaller batches when contexts approach that bound.
-The native Rust client validates cardinality, order, IDs, Action binding and closed item shapes before releasing any document.
-
-{/* Evidence: crates/registry-breg/src/api/proposals.rs review-context. */}
 
 ## Next
 

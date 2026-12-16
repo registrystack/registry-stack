@@ -11,85 +11,24 @@ locale: en
 standards_referenced: []
 ---
 
-This page states which Registry Stack versions receive security fixes and how those fixes
-reach a deployment. It complements the
-[vulnerability reporting process](../report-a-vulnerability/), which covers how to report,
-what is in scope, and how reports are acknowledged.
+Registry Stack uses a roll-forward security model: fixes ship in the latest minor or patch release of the current line, with no backports to earlier minors. Pre-1.0 (`v0.x`) fixes land only in the latest `v0.x` release.
 
 ## Supported versions
 
 | Version line | Security fixes |
 | --- | --- |
 | Latest minor of the current stable major | All security fixes |
-| Earlier minors of the current stable major | None; upgrade to the latest minor |
-| Earlier major | Until the successor stable major is released, as described under [Major-line end of life](#major-line-end-of-life) |
+| Earlier minors of the current stable major | None (upgrade to the latest minor) |
+| Earlier major | Supported until the successor stable major ships (announced at least 90 days ahead with an exercised upgrade path) |
 
-For independently released Discovery, support covers the Discovery version selected by the
-current recommended Stack distribution and explicitly tested later patches on that same
-major/minor line. Release and distribution notes name tested combinations; an arbitrary mix
-of product versions is not a supported distribution. Discovery fixes can ship before the next
-Stack release, under their own `discovery/vX.Y.Z` tag.
+For independently released Discovery (`discovery/vX.Y.Z`), support covers the Discovery version selected by the current recommended Stack distribution and explicitly tested later patches on that line. Arbitrary product version mixes are unsupported.
 
-Registry Stack uses a roll-forward security model.
-Security fixes land on the current release line and ship in its latest minor or patch release.
-Registry Stack does not promise backports to an earlier minor.
+## Rolling forward and fix delivery
 
-The rest of the lifecycle policy is designed to make rolling forward cheap:
-
-- For products still on the Stack release train, a minor release removes a covered surface only
-  after deprecating it in an earlier minor, per the [compatibility promise](../../reference/api-stability/). Registry Evidence
-  and Registry Manifest have no migrated state, so moving to the fixed release needs no migration
-  step for them. Base
-  Registry Engine, Casework, Scheduling, and Messaging each own migrated PostgreSQL state;
-  moving to the fixed release for one of them can require running the migration command its
-  release notes name (`bregctl apply`, `caseworkctl apply`, `schedulingctl apply`, or
-  `messagingctl apply`). Before 1.0, a release reads only
-  the state its immediate predecessor wrote, so upgrade one release at a time. `v0.40.0` is the
-  exception: it does not upgrade `v0.39.0` state in place, and its release notes have you apply it
-  to new databases, as the [upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order)
-  describes.
-- Patch releases contain fixes only, so a security patch is a minimal, low-risk step.
-
-What this means for an institution: plan to apply patch releases of your deployed line
-promptly. A deployment pinned to an old minor does not receive fixes in place; the fix is
-always in a newer release.
-
-## Major-line end of life
-
-Registry Stack announces the end of support for a major line at least 90 days before the
-successor stable major is released.
-The announcement includes the exercised upgrade path.
-The old major remains supported until the successor stable major is released, then security
-maintenance moves to the successor's latest minor.
-
-## How fixes are delivered
-
-- A security fix ships as a release. Its keyless-signed `SHA256SUMS` covers every public release
-  asset, and [SECURITY.md](https://github.com/registrystack/registry-stack/blob/main/SECURITY.md)
-  says how to verify it.
-- Release notes identify security-relevant changes. When a fix required tightening covered
-  surface, the notes say so explicitly, per the security exception in the
-  [deprecation rules](../../reference/api-stability/#deprecation-and-removal).
-- Dependency advisories are enforced through `cargo deny check` in the CI `rust` job, which runs on every push that touches Rust code (the job is path-filtered).
-  An advisory without an upstream fix carries a scoped, documented ignore in `deny.toml`
-  with a review trigger; a newly published advisory fails CI until it is fixed or receives
-  its own documented ignore.
-  For Registry Manifest, an unsound or memory-safety advisory on a direct dependency (for
-  example, the `libyml` / `serde_yml` class of issues) escalates immediately and blocks the
-  release; replacing the dependency with a maintained equivalent is preferred over an ignore.
-
-## Reporting and acknowledgement
-
-Report suspected vulnerabilities privately through GitHub Security Advisories, as described
-in [Report a vulnerability](../report-a-vulnerability/). Registry Stack aims to acknowledge
-private reports within 5 business days.
-
-## Scope notes
-
-- This policy applies to the recommended distribution and its tested Discovery patch variants.
-  Independently released Discovery uses its own version line.
-- Pre-1.0 releases (`v0.x`) receive fixes only in the latest `v0.x` release, under the same
-  roll-forward model.
+- **Low-risk updates**: patches contain fixes only, and covered surfaces follow [API stability and versioning](../../reference/api-stability/). Stateless products (Evidence, Manifest) need no state migration, while PostgreSQL-backed products migrate via `<product>ctl apply` one release at a time ([Upgrades and state](../../reference/api-stability/#upgrades-and-state)).
+- **Release verification**: security fixes ship with keyless-signed `SHA256SUMS` ([SECURITY.md](https://github.com/registrystack/registry-stack/blob/main/SECURITY.md)). Release notes flag security-relevant changes and any shortened deprecation window ([Deprecation and removal](../../reference/api-stability/#deprecation-and-removal)).
+- **Dependency advisories**: CI runs `cargo deny check` on Rust changes. Advisories without upstream fixes require a scoped ignore in `deny.toml` with a review trigger, and unsound/memory-safety advisories on direct Registry Manifest dependencies block release.
+- **Reporting**: submit suspected vulnerabilities privately via [Report a vulnerability](../report-a-vulnerability/) (target acknowledgement within 5 business days).
 
 ## Next
 

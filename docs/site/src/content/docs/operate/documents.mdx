@@ -11,53 +11,42 @@ locale: en
 standards_referenced: []
 ---
 
-You have a checked Document Store project and its package digest, from
+You have a checked Document Store project and its package digest from
 [Check your first Document Store project](../../tutorials/first-documents/). Serve it behind your
-TLS edge, change it, and recover what it holds. Use `documents` and `documentsctl` from one
-Registry Stack release, as [Install the binaries](#install-the-binaries) describes.
+TLS edge, change it, and recover what it holds using `documents` and `documentsctl` from one
+Registry Stack release.
 
 ## What you provide
 
-- **PostgreSQL 17 or newer** with a migration role that owns the schema and a
-  runtime role that serves. The default transport verifies the server
-  certificate and host name. Set `database.transport: loopback-plaintext` for
-  PostgreSQL on the same host over a socket or loopback TCP.
-- **Your OpenID Connect issuer.** Every route except `GET /health` and `GET /ready` takes a
-  bearer access token it signed; the token's client, scopes, and actor kind select one access profile in the project.
-  [Access tokens](#access-tokens) lists what each token must carry.
-- **A content verifier**: an HTTP endpoint that receives each stored version's bytes and answers
-  approved or rejected. It speaks the same protocol as the Base Registry Engine (BReg)
+- PostgreSQL 17 or newer, with a migration role owning the schema and a runtime role that serves.
+  Default `database.transport: verified-tls` verifies the server certificate chain and hostname,
+  accepts omitted `sslmode`, `verify-full`, or `require`, and refuses `verify-ca`. Use
+  `database.transport: loopback-plaintext` only on the same host over a socket or loopback TCP
+  (it refuses `require` and `verify-full`).
+- An OpenID Connect issuer. Every route except `GET /health` and `GET /ready` requires a bearer
+  access token it signed. See [Access tokens](#access-tokens).
+- A content verifier: an HTTP endpoint receiving each stored version's bytes and answering
+  approved or rejected, using the same protocol as Base Registry Engine (BReg)
   [external attachment verification](../../reference/breg-configuration/#external-attachment-verification).
-- **A TLS-terminating proxy** in front of the listener, which binds `127.0.0.1:8116` in the
-  starter.
-- **Optionally, an S3-compatible bucket** for the bytes, used by this deployment alone and without
-  object versioning. Without one, the bytes are held in PostgreSQL.
+- A TLS-terminating proxy in front of the listener (`127.0.0.1:8116` in the starter).
+- Optionally, an S3-compatible bucket used by this deployment alone and without object versioning.
+  Without one, PostgreSQL holds the bytes.
 
 {/* Evidence: crates/registry-documents/src/store.rs, PostgreSQL 17 refusal, connect_reference,
     and tls_connector; crates/registry-documents/src/config.rs, check_secret_providers;
     products/documents/generated/runtime/runtime.schema.json;
     crates/registry-documents/src/verification.rs, activate_verifier;
-    crates/registry-platform-objectstore/src/verifier.rs, HttpVerifier. */}
-
-The URLs in `database.runtimeUrlRef` and `database.migrationUrlRef` follow the
-transport in the runtime file.
-With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
-set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
-Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
-the configured plaintext transport.
-
-{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+    crates/registry-platform-objectstore/src/verifier.rs, HttpVerifier;
+    crates/registry-platform-postgres/src/lib.rs, parse_runtime_url. */}
 
 ## Install the binaries
 
-The Document Store is in [Beta](../../reference/api-stability/#experimental-surfaces). From
-v0.57.0, each Registry Stack release publishes `documents` and `documentsctl` for Linux amd64,
-Linux arm64, and macOS arm64, with an installer. Choose a tag, normally the
-[latest release](https://github.com/registrystack/registry-stack/releases/latest), and
-authenticate the assets with [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
-These assets exist from v0.57.0, so a tag before it, including a latest release that predates
-v0.57.0, has none to install. Install the pair from one tag with the release-pinned installer:
+The Document Store is in [Beta](../../reference/api-stability/#experimental-surfaces). Releases
+from v0.57.0 publish `documents` and `documentsctl` for Linux amd64, Linux arm64, and macOS arm64.
+Choose a tag from v0.57.0 onwards (normally the
+[latest release](https://github.com/registrystack/registry-stack/releases/latest)), verify it with
+[Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md),
+and install the pair into `~/.local/bin` (override with `DOCUMENTS_INSTALL_DIR`):
 
 ```sh test-skip="installs release assets; the runner serves the binaries under test"
 tag="vX.Y.Z"
@@ -66,230 +55,132 @@ bash "documents-${tag}-install.sh"
 "${DOCUMENTS_INSTALL_DIR:-$HOME/.local/bin}/documentsctl" --version
 ```
 
-Or install the same pair as an `rstack` component:
+Or install both binaries through `rstack`:
 
 ```sh test-skip="installs release assets; the runner serves the binaries under test"
 rstack install documents
 ```
 
-The installer puts both binaries in `~/.local/bin`. Set `DOCUMENTS_INSTALL_DIR` to change that.
-The version check runs `documentsctl` by that path, so it works before the directory is on your
-`PATH`. `rstack install documents` installs the same two binaries into an `rstack` generation.
-Neither path needs a Rust toolchain. [Known limitations](../../explanation/known-limitations/)
-lists the supported hosts.
-
-{/* Evidence: release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE, ADDITIONAL_PLATFORM_BUILDS
-    and ADDITIONAL_INSTALLERS; release/scripts/rstack_components.py, documents;
-    crates/registry-documents/install.sh, DOCUMENTS_INSTALL_DIR. */}
-
-From v0.57.0, each release also publishes the image `ghcr.io/registrystack/documents:<tag>` for
-linux/amd64. It carries both binaries in `/usr/local/bin`, runs as UID and GID 65532, exposes
-port 8116, and runs `documents --runtime-config /etc/registry-documents/runtime.yaml serve`. Mount
-the package, the runtime file, and the secrets read-only, give the audit path writable storage,
-and deploy by digest. The image has no shell or HTTP client, so your platform probes `/health`
-and `/ready`.
-
-{/* Evidence: release/docker/Dockerfile.documents, ENTRYPOINT, CMD, EXPOSE and
-    org.registrystack.runtime.uid; release/scripts/release_roster.py,
-    DOCUMENTS_IMAGE_FIRST_RELEASE; release/scripts/release_candidate.py,
-    DOCUMENTS_RUNTIME_IMAGE_NAMES. */}
-
-### Deploy with the reference Helm chart
-
-The source tree carries an unsupported reference Helm chart, `deploy/helm/registry-stack`, for a
-single-server K3s installation. It is not part of any release. Its `documents` entry is off by
-default and runs one replica from the release image, pinned by digest:
-
-- `documents.enabled` renders the entry, and `documents.serve` starts serving. Both default to
-  `false`.
-- `documents.operation` renders one Job that runs `documentsctl plan`, `apply`, or `status`. Only
-  that Job receives the migration Secret.
-- `documents.networkPolicy.ingress` lists every caller, because no chart workload calls the
-  Document Store. `documents.networkPolicy.dependencyEgress` admits PostgreSQL, the issuer, the
-  content verifier, each hook destination, and any S3 endpoint.
-
-Provision the database before the first apply, as [Provision PostgreSQL](#provision-postgresql)
-describes: the chart holds no database administrator credential. Set `documents.serve: false` and
-wait until the Document Store Pod has gone before you run `apply`, then set `serve: true` once
-the report shows the package active. The chart publishes no metrics port. The
+Each release from v0.57.0 also publishes `ghcr.io/registrystack/documents:<tag>` (`linux/amd64`,
+UID/GID 65532, port 8116, default command
+`documents --runtime-config /etc/registry-documents/runtime.yaml serve`). Deploy by digest, mount
+the package, runtime file, and secrets read-only, give the audit path writable storage, and let
+your platform probe `/health` and `/ready` (the image carries no shell or HTTP client). For
+single-server K3s, the unsupported reference chart `deploy/helm/registry-stack` defines a
+digest-pinned `documents` workload (off by default): provision PostgreSQL first, set
+`documents.serve: false` and wait for the Pod to stop before running the `apply` Job, then enable
+`serve`. See the
 [chart's Document Store input contract](https://github.com/registrystack/registry-stack/blob/main/deploy/helm/registry-stack/README.md#document-store-input-contract)
-lists each value, the Pod paths, and the runtime file changes the chart needs.
+and [Known limitations](../../explanation/known-limitations/) for supported hosts.
 
-{/* Evidence: deploy/helm/registry-stack/values.yaml, documents;
+{/* Evidence: release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE,
+    DOCUMENTS_IMAGE_FIRST_RELEASE, ADDITIONAL_PLATFORM_BUILDS and ADDITIONAL_INSTALLERS;
+    release/scripts/rstack_components.py, documents; crates/registry-documents/install.sh;
+    release/docker/Dockerfile.documents; release/scripts/release_candidate.py,
+    DOCUMENTS_RUNTIME_IMAGE_NAMES; deploy/helm/registry-stack/values.yaml, documents;
     deploy/helm/registry-stack/templates/documents-deployment.yaml;
     deploy/helm/registry-stack/templates/documents-operation-job.yaml;
     deploy/helm/registry-stack/tests/test_chart_contract.py. */}
 
 ## Provision PostgreSQL
 
-Your runtime file already names the roles, their passwords, and the database. They are the URLs in
-`database.migrationUrlRef` and `database.runtimeUrlRef`. Put both URLs in their secret files, then
-run `documentsctl provision` once as a PostgreSQL role that can create roles and databases:
+Put the `database.migrationUrlRef` and `database.runtimeUrlRef` URLs into their secret files, then
+run `documentsctl provision` with a PostgreSQL role that holds `CREATEROLE` and `CREATEDB`
+(superuser is not required):
 
 ```sh
 documentsctl provision --runtime-config runtime.yaml --admin-url-file admin-url
 ```
 
-The `admin-url` file holds one PostgreSQL URL for that administrator, for example
-`postgresql://admin:PASSWORD@db.example.org:5432/postgres`. The administrator needs `CREATEROLE` and
-`CREATEDB` and does not need to be a superuser. To pass the URL in an environment variable instead,
-use `--admin-url-env NAME`. By default the connection requires TLS and verifies the server
-certificate against `database.caBundleRef` or the platform roots.
-For the administrator URL with verified TLS, omit `sslmode` or set it to `verify-full` or
-`require`. Both check the server
-certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`.
-When the runtime file sets
-`database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host
-(`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted or `disable`.
-The administrator URL must name the
-same host and port as the two product URLs, and a database other than the product database, such
-as `postgres`. The command refuses it otherwise, as `platform.provision.target-mismatch` for the host
-and port and as `platform.provision.target-invalid` for the database. Where the administrator may
-connect only to the product database, `provision` cannot run: add `--print-sql` and give the script
-to the person who administers the server. It never prints the administrator URL or a password.
+Pass `--admin-url-env NAME` instead of `--admin-url-file` if preferred, or `--format json` for a
+statement report. The administrator URL must match the product host and port and name another
+database such as `postgres` (otherwise `provision` refuses with `platform.provision.target-mismatch`
+or `platform.provision.target-invalid`), and it follows the runtime file's TLS or loopback
+transport rules. Where a database administrator must run the SQL directly, run `documentsctl
+provision --runtime-config runtime.yaml --print-sql` without admin flags: it connects to nothing
+and emits a password-free `psql` script using `\password` prompts.
 
-The command:
+`provision` is idempotent: it creates missing `LOGIN`-only migration and runtime roles, creates
+the database closed to `PUBLIC`, grants `CONNECT` to both roles, revokes `CREATE` on `public` from
+`PUBLIC`, and grants `USAGE, CREATE` to migration and `USAGE` to runtime. It refuses an existing
+role whose password differs from its URL.
 
-- Creates the migration role and the runtime role, each with `LOGIN` and no other privilege.
-- Creates the database and closes it to `PUBLIC`.
-- Grants both roles `CONNECT` on the database.
-- Gives the migration role `USAGE` and `CREATE` on the `public` schema and the runtime role `USAGE`
-  on it, and takes `CREATE` on it from `PUBLIC`.
+`apply` grants the remaining runtime table privileges, and `serve` refuses a runtime role with
+schema authority. If the runtime role loses `USAGE` on `public`, re-run `provision` (`apply` does
+not restore it). If it loses read access to the activation ledger, `serve` refuses to start and
+operator commands fail with `documentsctl.activation.ledger-unreadable` at
+`/database/runtimeUrlRef`: re-run `apply` with the migration credential.
 
-Run it again at any time. It creates only what is missing. It refuses a role that exists with a
-different password than its URL holds, and tells you which role.
+Document bytes on the database backend are stored as `bytea`, and `pg_dump` writes `bytea` as hex,
+so size backup storage larger than the database itself.
 
-If a database administrator must run the SQL, add `--print-sql` and leave out the administrator
-flags. The command connects to nothing and prints the script. Each `CREATE ROLE` is followed by a
-`\password` line that prompts for the password in `psql`, so the script holds no password:
-
-```sql
--- provision script, product documents. Nothing was run.
--- For a server where these objects do not exist yet. Review, then run with psql as an
--- administrator that has CREATEROLE and CREATEDB. It stops at the first error.
-\set ON_ERROR_STOP on
-SET createrole_self_grant = 'set,inherit';
-CREATE ROLE "documents_migration" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "documents_migration"
-CREATE ROLE "documents_runtime" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-\password "documents_runtime"
-CREATE DATABASE "documents" WITH ALLOW_CONNECTIONS false;
-REVOKE ALL ON DATABASE "documents" FROM PUBLIC;
-GRANT CONNECT ON DATABASE "documents" TO "documents_migration", "documents_runtime";
-ALTER DATABASE "documents" ALLOW_CONNECTIONS true;
-\connect "documents"
-REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE, CREATE ON SCHEMA public TO "documents_migration"; GRANT USAGE ON SCHEMA public TO "documents_runtime";
-```
-
-The names come from your URLs. Add `--format json` for a report of each statement and its outcome.
-
-Document content is stored as `bytea`, so the database is slightly larger than the stored payload.
-A custom-format `pg_dump` is larger than the payload because `pg_dump` writes `bytea` as hex, so plan
-backup space above the database size.
-
-{/* Evidence: crates/registry-documents/migrations/0100_documents.sql, content bytea. */}
-
-`provision` grants the runtime role `CONNECT` on the database and `USAGE` on the `public` schema.
-`apply` grants it the rest of what serving needs, and `serve` refuses a runtime role that holds
-authority over the schema. If the runtime role later loses `USAGE` on the schema, run `provision`
-again: it restores that grant, and `apply` does not. If the runtime role loses read access to the
-activation ledger, `serve` refuses to start and the operator commands answer
-`documentsctl.activation.ledger-unreadable` at `/database/runtimeUrlRef`. Run `apply` again with the
-migration credential to restore those grants.
-
-{/* Evidence: crates/registry-documents/src/activation.rs, apply (grant_runtime_role and
-    stray_authority) and check_runtime;
-    crates/registry-documents/src/activation.rs, LedgerUnreadable;
-    crates/registry-documentsctl/src/operate.rs, failure; observed with documents
-    0.43.0-dev on 2026-10-22 against PostgreSQL 17. */}
+{/* Evidence: crates/registry-documents/migrations/0100_documents.sql, content bytea;
+    crates/registry-documents/src/activation.rs, apply (grant_runtime_role, stray_authority),
+    check_runtime, LedgerUnreadable; crates/registry-documentsctl/src/operate.rs, failure;
+    observed with documents 0.43.0-dev on 2026-10-22 against PostgreSQL 17. */}
 
 ## Write the runtime file
 
-Start from the `runtime.example.yaml` that `documentsctl init` wrote and copy it to
-`/etc/registry-documents/runtime.yaml`. Every path in it is absolute, the file may not be writable by its group or
-by others, and every credential is a `secret:` reference to a declared provider. The choices that
-matter most:
+Copy `runtime.example.yaml` from `documentsctl init` to `/etc/registry-documents/runtime.yaml`.
+Every path must be absolute, the file cannot be group- or world-writable, and every credential is
+a `secret:` reference. Key settings (see the
+[configuration reference](../../reference/documents-configuration/) for every key):
 
 | Key | Decide |
 | --- | ------ |
-| `identity.databaseId` | A name for the one database this deployment owns. The service refuses a database recorded for another. |
-| `package.root` and `package.expectedDigest` | The package directory, and the digest `documentsctl package` printed. |
-| `database.caBundleRef` | The PEM bundle of the CA that signs the database certificate, when a private CA does. It replaces the system roots. |
-| `authentication.oidc.issuers` | One entry per issuer, keyed by an id you choose: the `issuer`, the `audience` your tokens carry, `allowedClients` (a list that covers every client an access profile names, or `from-package`), and `jwksSource` when the runtime should not fetch the issuer's keys itself. See [Access tokens](#access-tokens). |
-| `storage.type` | `database` or `s3`. The first upload pins the choice: a later start under another backend or bucket is refused. |
-| `storage.maximumDocumentBytes` | The largest version the deployment takes: 16 MiB by default on both backends. On `s3` you may raise it up to 64 MiB. |
-| `contentVerification` | `type: http` with the verifier's `url`, `authorizationRef`, and `policyId`. `type: disabled` approves everything and is accepted only on a development loopback listener. |
-| `destinations.hooks` | One entry per destination id the project's hooks name: the receiver's `url`, its `hmacSha256KeyRef`, and an optional `previousHmacSha256KeyRef` for rotation. See [Events](#events). |
-| `retention.receiptRetentionDays` | How long a retry with the same `Idempotency-Key` gets the same answer. Seven days is a placeholder for your retention schedule to approve. |
-| `retention.hookPayloadRetentionDays` | How long an event waits to be delivered, from 1 to 30 days and 7 by default. |
-| `audit.rotateBytes` and `audit.retentionDays` | For a file journal: the size at which the active file is sealed, 100 MiB by default, and how many days a sealed file is kept, 90 by default. Ship the records you must keep off the host before `retentionDays` deletes them. |
+| `identity.databaseId` | Stable name for this deployment's database. Startup refuses a database recorded for another ID. |
+| `package.root` and `package.expectedDigest` | Package directory and the digest `documentsctl package` printed. |
+| `database.caBundleRef` | PEM bundle for a private database CA (replaces system roots for database TLS). |
+| `authentication.oidc.issuers` | One entry per issuer (`issuer`, `audience`, `allowedClients` or `from-package`, optional `jwksSource`). See [Access tokens](#access-tokens). |
+| `storage.type` and `storage.maximumDocumentBytes` | `database` or `s3`, pinned on first upload. Default limit is 16 MiB (up to 64 MiB on `s3`). |
+| `contentVerification` | `type: http` (`url`, `authorizationRef`, `policyId`). `type: disabled` works only on a development loopback listener. |
+| `destinations.hooks` | One entry per hook `destinationId` (`url`, `hmacSha256KeyRef`, optional `previousHmacSha256KeyRef`). See [Events](#events). |
+| `retention.receiptRetentionDays` and `retention.hookPayloadRetentionDays` | Idempotency window (default 7 days) and event-delivery retention (1 to 30 days, default 7). |
+| `audit.rotateBytes` and `audit.retentionDays` | File journal rotation size (default 100 MiB) and sealed-file retention (default 90 days). Ship audit logs off the host before deletion. |
 
-Uploads, downloads, and verification attempts each hold a whole version in memory, and share one
-transfer budget: the larger of 256 MiB and `storage.maximumDocumentBytes`, which is 256 MiB at
-every ceiling the runtime accepts. Copies made while hashing, storing, and sending come on top of
-it and can reach about twice the budget (about 512 MiB at the default budget), so give the host
-that much document memory beyond the process's own needs. An upload or download
-that finds no room is refused at once with `service.unavailable` and `Retry-After`, and never
-waits. A verification attempt waits for room within its attempt timeout, then is retried later.
+Uploads, downloads, and verification attempts buffer whole versions in memory under one shared
+256 MiB transfer budget (or `storage.maximumDocumentBytes` if larger). Hashing and copy overhead
+can reach about twice that budget (~512 MiB), so size host memory accordingly. Exhausted transfer
+capacity immediately returns `service.unavailable` with `Retry-After` for uploads and downloads,
+while verification waits up to its attempt timeout and retries.
 
-The content verifier has no certificate authority setting of its own: its HTTPS client trusts the
-system roots. When a private certificate authority signs the verifier's certificate, add that
-authority to the host's trust store, or set `SSL_CERT_FILE` to a PEM bundle. The variable replaces
-the system roots for the whole process, so the bundle must also hold every other root the runtime
-needs. In the reference Helm chart, `documents.caBundleKey` sets it.
-[Trust an internal certificate authority](../advanced/connect-an-oidc-issuer/#trust-an-internal-certificate-authority)
-gives the details.
-
-{/* Evidence: crates/registry-platform-objectstore/src/verifier.rs, HttpVerifierSettings, whose
-    OutboundClientBuilder adds no root certificate of its own;
-    crates/registry-platform-httputil/src/destination.rs, destination_native_roots
-    (rustls_native_certs::load_native_certs, which reads SSL_CERT_FILE);
-    deploy/helm/registry-stack/templates/documents-deployment.yaml, SSL_CERT_FILE. */}
-
-The [configuration reference](../../reference/documents-configuration/) lists every key.
+The content verifier trusts system roots rather than a dedicated CA key. For a private verifier
+CA, install it in the host trust store or set `SSL_CERT_FILE` to a PEM bundle that also includes
+every other root the process needs (in the reference Helm chart, `documents.caBundleKey` sets it).
+See [Trust an internal certificate authority](../advanced/connect-an-oidc-issuer/#trust-an-internal-certificate-authority).
 
 {/* Evidence: products/documents/generated/runtime/runtime.schema.json;
     crates/registry-documents/src/config.rs, DATABASE_MAXIMUM_DOCUMENT_BYTES,
-    S3_MAXIMUM_DOCUMENT_BYTES, MAXIMUM_HOOK_PAYLOAD_RETENTION_DAYS, AuditConfig, and
-    ContentVerificationConfig;
-    crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_ROTATE_BYTES and
-    DEFAULT_AUDIT_RETAIN_DAYS;
+    S3_MAXIMUM_DOCUMENT_BYTES, MAXIMUM_HOOK_PAYLOAD_RETENTION_DAYS, AuditConfig,
+    ContentVerificationConfig; crates/registry-platform-audit/src/writer.rs;
     crates/registry-documents/src/transfer.rs, TRANSFER_BUFFER_BYTES and TransferBudget::new;
-    crates/registry-documents/src/verification.rs, VerificationTransport. */}
+    crates/registry-documents/src/verification.rs, VerificationTransport;
+    crates/registry-platform-objectstore/src/verifier.rs, HttpVerifierSettings;
+    crates/registry-platform-httputil/src/destination.rs, destination_native_roots;
+    deploy/helm/registry-stack/templates/documents-deployment.yaml, SSL_CERT_FILE. */}
 
 ## Access tokens
 
-Issue each caller an RFC 9068 access token the runtime can verify and resolve to one access
-profile. Every token must have:
+Issue each caller an RFC 9068 access token signed by an issuer in `authentication.oidc.issuers`.
+This release does not support brokered external identity providers. Every token needs:
 
 | Part | Requirement |
 | ---- | ----------- |
-| Header | `typ: at+jwt` (or `application/at+jwt`), `alg` `RS256` or `ES256`, and a `kid` naming a key in the issuer's key set |
-| `iss` | Exactly the `issuer` of an entry in `authentication.oidc.issuers` |
-| `aud` | That entry's `audience` |
-| `exp` | A time in the future; `nbf`, when present, is checked too |
-| `azp`, or `client_id` when there is no `azp` | A client in `allowedClients` and in the `requesterClients` of the profile the caller should resolve to |
-| `scope` (or the claim `scopeClaim` names) | Every scope in that profile's `requiredScopes`, as a space-separated string or an array |
-| `registry_actor_kind` | The profile's `actorKind`: `service` or `human` |
-| The profile's `principalClaim`, usually `sub` | The caller's identity, a non-empty string |
+| Header | `typ: at+jwt` (or `application/at+jwt`), `alg` `RS256` or `ES256`, and a `kid` matching the issuer's key set |
+| `iss` and `aud` | Match the configured `issuer` and `audience` |
+| `exp` (and `nbf`) | Valid time window |
+| `azp` (or `client_id`) | Admitted by `allowedClients` and the target profile's `requesterClients` |
+| `scope` (or `scopeClaim`) | Contains every scope in the profile's `requiredScopes` (space-separated string or array) |
+| `registry_actor_kind` | Matches the profile's `actorKind` (`service` or `human`) |
+| `principalClaim` (usually `sub`) | Non-empty caller identity string |
 
-A token that fails verification, lacks its principal, or carries a `registry_actor_kind` that is not
-a string answers `401 authentication.refused`. A verified token that resolves to no profile, because
-of its client, a missing scope, or its actor kind, answers `403 profile.not-authorized`. A token issued through a token exchange is refused
-unless the issuer entry's `assertionIssuers` names the authority it came from.
+Failed verification, a missing principal, or a non-string `registry_actor_kind` returns
+`401 authentication.refused`. A verified token matching no profile returns
+`403 profile.not-authorized`. Token-exchange tokens are refused unless `assertionIssuers` names
+their source authority.
 
-In this release, the Document Store accepts access tokens signed by an issuer listed under
-`authentication.oidc.issuers`, for clients and subjects at that issuer. The Document Store does
-not yet support a person who signs in to an application through another identity provider that
-your issuer brokers. The [runtime keys](../../reference/documents-configuration/#runtime-keys)
-describe each issuer entry.
-
-{/* Evidence: crates/registry-documents/src/config.rs, IssuerConfig;
-    crates/registry-documents/src/auth.rs, authenticate. */}
-
-By default the runtime fetches the issuer's keys through its discovery document and follows its key
-rotation. When the runtime cannot reach the issuer, or a local test issuer publishes no discovery
-document, pin the keys instead:
+By default, the runtime fetches keys from OIDC discovery and follows rotation. To pin keys for an
+offline or discovery-less issuer, set a static JWKS secret:
 
 ```yaml
 authentication:
@@ -301,25 +192,19 @@ authentication:
           documentRef: secret:file/jwks.json
 ```
 
-The secret holds a JSON Web Key Set of RSA or EC public keys, and every key needs its own non-empty
-`kid`: startup refuses a key without one, a repeated `kid`, and a symmetric key. It also refuses a
-key that carries a private member (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth` or `k`) or a repeated
-member name. The startup error names the rule it broke, and the key's position for a rule about one key,
-never a key value. Members
-the runtime does not know, such as `x5c`, `x5t` or `ext`, are ignored. The set is read once at
-startup and never rotates, so to change keys, replace the secret and restart `serve`.
+Static JWKS accepts only RSA or EC public keys with unique, non-empty `kid` values. Startup
+refuses missing or duplicate `kid` values, symmetric keys, duplicate member names, and any private
+member (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`), reporting the rule and key index without
+logging values. Unknown public members (`x5c`, `x5t`, `ext`) are ignored. Static sets never rotate:
+replace the file and restart `serve` to change keys.
 
 {/* Evidence: products/documents/generated/runtime/runtime.schema.json;
-    crates/registry-documents/src/config.rs, verifier_profile and AccessTokenType;
-    crates/registry-documents/src/auth.rs, authenticate;
+    crates/registry-documents/src/config.rs, IssuerConfig, verifier_profile, AccessTokenType,
+    parse_static_key_set; crates/registry-documents/src/auth.rs, authenticate;
     crates/registry-documents-core/src/access.rs, AccessProfiles::resolve;
-    crates/registry-platform-oidc/src/lib.rs, verify_access_token, match_client, and
-    parse_static_jwks;
+    crates/registry-platform-oidc/src/lib.rs, verify_access_token, match_client, parse_static_jwks;
     crates/registry-platform-oidc/src/static_jwks.rs, StaticJwksError, PrivateKeyMember;
-    crates/registry-documents/src/config.rs, parse_static_key_set,
-    a_static_key_set_that_holds_a_private_member_is_refused_by_rule_and_not_by_value,
-    a_static_key_set_with_unknown_public_members_loads;
-    crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames (registry_actor_kind). */}
+    crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames. */}
 
 ## Verify Session call contexts
 
@@ -463,38 +348,25 @@ For a response from the register, compare the status and body with the
 
 ## Create the secret files
 
-Create each file under the `secretProviders.file.root` directory as the user that runs `documents`,
-with no trailing newline. `read -rs` takes a value without echoing it or keeping it in shell
-history; paste `postgres://documents_runtime:<password>@<database-host>:5432/documents` at its
-prompt:
+Create every file referenced under `secretProviders.file.root` as the runtime user, with no
+trailing newline, as a single-link regular file in mode `0400` or `0600`:
 
 ```bash
 install -d -m 0700 /run/secrets/registry-documents
 (umask 077; openssl rand -hex 32 | tr -d '\n' \
   > /run/secrets/registry-documents/documents-audit-key)
+(umask 077; openssl rand -hex 32 | tr -d '\n' \
+  > /run/secrets/registry-documents/owning-system-events-hmac)
 read -rs value
 (umask 077; printf '%s' "$value" > /run/secrets/registry-documents/runtime-database-url)
 unset value
 ```
 
-Write the other files the runtime file names the same way: `migration-database-url` for
-`documents_migration`, `content-verifier-authorization`, each key the S3 storage names, and the
-signing key of each hook destination. The verifier file holds the token alone; the runtime sends it
-as `Bearer <token>`. Generate a distinct key per hook destination. The Document Store uses exactly
-32 to 64 bytes from each signing key file. This example writes 64 hexadecimal characters without
-a trailing newline.
-
-```bash
-(umask 077; openssl rand -hex 32 | tr -d '\n' \
-  > /run/secrets/registry-documents/owning-system-events-hmac)
-```
-
-Give the receiver the same bytes through its own secret store. Each file must be a regular file
-owned by the runtime user, mode `0400` or `0600`, with one link. The offline `documentsctl check`
-checks the secret reference and its provider. Startup also reads and validates the key bytes.
-
-`serve` never reads the migration credential; only `apply` connects with it. Write
-`migration-database-url` only on the host that runs `apply`.
+Write `content-verifier-authorization` (raw bearer token, because the runtime adds the `Bearer` prefix) and any S3
+credentials the same way. Give each hook destination its own 32 to 64 byte signing key and share
+those bytes with its receiver. Place `migration-database-url` only on the host that runs `apply`:
+`serve` never reads it. `documentsctl check` validates references and providers, while startup
+validates the key bytes.
 
 {/* Evidence: crates/registry-platform-config/src/secrets.rs, file provider checks;
     crates/registry-platform-objectstore/src/verifier.rs, HttpVerifier authorization;
@@ -505,174 +377,90 @@ checks the secret reference and its provider. Startup also reads and validates t
 
 ## Check, apply, and start
 
-Use the same declared posture for `plan`, `apply` and startup. The activation
-ledger records that posture, and existing activation rows read as production.
-Startup, `plan` and `apply` refuse a database activated under the other
-posture. To change postures, apply to a fresh database.
-`documentsctl status` reports a mismatch and returns the ledger.
+Keep one declared deployment posture across `plan`, `apply`, and `serve`. Existing activation rows
+read as production, and switching postures requires a fresh database. `documentsctl status` reports
+any mismatch alongside the ledger.
 
-{/* Evidence: crates/registry-documents/src/activation.rs plan, status, apply, check_runtime. */}
-
-Check the file and the package before you deploy them:
+Check the project and runtime file (add `--environment` to check `${VAR}` values), package into a
+new directory, inspect the plan, apply, verify status, and start serving:
 
 ```sh
-documentsctl check "<project-directory>" --runtime-config /etc/registry-documents/runtime.yaml
-```
-
-```text
-checked: 0 errors, 0 warnings in 2 files
-```
-
-Pass `"<project-directory>"` alone to check only the project, or `--runtime-config` alone to check
-only the runtime file. Add `--environment` to check `${VAR}` values against the current
-environment. Then package the project, review what activation would change, and record the package:
-
-```sh
+documentsctl check --project "<project-directory>" --runtime-config /etc/registry-documents/runtime.yaml
 documentsctl package "<project-directory>" --output /srv/registry-documents/package
 documentsctl plan --runtime-config /etc/registry-documents/runtime.yaml
-```
-
-```text
-package digest: sha256:ec47e52f55cd2071a8ba59ac0796816356caa521b6823e2fd54a1bc8a4e7971c
-change: activate
-```
-
-`documentsctl package "<project-directory>"` takes exactly one of `--output DIR` or `--dry-run`.
-Pass `--dry-run` with no `--output` flag to check the project and print the package digest with no
-output path and no writes.
-
-```sh
 documentsctl apply --runtime-config /etc/registry-documents/runtime.yaml \
   --operator-reference "<change-reference>" --backup "<snapshot-id>"
-```
-
-```text
-package digest: sha256:ec47e52f55cd2071a8ba59ac0796816356caa521b6823e2fd54a1bc8a4e7971c
-change: activate
-restart documents serve to load the activated package
-```
-
-`plan` writes nothing.
-`apply` runs pending migrations, records the package digest as active, and grants the runtime role.
-Run `apply` on upgrade even if the package digest has not changed.
-Check the result with `status`.
-
-```sh
 documentsctl status --runtime-config /etc/registry-documents/runtime.yaml
-```
-
-Check that the active digest matches your package and the schema version is `102`.
-With separate migration and runtime roles, the runtime role mode is `split`.
-Migration `102` adds the register and party fields. It leaves existing documents without a party.
-
-{/* Evidence: crates/registry-documents/src/store.rs, MIGRATIONS and DOCUMENT_PARTY_MIGRATION,
-    crates/registry-documents/src/activation.rs, schema_versions_applied,
-    crates/registry-documentsctl/src/lib.rs, render_activation,
-    crates/registry-documents/tests/postgres_operator.rs, status_reports_the_active_package_and_its_history and apply_requires_the_migration_credential,
-    crates/registry-documents/tests/postgres_documents.rs, the_party_migration_leaves_existing_custody_unassigned. */}
-
-Start the service:
-
-```sh
 documents --runtime-config /etc/registry-documents/runtime.yaml serve
 ```
 
-It logs JSON lines on standard error, starting with `the Document Store is serving` and the
-address. `DOCUMENTS_LOG` sets the level to `error`, `warn`, or `info`, the default; any other value
-stops `documents serve` with exit status 2. A request that succeeds writes no log line. A refused request writes one
-`request refused` line that names `failed_check`, at most five per check per minute, with `suppressed`
-counting the rest, and `documents_request_refusals_total` counts every one (see
-[Metrics](#watch-the-metrics)). A token verifier that cannot fetch, read or use its key set answers 503.
-A key endpoint it refuses to contact answers the refusal a bad credential gets. Both are logged as
-`request refused` with `failed_check` `key-source-unavailable`, not as a warning, so
-`DOCUMENTS_LOG=warn` shows no line for them and the counter is the signal to alert on. A failure behind
-a request, such as the database, is logged where it happens. Every audited operation, such as an
-upload, a download, or a grant, is in the audit journal.
+`plan` writes nothing. `apply` runs schema migrations, activates the package digest, and grants
+the runtime role (re-applying the active package is a no-op). `serve` never migrates the schema,
+refuses mismatched runtime files, unactivated or mismatched packages, wrong schema versions, or
+missing runtime grants before binding, and exits with status 1 if any background worker stops, so
+run it under a restarting supervisor. Uploads wake the local verification worker immediately, and
+idle workers poll every 5 seconds for cross-instance jobs and retries.
 
-`serve` never applies the schema. Before it connects to the database, it refuses a runtime file
-that `documentsctl check PROJECT --runtime-config FILE` refuses against the package's project, such
-as a hook destination `destinations.hooks` does not bind, with the same diagnostic on the same line. It
-refuses to start on a database with no active package, an active package other than the configured
-one, a schema from another release, or a runtime role that has lost its grants, and names every
-finding before it binds the socket. If its verification, event delivery, or erasure worker, or its
-cleanup pass, ends while it serves, it logs the error and exits with status 1, so run it under a
-supervisor that restarts it.
+`documents serve` writes JSON logs to standard error (`DOCUMENTS_LOG=error|warn|info`, default
+`info`, invalid values exit with status 2). Successful requests write no log line. Refusals write
+`request refused` with `failed_check` (rate-limited to 5 per check per minute with a `suppressed`
+count) and increment `documents_request_refusals_total`. Key-set fetch or usage failures return
+`503` (refused endpoints return `401`), and both log as `request refused` with
+`failed_check: key-source-unavailable` rather than a warning, so alert on the counter. Audited
+operations go to the audit journal, and `documentsctl` writes a companion audit journal beside it.
 
-An upload wakes the verification worker of the same `serve` process as soon as the upload
-completes, so its version goes to the verifier at once. The worker also looks for due jobs every
-five seconds while idle, which picks up a job another instance or a `documentsctl` command
-enqueued, and one retried after a backoff.
-
-Check that it answers:
+Probe liveness and readiness (point load balancers at `/ready`):
 
 ```sh
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8116/health
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8116/ready
 ```
 
-```text
-200
-200
-```
+`GET /health` returns `200` while serving. `GET /ready` returns `200` (`status: ready`, `posture`,
+`developmentSettings`, plus `Registry-Posture: development` in development) only while the
+database schema, active package digest, runtime role grants, and audit journal are all healthy,
+and `503 service.unavailable` otherwise (including when another package has been activated until
+`serve` restarts).
 
-`GET /health` is liveness: it answers `200` while the process serves. `GET /ready` is readiness:
-it answers `200` while the database carries this release's schema, its activation ledger names
-the served package active under the current runtime role, and the audit journal accepts writes,
-and `503 service.unavailable` otherwise, with the cause in the operational log. Point a load
-balancer's health check at `/ready`. Once `documentsctl apply` activates another package, a
-process still serving the previous one answers `/ready` with `503` until it restarts onto the
-new package.
-The 200 body contains `status: ready`, `posture` and `developmentSettings`. Development responses carry `Registry-Posture: development`.
-
-Every other route answers `401 authentication.refused` without a valid token. The operator
-commands write their own audit journal beside the service's.
-
-{/* Evidence: products/documents/README.md, Operate;
-    crates/registry-documentsctl/src/operate.rs;
+{/* Evidence: crates/registry-documents/src/activation.rs, plan, status, apply, check_runtime;
+    products/documents/README.md, Operate; crates/registry-documentsctl/src/operate.rs;
     crates/registry-documents/src/main.rs, initialize_logging;
-    crates/registry-documents/src/runtime.rs, operational_log_level;
-    crates/registry-documents/src/audit.rs, module documentation;
-    crates/registry-documents/src/runtime.rs, prepare_with, check_against_project,
-    drain_until_stopped, and WORKER_IDLE_POLL;
-    crates/registry-documents/src/service.rs, finalize and verification_wake;
-    crates/registry-documents/src/http.rs, Readiness and ready, proven by the
-    readiness tests in crates/registry-documents/tests/postgres_documents.rs;
-    observed with documentsctl and documents
-    0.43.0-dev on 2026-10-22, paths and references replaced. */}
+    crates/registry-documents/src/runtime.rs, operational_log_level, prepare_with,
+    check_against_project, drain_until_stopped, WORKER_IDLE_POLL;
+    crates/registry-documents/src/service.rs, finalize, verification_wake;
+    crates/registry-documents/src/http.rs, Readiness, ready;
+    crates/registry-documents/tests/postgres_documents.rs;
+    crates/registry-documents/src/audit.rs;
+    observed with documentsctl and documents 0.43.0-dev on 2026-10-22. */}
 
 ## Choose who may grant
 
-Each document policy decides who can issue and revoke grants on its documents. The `custodian`
-rule names who holds a document placed for a named person: `person` makes that
-person the custodian, and `institution` keeps custody with the reserving service. Only the
-custodian grants. `personGrants` (`permitted` or `refused`) says whether the named
-person may grant when that person is the custodian. `grantingProfiles` lists the custodian
-profiles that may grant on documents they hold in custody; it may be empty, and a reserving
-service that is not the custodian never grants, even if its profile is listed. The starter's
-`citizen-delivery` policy leaves it empty, so the issuing institution sees a delivered document's
-metadata and status but cannot grant on it, list its grants, or read its bytes.
+Each policy's `custodian` sets who holds documents placed for a named person:
+`represented-principal` assigns custody to that person, while `institution` keeps custody with the
+reserving service. Only the custodian grants. `representedPrincipalGrants` (`permitted` or
+`refused`) controls whether a custodian person may grant, and `grantingProfiles` lists custodian
+profiles allowed to grant (a reserving service that is not the custodian cannot grant even if
+listed). In the starter's `citizen-delivery` policy, `grantingProfiles` is empty, so the issuing
+institution sees metadata and status but cannot grant, list grants, or read bytes.
 
 ## Change the project
 
-A grant keeps its expiry; who may hold it follows the active package, so a change to a policy's
-recipients applies to grants already issued. To change a policy, a profile, or a hook, edit
-`documents.yaml` and check it. `package` writes only into a directory that does not exist yet, so
-package into a new directory, set `package.root` to it and `package.expectedDigest` to the digest
-it prints, run `plan` and `apply`, then restart `serve`.
+Issued grants keep their expiry, while recipient eligibility follows the active package. To change
+policies, profiles, or hooks, edit `documents.yaml`, check it, package into a fresh directory
+(`package` refuses existing directories), update `package.root` and `package.expectedDigest`, run
+`plan` and `apply`, and restart `serve`.
 
-Changing only the runtime file needs only a restart, with one exception: a hook destination still
-holding undelivered events cannot be changed in place. [Move a hook](#move-a-hook) gives the
-procedure.
+Runtime-only edits need only a restart, with two cautions:
 
-Changing the verifier's `url` or `policyId` changes its binding. At the next start, every version
-verified under the old binding is suspended and verified again under the new one, so plan the
-change for a quiet period.
+- A hook destination that still holds undelivered events cannot be changed in place. Follow
+  [Move a hook](#move-a-hook).
+- Changing `contentVerification.url` or `policyId` suspends every version verified under the old
+  binding at next start and queues re-verification under the new one. Plan for a quiet window.
 
-{/* Evidence: crates/registry-documents/src/verification.rs, module documentation and
-    sweep_bindings; crates/registry-documents/src/service.rs, release by grant reads the active
-    policy; crates/registry-documents/src/service/grants.rs, a grant stores only its expiry;
-    crates/registry-platform-config/src/package.rs, an existing output directory is refused; observed
-    with documentsctl 0.43.0-dev on 2026-10-22. */}
+{/* Evidence: crates/registry-documents/src/verification.rs, sweep_bindings;
+    crates/registry-documents/src/service.rs; crates/registry-documents/src/service/grants.rs;
+    crates/registry-platform-config/src/package.rs;
+    observed with documentsctl 0.43.0-dev on 2026-10-22. */}
 
 ## Migrate a v1alpha1 project to v1alpha2
 
@@ -796,26 +584,24 @@ restart `documents serve`, as [Change the project](#change-the-project) describe
 
 ## Recover stuck work
 
-Three kinds of background work can stop and wait for you:
+Three background queues can dead-letter and stop retrying until an operator intervenes:
 
-- A content verification job, when the verifier never answered. It retries for about seven days,
-  then is dead-lettered, and its version stays `pending` and is never released.
-- An erasure job, when the storage never confirmed a deletion. It retries for about seven days,
-  then is dead-lettered, and its version stays `erasure-pending` with its bytes held.
-- A hook delivery, when the receiver never acknowledged an event. It is dead-lettered once the
-  destination's `maximumAttempts` are spent, as [Events](#events) describes.
+- Verification jobs: retry for about 7 days, then dead-letter while the version stays `pending`
+  and unreleased.
+- Erasure jobs: retry for about 7 days, then dead-letter while the version stays `erasure-pending`
+  with bytes held.
+- Hook deliveries: dead-letter once the destination's `maximumAttempts` are spent. See
+  [Events](#events).
 
-Nothing retries dead-lettered work on its own. You list it, then replay or discard one
-item at a time. Over HTTP, an operator token reaches all three kinds from any machine that can
-reach the service. From the host, `documentsctl` with the runtime file lists and replays
-verification and erasure jobs, as [Recover from the host](#recover-from-the-host) describes.
+Operators act over HTTP on all three queues (one item at a time), or on the host via
+`documentsctl` for verification and erasure jobs (see [Recover from the host](#recover-from-the-host)).
 
 ### Declare an operator profile
 
-An operator is an access profile with `actsAs: operator`. Each document policy names the
-operator profiles that may read its stuck work in `operatorProfiles`, and the ones that may also
-replay or discard it in `recoveryProfiles`. The starter declares one operator, `operations`, and
-lists it in both keys of every policy:
+Declare an access profile with `actsAs: operator` (no `institution`, never listed in any other
+policy role, never holds custody, grants, or receives documents) and list it on each policy's
+required `operatorProfiles` (read stuck work) and `recoveryProfiles` (subset allowed to replay or
+discard):
 
 ```yaml
 accessProfiles:
@@ -832,133 +618,50 @@ documentPolicies:
     recoveryProfiles: [operations]
 ```
 
-Both keys are required on every policy, and an empty list grants nobody. A recovery profile must
-also be an operator profile. An operator profile may appear in no other list of a policy, and it
-names no `institution`. It never holds custody, issues a grant, or receives a document. `documentsctl check`
-refuses a project that breaks these rules, at the member that breaks them. Changing either key is
-a project change: package and apply it as [Change the project](#change-the-project) describes.
-
-Issue the operator a token for a client the profile lists, here `operations-console`, carrying
-its required scope and actor kind, and admit that client in `allowedClients`.
-[Access tokens](#access-tokens) lists the rest of what the token must carry.
+Admit the client in `allowedClients` and issue tokens matching the profile's scope and actor kind.
 
 {/* Evidence: products/documents/examples/starter/documents.yaml, operations;
     crates/registry-documents-core/src/project.rs, ActsAs::Operator, operator_profiles,
-    recovery_profiles, documents.project.recovery-profile-not-operator and
+    recovery_profiles, documents.project.recovery-profile-not-operator,
     documents.project.operator-institution;
     products/documents/contracts/security-invariant-matrix.yaml, DOCUMENTS-SEC-57. */}
 
 ### List and read stuck work
 
-An operator reads the work of the policies that list its profile in `operatorProfiles`, and
-nothing else. `documentsctl` calls the operator routes when you pass `--url` and a file that
-holds the access token:
+List or inspect stuck items over HTTP (`verification`, `erasure`, or `hook` subcommands, with
+optional `--ca-file`, `--state` from `pending`, `leased`, `delivered`, `dead-lettered`, `expired`,
+`unknown`, `cancelled`, `--limit` 1 to 100 default 50, `--cursor`, and `--format json`):
 
 ```sh test-skip="needs a served Document Store and an operator token"
 documentsctl verification list --url https://documents.example.org \
   --token-file operator-token --state dead-lettered
 ```
 
-The command prints one line per job: the version id, state, generation, attempt count, and when
-it was dead-lettered or is next due. It prints `next page: --cursor <cursor>` while more jobs
-remain. Pass `--format json` for the items as the service returned them.
+Use `show --version-id "<version-id>"` for jobs, or `show --event-id "<event-id>" --delivery-id
+"<delivery-id>"` for hook deliveries. The corresponding HTTP routes are
+`GET /v1/operator/verification-jobs[/{versionId}]`,
+`GET /v1/operator/erasure-jobs[/{versionId}]`, and
+`GET /v1/operator/hook-deliveries[/{eventId}/{deliveryId}]`.
 
-- `--url` is the service's base URL, including any path prefix your edge adds.
-- `--token-file` names a regular file that holds one access token. The command never prints it.
-- `--ca-file` names a PEM bundle, when a private certificate authority signs the service's
-  certificate.
-- `--state` keeps one state: `pending`, `leased`, `delivered`, `dead-lettered`, `expired`,
-  `unknown`, or `cancelled`. Without it, the page holds every state.
-- `--limit` sets the page size, from 1 to 100 and 50 by default, and `--cursor` reads the next page.
-
-`documentsctl erasure list` and `documentsctl hook list` take the same options. `show` reads one
-item: `--version-id` for a job, and `--event-id` with `--delivery-id` for a hook delivery. Over
-HTTP, the routes are:
-
-- `GET /v1/operator/verification-jobs` and `GET /v1/operator/verification-jobs/{versionId}`
-- `GET /v1/operator/erasure-jobs` and `GET /v1/operator/erasure-jobs/{versionId}`
-- `GET /v1/operator/hook-deliveries` and
-  `GET /v1/operator/hook-deliveries/{eventId}/{deliveryId}`
-
-The lists take `cursor`, `limit`, and `state` in the query, and answer `items` with a
-`nextCursor` while more remain. Jobs come in the order their versions were reserved, and
-deliveries in the order their events were captured. A dead-lettered verification job has these
-members, with identifiers and times as placeholders:
-
-```json
-{
-  "versionId": "<version-id>",
-  "documentId": "<document-id>",
-  "policyId": "citizen-delivery",
-  "state": "dead-lettered",
-  "generation": 1,
-  "attempt": 231,
-  "failureClass": "attempts-exhausted",
-  "updatedAt": "<time>",
-  "deadLetteredAt": "<time>"
-}
-```
-
-- `generation` advances on every replay or discard. An action names the generation you read.
-- `attempt` counts the attempts of this generation.
-- `failureClass` appears only while the item is dead-lettered. For a job it is
-  `attempts-exhausted` when every attempt was used, and `failed-permanently` when a permanent
-  failure ended it sooner.
-- `nextAttemptAt` appears while a job is pending.
-- An erasure job adds `dueAt`, when its version's erasure fell due.
-
-A verification job is listed only under its version's current verifier binding, the one a replay
-reaches. A hook delivery names its hook and destination by id, and its `failureClass` is the
-reason the delivery stopped, such as `http-non-success`:
-
-```json
-{
-  "eventId": "<event-id>",
-  "deliveryId": "document-version-ready",
-  "hookId": "document-version-ready",
-  "trigger": "document-version.ready",
-  "destinationId": "owning-system-events",
-  "policyId": "citizen-delivery",
-  "state": "dead-lettered",
-  "generation": 1,
-  "attempt": 8,
-  "failureClass": "http-non-success",
-  "createdAt": "<time>",
-  "updatedAt": "<time>",
-  "deadLetteredAt": "<time>"
-}
-```
-
-The `deliveryId` is the hook's id. A delivery belongs to the policy of the document its event is
-about. No view carries content, a label, a custodian, a grant recipient, a digest, an event
-payload, or a URL.
-
-These all answer `404 resource.not-found`, with the same body:
-
-- A token whose profile operates no policy
-- An item under a policy the profile does not operate
-- An unknown item, or a malformed id
-
-Reads change nothing and write no audit entry.
+Each view returns a closed metadata set (`generation`, `attempt`, `state`, timestamps,
+`failureClass` while dead-lettered, `nextAttemptAt` while pending, `dueAt` for erasure, and
+`hookId`/`trigger`/`destinationId` for hooks). Views never include content, labels, custodians,
+recipients, digests, payloads, or URLs. Verification views cover only the version's current
+verifier binding. Requests from a profile operating no policy, for an unauthorised policy, or for
+unknown or malformed IDs all return the same `404 resource.not-found`. Reads write no audit entry.
 
 {/* Evidence: crates/registry-documents-core/src/wire.rs, WorkState, JobFailureClass,
     VerificationJobView, ErasureJobView, HookDeliveryView, operator_views_are_closed;
     crates/registry-documents-core/src/naming.rs, OPERATOR_*_PATH;
-    crates/registry-documents/src/service/operator.rs, module documentation and failure_class;
+    crates/registry-documents/src/service/operator.rs;
     crates/registry-documents/src/http.rs, WorkQuery;
-    crates/registry-documentsctl/src/remote.rs, list, show, item_line and read_token;
-    crates/registry-documents/tests/postgres_operator_reads.rs,
-    an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page and
-    every_operator_view_carries_exactly_its_closed_field_set;
-    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38 and DOCUMENTS-DEC-39.
-    The JSON blocks show the view types' members with placeholder values; they are not captured
-    responses. */}
+    crates/registry-documentsctl/src/remote.rs;
+    crates/registry-documents/tests/postgres_operator_reads.rs;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38, DOCUMENTS-DEC-39. */}
 
 ### Replay or discard an item
 
-A recovery operator acts on one dead-lettered item at a time. Replay returns it to `pending` at
-attempt zero under the next generation, and the worker takes it again. Replay a verification job
-once the verifier answers again, and an erasure job once the storage answers:
+Replay returns a dead-lettered item to `pending` at attempt 0 under the next `generation`:
 
 ```sh test-skip="needs a dead-lettered job on a served Document Store"
 documentsctl verification replay --url https://documents.example.org \
@@ -967,81 +670,40 @@ documentsctl verification replay --url https://documents.example.org \
   --operator-reference OPS-1042
 ```
 
-The command prints `replayed: <version-id> is pending at generation <generation>`, then the
-idempotency key it sent. Each action takes:
+Pass `--expected-generation` from your read (concurrent actions fail on stale generations),
+`--reason-code`, optional `--operator-reference` (required for `incident` and `other`, 1 to 64
+ASCII letters, digits, or `.` `_` `:` `/` `#` `-` starting with a letter or digit, naming a
+ticket or change rather than a person), and optional `--idempotency-key` (auto-generated and
+printed if omitted). On an unknown outcome, retry with the same `--idempotency-key` and body, and
+re-read the item if you receive `409 operator.generation-mismatch`. Over HTTP, `POST`
+`{expectedGeneration, reasonCode, operatorReference}` to the item's path plus `/replay` or
+`/discard` with an `Idempotency-Key` header (1 to 128 visible ASCII characters). Free-text reason
+fields are rejected with `422 request.unprocessable`.
 
-- `--expected-generation`: the generation the list or `show` reported. Another generation is
-  refused, so when two operators act on one item, only the first succeeds.
-- `--reason-code`: why you act, one of the codes below.
-- `--operator-reference`: the identifier of your change or incident record in your tracker, such
-  as `OPS-1042`. It is optional except with `--reason-code incident` and `--reason-code other`.
-- `--idempotency-key`: optional. Without it, the command generates a key and prints it.
+| `--reason-code` | Use for |
+| --- | --- |
+| `dependency-restored` | Verifier or storage outage resolved (replay) |
+| `receiver-recovered` | Hook receiver outage resolved (hook replay) |
+| `configuration-corrected` | Fixed verifier binding, storage credential, or receiver acknowledgement (replay) |
+| `destination-retired` | Retired hook receiver (discard, see [Move a hook](#move-a-hook)) |
+| `reupload-required` | Content will never verify. Owning system must re-upload (verification discard) |
+| `incident` | Action taken under an incident (requires `--operator-reference`) |
+| `other` | Any other reason recorded in your tracker (requires `--operator-reference`) |
 
-If the command reports that the outcome is unknown, run it again with the key it printed. A repeat
-under the same key and body changes nothing and answers the item as it stands. If the repeat
-answers `409 operator.generation-mismatch`, the first attempt took effect, unless another operator
-acted on the item since: read the item before you act again. Over HTTP, send
-`POST` to the item's path followed by `/replay` or `/discard`, with an `Idempotency-Key` header of
-1 to 128 visible ASCII characters and this body:
+The service records `documents.operator-action` in the audit journal before mutating state and
+refuses with `503 service.unavailable` if the journal write fails. If state commits before the
+idempotency key or response read fails, the journal records the committed outcome despite the
+`503`, so re-read the item before retrying.
 
-```json
-{
-  "expectedGeneration": 1,
-  "reasonCode": "dependency-restored",
-  "operatorReference": "OPS-1042"
-}
-```
+Discard effects differ by queue:
 
-The answer is the item as it stands after the action.
-
-Pick the reason code that says why you act:
-
-- `dependency-restored`: the verifier or the storage answers again after an outage. Use it with a
-  replay.
-- `receiver-recovered`: the hook receiver answers again after an outage. Use it with a hook
-  replay.
-- `configuration-corrected`: you corrected a setting that made the work fail, such as a verifier
-  binding, a storage credential, or a receiver's acknowledgement. Use it with a replay.
-- `destination-retired`: the hook destination the delivery names is retired and its receiver no
-  longer answers. Use it with a discard, as [Move a hook](#move-a-hook)
-  describes.
-- `reupload-required`: the content will never be verified, and the owning system uploads the
-  document again. Use it with a verification discard.
-- `incident`: you act under an incident. It requires an operator reference, the incident's
-  identifier in your tracker.
-- `other`: none of the above. It requires an operator reference, so the reason is in your tracker.
-
-An operator reference is 1 to 64 ASCII letters, digits, and `.` `_` `:` `/` `#` `-`, starting with
-a letter or a digit, such as `OPS-1042` or `jira:OPS-7`. It holds no space, so it refuses a
-sentence, but it admits words joined by separators and any identifier: name a ticket or a change
-with it, never a person. Any description
-belongs in the record. The body has
-no free-text field: a `reason` member, an unknown code, or a reference outside that shape is refused with
-`422 request.unprocessable`, and the answer does not repeat the value. The reason code and the
-operator reference are the shared Registry Stack operator reason. The Document Store is the first
-product to use it. Other products take the same members and spellings as they adopt it, and
-`incident`, `other`, and `receiver-recovered` then mean the same in each product that offers them.
-
-The audit journal records each action as `documents.operator-action`, before anything changes. The
-entry names your keyed reference, the action, the item, the generation, the reason code, and the
-operator reference when you gave one, in clear, so an auditor reads why each action was taken. When
-the journal cannot be written, the action is refused with `503 service.unavailable` and nothing
-changes. The response entry records what committed. If the change committed but the service could
-not record the idempotency key or read the item back, the entry names the action's outcome and the
-`503` you were answered with, and the item has moved: read it before you act again.
-
-Discard ends an item for good, and what it leaves depends on the kind of work:
-
-- A verification job becomes `expired`. Its version is never verified or released, even under a
-  later verifier. The custodian can still remove the document, and a new reservation and upload is
-  the way to have the content verified. The owning system is not told: no event fires and the
-  version reads as it did before, so tell the owning system yourself, outside the Document Store,
-  that it must upload the document again.
-- An erasure job cannot be discarded, because an owed erasure is never abandoned. The route
-  answers `409 operator.erasure-discard-refused` and changes nothing. Replay the job once the
-  storage answers, or pause erasure while it does not.
-- A hook delivery becomes `expired`, keeps its attempt count, and is never sent again. Its event
-  payload is erased once no other delivery of that event needs it.
+- Verification job: transitions to `expired`. The version is never verified or released, even after
+  a verifier change, and no event notifies the owning system. Tell the owning system out-of-band to
+  re-upload, or let the custodian remove the document.
+- Erasure job: cannot be discarded (`409 operator.erasure-discard-refused`). Replay once storage
+  recovers, or pause erasure.
+- Hook delivery: transitions to `expired`, keeps its attempt count, and is never sent again. Its
+  payload is erased once no other delivery needs it.
 
 :::danger
 Discarding a verification job or a hook delivery cannot be undone. The version stays unreleased
@@ -1055,399 +717,218 @@ documentsctl hook discard --url https://documents.example.org \
   --reason-code destination-retired --operator-reference OPS-1042
 ```
 
-A hook replay sends the event exactly as it was captured, with the same `webhook-id`. A receiver
-that already recorded that id treats the delivery as a repeat. Either way, the receiver reads the
-document's current state through the API, because it may have changed since the event was captured.
+Replaying a hook resends the captured event with the same `webhook-id`. Receivers deduplicate by
+`webhook-id` and read current document state through the API.
 
-{/* Evidence: crates/registry-documents/src/service/recovery.rs, module documentation, act,
-    act_inner and OperatorAction;
-    crates/registry-documents-core/src/wire.rs, OperatorActionRequest and OperatorReasonCode;
-    crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and OperatorReason;
+{/* Evidence: crates/registry-documents/src/service/recovery.rs;
+    crates/registry-documents-core/src/wire.rs, OperatorActionRequest, OperatorReasonCode;
+    crates/registry-platform-audit/src/operator_reason.rs;
     crates/registry-documents/src/audit.rs, OPERATOR_ACTION_EVENT;
-    crates/registry-documents/src/replay.rs, OperatorReason;
-    crates/registry-documentsctl/src/remote.rs, act and acted;
-    crates/registry-documentsctl/src/lib.rs, View::Acted;
-    crates/registry-documents/tests/postgres_operator_actions.rs,
-    a_discarded_verification_never_releases_its_version,
-    an_owed_erasure_is_never_discarded,
-    a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts,
-    an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing;
-    a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed;
-    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-40 to DOCUMENTS-DEC-44
-    and DOCUMENTS-DEC-46. */}
+    crates/registry-documents/src/replay.rs; crates/registry-documentsctl/src/remote.rs;
+    crates/registry-documentsctl/src/lib.rs;
+    crates/registry-documents/tests/postgres_operator_actions.rs;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-40 to DOCUMENTS-DEC-46. */}
 
 ### When an action is refused
 
-`documentsctl` prints the code and the next step. Over HTTP, the problem's `code` says what to do:
+| HTTP status and code | Action |
+| --- | --- |
+| `404 resource.not-found` | Profile does not operate the policy or ID is wrong. Re-list with the same token. |
+| `403 profile.not-authorized` | Profile can read but is not in `recoveryProfiles`. Use a recovery profile token. |
+| `409 operator.generation-mismatch` | Item changed since read. Inspect `currentGeneration` and re-read before acting. |
+| `409 operator.not-dead-lettered` | Only dead-lettered items can be replayed or discarded. Re-read item state. |
+| `409 operator.not-recoverable` | Removal or erasure started, or hook payload retention expired (pruned after the longer of `receiptRetentionDays` and `hookPayloadRetentionDays`). Leave the item. |
+| `409 operator.erasure-discard-refused` | Owed erasure cannot be discarded. Replay once storage answers or pause erasure. |
+| `409 idempotency.key-reused` | Key was used with another body. Generate a new key for a new action. |
 
-- `404 resource.not-found`: your profile does not operate the item's policy, or the id is wrong.
-  List again with the same token.
-- `403 profile.not-authorized`: your profile reads the item but is not in the policy's
-  `recoveryProfiles`. Use a token for a recovery profile.
-- `409 operator.generation-mismatch`: the item moved since you read it. The problem carries
-  `currentGeneration`. Read the item, and act on that generation only if it still needs it.
-- `409 operator.not-dead-lettered`: only a dead-lettered item can be replayed or discarded. Read
-  the item for its state.
-- `409 operator.not-recoverable`: the document's removal was requested or its erasure began, or
-  the hook delivery no longer holds its payload. Leave the item. A hook delivery whose payload
-  retention ended stays listed as dead-lettered until the cleanup pass prunes it, one metadata
-  horizon after it was dead-lettered, and then leaves the list and the `documents_hook_deliveries`
-  gauge. The horizon is the longer of `retention.receiptRetentionDays` and
-  `retention.hookPayloadRetentionDays`.
-- `409 operator.erasure-discard-refused`: replay the erasure job, or pause erasure.
-- `409 idempotency.key-reused`: the key was sent with another body. Use a new key for a new
-  action.
-
-{/* Evidence: crates/registry-documents-core/src/problem.rs, Operator* codes and their detail;
-    crates/registry-documents/src/service/recovery.rs, conflict and replay_refusal;
+{/* Evidence: crates/registry-documents-core/src/problem.rs;
+    crates/registry-documents/src/service/recovery.rs;
     crates/registry-documentsctl/src/lib.rs, guidance. */}
 
 ### Recover from the host
 
-On the host that holds the runtime file, `documentsctl` lists and replays verification and erasure
-jobs over the database, with no token. List the stuck verification jobs, oldest first, with their
-generation:
+On the host holding `runtime.yaml`, `documentsctl` lists and replays dead-lettered verification
+and erasure jobs directly against PostgreSQL with no token, writing to the companion audit journal:
 
 ```sh
 documentsctl verification list --runtime-config /etc/registry-documents/runtime.yaml
-```
-
-```text
-b5631893-0b76-4871-97e6-e0934e60b1ab  generation 1  attempt 231  dead-lettered 2026-10-22T00:00:59Z
-```
-
-With none, it prints `no dead-lettered content verification jobs`. When the verifier answers
-again, return one job to pending:
-
-```sh
 documentsctl verification replay --runtime-config /etc/registry-documents/runtime.yaml \
   --version-id "<version-id>" --expected-generation "<generation>" \
   --reason-code dependency-restored --operator-reference OPS-1042
 ```
 
-```text
-replayed: b5631893-0b76-4871-97e6-e0934e60b1ab is pending at generation 2
-```
+Stale generations, non-dead-lettered jobs (`documents.verification.not-dead-lettered`), and
+versions under removal or erasure are refused. `show`, `discard`, and `hook` subcommands operate
+only over HTTP.
 
-A generation other than the current one is refused, so two operators cannot replay the same job
-twice. A second replay of the same job is refused with
-`error[documents.verification.not-dead-lettered]` and exits 1. A version whose removal was
-requested, or whose bytes are being or have been erased, is refused too. A replay from the host
-takes the same `--reason-code` and `--operator-reference` as one over HTTP, and is written to the
-`documentsctl` companion audit journal with both. `show`, `discard`, and the `hook` commands run only
-over HTTP. [Removal and erasure](#removal-and-erasure) shows the same list and replay for erasure
-jobs.
-
-{/* Evidence: crates/registry-documents/src/verification.rs, dead_letters, replay, and
-    ReplayRefusal; crates/registry-documentsctl/src/lib.rs, View::DeadLetters and View::Replayed;
-    observed with documentsctl 0.43.0-dev on 2026-10-22 against a job dead-lettered for the
-    capture. */}
+{/* Evidence: crates/registry-documents/src/verification.rs, dead_letters, replay, ReplayRefusal;
+    crates/registry-documentsctl/src/lib.rs; observed with documentsctl 0.43.0-dev on 2026-10-22. */}
 
 ## Removal and erasure
 
-The custodian removes a document with `POST /v1/documents/{documentId}/erasure`. In one transaction
-the Document Store stops release, revokes every active grant, and marks the version
-`erasure-pending`, due after the policy's `cleanupGraceHours`. That grace period is at least one
-hour, so you can still restore from a backup after a mistaken request. A sweep every minute erases
-what is due; a rejected version's bytes are erased the same way. The record of the document, its
-version, and its grants stays.
-
-What "erased" reaches depends on the storage:
+A custodian removes a document with `POST /v1/documents/{documentId}/erasure`. In one transaction,
+the service stops release, revokes all active grants, and marks the version `erasure-pending` for
+at least `cleanupGraceHours` (minimum 1 hour, allowing backup restore after a mistake). A minute
+sweep erases due versions and rejected versions while preserving document, version, and grant
+metadata.
 
 | Storage | After erasure |
 | ------- | ------------- |
-| PostgreSQL | The content row is deleted. Its bytes stay on disk until PostgreSQL overwrites the pages or `VACUUM FULL` rewrites the table. |
-| S3 | The object is deleted, and a read must then answer 404 before the version reads `erased`. |
+| PostgreSQL | Content row is deleted. Bytes remain on disk until pages are overwritten or `VACUUM FULL` rewrites the table. |
+| S3 | Object is deleted and confirmed with a `404` read before marking `erased`. Use an unversioned bucket or a lifecycle rule expiring noncurrent versions, or delete markers will leave old bytes behind. |
 
-On a versioned bucket that check passes on the delete marker while the old versions keep the bytes.
-Use an unversioned bucket, or a lifecycle rule that expires noncurrent versions. Backups, archived
-WAL, replicas, and bucket replicas keep erased bytes for as long as you keep them. Set their
-retention to the longest period your retention schedule allows erased content to survive; nothing
-in the runtime file controls it.
+Backups, archived WAL, replicas, and bucket replicas retain erased bytes until their own retention
+expires. Align their retention with your schedule.
 
-`erasure status` shows whether erasure runs and what waits:
+Inspect and replay erasure jobs from the host (or over HTTP as an operator):
 
 ```sh
 documentsctl erasure status --runtime-config /etc/registry-documents/runtime.yaml
-```
-
-```text
-erasure: active
-awaiting grace: 1
-due: 0
-dead-lettered: 0
-```
-
-An erasure job retries for about seven days before it dead-letters, and its version stays
-`erasure-pending`; the sweep never retries it on its own. List the dead-lettered jobs:
-
-```sh
 documentsctl erasure list --runtime-config /etc/registry-documents/runtime.yaml
-```
-
-```text
-no dead-lettered erasure jobs
-```
-
-Each job it lists has the same line as a dead-lettered verification: version id, generation,
-attempt, and time. Once the storage answers again, return one to pending:
-
-```sh
 documentsctl erasure replay --runtime-config /etc/registry-documents/runtime.yaml \
   --version-id "<version-id>" --expected-generation "<generation>" \
   --reason-code dependency-restored --operator-reference OPS-1042
 ```
 
-A replay prints `replayed: <version-id> is pending at generation <generation>`. A version with no
-dead-lettered erasure is refused with `error[documents.erasure.not-found]`, and a stale generation
-is refused, as for a verification. An operator token reaches the same jobs over HTTP, as
-[Recover stuck work](#recover-stuck-work) describes. An erasure job cannot be discarded.
-
-To halt erasure without stopping the service, set `cleanup.erasure: paused` and restart. The
-service still serves, still takes removal requests, and logs a warning at startup. Due versions
-wait until you set it back to `active` and restart, and a replayed job waits with them.
+Erasure jobs dead-letter after about 7 days and cannot be discarded. To pause erasure without
+stopping traffic or removal requests, set `cleanup.erasure: paused` and restart (`serve` logs a
+startup warning). Set `cleanup.erasure: active` and restart to resume.
 
 {/* Evidence: products/documents/README.md, Retention and erasure;
-    crates/registry-documents/src/erasure.rs, cleanup_once, dead_letters, report, and replay;
+    crates/registry-documents/src/erasure.rs, cleanup_once, dead_letters, report, replay;
     observed with documentsctl 0.43.0-dev on 2026-10-22. */}
 
 ## Events
 
-A project's `hooks` tell another system that something changed. Each hook is an after-commit
-observer: once a change commits, it sends one signed event to a URL. In `documents.yaml` a hook
-names its `trigger`, the `policies` whose documents it covers, the `projection` fields it sends,
-and a `handler.destinationId`. The runtime file binds that id under `destinations.hooks` to the
-receiver's `url` and `hmacSha256KeyRef`, in the same URL hook destination block Registry
-Scheduling reads, so the project carries no endpoint and no secret. The starter sends all three
-triggers for its three policies to one destination, `owning-system-events`.
+Project `hooks` act as after-commit observers sending signed Version 1 hook envelopes to URLs bound
+under `destinations.hooks` in `runtime.yaml`. Each hook requires a non-empty `policies` list (the
+only routing scope, hooks cannot route by custodian), a `trigger`, projected fields, and
+`handler.destinationId`:
 
-`policies` is required and lists at least one policy the project declares. A hook hears nothing
-about a document held under a policy it does not list, so when policies serve different owning
-systems, give each system its own hooks and destination. The list is the only scope a hook has: it
-is reviewed with the package, and a hook cannot be routed by custodian.
-
-| Trigger | Sent when | Fields a hook may project |
-| ------- | --------- | ------------------------- |
-| `document-version.ready` | A verdict makes a version ready that was not, including a version approved again after a change of verifier binding suspended it | `documentId`, `versionId`, `versionDigest`, `policyId`, `policyVersion` |
+| Trigger | Sent when | Projectable fields |
+| ------- | --------- | ------------------ |
+| `document-version.ready` | A verdict makes a version ready, including re-approval after a verifier binding change | `documentId`, `versionId`, `versionDigest`, `policyId`, `policyVersion` |
 | `document-version.rejected` | A verdict rejects a version | The same five |
-| `document-grant.changed` | A grant is issued or revoked, including each grant a removal revokes | The same five, plus `grantId`, `change` (`issued` or `revoked`), `actorKind`, and `expiresAt` |
+| `document-grant.changed` | A grant is issued or revoked, including each grant revoked by removal | The same five, plus `grantId`, `change` (`issued` or `revoked`), `actorKind`, and `expiresAt` |
 
-The body of an event is a Version 1 hook envelope. This is the starter's grant hook reporting an
-issued grant, as observed, with identifiers and times replaced:
+Envelopes set `type` to the hook ID, `dataschema` to the trigger schema, `source` to
+`urn:registrystack:documents:<project-id>`, and `subject.recordRevision` to the monotonically
+increasing version or grant revision (letting receivers ignore older deliveries). `data` contains
+only projected fields, never content, labels, media types, or personal details. Grant expiry sends
+no event (track `expiresAt` from `issued`), erasure sends no event, and repeated verdicts,
+idempotent replays, revocations, or removals send nothing. Treat unfamiliar `change` values
+non-fatally and read current state through the API under the receiver's own token: receiving an
+event grants no authority, and returned proposals are refused (`documents.hook.proposal-unsupported`).
 
-```json
-{
-  "causation": { "hop": 0, "root": "<event-id>" },
-  "data": {
-    "actorKind": "service",
-    "change": "issued",
-    "documentId": "<document-id>",
-    "expiresAt": "<grant-expiry>",
-    "grantId": "<grant-id>",
-    "versionId": "<version-id>"
-  },
-  "dataschema": "https://id.registrystack.org/schemas/documents/events/document-grant-changed.v1alpha1.schema.json",
-  "id": "<event-id>",
-  "source": "urn:registrystack:documents:civil-registry-documents",
-  "subject": { "recordReference": "/v1/document-grants/<grant-id>", "recordRevision": 1 },
-  "time": "<capture-time>",
-  "type": "document-grant-changed"
-}
-```
+Events are captured in the same transaction as the state change and delivered asynchronously after
+commit with exponential backoff (30 seconds up to 1 hour) until `maximumAttempts` (default 8, max
+20) dead-letters the delivery. Each attempt is audited as `documents.hook-delivery`. Production
+enforces the [shared peer policy](../deployment-posture/) before accepting a response: a
+development-marked receiver records `destination-policy-refused`, so fix the receiver before
+attempts run out and deduplicate retries by event ID.
 
-- `type` is the hook's id and `dataschema` names its trigger's data schema, so two hooks on one
-  trigger send events with different types and the same schema. `source` ends with the project id.
-- `data` holds exactly the fields the hook projects. No event carries content, a label, a media
-  type, a name, a subject, or anything else about the person a document describes.
-- `subject.recordRevision` is the version's or grant's own revision. Every recorded change of the
-  record raises it by one, so events about one record arrive with increasing revisions, and a
-  receiver can drop one older than what it holds.
-- `actorKind` is `service` or `human`: the kind of caller that issued or revoked the grant, or
-  that requested the removal which revoked it. A version event has none, because its verdict is
-  the verifier's.
-- Every grant event uses the one trigger `document-grant.changed`, and `change` says what
-  happened: `issued` or `revoked`. To act on revocations only, filter on `change: revoked`. A grant
-  outcome recorded later, such as an expiry, arrives as another `change` value on the same trigger,
-  so a receiver reads the grant's current state through the API on every event and does not
-  treat an unfamiliar `change` as an error.
-- `expiresAt` is the expiry fixed at issue. Reaching it sends nothing; a receiver that tracks
-  grants reads the lapse from the `issued` event.
-- A removal sends one `revoked` event for each grant it revokes, and the erasure that follows
-  sends nothing. A repeated verdict, an issue replayed under its `Idempotency-Key`, a repeated
-  revocation, and a repeated removal send nothing.
+Each `POST` sends `Accept: application/json`, `Content-Type: application/json`, `webhook-id`
+(equal to envelope `id`), `webhook-timestamp` (Unix seconds), and `webhook-signature`
+(`v1,<base64>`). Verify signatures following the
+[delivery signing reference](../../reference/delivery-signing/). To rotate a hook key, place the
+old key in `previousHmacSha256KeyRef`, replace `hmacSha256KeyRef`, and restart (deliveries carry
+both signatures, current first). Once the receiver switches, remove `previousHmacSha256KeyRef` and
+restart.
 
-An event is captured in the same database transaction as the change it reports. A change that
-rolls back reports nothing, and if the event cannot be written, the verdict or grant change fails
-with it rather than commit unreported. Delivery runs after commit and never delays or undoes the
-change. A failed attempt is retried with a backoff that starts at 30 seconds and doubles up to an
-hour, until the destination's `maximumAttempts` (8 by default, at most 20) are spent; the event is
-then dead-lettered. Each attempt is recorded in the audit journal as `documents.hook-delivery`.
-Production applies the [shared peer policy](../deployment-posture/) before acknowledging the
-response. A development-marked receiver produces a `destination-policy-refused` audit outcome.
-Restore the correctly configured receiver before attempts run out, and deduplicate retries by
-event ID. The receiver may already have accepted the request. A dead-lettered delivery keeps its
-payload until `retention.hookPayloadRetentionDays` ends, so an operator can replay or discard it,
-as [Recover stuck work](#recover-stuck-work) describes.
-
-{/* Evidence: crates/registry-documents/tests/postgres_hooks.rs,
-    a_posture_transition_updates_hook_response_policy_with_the_database_fence_intact. */}
-
-Each attempt uses an HTTP `POST` with `Accept: application/json`, `Content-Type: application/json`,
-`webhook-id`, `webhook-timestamp`, and `webhook-signature`. The id equals the envelope's `id`
-and stays the same on retry. The timestamp is the attempt time in Unix seconds. Each signature
-entry has the form `v1,<base64>`.
-
-To rotate a key, save the old bytes under a separate secret reference and set
-`previousHmacSha256KeyRef` to that reference. Replace the bytes at the existing
-`hmacSha256KeyRef` and restart. The delivery includes two signature entries separated by a
-space, with the current key's signature first. After the receiver switches to the current key,
-remove `previousHmacSha256KeyRef` and restart.
-
-The receiver verifies the exact request body, checks the timestamp window, and confirms that
-`webhook-id` matches the authenticated envelope id. Follow the [delivery signing reference](../../reference/delivery-signing/).
-The receiver then reads what it needs through the API under its own token.
-An event grants nothing: it carries identifiers, and receiving one gives
-the receiver no standing in the Document Store. An observer cannot answer with a change of its
-own; the Document Store refuses every proposal, records it as
-`documents.hook.proposal-unsupported`, and changes nothing.
-
-{/* Evidence: crates/registry-documents/src/hooks.rs, DocumentEvent::subject, projected,
-    proposal_refusal, INITIAL_BACKOFF_MS, MAXIMUM_BACKOFF_MS, and record_audit;
-    crates/registry-documents/tests/postgres_hooks.rs, delivery_sends_the_signed_envelope_and_refuses_a_returned_proposal;
+{/* Evidence: crates/registry-documents/src/hooks.rs;
+    crates/registry-documents/tests/postgres_hooks.rs;
     crates/registry-platform-hooks/src/receiver.rs, verify_hook_delivery;
     crates/registry-documents-core/src/project.rs, HookTrigger::fields;
     crates/registry-platform-config/src/blocks.rs, UrlHookDestinationConfig;
     products/documents/generated/events/;
     products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-27 to DOCUMENTS-DEC-33;
-    observed with documents 0.43.0-dev on 2026-10-22: a ready event, an issued grant event, and the
-    revoked event of a removal. */}
+    observed with documents 0.43.0-dev on 2026-10-22. */}
 
 ### Move a hook
 
-Hooks are part of the package: adding, removing, or changing one is a project change, applied with
-a new package as [Change the project](#change-the-project) describes.
+Retained deliveries (pending, leased, or dead-lettered with payload still held) pin their captured
+destination binding (`destinationId`, URL, current HMAC key ref, timeout, attempt budget,
+`private-network-plaintext`, and `allowedPrivateCidrs`). If a retained delivery's binding changes
+or disappears, `documents serve` exits with status 1 at startup.
 
-Each delivery keeps the identity of the destination binding it was captured under.
-That identity includes the destination id, URL, current HMAC key reference, attempt timeout,
-attempt budget, and any selected `private-network-plaintext` transport and configured
-`allowedPrivateCidrs`. A delivery is retained while it is pending or leased, and while it is
-dead-lettered with its payload still held, because an operator can replay it.
-`documents serve` checks retained bindings at startup and exits with status 1 if a retained
-delivery's binding has changed or disappeared:
+To change any of those fields:
 
-```text
-documents: a retained hook delivery no longer matches its destination binding in destinations.hooks, or the hook delivery tables are unavailable
-```
+1. Add a new entry under a new ID in `destinations.hooks`, keeping the old entry untouched. Review
+   any `platform.posture.destination-private-plaintext` report from `documentsctl check` (with
+   `--environment` for env expressions) against the
+   [security model](../../security/documents/#scope-and-trust-boundaries).
+2. Point the hook's `handler.destinationId` to the new ID, package, apply, and restart. New events
+   use the new destination while captured events finish on the old one.
+3. Wait for pending deliveries on the old `destinationId` (`documentsctl hook list`). Pending
+   deliveries cannot be discarded, so a silent receiver holds the old entry until its deliveries
+   dead-letter.
+4. Replay or discard each dead-lettered delivery under the old ID (see
+   [Replay or discard an item](#replay-or-discard-an-item)), or wait for
+   `retention.hookPayloadRetentionDays` to expire.
+5. Remove the old entry once no retained delivery remains and restart.
 
-To change a hook's URL, current key reference, transport, private ranges, timeout, or attempt budget:
-
-1. Add a destination under a new id in `destinations.hooks`, and leave the old entry exactly as it
-   is. Before rollout, review each `platform.posture.destination-private-plaintext` setting
-   reported by `documentsctl check` in either posture. Add `--environment` to check a transport
-   supplied through an environment expression. Check the receiver, network path, and
-   acknowledgement requirements against the [security model](../../security/documents/#scope-and-trust-boundaries).
-2. Point the hook's `handler.destinationId` at the new id, package and apply the project, and
-   restart. New events go to the new destination. Events already captured keep the old one.
-3. Wait for the deliveries still pending under the old id to finish. List them with
-   `documentsctl hook list` and look for the old `destinationId`. A pending delivery cannot be
-   discarded, so a receiver that will never answer again holds the entry until its deliveries
-   are dead-lettered.
-4. Replay or discard each dead-lettered delivery under the old id, as
-   [Replay or discard an item](#replay-or-discard-an-item) describes. Replay sends to the old
-   destination, so replay only while the old receiver answers. Otherwise discard the delivery, or
-   leave it until `retention.hookPayloadRetentionDays` ends.
-5. Remove the old entry once none of its deliveries is pending, leased, or dead-lettered with its
-   payload held, and restart. If startup still refuses, list the deliveries again.
-
-{/* Evidence: products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-31;
-    crates/registry-platform-hooks/src/delivery/service.rs, verify_retained_bindings;
-    crates/registry-platform-hooks/src/delivery/url_binding.rs, activate_url_hook_destination;
-    crates/registry-documents/src/config.rs, private_hook_settings_have_positioned_offline_diagnostics;
-    crates/registry-documents/tests/postgres_hooks.rs,
-    a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains; observed with
-    documents 0.43.0-dev on 2026-10-22;
-    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-42. */}
+{/* Evidence: products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-31,
+    DOCUMENTS-DEC-42; crates/registry-platform-hooks/src/delivery/service.rs,
+    verify_retained_bindings; crates/registry-platform-hooks/src/delivery/url_binding.rs;
+    crates/registry-documents/src/config.rs,
+    private_hook_settings_have_positioned_offline_diagnostics;
+    crates/registry-documents/tests/postgres_hooks.rs;
+    observed with documents 0.43.0-dev on 2026-10-22. */}
 
 ## Watch the metrics
 
-Add a `metricsListener` block to `runtime.yaml` to serve Prometheus text. The starter runtime file
-carries one on `127.0.0.1:9116`. Without the block, the Document Store serves no metrics. The socket
-must be loopback or private, and must not be the `listener` socket. In a container whose private address is not known when you write the file, set `metricsListener.networkExposure: container-private` to bind `0.0.0.0`: see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container). `GET /metrics` on that socket
-answers the series below and nothing else. The document listener does not route `/metrics`.
+Configure `metricsListener` in `runtime.yaml` (starter: `127.0.0.1:9116`, loopback or private
+socket distinct from `listener`) to expose Prometheus text at `GET /metrics`. In containers without
+a fixed private IP, set `metricsListener.networkExposure: container-private` (see
+[Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)). Without
+`metricsListener`, no metrics are served.
 
 | Series | Labels | Meaning |
 | --- | --- | --- |
-| `documents_http_requests_total` | `route`, `method`, `status`: `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, `other` | Answered HTTP requests, by route template and status class |
-| `documents_verification_jobs` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired`, `unknown`, `cancelled` | Gauge of content verification jobs under each version's current verifier binding, by state, read from the database at each scrape |
-| `documents_verification_oldest_overdue_age_seconds` | none | Gauge of how many seconds the oldest pending verification job under its current binding is past its due time. A job waiting out a retry back-off is not counted. Zero when none is overdue |
-| `documents_erasure_jobs` | `state`: the seven states above | Gauge of erasure jobs by stored state, read at each scrape |
-| `documents_erasure_oldest_overdue_age_seconds` | none | Gauge of how many seconds the oldest pending erasure job is past its due time, with the same rule as verification |
-| `documents_hook_deliveries` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired` | Gauge of observer-hook deliveries by stored state, read at each scrape |
-| `documents_hook_oldest_overdue_age_seconds` | none | Gauge of how many seconds the oldest pending hook delivery is past its due time. Zero when none is overdue |
-| `documents_worker_last_success_age_seconds` | `worker`: `cleanup` | Gauge of seconds since the cleanup pass last finished without leaving an orphaned object unconfirmed |
-| `documents_metrics_sample_failures_total` | `sample`: `verification-jobs`, `erasure-jobs`, `hook-deliveries` | Scrapes in which that queue could not be read |
-| `documents_request_refusals_total` | `check` includes the shared checks plus `membership` and `mandate-check`, each published at zero | Requests refused, by the check that failed |
+| `documents_http_requests_total` | `route`, `method`, `status` (`1xx`..`5xx`, `other`) | Answered HTTP requests by route template and status class |
+| `documents_verification_jobs` | `state` (`pending`, `leased`, `delivered`, `dead-lettered`, `expired`, `unknown`, `cancelled`) | Current-binding verification jobs by state, read from PostgreSQL at each scrape |
+| `documents_verification_oldest_overdue_age_seconds` | none | Seconds the oldest due pending verification job is overdue (excludes retry backoff, 0 when none) |
+| `documents_erasure_jobs` | `state` (same seven states) | Erasure jobs by stored state, read from PostgreSQL at each scrape |
+| `documents_erasure_oldest_overdue_age_seconds` | none | Seconds the oldest due pending erasure job is overdue (excludes retry backoff, 0 when none) |
+| `documents_hook_deliveries` | `state` (`pending`, `leased`, `delivered`, `dead-lettered`, `expired`) | Hook deliveries by stored state, read from PostgreSQL at each scrape |
+| `documents_hook_oldest_overdue_age_seconds` | none | Seconds the oldest due pending hook delivery is overdue (0 when none) |
+| `documents_worker_last_success_age_seconds` | `worker: cleanup` | Seconds since the cleanup pass finished without unconfirmed orphaned objects (counts from process start until first success) |
+| `documents_metrics_sample_failures_total` | `sample` (`verification-jobs`, `erasure-jobs`, `hook-deliveries`) | Scrapes where reading that queue failed |
+| `documents_request_refusals_total` | `check` (closed set of 45 checks, published at zero) | Refused requests by failed check, carrying no token, claim, client, subject, or ID |
 
-The store logs at most five `request refused` lines per check per minute.
-The `suppressed` field counts refusals that the log limit held back.
-Neither the counter nor the log line carries a token, claim value, client ID, or subject.
+Queue gauges share a 5-second read-only statement timeout per scrape. On a read failure, the
+runtime logs the failure class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`,
+`no-time-left`, or `pool`, never raw database messages), increments
+`documents_metrics_sample_failures_total`, and omits that queue's series. A missing series means a
+failed read rather than zero, so alert on `absent(documents_verification_jobs)` alongside
+`dead-lettered` counts and growing overdue ages. Counters and cleanup age are per process. Queue
+gauges reflect the shared database. On shutdown, in-flight scrapes have 10 seconds to finish without
+delaying the document listener.
 
-Every state is listed, with a zero when no row is in it. Watch the `dead-lettered` state of each
-gauge, the work that gave up and needs a person, and clear it as
-[Recover stuck work](#recover-stuck-work) describes. The gauges count what the operator lists
-show to an operator of every policy, so a job a later verifier binding superseded is not counted.
-A growing oldest overdue age means work is due and nothing is taking it.
-
-The queue gauges are read from PostgreSQL in a read-only transaction. All reads of one scrape share
-a single deadline of five seconds, enforced as a statement timeout. When a read fails, the runtime
-logs a warning that names the failure class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`, `no-time-left` or `pool`) and never the database's message, adds one to `documents_metrics_sample_failures_total` for that
-queue, and leaves that queue's series out of the scrape. The other queues are still read. A missing
-series is therefore a failed read, never a zero. Alert on `absent(documents_verification_jobs)` as
-well as on the values.
-
-Only the cleanup pass reports a last-success age. The verification, erasure, and hook delivery
-workers do not report one, so watch them through the oldest overdue ages above. Until the first
-cleanup success the gauge counts from process start, so a pass that never succeeds shows an age that
-keeps growing. No series carries a document, owner, recipient, grant, or content hash.
-
-Counters and the worker age are per process and restart at zero. The queue gauges read the shared
-database, so every replica reports the same values. When the runtime stops, the metrics listener
-has ten seconds to finish a scrape in flight. A scrape that overruns is closed and logged, and it
-never delays the document listener or changes the exit status.
-
-{/* Evidence: crates/registry-documents/src/metrics.rs, Metrics, Sampler, render,
-    document_refusals_count_membership_and_mandate_outages_separately and the_refusal_counter_lists_every_check_from_zero_and_counts_by_check,
-    crates/registry-platform-authcommon/src/refusal.rs, with_additional_checks and REFUSAL_LOG_LINES_PER_WINDOW,
-    crates/registry-documents/src/runtime.rs, serve_metrics_until_stopped and Cleanup;
-    crates/registry-documents/tests/postgres_metrics.rs,
-    every_queue_gauge_counts_what_the_operator_lists_show_state_by_state;
+{/* Evidence: crates/registry-documents/src/metrics.rs, Metrics, Sampler, render;
+    crates/registry-documents/src/runtime.rs, serve_metrics_until_stopped, Cleanup;
+    crates/registry-documents/tests/postgres_metrics.rs;
     products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-45. */}
 
 ## Back up the Document Store
 
-Back up these, in this order:
+Back up in this order:
 
-1. The database. Take a custom-format dump with `pg_dump --format=custom`, or use your PostgreSQL
-   point-in-time recovery. It holds the custody records, grants, verification state, undelivered
-   events, and the activation ledger. On `storage.type: database` it also holds the document
-   bytes, so the dump is larger than the payload, as [Provision PostgreSQL](#provision-postgresql)
-   explains.
-2. On `storage.type: s3`, a copy of the bucket, taken after the dump. An object uploaded between
-   the two has no row after a restore, and step 5 of the restore deletes it. An object erased
-   between the two is missing from the copy, and its restored version refuses download until it
-   is removed again.
-3. The audit journals: the service's journal at `audit.path` with its sealed files, and the
-   companion journal `documentsctl` writes beside it. Ship them off the host as they are written,
-   not only at backup time. After a restore, their entries newer than the dump are the only record
-   of the revocations and removals the database no longer holds.
-4. What you need to serve again: the runtime file, the package directory and its digest, and
-   recovery material for every secret the runtime file references. Keep the audit hash key, so
-   new audit records hash identifiers as the old ones do.
+1. The PostgreSQL database (`pg_dump --format=custom` or PITR), which holds custody records,
+   grants, verification state, undelivered events, the activation ledger, and bytes on
+   `storage.type: database`.
+2. On `storage.type: s3`, the bucket copy taken after the database dump. Objects uploaded between
+   dump and copy have no restored row (deleted in restore step 5). Objects erased between dump and
+   copy refuse download after restore until removed again.
+3. Both audit journals (`audit.path` with sealed files and the companion `documentsctl` journal).
+   Ship them continuously off-host: entries newer than a dump are the only record of revocations
+   and removals lost in a restore.
+4. `runtime.yaml`, the package directory and digest, and secret recovery material including the
+   audit hash key so restored records hash identifiers identically.
 
 {/* Evidence: products/documents/README.md, Restore drill;
-    crates/registry-documents/tests/restore_drill.rs,
-    rehearse_the_restore_drill_against_a_disposable_database;
-    crates/registry-documents/src/runtime.rs, OPERATOR_PROCESS and open_audit. */}
+    crates/registry-documents/tests/restore_drill.rs;
+    crates/registry-documents/src/runtime.rs, OPERATOR_PROCESS, open_audit. */}
 
 ## Restore from a backup
 
@@ -1457,39 +938,34 @@ before you serve traffic again, and only their original callers can repeat them.
 :::
 
 1. Set `cleanup.erasure: paused` and stop traffic at your edge.
-2. Restore the database. Keep the audit journal the service wrote since the backup. Do not
-   replace it with the backup's copy, because it records what the restored database lacks. If the
-   host lost it, restore the newest copy you shipped off the host.
-3. Start the service. It erases nothing while paused. Events the backup still records as
-   undelivered are sent again, so a receiver may get an event it already holds. The receiver
-   recognises the repeat by the event `id`, which `webhook-id` carries.
-4. Compare the restored state with the audit file to find every revocation and removal newer than
-   the backup. An operator holds no custodian or granting token, and no `documentsctl` command
-   revokes a grant or removes a document, so ask each original caller to repeat its revocations
-   and removals over HTTP. A repeated removal gets a fresh due time, so its bytes stay for another
-   full `cleanupGraceHours` after the repeat.
-5. On S3, if you restored the database and not the bucket, delete the objects uploaded after the
-   backup: no row names them, so no sweep reaches them. Each object key is
-   `documents/<scope>/<sha256>`, where `<scope>` is the lowercase hex SHA-256 of
-   `<identity.databaseId>/<object-id>`, with the object id in lowercase hyphenated form. Compute the
-   scope of every `object_id` in `documents_staged_objects`, list the keys under `documents/`, and
-   delete every key whose scope none of them produces.
+2. Restore the database. Keep the audit journal written since the backup (or restore the newest
+   off-host copy) rather than replacing it with the backup's older copy.
+3. Start the service. Erasure does not run while paused. Undelivered events in the backup resend
+   with their original `webhook-id`, which receivers deduplicate.
+4. Diff the audit journal after the backup time against restored state to find every missed
+   revocation and removal. No operator token or `documentsctl` command revokes a grant or removes a
+   document, so have each original caller repeat those HTTP calls (repeated removals restart a full
+   `cleanupGraceHours` grace window).
+5. On S3, if you restored the database without rolling back the bucket, delete orphaned objects
+   uploaded after the backup. Object keys have the form `documents/<scope>/<sha256>`, where
+   `<scope>` is the lowercase hex SHA-256 of `<identity.databaseId>/<object-id>` (lowercase
+   hyphenated UUID). Compute `<scope>` for every `object_id` in `documents_staged_objects`, list
+   keys under `documents/`, and delete any key whose scope is absent.
 
    :::danger
    Run this step only on a bucket the deployment uses alone. Another deployment's keys under the
    same prefix are indistinguishable from orphans, and this step deletes them.
    :::
 
-6. Set `cleanup.erasure: active` and restart. The next sweep handles everything that became due.
+6. Set `cleanup.erasure: active` and restart so the next sweep erases everything due.
 
-Rehearse this drill before you rely on it.
+Rehearse this drill before relying on it.
 
 {/* Evidence: products/documents/README.md, Restore drill;
-    crates/registry-documents/src/content.rs, S3_KEY_PREFIX and object scope;
-    crates/registry-documentsctl/src/lib.rs, no revoke or removal command. */}
+    crates/registry-documents/src/content.rs, S3_KEY_PREFIX, object scope;
+    crates/registry-documentsctl/src/lib.rs. */}
 
 ## Next
 
-- [Document Store configuration reference](../../reference/documents-configuration/) lists every
-  key in both files.
-- [Document Store API operations](../../reference/apis/documents/) describes each route.
+- [Document Store configuration reference](../../reference/documents-configuration/)
+- [Document Store API operations](../../reference/apis/documents/)

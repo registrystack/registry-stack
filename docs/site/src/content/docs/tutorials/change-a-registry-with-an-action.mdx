@@ -24,7 +24,7 @@ Now change an email address and register a new contact.
 The email changes immediately. The registration starts as a draft.
 
 <QuickstartMeta
-  outcome="Three contacts in the editor’s district, including one with a new email address."
+  outcome="Three contacts in the editor's district, including one with a new email address."
   time="About five minutes"
   level="Local development with synthetic data"
   prerequisites={['The running contacts project']}
@@ -43,7 +43,7 @@ rstack dev status .
 ```
 
 If you see `No active runs`, run `rstack dev start` and use the ID it prints.
-Copy the ID of your ready run into the assignment below. Keep this terminal open for both examples.
+Save your ready run ID in `run_id` and keep this terminal open for both examples.
 
 ```sh
 run_id="<run-id>"
@@ -52,7 +52,7 @@ run_id="<run-id>"
 ## Change a contact's email
 
 An [Action](../../reference/glossary/#action) is a change you name and define in `registry.yaml`.
-Run the example that creates **Moving contact** and calls `update-contact-email` as the editor.
+Run the example that creates **Moving contact** and calls `update-contact-email` as the local test identity `editor`.
 
 ```sh
 rstack breg examples run update-contact-email --run-id "$run_id"
@@ -61,11 +61,8 @@ rstack breg examples run update-contact-email --run-id "$run_id"
 In **Observed results**, find `read-contact` to see what the register saved.
 Check that **Moving contact** has `new@example.test` and `revisionId` is `2`.
 
-Both examples end with a **next command** starting with `bregctl`.
-It returns to the same attempt. Skip it after success.
-
 The example reads the contact's revision and asks BReg to apply the change only if that revision still matches.
-If someone else edits the record in the meantime, read their change before trying again.
+If someone else edits the record first, read their change before trying again.
 
 {/* Evidence: products/breg/examples/minimal/examples/inputs/email-update.json;
     products/breg/examples/minimal/examples/scenarios.json, update-contact-email;
@@ -73,17 +70,16 @@ If someone else edits the record in the meantime, read their change before tryin
 
 ## Register a contact through a Proposal
 
-Run the second example as the same editor.
+Run the second example as `editor`.
 
 ```sh
 rstack breg examples run register-contact --run-id "$run_id"
 ```
 
-This Action creates a draft [Proposal](../../reference/glossary/#proposal).
-The example submits the draft and waits for the change to take effect.
-This register requires no reviewer, so BReg applies the change automatically.
+This Action creates a draft [Proposal](../../reference/glossary/#proposal), submits it and waits for it to take effect.
+Because this register requires no reviewer, BReg applies the change automatically.
 
-In **Observed results**, find `"inspect"` and check these two fields for the final state.
+In **Observed results**, find `"inspect"` and check these two fields:
 
 ```json test-excerpt
 {
@@ -92,8 +88,10 @@ In **Observed results**, find `"inspect"` and check these two fields for the fin
 }
 ```
 
-If either example stops partway through, repeat its `rstack breg` command with the same inputs to resume the saved attempt.
-Use `--new-attempt` only if you want a separate registration.
+Both examples save a local attempt file with their idempotency key and print a recovery `bregctl` command.
+Skip that command after success.
+If a run stops partway through, repeat the same `rstack breg examples run` command with the same inputs to retry safely without duplicating the write.
+Pass `--new-attempt` only to create a separate registration.
 
 {/* Evidence: products/breg/examples/minimal/registry.yaml, register-contact;
     products/breg/examples/minimal/examples/inputs/registration.json;
@@ -107,13 +105,17 @@ rstack breg list contacts --as editor
 ```
 
 Under **Visible contacts**, look for **Example contact**, **Moving contact** with `new@example.test` and **Registered contact** with `registered@example.test`.
-
-Open `examples/scenarios.json` to see the steps each command ran.
-To define your own changes, see [Actions and Proposals](../../configure/breg-actions/).
-
-Leave the register running to [read the contacts from Python, Node.js or Rust](../query-breg-client/).
-If you're finished, run `rstack dev stop`.
+Open `examples/scenarios.json` to inspect the steps each command ran.
 
 {/* Evidence: products/breg/examples/minimal/dev-journeys.yaml;
     crates/registry-rstack-dev/src/lib.rs;
     crates/registry-bregctl/src/lib.rs. */}
+
+## Next
+
+Leave the register running to [read and update contacts from Python, Node.js or Rust](../query-breg-client/).
+
+If you are finished with the example, run `rstack dev stop` and continue with:
+
+- [Actions and Proposals](../../configure/breg-actions/) to define your own governed changes.
+- [Review changes in Casework](../review-breg-changes-in-casework/) to require human approval before a Proposal applies.

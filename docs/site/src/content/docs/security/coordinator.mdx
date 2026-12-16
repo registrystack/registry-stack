@@ -11,1763 +11,344 @@ locale: en
 standards_referenced: []
 ---
 
-This page states what Registry Coordinator holds, what it does not hold, and what you must do for
-its guarantees to hold.
-Guarantees carry stable `COORDINATOR-INV` identifiers and accepted risks carry stable
-`COORDINATOR-RES` identifiers. Closing a risk leaves a gap in the numbering.
-Terms follow [Author a Coordinator workflow](../../configure/coordinator/).
-Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-19`), numbered operator obligations (1 to 18), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-32`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
-- The operator owns the runtime configuration: connection base URLs, the external command path,
-  the service function each `service-function` connection binds, credentials, issuer settings, the Base Registry Engine (BReg) connection profile and the Registry
-  Adapter payment connection.
-  Operator configuration is trusted; workflow data is not.
-- A workflow author writes a project that Coordinator freezes into a definition.
-  The author supplies bodies, mappings and pure Transforms.
-  The author does not choose destinations, headers, credentials or recovery behaviour; the closed
-  operation catalogue does.
-- Providers decide every effect a run requests: Registry Casework, Registry Scheduling, BReg, the
-  Registry Adapter payment host and external HTTP providers.
-  A service function is not a provider of record authority.
-  Coordinator calls it with a credential distinct from every product credential the runtime file
-  declares, so a record change stays a separate step to the owning product.
-  Coordinator holds workload identity, not decision authority, and each receiving product still
-  authorises the call.
-- Coordinator verifies the access token against the matching entry in
-  `deployment.authentication.issuers`. Set `allowedClients` on each entry to a nonempty
-  explicit list, or use a single entry with `from-access-profiles` to admit the union of
-  `deployment.authentication.accessProfiles.*.requesterClients`. Every profile belongs to a single
-  issuer entry and a client can occur in only one profile and one issuer entry.
-  The verifier applies any `actorKind` or `clientActorKinds` declaration on the issuer entry
-  and refuses a conflicting `registry_actor_kind` claim. Each admitted client resolves one profile.
-  The profile declares `actsAs` (`requester` or `operator`), checks the exact `sub` against
-  `subjects`, and requires every scope in `requiredScopes`. Access is granted on the resource side:
-  each served workflow under `deployment.workflows.<workflowId>` lists its `startingProfiles`
-  (`requester` profiles that may start runs, read the workflow contract, and read or list their own
-  runs), `operatorProfiles` (`operator` profiles that may read, list, inspect, and check any owner's
-  runs in that workflow), and `recoveryProfiles` (`operator` profiles that may run `retry-same`,
-  `cancel`, and `reconcile`, required to be a subset of `operatorProfiles`). Deployment-wide actions
-  are governed by `deployment.operatorProfiles` (`doctor`) and `deployment.recoveryProfiles`
-  (`restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`,
-  and `retain`, required to be a subset of `deployment.operatorProfiles`). All five lists are
-  required and `[]` grants nobody. A run's owner cannot inspect, cancel, retry, or reconcile its own
-  run. For `retry-same`, `cancel`, and `reconcile`, Coordinator checks workflow operator visibility
-  before recovery permission: an operator outside `operatorProfiles` receives `404 run.not-visible`,
-  while a read-only operator in `operatorProfiles` but not `recoveryProfiles` receives
-  `403 operation.not-authorized`. `GET /v1/doctor` is a deployment-wide read governed by
-  `deployment.operatorProfiles`: it returns deployment-wide run counts and `heldRuns` (run IDs,
-  workflow identifiers, and workflow revisions) across all workflows in the deployment, including
-  workflows whose per-workflow `operatorProfiles` omit that profile. Per-workflow run reads,
-  inspection, checks, and recovery still answer `404 run.not-visible` for those runs. See
-  [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
-  {/* Evidence: crates/registry-coordinator/src/access.rs, AccessConfig, IssuerConfig, AccessProfile, ActsAs, ProfileGrants, Authenticator::authenticate, Caller::authorize and Caller::authorize_deployment;
-      crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig;
-      crates/registry-coordinator/src/http.rs, run_recovery_caller;
-      crates/registry-coordinator/tests/caller_contract.rs, a_listed_entry_cannot_be_used_beside_from_access_profiles,
-      startup_checks_requester_client_coverage and identity_facts_state_each_profile_client_its_scopes_and_sub;
-      crates/registry-coordinator/tests/access_profiles.rs, each_profile_is_bound_to_one_issuer_and_the_total_client_bound_is_enforced;
-      crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify;
-      crates/registry-coordinator/src/access/token_characterisation.rs;
-      crates/registry-coordinator/tests/refusal_golden.rs. */}
-  Coordinator authenticates and authorises every protected route and reapplies the caller's owner
-  and workflow scope on every list page.
-  Admission accepts a token only when its access profile lists the token's exact `sub`, and refuses
-  a delegated token (COORDINATOR-INV-10).
-  Start input is the caller's assertion: Coordinator does not compare it with the caller's `sub`.
-  A BReg step marked `as: party` states a verified actor separately from the input.
-  The register decides whether that actor holds a mandate for the party (COORDINATOR-INV-20).
-- Coordinator writes its durable audit journal under schema `registry-coordinator/audit/v2`, while
-  keeping historical `registry-coordinator/audit/v1` entries readable. Tamper evidence for both
-  schemas comes from the deployment's append-only journal shipping, not from an entry chain or MAC.
-  Recovery and
-  hold requests record `reasonCode` (from Coordinator's closed eight-code vocabulary) and, when
-  supplied, `operatorReference` in clear instead of the keyed `reasonRef` used in `v1`.
-  `operatorReference` must match `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$` and is required when
-  `reasonCode` is `other` and on `release-restore-hold`, `release-admission-hold`, and
-  `complete-execution-recovery`. Because `operatorReference` is written in clear, operators must
-  pass only the institution's change or incident tracker identifier and never personal data or free
-  prose (COORDINATOR-RES-30).
-  {/* Evidence: crates/registry-coordinator/src/reason.rs, CoordinatorReasonCode, OperatorReference, OPERATOR_REFERENCE_PATTERN, parse_wire_reason;
-      crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
-      crates/registry-coordinator/src/store/recovery.rs, audit_begin. */}
-- Standard Webhooks authenticates an event or a review completion over the webhook ID, Unix
-  timestamp, and exact body. The signed timestamp can differ from the receiver clock by at most
-  300 seconds in either direction. The event URL selects a workflow and trigger key.
-  `Registry-Recipient-Binding` selects a connection's completion key. Only possession of the
-  selected key lets a sender produce a valid signature.
-  The method, path, and recipient binding are outside the signature. Startup refuses reused key
-  bytes across triggers and connections, including previous keys, so a signature for one cannot
-  authorise a delivery to another.
-- The event's producer URI, webhook ID, and trigger bind durable admission to the run. Exact
-  redelivery returns that run. Coordinator keeps no completion replay record. A completion only
-  advances an eligible read, and the connection reads the authoritative result from Casework.
-  The signed timestamp bounds how long a captured completion can be replayed.
-- Coordinator counts every refused request by the check that refused it, in
-  `coordinator_request_refusals_total{check}` on the private metrics listener.
-  The `check` label is a closed set of 45 names, every one published at zero, and no caller value
-  becomes a label.
-  The counter covers a refused credential, a policy denial after authentication, a refused signed
-  event delivery or completion callback, an unavailable access-token verifier key source, and a
-  run the caller cannot see.
-  Each refusal also writes one `request refused` log line with `failed_check` and the request's
-  trace id when it has one, at most five lines per check per minute, with `suppressed` counting what
-  a window held back.
-  A scope refusal's line also names the scope claim the deployment configured and the scope the
-  caller's policy requires, as `scope_claim` and `required_scope`.
-  Apart from those two configured values, neither the counter nor the line holds a token, claim,
-  client, subject, scope or identifier. In production, refusal recording leaves the response
-  unchanged. In development a JSON refusal body also carries `failedCheck`.
-  {/* Evidence: crates/registry-coordinator/src/http.rs, name_failed_check;
-      crates/registry-coordinator/tests/refusal_golden.rs, failedCheck. */}
-  The older `coordinator_authentication_refusals_total{reason}` counter is unchanged.
-- Host users run `coordinatorctl`, which is local operator tooling for a trusted single-user
-  machine.
-- PostgreSQL holds run, wait and job state.
-  Coordinator does not defend against a database superuser.
-  Plaintext PostgreSQL is admitted only to a Unix socket, a loopback address literal or the name
-  `localhost`, in any letter case.
-  Coordinator matches `localhost` by spelling and does not pin its resolution, so a host that maps
-  that name elsewhere redirects the connection.
+- **Operator vs author vs provider**: operator `runtime.yaml` owns endpoints, credentials, issuers, Base Registry Engine (BReg) profiles, payment connections, and bound service functions (trusted). Workflow authors supply bodies, mappings, and pure Transforms only (untrusted), and the closed operation catalogue controls destinations, methods, and recovery. Receiving products (BReg, Casework, Scheduling, Adapter payments, external HTTP) remain authoritative and check every call independently. Service functions hold no product credentials.
+- **Access profiles and visibility**: `deployment.authentication.issuers` requires explicit `allowedClients` (or single-issuer `from-access-profiles`), with each client bound to one issuer and one profile (`actsAs: requester` or `operator`, exact `subjects`, `requiredScopes`). Workflows declare required `startingProfiles`, `operatorProfiles`, and `recoveryProfiles` (subset of `operatorProfiles`), and deployment-wide routes use `deployment.operatorProfiles` (`doctor`) and `deployment.recoveryProfiles` (`restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, `retain`). Owners cannot inspect or recover their own runs. Recovery routes check operator visibility first (`404 run.not-visible` vs `403 operation.not-authorized`). `GET /v1/doctor` returns deployment-wide counts and `heldRuns` across all workflows to `deployment.operatorProfiles`. Start input is the caller's assertion (not compared against `sub`).
+- **Audit and clear references**: durable audit uses `registry-coordinator/audit/v2` (reading historical `v1`) with tamper evidence via append-only off-host shipping. Recovery and hold actions write `reasonCode` (8-code closed set) and `operatorReference` (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, required on `other`, hold releases, and execution recovery) in clear (`COORDINATOR-RES-30`).
+- **Signed ingress**: Standard Webhooks verifies `webhook-id`, `webhook-timestamp` (within 300 s), and body over keys selected by trigger URL or `Registry-Recipient-Binding`. Startup refuses reused current or previous key bytes across triggers and completions. Events admit idempotently by `(producer URI, webhook-id, trigger)` and reject envelopes carrying `posture` as `event.invalid`. Completions only wake an authoritative Casework result read.
+- **Posture, metrics, tooling, and DB**: run one posture stack-wide (development adds `Registry-Posture: development` and omits loopback HSTS, and production clients/`doctor` refuse development peers). Private `coordinator_request_refusals_total{check}` tracks 45 closed checks beside legacy `coordinator_authentication_refusals_total{reason}` ([Refused requests](../#refused-requests)). `coordinatorctl` is local tooling for trusted single-user hosts. Coordinator does not defend against PostgreSQL superusers, and plaintext PostgreSQL is allowed only to Unix sockets, loopback IPs, or `localhost` (matched by spelling, not resolved IP).
 
-{/* Evidence: crates/registry-coordinator/tests/external_command_project.rs
-    the_workflow_cannot_name_a_destination_path_or_credential;
-    crates/registry-coordinator/src/operations.rs no_operation_decides_a_proposal;
-    crates/registry-coordinator/tests/deployment_surface.rs a_policy_admits_only_the_subjects_it_lists,
-    a_token_carrying_act_is_refused_and_an_exchange_without_one_is_not;
-    crates/registry-coordinator/tests/deployment_postgres.rs
-    start_input_is_not_bound_to_the_caller_subject;
-    crates/registry-coordinator/src/http.rs
+{/* Evidence: crates/registry-coordinator/src/access.rs, AccessConfig, IssuerConfig, AccessProfile, ActsAs, ProfileGrants, Authenticator::authenticate, Caller::authorize and Caller::authorize_deployment;
+    crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig;
+    crates/registry-coordinator/src/http.rs, run_recovery_caller, name_failed_check, http_edge, ready_body,
+    hsts_is_omitted_only_in_development_on_loopback,
     every_refusal_the_service_answers_is_counted_and_logged_under_its_check,
     a_policy_denial_after_authentication_is_counted,
     the_authorization_header_names_a_missing_or_a_malformed_credential;
-    crates/registry-coordinator/src/event_trigger_tests.rs
-    a_refused_delivery_names_the_check_that_failed,
-    the_event_window_is_300_seconds_in_both_directions;
-    crates/registry-coordinator/tests/breg_event_native.rs
-    native_proposal_event_admits_one_run_without_conferring_apply_authority;
-    crates/registry-coordinator/src/completion.rs
-    an_unknown_recipient_binding_gets_the_signature_refusal. */}
-
-Use one posture across the deployment. Development responses carry
-`Registry-Posture: development`. The Coordinator Rust client and a production
-`coordinatorctl doctor` refuse those responses. Production responses keep HSTS
-behind a TLS proxy on the same host. Development responses omit HSTS on a
-loopback listener.
-
-The configured trigger key authenticates the sender in both postures.
-After verifying the signature, the Coordinator rejects an envelope with a
-`posture` member as `event.invalid`. An invalid signature returns
-`event.unauthenticated`.
-
-{/* Evidence: crates/registry-coordinator/src/event_trigger_tests.rs
-    an_event_signed_with_its_trigger_key_is_admitted,
-    signed_posture_members_are_refused_after_authentication. */}
-
-{/* Evidence: crates/registry-coordinator/src/http.rs hsts_is_omitted_only_in_development_on_loopback;
+    crates/registry-coordinator/tests/caller_contract.rs, a_listed_entry_cannot_be_used_beside_from_access_profiles,
+    startup_checks_requester_client_coverage and identity_facts_state_each_profile_client_its_scopes_and_sub;
+    crates/registry-coordinator/tests/access_profiles.rs, each_profile_is_bound_to_one_issuer_and_the_total_client_bound_is_enforced;
+    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify;
+    crates/registry-coordinator/src/access/token_characterisation.rs;
+    crates/registry-coordinator/tests/refusal_golden.rs, failedCheck;
+    crates/registry-coordinator/src/reason.rs, CoordinatorReasonCode, OperatorReference, OPERATOR_REFERENCE_PATTERN, parse_wire_reason;
+    crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
+    crates/registry-coordinator/src/store/recovery.rs, audit_begin;
+    crates/registry-coordinator/tests/external_command_project.rs the_workflow_cannot_name_a_destination_path_or_credential;
+    crates/registry-coordinator/src/operations.rs no_operation_decides_a_proposal;
+    crates/registry-coordinator/tests/deployment_surface.rs a_policy_admits_only_the_subjects_it_lists,
+    a_token_carrying_act_is_refused_and_an_exchange_without_one_is_not;
+    crates/registry-coordinator/tests/deployment_postgres.rs start_input_is_not_bound_to_the_caller_subject;
+    crates/registry-coordinator/src/event_trigger_tests.rs a_refused_delivery_names_the_check_that_failed,
+    the_event_window_is_300_seconds_in_both_directions, an_event_signed_with_its_trigger_key_is_admitted,
+    signed_posture_members_are_refused_after_authentication;
+    crates/registry-coordinator/tests/breg_event_native.rs native_proposal_event_admits_one_run_without_conferring_apply_authority;
+    crates/registry-coordinator/src/completion.rs an_unknown_recipient_binding_gets_the_signature_refusal;
     crates/registry-coordinator/tests/cli_remote.rs typed_commands_refuse_a_development_peer_only_in_production;
-    crates/registry-coordinator-client/src/client.rs send. */}
-
-{/* Evidence: crates/registry-coordinator/src/http.rs http_edge, ready_body;
+    crates/registry-coordinator-client/src/client.rs send;
     crates/registry-platform-httputil/src/lib.rs PeerPolicy, validate_response_headers. */}
 
 ## Guarantees
 
-Each guarantee names the threat it answers, how Coordinator enforces it, and what it refuses.
+### `COORDINATOR-INV-01`: lapsed leases retry only reads
 
-### COORDINATOR-INV-01: lapsed leases retry only reads
+Only catalogue operations marked `read-again` retry after a worker lease lapses (within existing 10-attempt and deadline budgets, after committing `lease-lapsed` audit, fenced by generation, attempt, and lease token). Mutations, evaluations, same-command calls, waits, and local steps hold as `unknown`.
 
-Threat: a worker can exit after leasing a read but before recording its result.
-Holding every such job delays a workflow, though repeating the operation is safe.
-Treating every lapsed lease as retryable could instead repeat a mutation, evaluation or
-same-command effect whose remote outcome is unknown.
-A late completion from the original worker could race the replacement attempt.
+### `COORDINATOR-INV-02`: Scheduling commands are never replayed on inference
 
-Enforcement: Coordinator opens the authenticated definition snapshot for the run and resolves the
-exact leased step.
-Only a call whose catalogue recovery is `read-again` is retried.
-Every mutation, evaluation, same-command call, wait and local step is held.
-A retried read uses the existing backoff, a ten-attempt limit and the original run deadline.
-When the attempts or the deadline run out, the job becomes `unknown`, so repeated failure reaches
-operator review.
-The `lease-lapsed` transition audit commits before the job is released, and completion is fenced by
-generation, attempt and lease token.
+Reads run again. Appointment creation and hold confirmation use keyed original-result receipts. Hold creation, rescheduling, and cancellation keep keyed commands without receipt lookup. Unkeyed hold release holds on ambiguity and never replays. Commitments take fresh task-bound authority per attempt, never standing reads.
 
-Refused: a lapsed mutation, evaluation or same-command call is never re-sent automatically.
-A stale worker cannot commit after the replacement attempt starts.
-Recovery does not extend the attempt or deadline budget.
+### `COORDINATOR-INV-03`: the external command is bounded and sent once in effect
 
-{/* Evidence: crates/registry-coordinator/src/store.rs decode_lapsed;
-    crates/registry-coordinator/tests/read_lease_recovery.rs
-    lapsed_read_retries_and_fences_the_old_attempt,
-    lapsed_mutation_holds_unknown_for_operator_review,
-    lapsed_read_holds_when_attempts_are_spent,
-    lapsed_read_holds_after_its_deadline. */}
+`external.command/v1` posts only to the operator's fixed relative `commandPath` with a frozen JSON object body and deterministic `Idempotency-Key` persisted before first send (max 65,536 B body/response, 2,000 ms timeout including DNS/token, no redirects). Only `429` (trusted unprocessed) and non-final `503` (marked uncertain while retrying if the worst-case wait clears the run deadline, `Retry-After` delta-seconds max 86,400) retry automatically. Timeouts, redirects, other 5xx, oversized/schema-invalid replies, or Transform faults hold as uncertain without claiming failure. Only the pinned Transform turns responses into `accepted` or declared `refused` (shared with offline scenarios). Bodies, request IDs, and tokens never enter logs or operator views.
 
-### COORDINATOR-INV-02: Scheduling commands are never replayed on inference
+### `COORDINATOR-INV-04`: `coordinatorctl --token-file` reads only a regular file
 
-Threat: Coordinator can lose the response after Scheduling committed capacity.
-A fresh command, an ordinary current-state read, or replay of an unkeyed release could duplicate or
-misstate that effect.
+On Unix, `--token-file` opens read-only with `NOFOLLOW`, `NONBLOCK`, and `CLOEXEC` and verifies the open descriptor is a regular file (max 16,384 B compact token, value-free diagnostics), refusing symlinks and FIFOs.
 
-Enforcement: each Scheduling lifecycle operation declares its recovery behaviour in the operation
-catalogue.
-Reads run again.
-Appointment creation and hold confirmation keep the exact key and request and may use Scheduling's
-original-result receipt.
-Hold creation, rescheduling and cancellation keep the exact keyed command but have no receipt
-lookup, and current appointment state does not settle them.
-Hold release carries no key, so an ambiguous dispatch is held.
-Every commitment obtains fresh task-bound Scheduling authority per durable attempt.
-The Scheduling client performs no hidden mutation retry inside Coordinator.
+### `COORDINATOR-INV-05`: the raw API command grants no workflow authority
 
-Refused: an unkeyed hold release is never sent twice.
-Standing reads never authorise a commitment.
+`coordinatorctl api` refuses `--client` and report formats before network access, adds no workflow or product authority, and uses either explicit URL (`--token-file` 8 KiB opaque bearer allowing regular-file symlinks) or saved connections under the shared [CLI API security boundary](https://github.com/registrystack/registry-stack/blob/main/crates/registry-cli-api/README.md#security-boundary).
 
-{/* Evidence: crates/registry-coordinator/tests/scheduling_adapter.rs
-    lifecycle_operations_use_exact_public_client_routes_bodies_and_keys,
-    unkeyed_hold_release_holds_an_ambiguous_dispatch_without_replay,
-    only_appointment_creation_and_confirmation_have_original_result_receipts,
+### `COORDINATOR-INV-06`: OIDC discovery and key fetches cannot be steered inward
+
+Follows [Token issuer and key endpoints](../#token-issuer-and-key-endpoints): declared issuer/JWKS URIs may be private or loopback, cross-origin discovered JWKS must be public HTTPS, cloud metadata/link-local/redirects are refused, and non-loopback plain HTTP requires development posture plus `deployment.authentication.issuers.ISSUER_ID.allowInsecureHttp: true` (logged at startup).
+
+### `COORDINATOR-INV-07`: a run never decides, and cancels only what it opened, a BReg Proposal
+
+The catalogue includes `read-proposal`, `start-proposal`, `submit-proposal` (frozen start + `<key>:submit`), and `cancel-proposal` (no approve, reject, decide, or apply). `breg.invoke-action/v1` refuses Proposal Actions and vice versa. Cancel requires `proposalId` mapped from a start/submit step in the same workflow (`definition.proposal-not-run-owned`). Follows settle only from Proposal Get (never events), keeping only latest state/turn/version/allowlisted hand-off refusal code (deleted with the wait) and keying list lookups over `(databaseId, proposalId)`. `requestLink` requires HTTPS or numeric loopback IP (never `localhost`) and appears only to authorised inspectors.
+
+### `COORDINATOR-INV-08`: BReg control metadata has its own response ceiling
+
+A derived metadata client raises the limit to 8 MiB for BReg contract metadata only, preserving the 64 KiB cap for business responses and keeping oversized mutation answers uncertain.
+
+### `COORDINATOR-INV-09`: the pure Transform profile is bounded and deterministic
+
+Transforms run Rhai `=1.27.0` with `compact_str` (`COORDINATOR-RES-18`), no clock/sleep/I/O/callbacks/`curry`, hard ceilings (100,000 ops, call depth 32, expr depth 64, 65,536 B source, 16,384 B strings with pre-allocation bounds on `pad`/`replace`, 256 array/map entries, 131,072 B JSON, depth 32), and deterministic math only (no transcendental `BasicMathPackage`, no `**`/`**=`, `pow` requires integer exponent and uses fixed binary64 squaring, NaN/infinity rejected as `transform.execution`). Frozen definitions pin ABI `coordinator/pure-rhai-1.27.0/v4` (`deterministic-math-pow-int-binary`), holding incompatible `v3` runs with `definition-refused` (settle/cancel live v0.59.0 runs before upgrading to v0.60.0).
+
+### `COORDINATOR-INV-10`: only listed subjects start runs, and delegated tokens are refused
+
+Every profile declares 1 to 64 exact `subjects` (max 512 B, no unrestricted form). Tokens carrying `act`, `may_act`, or `cnf` fail `401 authentication.refused`, and unlisted `sub` fails `403 operation.not-authorized` before admission. Verified `(iss, sub, client)` owns the run and admission idempotency.
+
+### `COORDINATOR-INV-11`: a run cancels only a review request it submitted
+
+`casework.cancel-review-request/v1` requires its `request` field to map the whole output of a `casework.submit-review-request/v1` step in the same workflow (`definition.review-request-not-run-owned`), enforced at check, package, and snapshot restore while Casework keeps cancel authorisation.
+
+### `COORDINATOR-INV-12`: a run whose retained definition does not restore is held alone
+
+At startup, readiness, and worker execution, a retained run whose snapshot fails pure restore (structural rule or ABI mismatch) is audited once (`definition-refused`) and held in `attention` without halting other runs or expiring it. `retry-same`, `reconcile`, and `cancel` return `409 run.definition-incompatible` before routing cleanup. Unreadable snapshots or DB errors still fail the serving check, and invalid pinned packages still stop startup.
+
+### `COORDINATOR-INV-13`: a failure route cannot hide authority or an uncertain effect
+
+`onFailure` is permitted only on read and evaluation operations (no call output propagated) and fires only on final ordinary attempt exhaustion with zero prior uncertainty for closed availability categories (never on mutations, auth/config/binding/protocol failures, or uncertain evaluations).
+
+### `COORDINATOR-INV-14`: a calendar occurrence admits at most one Run
+
+Calendar triggers accept only the monthly first-or-last-day subset with IANA timezones, lock cursors with `SKIP LOCKED`, admit only the latest due occurrence (counting earlier missed ones as skipped), check custody, active digest, holds, and audit before committing `(run, job, cursor)` atomically under the admission lock, and advance cursors on schedule changes without creating historical runs.
+
+### `COORDINATOR-INV-15`: a connection credential names one assertion audience, and a live Run keeps it
+
+Every connection `authorization` and `observationAuthorization` requires explicit bounded-URI `clientAssertionAudience` (sent as sole audience with `typ: client-authentication+jwt`), matched across Scheduling primary and observation auth and pinned into connection binding identity (`live-binding-conflict` blocks serving or apply while live runs hold another binding, so use `coordinator --recovery-only`).
+
+### `COORDINATOR-INV-16`: payment completion requires exact authoritative evidence
+
+Payment operations accept only exact authoritative IDs (`billId`/`billVersion`, `collectionId`, `instructionRecordId`/`instructionVersion`, `disbursementId`), never workflow-supplied amounts, destinations, or paid states. Unresolved/malformed replies stay uncertain. `payments.request-disbursement/v1` sets `hold-after-dispatch` (no `retry-same`, read-only `reconcile` only), while confirmation reporting permits keyed `retry-same`. Waits settle only on Adapter-verified terminal `confirmed`/`provider-confirmed` or `failed`. Coordinator holds no BReg bill/instruction grants.
+
+### `COORDINATOR-INV-17`: a service function call holds no credential the runtime file gives a product
+
+`service.invoke-function/v1` posts only to `functions/<function>` on a `type: service-function` connection bound in the operation revision and connection digest, with one dedicated credential (`authorization` without `taskAuthority`, or `hostKeyRef`). Load and startup checks refuse any `resource`, `clientId`, key ref, or resolved key bytes/JWK thumbprint colliding with any product, external, evaluation, completion, event, or deployment credential (other `service-function` connections may share). Applies `COORDINATOR-INV-03` bounds, treats `registry-function-outcome: unknown` as uncertain, and routes replies only through the pinned Transform.
+
+### `COORDINATOR-INV-18`: an optional Casework link discloses only the accepted request ID
+
+`requestLink` expands only for authorised workflow inspectors when current connection binding matches the run, exposing only the request ID while Casework enforces caller authentication, supervision, and visibility on the target app.
+
+### `COORDINATOR-INV-19`: authored cancellation applies only to an adjacent wait and its dispatched call
+
+Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` of `completion.step` (`definition.wait`), enforced at check, package, and restore. Cancelling before dispatch ends `cancelled` without sending. After dispatch intent, durable deferred intent (`authoredCancelRequested: true`) routes correlated acceptance directly to `onCancel` without waiting, converts definite no-effect refusals to `cancelled`, converts uncorrelatable dispatch-risk settlements to `cancelled-after-effect`, and preserves recovery for unknown outcomes ([Waits](../../operate/coordinator/#waits)).
+
+{/* Evidence: crates/registry-coordinator/src/store.rs decode_lapsed, admission_lock, adjacent_cancellable_wait, StepCancelIntent, apply_success;
+    crates/registry-coordinator/tests/read_lease_recovery.rs lapsed_read_retries_and_fences_the_old_attempt,
+    lapsed_mutation_holds_unknown_for_operator_review, lapsed_read_holds_when_attempts_are_spent, lapsed_read_holds_after_its_deadline;
+    crates/registry-coordinator/tests/scheduling_adapter.rs lifecycle_operations_use_exact_public_client_routes_bodies_and_keys,
+    unkeyed_hold_release_holds_an_ambiguous_dispatch_without_replay, only_appointment_creation_and_confirmation_have_original_result_receipts,
     standing_reads_are_bounded_and_never_authorize_a_commitment;
-    crates/registry-coordinator/src/operations.rs operations_use_registered_execution_semantics. */}
-
-### COORDINATOR-INV-03: the external command is bounded and sent once in effect
-
-Threat: `external.command/v1` is an outbound mutation to a provider outside Registry Stack, with a
-recovery path that can send it again.
-Workflow data could try to steer the request to another host, path or credential.
-A lost acknowledgement, timeout, redirect or server error (including a busy 503 whose retry never
-settles) could be misread as failure, so a fresh command would apply the effect twice.
-A response, body, request id or credential could leak through logs, problem details, `status` or
-`inspect`.
-
-Enforcement:
-
-- The destination is operator configuration.
-  The connection holds one exact relative `commandPath` beside `baseUrl` and `authorization`; the
-  workflow supplies only a JSON object body.
-  Coordinator sends one POST, follows no redirect, and validates the destination under the same
-  fetch policy as `external.get/v1`.
-  A connection without `commandPath` is read-only, and `coordinatorctl check` refuses a command
-  alias bound to it or to another connection type (`workflow-binding`).
-- The command and its request id are frozen and persisted before the first send.
-  The id derives from the run's start identity and the step, and is sent as `Idempotency-Key` on
-  every attempt.
-  The catalogue declares same-command recovery, so `retry-same` and restart replay the frozen request
-  and never mint a new id.
-- Request bodies and responses are limited to 65,536 bytes, and each attempt to the connection's
-  timeout, at most 2,000 milliseconds, which also covers DNS resolution and token acquisition.
-  Only status 429, and status 503 before the final attempt, are retried automatically.
-  A 429 is trusted to mean the command was not processed.
-  A 503 may follow an effect, so the worker records the attempt as uncertain while it retries.
-  A deadline or retry limit reached before a later attempt settles it holds the run with the
-  effect unknown, and Coordinator never reports such a run `expired` or `failed`.
-  The worker keeps the retry only when the longest wait the schedule allows, counted from the end
-  of the attempt's lease, clears the run deadline.
-  Otherwise it reports the attempt uncertain without a retry, so the job is held `unknown` and
-  `retry-same` can send the same command under the same id while the deadline is in the future.
-  `Retry-After` is honoured only as one delta-seconds value of at most 86,400.
-  Once the request may have left, a lost or broken exchange, a timeout, a redirect, any other 5xx,
-  and an oversize, malformed or schema-invalid response are uncertain and hold the run.
-- Coordinator checks the response against the alias's `responseSchema`, then runs the project's
-  pinned pure Transform.
-  Only `accepted` with a result matching the step's declared output, or `refused` with a declared
-  code, leaves the hold; everything else, including a Transform error, is uncertain.
-  The worker and offline scenarios use the same Transform, and scenario validation
-  (`scenario.reply`) refuses a `success` or `declared-refusal` reply to the step, so no scenario
-  reaches a result or refusal route the Transform would not produce.
-  Transport and scenario validation share one status classification, so a `response` reply with a
-  status the worker holds or retries before interpretation (a redirect, a 429 or any 5xx) is
-  refused too.
-- Outcomes carry fixed failure codes only.
-  No body, response, request id or token is logged or placed in a problem, `status` or `inspect`.
-
-Refused: a workflow-chosen destination, header or credential; a redirect; a fresh request id on
-recovery; an oversize or unusable response; any outcome that would claim a provider failure after
-the request may have left.
-
-{/* Evidence: crates/registry-coordinator/src/external_http.rs ExternalHttpConfig, command_status,
-    interpret_command, MAXIMUM_RETRY_AFTER_SECONDS;
-    crates/registry-coordinator/src/worker.rs retry_or_hold,
+    crates/registry-coordinator/src/operations.rs operations_use_registered_execution_semantics, no_operation_decides_a_proposal;
+    crates/registry-coordinator/src/external_http.rs ExternalHttpConfig, command_status, interpret_command, MAXIMUM_RETRY_AFTER_SECONDS, ServiceFunctionConfig, send_command;
+    crates/registry-coordinator/src/worker.rs retry_or_hold, availability_failure,
     a_busy_answer_that_may_follow_an_effect_retries_with_the_effect_unknown,
-    a_busy_answer_that_may_follow_an_effect_retries_only_when_the_retry_fits;
-    crates/registry-coordinator/tests/external_command.rs
-    a_command_posts_the_frozen_body_and_request_id_to_the_configured_path,
-    workflow_input_cannot_choose_destination_headers_or_credentials,
-    a_lost_acknowledgement_is_uncertain_and_the_same_request_id_is_sent_again,
-    a_timeout_after_sending_is_uncertain_and_never_a_provider_failure,
-    failures_before_anything_is_sent_stay_retryable_or_refused,
-    an_oversize_or_unusable_response_is_held_without_releasing_its_body,
-    a_redirect_is_not_followed_and_the_credential_stays_at_the_origin,
-    provider_statuses_are_classified_without_claiming_a_provider_failure,
-    no_secret_body_or_request_id_reaches_logs_or_outcomes,
-    the_runtime_routes_a_frozen_command_with_its_original_request_id,
-    the_command_path_is_an_exact_operator_owned_relative_path. */}
-
-{/* Evidence: crates/registry-coordinator/tests/external_command_project.rs
-    check_refuses_a_command_without_its_bound_command_connection,
-    the_workflow_cannot_name_a_destination_path_or_credential,
-    the_worker_interprets_a_response_into_one_of_three_results,
-    a_command_without_a_refused_state_has_no_refusal_route,
-    scenarios_interpret_provider_responses_with_the_pinned_function,
-    a_command_reply_reaches_its_result_only_through_the_interpret_function,
-    a_command_response_reply_carries_only_a_status_the_worker_interprets;
-    crates/registry-coordinator/tests/external_command_postgres.rs
-    a_lost_acknowledgement_holds_and_retry_same_sends_the_same_command,
-    a_timeout_holds_as_uncertain_and_never_claims_a_provider_failure,
-    a_restart_between_persist_and_send_sends_the_prepared_command_once,
-    a_busy_503_the_deadline_ends_holds_the_same_command_for_recovery,
-    a_deadline_that_passes_before_a_busy_503_is_retried_holds_the_effect,
-    a_busy_503_then_an_accepted_command_clears_the_unknown_effect. */}
-
-### COORDINATOR-INV-04: `coordinatorctl --token-file` reads only a regular file
-
-Threat: an authenticated `coordinatorctl` command reads `--token-file` before it calls the service.
-A blocking read of a FIFO can hold the command indefinitely, and following a symbolic link means
-the named path does not identify the file the operator intended.
-
-Enforcement: on Unix, `coordinatorctl` opens the token path read-only with `NOFOLLOW`, `NONBLOCK`
-and `CLOEXEC`, then verifies from the opened descriptor that it is a regular file before reading
-any byte.
-Other platforms reject a symlink or non-regular path before opening it and verify the opened
-handle.
-The read is bounded at 16,384 bytes, the token is validated as a compact token, and diagnostics
-carry no value.
-The check applies only to `--token-file`; ordinary authored input files keep their own contract.
-
-Refused: a symbolic link, a FIFO, or any non-regular file as a token path.
-
-{/* Evidence: crates/registry-coordinator/src/cli.rs NOFOLLOW, NONBLOCK, CLOEXEC, token_text_file;
-    crates/registry-coordinator/tests/cli_remote.rs
-    token_file_refuses_symlinks_and_fifos_without_blocking,
-    a_relative_token_file_is_read_from_the_current_directory. */}
-
-### COORDINATOR-INV-05: the raw API command grants no workflow authority
-
-Threat: an operator assumes the raw API command reuses the token reader of the other authenticated
-commands, or assumes a saved bearer or `private_key_jwt` connection grants workflow authority by
-itself.
-
-Enforcement: Coordinator retains no local caller session, so `coordinatorctl api` refuses
-`--client`.
-The operator selects a saved connection or an explicit one-off URL.
-A saved connection authenticates by exactly one of anonymous, a referenced opaque bearer, or
-renewable `private_key_jwt`, under the shared
-[command-line API security boundary](https://github.com/registrystack/registry-stack/blob/v0.46.0/crates/registry-cli-api/README.md#security-boundary).
-Anonymous supplies no automatic credential, though the raw command may still carry one explicit
-`Authorization` header.
-The helper confines destination and headers, acquires any selected credential, and releases only
-the raw bounded response.
-It carries no caller policy, workflow, run ownership or downstream product authority.
-Coordinator still authenticates and authorises each protected route, and every receiving product
-still decides an effect a run requests.
-
-The two token readers differ on purpose.
-The authenticated Coordinator commands keep the 16,384-byte compact-token validation and the Unix
-`NOFOLLOW` open (COORDINATOR-INV-04).
-Direct `api --url --token-file` uses the shared opaque-bearer contract: at most 8 KiB, and a
-symlink to a regular file is accepted.
-Saved bearer and private-key references use the platform secret resolver's separate strict file
-policy.
-
-Refused: `--client` on the raw API command; a report format before any network access.
-
-{/* Evidence: crates/registry-coordinator/src/cli.rs run_api;
-    crates/registry-cli-api/src/api.rs read_bounded_file;
-    crates/registry-coordinator/tests/api_cli.rs
-    api_and_saved_connections_are_available_without_a_runtime_config,
-    raw_api_refuses_report_format_before_network_access. */}
-
-### COORDINATOR-INV-06: OIDC discovery and key fetches cannot be steered inward
-
-Threat: Coordinator fetches discovery and signing keys for `deployment.authentication`.
-A fetch an attacker can steer may reach internal services or cloud metadata.
-A key set read over plain HTTP can be substituted by an on-path attacker, whose keys would then
-mint access tokens Coordinator accepts.
-
-Enforcement: Coordinator fetches under the shared issuer network policy that Casework, Registry
-Messaging and Scheduling use:
-
-- The declared issuer and a declared `jwksSource.uri` may resolve to a private or loopback address
-  on any origin; both are operator configuration.
-- A discovered `jwks_uri` inherits that allowance only on the issuer's own origin.
-  On another origin it must use HTTPS and is refused when it resolves to a private or loopback
-  address.
-- Cloud metadata and link-local addresses are refused for declared and discovered endpoints alike.
-  Redirects are disabled.
-- Plain HTTP is accepted at load only with `deployment.authentication.issuers.ISSUER_ID.allowInsecureHttp: true`, or
-  over loopback in either posture. The explicit setting requires development.
-  The setting never extends plain HTTP to a discovered endpoint on another origin.
-
-When the runtime file is loaded, Coordinator refuses a plain-HTTP issuer or key URI these rules do
-not admit, naming the member and the setting that would admit it.
-It builds the issuer network policy from the same block, fetches discovery under it, and keeps the
-endpoint policy that discovery settled for every later key refresh; a declared key URI keeps the
-declared-endpoint fetch policy.
-When the opt-in is set, startup logs a fixed warning.
-
-Refused: a plain-HTTP issuer or key URI without the opt-in; a discovered key endpoint on another
-origin that is plain HTTP, private or loopback; cloud metadata and link-local addresses anywhere;
-redirects.
-
-{/* Evidence: crates/registry-platform-config/src/blocks.rs OidcIssuerConfig;
-    crates/registry-coordinator/src/access.rs AccessConfig, IssuerNetworkPolicy,
-    fetch_discovery_for_issuer, declared_jwks_fetch_policy, issuer_diagnostics;
-    crates/registry-coordinator/tests/deployment_surface.rs
-    a_remote_http_issuer_is_refused_without_the_opt_in,
-    runtime_reads_the_explicit_http_issuer_opt_in_only_in_development;
-    crates/registry-platform-oidc/src/lib.rs
-    non_loopback_http_requires_the_named_opt_in_while_loopback_does_not,
-    declared_loopback_http_jwks_under_an_https_issuer_is_accepted_without_the_opt_in,
-    a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
-    discovered_cross_origin_private_or_loopback_jwks_stays_refused,
-    cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints. */}
-
-### COORDINATOR-INV-07: a run never decides, and cancels only what it opened, a BReg Proposal
-
-Threat: a workflow uses Coordinator's workload identity to decide a request that a person or review
-authority must decide; cancels a request the run did not open; sends a second start or submit on
-retry and opens a duplicate request; or settles a follow from a stale or forged signal and routes
-the run as if a request were applied.
-
-Enforcement:
-
-- The catalogue has `breg.read-proposal/v1`, `breg.start-proposal/v1`, `breg.submit-proposal/v1` and
-  `breg.cancel-proposal/v1` and no operation that approves, rejects, decides or applies a Proposal.
-  `breg.invoke-action/v1` refuses a Proposal Action, and the Proposal operations refuse an
-  immediate Action, at check time and again at preparation against the live contract.
-- Start and submit are frozen commands.
-  Submit sends the start command and then the empty submit transition under a second idempotency
-  key derived from the first (`<key>:submit`).
-  A retry reuses both keys and still needs permission for each request.
-- A refused first start creates no draft.
-  If BReg accepts the start but refuses submission, inspection shows an `accepted` effect even after restart.
-  This applies to service and party calls, whether or not a refusal route runs.
-  A run cancellation during or after that refusal gives `cancelled-after-effect`.
-  Coordinator records the effect without retaining the draft ID.
-  If submission is uncertain, inspection shows `unknown` even after an accepted start.
-  A later mandate refusal cannot settle it or take a refusal route.
-- Cancelling the run does not undo the start.
-  Coordinator never automatically cancels the draft or switches to service authority to remove it.
-  A draft does not expire and cannot be rejected.
-  For a party draft, cancellation by its owner requires the Action's `cancel` grant and a current mandate.
-- Cancel freezes the current Proposal's cancel transition, rebinds it to a fresh read before
-  sending, and sends nothing when the Proposal is already cancelled.
-  Check refuses a cancel whose `proposalId` is not mapped from the output of a start or submit step
-  in the same workflow (`definition.proposal-not-run-owned`); BReg's own cancel grant still decides.
-- A follow settles only from the current Proposal Get under the connection profile's get grant,
-  never from an event.
-  A party read refused with `403 acting-for.not-held` holds the run with `mandate-not-held` (COORDINATOR-INV-20).
-  Other `401`, `403` or `404` responses and a missing get grant hold it with `proposal-unreadable`.
-  A Proposal of another Action holds it with `completion-invalid-response`.
-  A submit follow holds with `proposal-handoff-refused` when the review authority refused the
-  hand-off; only the allowlisted refusal code is read.
-- The settled output carries only what BReg discloses to the profile: the outcome, ids, submission
-  version, Action revision, the decision's status, time and public reason, and the input members
-  the profile may read.
-- A follow's wait keeps only the latest read's Proposal state, turn, submission version and
-  allowlisted hand-off refusal code, with when it was read and when that state and turn were first
-  seen.
-  These columns are not encrypted: they hold no person's value and no Proposal id, and the row is
-  deleted with the wait.
-  Inspection adds the connection's `requestLink` with the Proposal id filled in, only for a caller
-  already authorised to inspect the run; the id grants nothing without BReg's own grant.
-  The link must be `https` unless its host is a loopback IP address, the same rule as a connection
-  endpoint.
-  Loopback means an address in `127.0.0.0/8`, `::1` or an IPv4-mapped form of a `127.0.0.0/8`
-  address.
-  Coordinator accepts no name as loopback, not even `localhost`, because name resolution is outside
-  its control.
-- The run list finds waits on one Proposal through the keyed wait commitment over the database
-  identity and the Proposal id, so neither the database nor the list cursor holds the id in clear.
-  Each page reapplies the caller's owner and workflow scope, and a cursor is refused unless its
-  version, owner, workflow scope and every filter match.
-- Doctor counts Proposal waits by turn from stored rows and calls no product.
-
-Refused: any decide or apply of a Proposal; a cancel of a Proposal the run did not open; a second
-start or submit on retry; settlement from an event.
-
-{/* Evidence: crates/registry-coordinator/src/operations.rs no_operation_decides_a_proposal;
-    crates/registry-coordinator/tests/breg_proposal_follow.rs
-    a_run_cancels_only_a_proposal_it_started_or_submitted,
-    proposal_operations_take_only_proposal_actions_and_invoke_keeps_refusing_them;
-    crates/registry-coordinator/tests/breg_proposal_adapter.rs
-    start_sends_one_frozen_start_and_replays_it_under_the_same_key,
-    submit_sends_start_then_submit_as_two_frozen_commands_with_stable_keys,
-    cancel_rebinds_to_the_current_proposal_and_sends_nothing_once_cancelled,
-    read_returns_the_pinned_actions_proposal_and_refuses_another_actions,
-    each_follow_turns_the_current_proposal_into_the_contract_observation,
-    a_settled_follow_carries_the_decision_and_the_disclosed_input. */}
-
-{/* Evidence: crates/registry-coordinator/src/breg_proposal.rs start, submit_failure;
-    crates/registry-coordinator/src/store.rs inspect_bound, cancellation_outcome;
-    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
-    a_refused_start_still_completes_without_effect,
-    a_submit_refused_after_an_accepted_start_follows_the_route_and_keeps_its_effect,
-    an_unrouted_submit_refusal_after_an_accepted_start_fails_the_run_and_keeps_its_effect,
-    a_cancel_racing_a_submit_refused_after_an_accepted_start_is_cancelled_after_effect,
-    cancellation_after_a_service_submit_refusal_counts_an_accepted_draft,
-    a_service_submit_refusal_preserves_the_accepted_draft_effect_after_restart,
-    mandate_refusal_on_owned_retry_keeps_an_unknown_submit_held;
-    crates/registry-breg/src/proposal_workflow.rs ProposalState, cancel, reject;
-    crates/registry-breg/tests/support/postgres_acting_for.rs
-    real_postgres_acting_for_proposal_requires_the_recorded_party_on_every_member_request. */}
-
-{/* Evidence: crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
-    each_read_keeps_the_latest_observation_and_when_its_state_and_turn_began,
-    the_observation_ends_with_the_wait,
-    inspection_offers_the_configured_request_link,
-    runs_are_listed_by_the_proposal_they_follow_and_its_last_turn,
-    a_list_cursor_carries_the_proposal_and_turn_filters,
-    doctor_counts_proposal_waits_by_their_last_turn_without_reading_breg;
-    crates/registry-coordinator/tests/runtime_config.rs
-    breg_proposal_follow_settings_are_bounded_and_outside_the_binding_digest;
-    crates/registry-coordinator/src/runtime.rs request_link;
-    crates/registry-coordinator/src/outbound.rs numeric_loopback. */}
-
-### COORDINATOR-INV-08: BReg control metadata has its own response ceiling
-
-Threat: applying the 64 KiB business-response ceiling to caller-filtered BReg control metadata can
-prevent preparation of an otherwise valid Action.
-Treating that oversize answer as a transient transport error repeats an unchanged failure.
-Widening the response limit globally would admit larger business data.
-
-Enforcement: Coordinator derives a separate client only for BReg contract metadata reads, using
-the BReg client's metadata ceiling of 8 MiB.
-The derived client reuses the same immutable credential provider, HTTP pool and source binding.
-The original 64 KiB client still sends target-condition, Record, Action and Proposal requests.
-Oversized reads are refused with `invalid-response`.
-Mutation classification first preserves the BReg client's unknown-outcome signal, so an oversized
-mutation answer stays uncertain.
-No new transport retry, authority, key, condition or Action revision is created.
-
-Refused: a metadata answer beyond 8 MiB; any business answer beyond 64 KiB.
-
-{/* Evidence: crates/registry-coordinator/src/adapters.rs breg_metadata_client;
-    crates/registry-breg-client/src/metadata.rs MAX_BREG_METADATA_BYTES;
-    crates/registry-coordinator/tests/breg_action_adapter.rs
-    metadata_has_a_separate_finite_budget_without_changing_frozen_action_authority,
-    metadata_above_the_native_metadata_ceiling_is_a_terminal_preparation_refusal,
-    metadata_budget_never_widens_target_condition_response_bodies,
-    overlarge_mutation_responses_remain_uncertain_after_dispatch;
-    crates/registry-breg-client/tests/http_boundary.rs
-    derived_response_limits_retain_credentials_and_leave_the_original_bound_unchanged.
-    These HTTP fixtures do not establish database transaction or deployed service behavior. */}
-
-### COORDINATOR-INV-09: the pure Transform profile is bounded and deterministic
-
-Threat: a pure Transform runs author-supplied code inside the worker.
-An argument-controlled loop or allocation could hold a worker thread or exhaust memory.
-A host-dependent result could differ when a wait replays or a job attempt recomputes, and a changed
-engine could reinterpret a frozen definition.
-
-Enforcement:
-
-- The engine is Rhai pinned exactly (`=1.27.0`) with the `compact_str` backend, which keeps
-  Coordinator strings, `ImmutableString` values, identifiers and object-map keys off
-  `smartstring`'s reported unsound conversion.
-  Rhai still declares `smartstring` unconditionally, so the unused package remains in the resolved
-  dependency and advisory graph under a scoped workspace exception (COORDINATOR-RES-18).
-- Limits: 100,000 operations (every authored lower limit applies), 32 calls, 64 expression levels,
-  65,536 source bytes, 16,384-byte strings, 256 array items, 256 map members, 131,072 JSON bytes
-  and depth 32.
-  The profile has no clock, sleep or I/O.
-- `curry` is disabled, because Rhai does not count data curried into a function pointer against
-  these limits and every copy of the pointer copies that data.
-  Check refuses a source that uses it and names `curry`.
-- The pure profile remains `coordinator/bounded-pure/v1`.
-  Each frozen definition records the interpreter ABI `coordinator/pure-rhai-1.27.0/v4`.
-  The package segment `deterministic-math-pow-int-binary` pins the power algorithm.
-  Coordinator refuses any other interpreter identity with `definition.abi`.
-  This includes every `v3` package and run snapshot sealed by v0.59.0, even for workflows that never used `**`.
-  Startup holds each incompatible live run with `definition-refused` (COORDINATOR-INV-12).
-  Promoting a `v4` package changes only new runs. It cannot release a held run.
-- Settle or cancel every live run on v0.59.0 before upgrading.
-  Follow the [upgrade sequence](../../operate/coordinator/#standard-upgrade-sequence) to check,
-  test, repackage and apply every workflow with v0.60.0.
-  For a replacement, `coordinatorctl plan` reports `coordinator.unattended.workflow-replaced` without checking for held runs.
-  On an unchanged deployment with the current schema, `plan` reports
-  `coordinator.unattended.runs-held` if incompatible live runs remain.
-- The profile adds Rhai's `MoreStringPackage` and a hand-picked set of math helpers.
-  Neither registers a clock, file, network or callback-invoking function.
-  Coordinator registers no native helper that invokes a script callback, and its maintained Rhai
-  files use no callback-based collection method.
-  Rhai charges operations performed by such a callback, so an authored workflow that uses one
-  reaches its declared limit sooner; run `coordinatorctl test <directory>` on it before
-  promotion (operator obligation 8).
-- Coordinator's overloads of `pad` and `replace` work out the result length in bytes before
-  building anything, so a result over the string budget is refused before allocation.
-  `pad` with an empty padding string is refused with an execution error, because the package loop
-  would never end.
-  `pad` with a character loops once per missing character, after the engine checks that character
-  count against the byte limit, so the most it builds before the final check is four times the
-  limit.
-  The other string helpers shrink their input, are bounded by it, or grow it by a constant factor,
-  and repeat-like growth through `+=` stays under the limit.
-- Rhai's `BasicMathPackage` is not registered whole, because its floating-point transcendental
-  functions take results from the platform math library and may differ in the last digits between
-  operating systems, CPU architectures or library versions.
-  Results are recomputed, not only read back: a held wait is recomputed when waits replay, the next
-  WaitUntil is evaluated again, and each job attempt runs the Transform again.
-  A deadline computed with such a function could therefore land a second apart on two hosts.
-  Deterministic operations include integer arithmetic, float `+`, `-`, `*`, `/` and `%`, comparisons,
-  rounding, conversions and parsing.
-  Coordinator registers `sqrt`, `pow`, `floor`, `ceiling`, `round`, `int`,
-  `fraction`, `is_nan`, `is_finite`, `is_infinite`, `to_degrees`, `to_radians`, `PI`, `E`,
-  `parse_int`, `parse_float`, `to_int` and `to_float`, next to the arithmetic package's `abs`,
-  `sign`, `min` and `max`.
-- Under `v3`, float power used the host math library.
-  The profile now disables `**` and `**=` for both integers and floats.
-  `coordinatorctl check` reports `coordinator.transform.definition` at the source line and column
-  and suggests `pow(base, exponent)`. Write `x = pow(x, n)` for `x **= n`.
-- The built-in `pow` requires an integer exponent. Even `3.0` fails.
-  For a float exponent, `coordinatorctl test` points to the call and suggests `to_int`.
-  A live run returns `transform.execution` without the values.
-  Use `to_int` only if you intend to truncate. Use `sqrt` for square roots.
-  With an integer base, negative exponents and overflow also fail with `transform.execution`.
-- With a float base, `pow` uses exponentiation by squaring with IEEE 754 binary64 multiplication.
-  A negative exponent takes one final reciprocal. A zero exponent returns `1.0` even for zero, NaN or infinity.
-  The multiplication order is fixed across hosts, but rounding error can grow with the exponent.
-  Keep money in integer minor units.
-  See [Transform helpers](../../configure/coordinator/#transform-helpers) for precision and overflow examples.
-- A Transform can test for NaN or infinity with `is_nan`, `is_finite` and `is_infinite`.
-  Coordinator refuses any result containing either with `transform.execution` at the JSON boundary
-  instead of returning `null`.
-- The unknown-call check walks the syntax tree and function table, which Rhai exposes only under
-  its `internals` feature, enabled in the build.
-  It is an authoring aid, not a security boundary: the engine refuses any name it lacks when the
-  Transform runs.
-
-Refused: `**`, `**=`, float exponents to the built-in `pow`, empty-padding `pad`,
-`pad` or `replace` results over the string budget, NaN and infinity results,
-a definition frozen under another interpreter identity and any function outside the registered set.
-
-{/* Evidence: crates/registry-coordinator/src/functions.rs MAXIMUM_FUNCTION_OPERATIONS,
-    MAXIMUM_FUNCTION_SOURCE_BYTES, MAXIMUM_VALUE_BYTES, PURE_PROFILE, INTERPRETER_ABI,
-    register_deterministic_math, pow_int, pow_float, pow_float_matches_fixed_bit_vectors,
-    curry_is_refused_in_every_call_form,
-    pad_refuses_before_it_builds_a_string_over_the_budget,
-    padded_len_is_the_length_pad_would_build,
-    replace_refuses_before_it_builds_a_string_over_the_budget,
-    replaced_len_is_the_length_replace_would_build;
-    crates/registry-coordinator/tests/helper_functions.rs
-    a_function_that_curries_is_refused_at_check_with_a_way_forward,
-    pad_with_an_empty_padding_string_is_refused_instead_of_looping,
-    package_string_helpers_end_on_empty_zero_and_extreme_arguments,
-    helpers_that_make_longer_strings_stay_inside_the_string_budget,
-    only_math_whose_result_is_the_same_on_every_host_is_available,
-    power_operator_is_refused_at_check_with_pow_named, pow_float_base_matches_fixed_bit_vectors,
-    pow_edge_cases, pow_integer_is_checked, pow_refuses_a_float_exponent,
-    a_result_holding_nan_or_infinity_is_refused_not_turned_into_null;
-    crates/registry-coordinator/tests/authoring.rs
-    snapshot_restore_refuses_the_v3_interpreter_that_used_host_pow,
-    pure_profile_has_no_clock_sleep_or_io_and_limits_computation,
-    resource_limits_include_recursion_input_values_and_non_object_commands;
-    crates/registry-coordinator/tests/deployment_postgres.rs
-    v059_to_current_real_binaries_hold_retained_v3_run_while_fresh_v4_completes;
-    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs
-    assert_workflow_replaced_plan, assert_unchanged_runs_held_plan;
-    crates/registry-platform-script/src/rhai.rs
-    rhai_maps_use_compact_string_keys_and_owned_unicode_round_trips;
-    crates/registry-coordinator/tests/authoring_findings.rs
-    a_thrown_rhai_error_names_its_kind_and_position_but_no_value. */}
-
-### COORDINATOR-INV-10: only listed subjects start runs, and delegated tokens are refused
-
-An untrusted starter could name another person's record and induce the workflow to change it.
-Service calls use the connection's own authority and task calls use their task grant.
-Neither establishes the starter's right to supply that record.
-Only a BReg call marked `as: party` also states an actor for a mandate check.
-
-Enforcement: every access profile lists `subjects`: one to sixty-four distinct exact token `sub`
-values, each at most 512 bytes without control characters.
-A producer profile lists its client's own service-account subject; an operator profile lists the
-named people who operate the deployment.
-The list has no unrestricted form.
-Coordinator declares no delegation, so the shared token check refuses any token carrying `act` or
-`may_act`. It also refuses any token carrying `cnf`, because Coordinator checks no proof of
-possession. Coordinator admits a run start
-only when its matched client's access profile declares `actsAs: requester`, is listed in that
-workflow's `startingProfiles`, lists the token's exact `sub`, and carries every required scope.
-When the runtime file is loaded, Coordinator refuses an empty, oversized or out-of-bound `subjects`
-list; the shared reader refuses a missing list, a repeated subject and control characters.
-A token exchanged without an actor keeps the exchanging client's own service subject and carries no
-`act`, so it is admitted when that subject is listed.
-A delegated exchange puts the person in `sub` and the client in `act`, and is refused.
-The verified bearer's `iss`, `sub` and client determine the keyed owner commitment and scope the start key.
-Two clients sharing a subject own separate runs.
-A person named in a signed call context gains no access to the run through that context.
-
-A token whose `sub` the matching profile omits receives 403 `operation.not-authorized`.
-A token carrying `act`, `may_act` or `cnf` receives 401 `authentication.refused`. Both are refused before run
-admission. Startup refuses a profile without `subjects`.
-
-{/* Evidence: crates/registry-coordinator/src/access.rs admitted_subject;
-    crates/registry-coordinator/tests/deployment_surface.rs
-    a_policy_admits_only_the_subjects_it_lists,
-    a_token_carrying_act_is_refused_and_an_exchange_without_one_is_not;
-    crates/registry-coordinator/tests/deployment_postgres.rs
-    a_listed_client_token_for_an_unlisted_subject_is_refused_at_start_and_creates_no_run,
-    clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_keys,
-    retried_start_with_another_pair_is_an_idempotency_mismatch,
-    start_input_is_not_bound_to_the_caller_subject;
-    crates/registry-coordinator/src/store/recovery.rs owner;
-    crates/registry-coordinator/tests/runtime_config.rs
-    caller_policies_list_the_exact_subjects_they_admit. */}
-
-### COORDINATOR-INV-11: a run cancels only a review request it submitted
-
-Threat: every workflow in a deployment calls Casework under the same review producer identity, so
-Casework cannot tell which run submitted a review request.
-A cancel whose `request` is built from input, a literal, a Transform or another step could withdraw
-a review that another run submitted.
-
-Enforcement: check refuses a `casework.cancel-review-request/v1` step unless its input is a fields
-mapping whose `request` member reads the whole output, with no path, of a
-`casework.submit-review-request/v1` call step in the same workflow
-(`definition.review-request-not-run-owned`, at `steps.<name>.input`).
-Ordinary step reference checks hold that the submit step was accepted on every route to the
-cancel, so the request is the one this run submitted.
-One structural check enforces this rule and the Proposal rule of COORDINATOR-INV-07.
-The check runs on restore as well as on check and package: the service does not start on a pinned
-package that breaks it, and a run admitted under such a definition is held (COORDINATOR-INV-12).
-Casework still authorises each cancel under the producer's own identity; the check adds no
-authority.
-
-Refused: a review cancel whose `request` is anything other than the whole output of the run's own
-submit step, including an object rebuilt member by member.
-
-{/* Evidence: crates/registry-coordinator/src/definition.rs cancel_not_run_owned;
-    crates/registry-coordinator/tests/wait_for_authoring.rs
-    a_run_cancels_only_a_review_request_it_submitted,
-    a_review_cancel_built_by_a_function_is_refused,
-    a_snapshot_whose_review_cancel_is_not_run_owned_does_not_restore;
-    crates/registry-coordinator/tests/catalog_scenarios.rs
-    reviewed_notice_example_settles_each_review_route_and_withdraws_at_timeout. */}
-
-### COORDINATOR-INV-12: a run whose retained definition does not restore is held alone
-
-Threat: a retained run executes the definition frozen in its snapshot.
-When a later version refuses that definition on restore, for a structural rule or an interpreter
-ABI change, running it anyway could take an effect the rule now forbids, such as withdrawing a
-review another run submitted.
-Refusing the whole deployment for one such run turns every other run and every admission into an
-outage.
-
-Enforcement: the serving check at startup and in readiness restores every live run's snapshot
-under the admission lock.
-Restoring a definition is pure, so its refusal is a property of the snapshot: the run is held with
-reason `definition-refused` and the scan continues.
-Coordinator writes the durable audit request (`action: definition-refused`, the keyed run and step
-references and the static `findingCode`) before the hold commits, then sets the run to `attention`
-with failure code `definition-refused`.
-A run already held, erased or terminal is skipped, so each run is audited once.
-Dispatch never claims a held run and does not expire it at its deadline.
-A worker that meets a refused definition holds the run the same way before it prepares or sends
-anything.
-`retry-same`, `reconcile` and `cancel` restore the snapshot first and refuse with 409
-`run.definition-incompatible` before any command or cancel step, authored cleanup included, is
-routed.
-A hold changes no uncertain outcome, prepared command, spent key or restore-review mark.
-Held runs appear in `attention=true`, the doctor report and `deployment-status` (`heldRuns`).
-The doctor report lists held run IDs and workflow identifiers across all workflows in the
-deployment for any profile in `deployment.operatorProfiles`, even when that profile is omitted from
-a workflow's `operatorProfiles`.
-
-Refused: any step, retry, reconcile or cancel of a held run.
-A snapshot that cannot be opened, a failed query or a failed transaction verification still fails
-the serving check and holds nothing.
-A pinned package this version does not restore still stops startup, naming its package digest,
-workflow and finding code.
-
-{/* Evidence: crates/registry-coordinator/src/store/recovery.rs check_runtime_bindings,
-    hold_definition_refused;
-    crates/registry-coordinator/tests/deployment_postgres.rs
-    a_run_whose_retained_definition_does_not_restore_is_held_alone,
-    an_unreadable_snapshot_or_store_outage_fails_the_check_and_holds_nothing;
-    crates/registry-coordinator/tests/postgres_state.rs
-    inspection_refuses_recovery_after_deadline_receipt_expiry_and_unsupported_abi;
-    crates/registry-coordinator/tests/review_wait_postgres.rs
-    cancelling_a_wait_whose_definition_does_not_restore_never_routes_its_cleanup;
-    crates/registry-coordinator/src/deployment.rs
-    a_pinned_package_that_does_not_restore_gives_operator_context. */}
-
-### COORDINATOR-INV-13: a failure route cannot hide authority or an uncertain effect
-
-Threat: a workflow fallback intended for an unavailable read could hide an authorisation refusal or
-continue after a mutation or model evaluation may have completed.
-It could also treat a provider error body as workflow data.
-
-Enforcement: check accepts `onFailure` only on catalogue operations classified as reads or
-evaluations and includes it in the frozen acyclic graph.
-The graph propagates no call output on that edge.
-The worker takes it only on the final ordinary attempt, with no prior uncertainty, for the closed
-availability categories.
-Preparation never enables the route.
-The accepted transition carries no output and keeps only the bounded category as the run failure
-code while its successor is current; inspection retains it on the completed call job.
-Restart uses the retained attempt count, definition and edge.
-
-Refused: mutations; unknown targets; credential, configuration, authorisation, preparation,
-binding, command, response and protocol failures; unknown retryable text; and every uncertain
-outcome.
-A lost or timed-out model reply stays `evaluation-uncertain` and cannot route.
-
-{/* Evidence: crates/registry-coordinator/src/worker.rs availability_failure,
+    a_busy_answer_that_may_follow_an_effect_retries_only_when_the_retry_fits,
     only_exhausted_explicit_availability_can_take_a_failure_edge;
-    crates/registry-coordinator/tests/authored_project.rs
-    reads_and_evaluations_accept_on_failure_but_mutations_refuse_it,
-    a_failure_route_has_no_call_output_and_names_a_declared_step;
-    crates/registry-coordinator/tests/postgres_state.rs
-    an_exhausted_read_routes_after_restart_with_a_bounded_category_and_no_output,
-    an_authorization_refusal_never_takes_a_read_failure_route. */}
-
-### COORDINATOR-INV-14: a calendar occurrence admits at most one Run
-
-Threat: a restart, competing replica, package replacement or restored database could evaluate the
-same institutional time twice and create two Runs.
-After downtime, replaying every missed month could also release an unreviewed burst of downstream
-work.
-A restore hold that stopped ordinary starts but not calendar starts would reopen ingress through
-the scheduler.
-
-Enforcement: a calendar trigger accepts only the reviewed monthly first-or-last-day subset and
-delegates named-zone gap and fold resolution to the shared platform calendar.
-Coordinator locks the workflow and trigger cursor with `SKIP LOCKED`, so a cursor another replica
-holds is left to that replica.
-It evaluates through PostgreSQL transaction time, selects the latest due occurrence, and counts
-every older due occurrence as skipped.
-Before a due check writes, it verifies custody and the active workflow digest and refuses either
-hold, writes its audit record, then takes the ordinary admission lock and checks the active
-workflow digest and both holds again under it.
-The Run, first job and advanced cursor commit in the same transaction.
-The ordinary start identity binds the workflow, trigger and exact occurrence instant, so a rewound
-cursor recovers the existing Run instead of inserting another one.
-A new cursor starts at first observation and creates no historical Run.
-The cursor records the trigger's canonical cron and timezone.
-A new Workflow revision with the same schedule keeps the cursor.
-A changed schedule moves the cursor monotonically to the check's database time before any
-evaluation under it, admits nothing, and stores and audits the previous schedule's skipped count.
-Calendar checks run in their own loop beside the ordinary worker, so lock contention delays only
-the calendar, never admitted Runs.
-
-Refused: unsupported cron fields, another day of month, a non-IANA timezone, a Workflow input that
-does not accept the `scheduledAt`-only object, changed activation or key custody, any admission or
-restore hold, and unavailable durable audit.
-
-{/* Evidence: crates/registry-coordinator/src/calendar_trigger.rs
-    only_the_reviewed_monthly_cron_subset_is_accepted,
-    a_fold_produces_one_earlier_instant_and_an_exclusive_successor,
-    catch_up_selects_only_the_latest_due_instant_and_counts_every_skipped_one;
-    crates/registry-coordinator/src/store.rs admission_lock;
-    crates/registry-coordinator/tests/calendar_trigger_authoring.rs
-    a_calendar_trigger_is_checked_explained_and_restored,
-    calendar_admission_is_latest_only_atomic_and_fenced,
-    a_revision_keeps_due_occurrences_unless_its_schedule_changed,
-    an_audit_outage_admits_and_reschedules_nothing. */}
-
-### COORDINATOR-INV-15: a connection credential names one assertion audience, and a live Run keeps it
-
-Threat: a client assertion whose audience is implicit or shared can be replayed to another
-authorization server, or to another endpoint of the same one (RFC 10070 section 4).
-A configuration that moves a connection to another audience while Runs are live would carry their
-later steps under an identity they were not admitted with.
-
-Enforcement: every connection `authorization` and `observationAuthorization` in `runtime.yaml`
-states `clientAssertionAudience`.
-There is no default: a configuration without it fails to load with `config.missing-key` naming the
-member, and a value that is not a bounded absolute URI is refused.
-The client assertion carries it as its only audience, with the header
-`typ: client-authentication+jwt`.
-A Scheduling `observationAuthorization` states the same audience, token endpoint, client and
-resource as its primary `authorization`.
-The audience is part of the connection's binding identity, so normal serving and apply refuse with
-`live-binding-conflict` while a live Run was admitted under another binding.
-`coordinatorctl deployment-status` reports the conflict, and `coordinator --recovery-only` inspects
-the Run with admissions and dispatch disabled.
-
-Refused: a connection credential without `clientAssertionAudience`, or with a value that is not a
-bounded absolute URI; an `observationAuthorization` whose audience differs from its primary's;
-normal serving or apply while a live Run's retained binding differs from the configuration.
-
-{/* Evidence: crates/registry-coordinator/src/runtime.rs client_assertion_audience;
-    crates/registry-coordinator/src/adapters.rs with_audience;
-    crates/registry-coordinator/src/store/recovery.rs scan_live_definitions;
-    crates/registry-coordinator/tests/runtime_config.rs
-    every_connection_credential_states_its_client_assertion_audience,
-    runtime_authorization_syntax_is_checked_offline_without_values,
-    task_bound_scheduling_requires_non_task_observation_authorization_offline,
-    binding_identity_never_resolves_secrets_and_pins_audience_and_task_authority;
-    crates/registry-coordinator/tests/deployment_postgres.rs
-    split_activation_and_real_router_enforce_owned_progress_and_operator_recovery. */}
-
-### COORDINATOR-INV-16: payment completion requires exact authoritative evidence
-
-Threat: a workflow could supply an amount, provider route, header, receipt or registry destination;
-reuse an acceptance for another bill, collection, instruction or disbursement; treat pending,
-unknown or a timed-out wait as payment; or start a fresh provider effect after an ambiguous
-response or unresolved receipt.
-
-Enforcement: the native payment catalogue accepts only `billId` and positive `billVersion` when
-requesting a collection, and only `collectionId` when reading a collection or recording its receipt.
-The disbursement catalogue accepts only `instructionRecordId` and positive `instructionVersion`
-when requesting a disbursement, and only `disbursementId` when reading it or reporting provider
-confirmation.
-`PaymentConnectionConfig` fixes the Adapter origin, the Adapter payment connection and ordinary
-service authorisation.
-The maintained payment client validates strict typed responses against the exact bill, collection,
-instruction or disbursement identity before returning them.
-A request is durably keyed, and reconciliation uses only the Adapter's read-only original-request
-endpoint with that saved key and body under current connection authorisation.
-Provider-protocol failures, malformed or mismatched success documents, broken exchanges after
-dispatch, `recovery-held` and `outcome-unknown` remain uncertain.
-An unresolved or expired receipt proves no absence and grants no fresh effect.
-
-Disbursement request recovery is deliberately narrower than collection recovery.
-The request declares `hold-after-dispatch`, so an uncertain submission cannot use `retry-same`, and
-the worker, the recovery store and the offline scenario runner refuse a later command retry.
-A later synthetic success is eligible only under `reconcile`, where it represents the
-original-command lookup.
-Only the separate provider-confirmation report is recovered by the same command, under its own
-durable key.
-
-The host-owned `collection` completion retains the accepted collection, bill, binding revision and
-simulation marker, and each observation performs a fresh authorised read through the same logical
-payment connection.
-`accepted`, `pending` and `unknown` keep the wait pending; `confirmed` and `failed` settle only the
-collection attempt, and only Adapter-verified `confirmed` state can satisfy the separate, keyed
-`payments.record-receipt/v1` call.
-The `disbursement` completion likewise settles only on `provider-confirmed` or `failed`, and only
-verified `provider-confirmed` state can satisfy `payments.record-provider-confirmation/v1`.
-That confirmation does not claim credit to the recipient or final settlement.
-Coordinator carries no BReg bill-binding, receipt, instruction read or reporting grant, and a
-timeout changes none of these facts.
-
-Refused: a workflow-selected amount, paid state, provider destination, header, receipt or registry
-destination; another command's acceptance; another collection or disbursement observation; receipt
-or provider-confirmation recording for anything the Adapter has not verified in the required
-terminal state; replay of an uncertain disbursement submission; any inference that pending,
-unknown, a timeout or a missing receipt authorises release or replacement.
-
-{/* Evidence: crates/registry-payment-client/tests/http_boundary.rs
-    collection_request_sends_only_authoritative_bill_identity,
-    original_request_receipt_is_a_read_with_the_exact_key_and_body,
-    a_response_for_another_command_or_collection_is_a_protocol_failure,
-    malformed_or_duplicate_payment_evidence_fails_visibly,
-    typed_problem_codes_preserve_authentication_and_uncertainty_semantics,
-    record_receipt_requires_confirmed_exactly_correlated_evidence;
-    crates/registry-coordinator/tests/payment_adapter.rs
-    collection_request_and_recovery_use_the_exact_original_command,
-    ambiguous_mutation_response_holds_until_read_only_recovery_resolves,
-    payment_authentication_failure_is_a_value_free_refusal,
-    payment_completion_settles_only_terminal_exactly_bound_state,
-    disbursement_request_and_recovery_use_the_exact_original_command,
-    uncertain_disbursement_submission_never_becomes_a_fresh_send,
-    provider_confirmation_report_is_one_exact_keyed_command,
-    disbursement_completion_settles_only_terminal_exactly_bound_state. */}
-
-### COORDINATOR-INV-17: a service function call holds no credential the runtime file gives a product
-
-Threat: `service.invoke-function/v1` calls code a service declares, outside every product's
-authorization.
-A workflow could steer the call to another function, host or credential.
-A deployment could hand the function host a token a product accepts, such as the BReg connection's
-credential, so a function that forwards its incoming bearer would change records under the
-Coordinator's product authority without a product step in the workflow.
-
-Enforcement:
-
-- The workflow names the function (`serviceFunction`) and supplies only the JSON body a pure
-  Transform builds.
-  The runtime connection (`type: service-function`) fixes the function host `baseUrl`, the one
-  bound `function`, and the credential.
-  Coordinator sends one POST to `functions/<function>` under `baseUrl` and nowhere else.
-  The function name is a local identifier, so it cannot add a path segment.
-- `coordinatorctl check` refuses an alias without `serviceFunction`, a `serviceFunction` on any
-  other operation, and an alias whose function is not the one its connection binds
-  (`workflow-binding`).
-  It checks the name against the runtime connection only.
-  `rstack dev` also refuses a name the service's `service.yaml` does not declare.
-  A connection of another type cannot carry the call.
-  The function name is part of the Operation revision and the connection's binding digest, so a
-  live Run cannot be moved to another function.
-- The connection holds exactly one credential: an OAuth `authorization` without `taskAuthority`,
-  or a `hostKeyRef` key only the function host accepts.
-  In `rstack dev`, Coordinator calls `/api/machine/functions/<function>` with a token for the
-  service's functions audience. The preview gateway verifies the token and admits only functions
-  that declare `callers.coordinator` in `service.yaml`. It supplies the verified caller and run
-  metadata to the host and sets the call ID and remaining time.
-  A custom handler behind the gateway receives a credential scoped to one call. The generated
-  binding removes that credential and the platform headers before invoking your handler.
-  If the function declares `asService`, the binding provides clients for those products.
-  `rstack dev` creates the Coordinator signing key in the run's private state directory and
-  removes it when the run stops. It creates a separate review completion key for the Casework
-  hook and Coordinator connection. The run-local issuer also registers separate client keys
-  for the Coordinator review producer and BReg connections.
-- The credential is distinct from every credential and product audience the runtime file declares.
-  The runtime refuses a function `resource` equal to a product or external connection's
-  `resource`, a task authority `bootstrapResource` or `exchangeAudience`, or the Coordinator's own
-  `deployment.authentication.issuers.*.audience`.
-  URL resources are compared with the scheme and host in lower case, the default port dropped and a
-  trailing `/` removed, and URNs with the scheme and namespace identifier in lower case.
-  It refuses a `clientId` such a connection uses, and a `signingKeyRef` or `hostKeyRef` equal to
-  any product, external or evaluation credential, review completion key, event source key, or the
-  deployment's audit, state or admission key.
-  Each refusal names the colliding member as its related location, and no value.
-  At startup the resolved keys are compared too, a JWK by its RFC 7638 thumbprint and any other key
-  by its bytes, so the same key under another reference is refused.
-  Other `service-function` connections are not compared.
-- Coordinator freezes the request id before the first send and sends it as `Idempotency-Key`.
-  It applies the external command bounds to request and response bodies (COORDINATOR-INV-03).
-  Coordinator reads `registry-function-outcome: unknown` before it interprets the status or body.
-  With that header, Coordinator retries the same command with the same key or holds the run for recovery when it cannot retry.
-  Coordinator holds redirects and other ambiguous exchanges for same-command recovery.
-  Only the pinned interpretation Transform can turn a function response into an accepted result or a declared refusal.
-  Coordinator omits the command body, request id and credential from operator views.
-
-These checks prove only that the credential differs from the ones this file declares.
-Whether a product elsewhere accepts the function host token is RES-28, and a function host bound as
-`external-http` is not checked at all (RES-29).
-
-Refused: a workflow-chosen function, host, header or credential.
-Also refused: a function the connection does not bind, a function connection with no credential or
-two, a function credential matching a product, external or task authority credential or the
-Coordinator's audience, and task authority on a function connection.
-
-{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references,
-    normalised_resource, validate_workflow_effect_bindings;
-    crates/registry-coordinator/src/adapters.rs distinct_function_keys;
-    crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig, send_command;
-    crates/registry-coordinator/tests/service_function_postgres.rs
-    function_worker_retries_unknown_outcomes_and_holds_for_same_command_recovery;
-    crates/registry-rstack-dev/src/products.rs coordinator_function_client;
-    clients/typescript/preview/gateway.mjs startPreviewGateway;
-    clients/typescript/preview/function-identity.mjs:9 machineTokenVerifier, coordinatorRun;
-    clients/typescript/preview/host.mjs startFunctionHost, functionHostAuthorizer;
-    clients/typescript/generate-service.ts generatePreviewFunctionBinding;
-    clients/typescript/tests/generate-preview.test.ts;
-    clients/typescript/preview/tests/preview.test.mjs;
-    crates/registry-coordinator/tests/service_function.rs
-    a_call_posts_to_the_bound_function_with_the_function_host_credential,
-    a_refusal_is_handed_to_the_interpretation_and_a_redirect_is_not_followed,
-    the_function_name_is_one_local_identifier,
-    the_bound_function_is_part_of_the_binding_digest,
-    a_service_function_connection_requires_its_own_credential,
-    a_service_function_credential_is_never_a_product_credential,
-    a_host_key_credential_is_sent_as_the_bearer_to_the_bound_function,
-    a_function_connection_names_exactly_one_credential,
-    a_host_key_is_never_a_product_signing_key,
-    a_function_resource_is_compared_after_normalisation,
-    a_function_resource_is_never_a_casework_or_exchange_audience,
-    a_function_resource_is_never_a_scheduling_messaging_or_external_audience,
-    a_function_resource_is_never_the_coordinator_audience,
-    a_taskauthority_refusal_names_the_service_function_remedy,
-    the_same_signing_key_under_another_reference_is_refused_at_startup,
-    the_runtime_routes_a_function_call_with_its_oauth_token_and_frozen_request_id,
-    a_lost_acknowledgement_is_uncertain_and_the_same_request_id_is_sent_again,
-    a_credential_collision_names_the_colliding_member_as_related,
-    a_function_resource_is_compared_with_any_trailing_slash_and_urn_case,
-    a_host_key_is_never_an_evaluation_completion_or_event_key,
-    a_host_key_is_never_a_deployment_key,
-    rotating_the_host_key_keeps_the_binding_and_changing_the_credential_kind_does_not,
-    the_same_host_key_or_jwk_under_another_form_is_refused_at_startup.
-    crates/registry-coordinator/tests/service_function_project.rs
-    a_missing_function_name_is_refused_at_the_operation,
-    only_the_service_function_operation_names_a_function,
-    an_unbound_function_name_is_refused_against_the_runtime_binding,
-    the_workflow_cannot_name_a_destination_or_credential,
-    the_named_function_is_part_of_the_operation_revision,
-    a_function_reply_reaches_its_result_only_through_the_interpret_transform,
-    unresolved_routed_straight_to_a_service_function_is_refused.
-    crates/registry-coordinator/tests/service_function_postgres.rs
-    an_accepted_function_call_records_the_step_and_its_typed_result,
-    a_declared_refusal_takes_the_workflow_refusal_route,
-    an_authority_refusal_the_interpretation_does_not_recognise_holds_the_run. */}
-
-### COORDINATOR-INV-18: an optional Casework link discloses only the accepted request ID
-
-When you set `requestLink` on a Casework review producer connection, use a staff application you trust to receive request IDs.
-Coordinator expands the template from the protected accepted step on the active wait.
-It requires the workflow's current connection binding to match the one recorded with the run.
-It returns the link only in inspection to operators authorised for the workflow.
-
-The URL carries the request ID. Use the caller's Casework authentication when your staff application looks up tasks.
-Casework applies current supervision and source visibility to the request filter.
-Casework checks task detail, source context, claiming and decisions under their own rules.
-
-{/* Evidence: crates/registry-coordinator/src/http.rs run_caller, inspect;
-    crates/registry-coordinator/tests/standalone_review_postgres.rs
-    an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime,
-    runtime_inspection_refuses_unreadable_retained_review_outputs;
-    crates/registry-casework/tests/review_http.rs
-    supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http. */}
-
-### COORDINATOR-INV-19: authored cancellation applies only to an adjacent wait and its dispatched call
-
-Threat: cancelling after dispatch intent on a call preceding an `onCancel` wait could strand an
-accepted downstream effect without running the author's cleanup, while running intermediate steps
-after a stop would trigger new effects after cancellation.
-
-Enforcement: `coordinatorctl check`, `coordinatorctl package`, and snapshot restore require any
-`wait-for` declaring `onCancel` to have its sole incoming transition be `next` of `completion.step`
-(`definition.wait` at `workflow.steps.<wait>.onCancel`), stopping startup on violating packages and
-holding violating retained runs alone (COORDINATOR-INV-12).
-On that preceding call, cancellation before dispatch sends nothing (`cancelled` when pending, or
-`attention` with `cancelRequested: true` then `cancelled` when leased before the dispatch fence).
-After dispatch intent is recorded, cancellation records durable deferred intent
-(`authoredCancelRequested: true`, `cancelRequested: false`), routes correlated acceptance straight
-to `onCancel` in one transaction without a wait, read, or added authority, converts no-effect
-outcomes to `cancelled` and other non-wait or uncorrelatable dispatch-risk settlements to
-`cancelled-after-effect`, and preserves recovery for unknown outcomes (see [Waits](../../operate/coordinator/#waits)).
-
-Refused: a non-adjacent `onCancel` wait (`workflow.start`, `workflow.onDeadline`, intermediate
-steps, or multiple incoming routes), replaying a call settled with a definite first refusal, and
-any implicit reversal of an accepted effect.
-
-{/* Evidence: crates/registry-coordinator/src/definition.rs graph_findings;
-    crates/registry-coordinator/src/store.rs adjacent_cancellable_wait, StepCancelIntent, apply_success;
-    crates/registry-coordinator/src/store/recovery.rs cancel_owned, reconcile_owned;
-    crates/registry-coordinator/tests/wait_for_authoring.rs
-    a_wait_with_on_cancel_must_directly_follow_the_call_it_observes,
-    a_snapshot_whose_on_cancel_wait_does_not_directly_follow_its_call_does_not_restore;
-    crates/registry-coordinator/tests/review_wait_postgres.rs
-    cancel_before_the_submit_is_dispatched_sends_nothing,
-    cancel_while_the_submit_is_in_flight_withdraws_the_accepted_request,
-    cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows_same_command_retry,
-    cancel_during_a_submit_whose_worker_died_withdraws_after_recovery,
-    a_submit_refused_after_the_cancel_ends_cancelled_without_cleanup,
-    an_accepted_submit_that_cannot_correlate_its_wait_settles_cancelled_after_effect,
-    a_repeated_cancel_during_an_in_flight_submit_keeps_the_cleanup,
-    a_decision_that_wins_the_race_takes_the_authored_late_route,
-    reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup
-    (PostgreSQL tests exercise a simulated Casework adapter and payment reconcile stub, not live services). */}
-
-### COORDINATOR-INV-20: party calls keep the verified actor and the party named at start
-
-A workflow could take an actor from untrusted input or retry a refused request under a more powerful identity.
-Coordinator fixes the actor and party at start without checking or granting a mandate.
-Each BReg request for party data requires a fresh decision by the register.
-
-#### Who can name the actor and party
-
-`workflow.actingFor` requires at least one BReg step marked `as: party`.
-Only [eight BReg operations](../../configure/coordinator/#bind-the-calls-to-breg-profiles) accept it, all without a task grant.
-Neither an event nor a calendar occurrence supplies a verified actor.
-Coordinator refuses an actor path into input.
-
-- With `type: starter`, the actor is the verified start token's subject.
-  The caller supplies the party at the input path named by `party.input`.
-- With `type: context`, Session's signed `Txn-Token` must identify a person calling through a page
-  and name the selected party.
-  The actor is that person's subject from their sign-in issuer.
-  Missing context or selection gives `400 call-context.required`.
-  The signed register must equal `authorization.resource` on every party step's BReg connection.
-  A mismatch on even an unused branch or a nil signed party gives `400 call-context.invalid`.
-
-Both sources require a non-nil canonical party UUID and an actor subject of 1 to 512 visible ASCII bytes.
-An invalid starter party or an unusable actor subject gives `400 request.acting-for-invalid`.
-
-On bearer operations Coordinator checks the bearer first.
-With `deployment.authentication.callContext` configured it verifies any supplied context against
-Session's keys, the expected audience and the exact bearer hash.
-The signed lifetime is at most 60 seconds, with 30 seconds of clock leeway.
-Invalid context gives `400 call-context.invalid` even on a status read.
-Without a verifier Coordinator ignores `Txn-Token`, so a context start lacks the required evidence.
-After those checks, either incoming `Registry-Acting-For` or `Registry-Acting-For-Actor`
-gives `403 acting-for.unsupported`, even if the party matches.
-
-Only a context start uses the signed party to form the pair.
-Starter and service-only starts ignore the signed selection, as do all other operations.
-The request audit can still record the register and a keyed party reference.
-
-{/* Evidence: crates/registry-coordinator/tests/authoring.rs
-    acting_for_event_source_is_refused_at_check, acting_for_calendar_only_workflow_is_refused_at_check,
-    acting_for_actor_from_input_is_refused_at_check, acting_for_without_a_party_step_is_refused_at_check;
-    crates/registry-coordinator/src/event_trigger_tests.rs
-    unverified_start_by_plain_producer_or_signed_event_cannot_admit_or_replay;
-    crates/registry-coordinator/src/problem.rs http_status;
-    crates/registry-coordinator/src/access.rs authenticate_request,
-    start_refuses_a_party_header_for_every_source_even_when_it_equals_the_signed_party,
-    non_start_checks_the_bearer_then_context_before_refusing_a_party,
-    an_invalid_context_is_refused_on_every_operation_whether_or_not_it_is_read,
-    call_context_without_a_verifier_ignores_malformed_and_duplicate_headers,
-    status_read_with_a_signed_party_is_served;
-    crates/registry-coordinator/tests/deployment_postgres.rs call_context_on_request_phase_only;
-    crates/registry-platform-oidc/src/call_context.rs MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
-    crates/registry-platform-oidc/src/call_context/validation.rs validate_structure, validate_at;
-    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at. */}
-
-#### What survives a wait
-
-Coordinator seals the actor's issuer and subject, the party and the source together in the encrypted run snapshot.
-Retention erases this pair with the payload.
-The starter's client ID stays out of the pair and cannot be recovered from the owner commitment.
-The pair also enters the input commitment.
-Reusing a start key for the same owner and workflow with a different pair gives `409 idempotency.key-reused`.
-
-{/* Evidence: crates/registry-coordinator/src/store.rs ActingForPair, RunSnapshot,
-    changing_the_pair_changes_only_the_input_commitment;
-    crates/registry-coordinator/src/store/recovery.rs for_start, from_context, owner,
-    starter_start_ignores_a_signed_party_and_seals_the_input_party,
-    a_signed_party_leaves_the_run_unpaired_without_acting_for,
-    context_pair_uses_the_signed_person_and_party, context_pair_checks_each_party_resource,
-    context_without_party_is_refused, start_refuses_a_noncanonical_party,
-    start_refuses_a_non_ascii_actor_subject, a_nil_signed_party_is_refused_only_for_context_starts,
-    pair_is_sealed_and_erased_with_the_payload;
-    crates/registry-coordinator/tests/deployment_postgres.rs
-    retried_start_with_another_pair_is_an_idempotency_mismatch. */}
-
-On every party data request the connection authenticates as its service.
-Coordinator sends the party in `Registry-Acting-For` and the actor's subject in `Registry-Acting-For-Actor`.
-It omits the actor's issuer and forwards neither the start token nor the context.
-`Registry-Run-Id`, `Registry-Run-Step` and `Registry-Run-Attempt` describe the current lease for audit.
-Attempt numbers can restart at one after recovery.
-The same five headers travel together on target checks, retries and Proposal reads during a wait.
-The wait uses its own step and attempt and the followed call's pair.
-Metadata reads, ordinary `as: service` calls (the default) and task-granted calls carry none of the five.
-Coordinator never retries a party call as the service alone or as the operator.
-
-{/* Evidence: crates/registry-coordinator/src/protocol.rs party_calls_are_limited_to_the_reviewed_versions;
-    crates/registry-coordinator/tests/authoring.rs acting_for_refuses_a_task_granted_breg_read,
-    acting_for_refuses_messaging_and_service_function_calls;
-    crates/registry-coordinator/src/adapters.rs stated_breg_client,
-    http_adapter_never_downgrades_a_party_attempt_to_service,
-    every_party_data_request_of_each_operation_carries_all_five_headers;
-    crates/registry-coordinator/tests/breg_action_adapter.rs
-    metadata_reads_of_a_party_step_carry_no_statement_and_no_run_header;
-    crates/registry-coordinator/tests/http_boundary.rs task_grant_calls_never_carry_a_statement;
-    crates/registry-breg-client/tests/actor_statement_http_boundary.rs
-    a_stated_client_sends_all_five_headers_on_every_party_data_request,
-    a_keyed_retry_of_a_stated_client_resends_the_same_five_headers;
-    crates/registry-coordinator/tests/breg_proposal_adapter.rs
-    party_submit_proposal_replays_start_and_submit_with_the_current_lease,
-    observation_of_a_party_proposal_carries_all_five_headers_under_the_wait_lease,
-    observation_of_a_service_proposal_carries_no_statement;
-    crates/registry-coordinator/tests/read_in_force_postgres.rs
-    statement_and_run_headers_are_sent_on_every_attempt_and_on_recovery. */}
-
-#### When BReg refuses a mandate
-
-Only `403 acting-for.not-held` on a party data request becomes `mandate-not-held`.
-The party may be wrong or the actor may never have held a mandate.
-Other forbidden calls, including forbidden metadata reads, remain `product-forbidden`.
-`coordinatorctl check` refuses a party call to an immediate Action that declares the same refusal code.
-A service call can still route that Action's own refusal.
-
-- On a call, including preparation, `onDeclaredRefusal` receives only `refusalCode` set to `mandate-not-held`.
-  Without that route the run fails with that code.
-  An earlier unknown outcome on that step holds the run instead (COORDINATOR-INV-07).
-- On a Proposal wait the run enters `attention` with `mandate-not-held` and keeps the last good observation.
-  Inspection reveals neither the sealed pair nor the Proposal contents.
-  Polling stops without taking a route or failing the run.
-  `check-now` cannot resume it.
-  After the mandate returns, `retry-same` reads with the sealed pair under the original deadline and read floor.
-  A missing pair holds the wait with `protected-state-invalid` before any request.
-  A transient register fault leaves the wait pending within its time limit.
-
-A hold does not withdraw a submitted Proposal.
-Authorised reviewers can still decide it.
-Reviewer and system Apply do not recheck the submitter's mandate.
-
-{/* Evidence: crates/registry-coordinator/src/definition.rs
-    party_invoke_of_an_action_that_declares_mandate_not_held_is_refused_at_check,
-    service_invoke_of_the_same_action_checks_and_routes_its_own_refusal;
-    crates/registry-coordinator/src/breg_action.rs
-    only_a_party_call_with_a_typed_not_held_403_declares_a_mandate_refusal;
-    crates/registry-coordinator/tests/breg_action_adapter.rs
-    a_forbidden_metadata_read_on_a_party_step_is_product_forbidden;
-    crates/registry-coordinator/src/worker.rs mandate_not_held_during_preparation_routes_only_for_a_party,
-    not_held_on_an_observation_never_routes_and_never_fails_the_run,
-    unrouted_mandate_not_held_fails_the_run_with_that_code, revocation_after_unknown_outcome_holds_the_run;
-    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
-    inspect_of_a_held_party_wait_shows_the_code_and_the_last_observation_only,
-    a_restored_mandate_resumes_a_held_wait_after_retry_same,
-    a_missing_pair_holds_the_party_wait_before_any_breg_request,
-    a_register_fault_on_a_party_observation_keeps_the_wait_pending,
-    other_forbidden_answers_on_a_party_observation_stay_proposal_unreadable;
-    crates/registry-breg/tests/support/postgres_acting_for.rs
-    real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships,
-    real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
-
-## Operator obligations
-
-The guarantees hold only when you meet these obligations.
-The residuals refer to them by number.
-
-1. Provide idempotency for external commands: the provider must deduplicate on `Idempotency-Key`
-   and must not answer 429 for a command it applied.
-   Do not use `retry-same` against a provider that lacks deduplication.
-   [External provider connections](../../reference/coordinator-configuration/#external-provider-connections)
-   states the provider requirements.
-2. After a held external command, check the provider's own records, then `retry-same` or cancel the
-   run.
-   `reconcile` cannot settle it.
-3. Resolve held Scheduling runs (hold creation, rescheduling and cancellation past idempotency
-   expiry, and any ambiguous hold release) by investigating and resolving or cancelling the run.
-4. Declare only issuer and key addresses you intend Coordinator to reach.
-   A declared private address is honoured; set `allowInsecureHttp: true` only where the path to the
-   issuer is trusted.
-5. For a discovery document that names a key endpoint on another private origin, declare the
-   endpoint as `jwksSource.uri` or serve it from the issuer's origin.
-6. Grant the BReg connection profile the Proposal get grant in addition to the Action's start
-   grant.
-7. Run `coordinatorctl` only on a trusted single-user machine, and keep token files as regular
-   files.
-8. Run `coordinatorctl test <directory>` before promoting a workflow that uses a
-   callback-based collection method.
-   Watch for held runs in `attention=true`, the doctor report and `deployment-status`
-   (`heldRuns`).
-   A live run whose retained definition a version does not restore, under another interpreter
-   identity or a restore rule it breaks, is held with `definition-refused`, and only a release
-   that accepts its definition can end it (COORDINATOR-INV-12).
-9. Treat a project's Transform as reviewed code: a Transform that maps an ambiguous provider answer
-   to `accepted` is an authoring defect that scenarios and review must catch.
-10. List in each access profile's `subjects` only the identities it is meant to admit: a producer
-    client's own service-account subject, or the named operators.
-    Update the list after the identity provider changes a client's subject, for example when the
-    client or its service account is recreated.
-    [Deploy Registry Coordinator](../../operate/coordinator/) says how to find it.
-11. A backend that starts runs must already have authorised, for the person it acts for, every
-    record, subject and recipient identifier it passes, and any input digest it computes.
-    A mandate check covers only the specific party request.
-    Coordinator warns if a workflow can change product state before its first party call.
-    Where that change depends on a mandate, put a party read first on every path to it.
-12. Run workflows that must not share a Casework producer identity in separate deployments: one
-    deployment is one trust domain.
-13. Set each connection's `clientAssertionAudience` to the authorization server's issuer
-    identifier, exactly as its metadata publishes it.
-    Finish live Runs on the earlier release before upgrading to one that requires the audience: a
-    Run admitted without it no longer matches its binding, so `deployment-status` reports
-    `live-binding-conflict` and normal serving refuses while it remains.
-    `coordinator --recovery-only` inspects it (COORDINATOR-INV-15).
-14. Give Coordinator only the Adapter payment capability.
-    Keep the BReg bill and instruction binding and reporting grants with the authorised Adapter
-    identities.
-    Investigate an unresolved original-request receipt before any same-command recovery or
-    cancellation decision (COORDINATOR-INV-16).
-15. Bind every function host as `type: service-function`, never as `external-http`, so the
-    credential checks of COORDINATOR-INV-17 apply (RES-29).
-    Give each `service-function` connection a client, key and resource that only its function host
-    accepts, scoped to the one function it binds, and add one connection per bound function.
-    Register the function host resource only for the function host at the authorization server.
-    Run the function host so that the function forwards the `Idempotency-Key` it receives to any
-    effect it makes, as obligation 1 asks of an external provider (COORDINATOR-INV-17).
-16. When you install Coordinator through a reviewed Helm service bundle, retain its immutable
-    activation receipt. Keep the successful initial activation Job and its Pod logs until the
-    receipt exists. If the receipt is missing, the operator can recover it from that Job only if
-    its activation matches the live deployment. If the evidence is missing or does not match,
-    the operator keeps the Session front closed. Follow the
-    [reviewed bundle recovery procedure](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#include-coordinator-in-a-reviewed-service-bundle).
-17. Pass only the institution's change or incident tracker identifier in `operatorReference` (for
-    example `INC-1482` or `CHG-42`), never personal data, national identifiers, or free prose.
-    Coordinator writes `reasonCode` and `operatorReference` to the audit journal in clear
-    (COORDINATOR-RES-30).
-18. Treat each workflow's `recoveryProfiles` and `deployment.recoveryProfiles` as grouped recovery
-    authority, and assign named human operators rather than unattended automation credentials where
-    possible. Membership in a workflow's `recoveryProfiles` grants `retry-same`, `cancel`, and
-    `reconcile` together. Membership in `deployment.recoveryProfiles` grants `restore-hold`,
-    `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain`
-    together, so a scheduled retention client placed in `deployment.recoveryProfiles` also holds
-    hold-release and recovery-attestation authority (COORDINATOR-RES-31).
-19. Use party steps only with a register that checks the stated actor's mandate on every attempt,
-    including replay.
-    Limit the BReg service profile to named `requesterClients` and membership-bounded grants with `actingFor`.
-    The membership source must list that profile and all its profiles must identify actors by `sub`.
-    Require `party: owner` on Proposal grants and ownership bound to the client principal, profile and stated actor.
-    A party call must not reach another actor's draft or one filed directly with a person's own token.
-    Keep the service's own work on a separate profile and connection.
-    A dedicated statement client lets you rotate its credential independently (COORDINATOR-RES-33).
-
-{/* Evidence: crates/registry-coordinator/tests/authoring.rs effect_before_the_first_party_step_warns;
-    crates/registry-coordinator/src/adapters.rs stated_breg_client;
-    crates/registry-breg/tests/membership_authoring.rs
-    proposal_target_refuses_membership_source_that_does_not_list_the_profile. */}
-
-{/* Evidence: deploy/stack_operator.py coordinator_activation_evidence;
-    deploy/OPERATIONS.md. */}
-
-{/* Evidence: crates/registry-coordinator/tests/external_command_postgres.rs
-    a_lost_acknowledgement_holds_and_retry_same_sends_the_same_command;
-    crates/registry-coordinator/tests/scheduling_adapter.rs
-    unkeyed_hold_release_holds_an_ambiguous_dispatch_without_replay;
-    crates/registry-coordinator/tests/deployment_postgres.rs
-    a_run_whose_retained_definition_does_not_restore_is_held_alone,
-    start_input_is_not_bound_to_the_caller_subject,
-    split_activation_and_real_router_enforce_owned_progress_and_operator_recovery;
-    crates/registry-coordinator/tests/runtime_config.rs
-    caller_policies_list_the_exact_subjects_they_admit,
-    every_connection_credential_states_its_client_assertion_audience. */}
-
-Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
-explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
-container read root-owned `0444` secret mounts. Write it only for a container that runs this
-service alone under one runtime identity.
-
-{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
-
-## Accepted residuals
-
-Each residual names the condition under which it applies, its consequence, and the mitigation.
-
-### COORDINATOR-RES-01: a replacement read may observe newer state
-
-- Condition: a lapsed `read-again` call is retried after its lease lapses.
-- Consequence: the replacement can observe newer source state than the interrupted read would have
-  returned; `read-again` promises a safe current observation, not a historical replay.
-- Mitigation: do not model a read whose answer must equal an earlier one.
-
-### COORDINATOR-RES-02: a misconfigured read can have side effects
-
-- Condition: a source that is wired as a read has side effects.
-- Consequence: it is retried after a lapsed lease.
-  Coordinator cannot prove a provider's implementation is read-only; the closed operation catalogue,
-  fixed HTTP method and reviewed package are the boundary.
-- Mitigation: review providers before binding them as reads.
-
-### COORDINATOR-RES-03: a read that keeps losing its worker stops at `attention`
-
-- Condition: the read's existing attempt or deadline bound is spent.
-- Consequence: the run holds for operator review; recovery does not extend either budget.
-- Mitigation: investigate the worker failure and resolve the run.
-
-{/* Evidence: crates/registry-coordinator/tests/read_lease_recovery.rs
-    lapsed_read_retries_and_fences_the_old_attempt,
-    lapsed_read_holds_when_attempts_are_spent,
-    lapsed_read_holds_after_its_deadline. */}
-
-### COORDINATOR-RES-04: Scheduling mutations without a receipt stay held
-
-- Condition: Scheduling exposes no original-result receipt for hold creation, rescheduling or
-  cancellation, and idempotency expires.
-- Consequence: the run is held; Coordinator does not infer an outcome from later state.
-- Mitigation: investigate in Scheduling, then resolve or cancel the run.
-
-### COORDINATOR-RES-05: Scheduling hold release stays uncertain
-
-- Condition: hold release is unkeyed, and a timeout, broken exchange, invalid response or server
-  failure follows dispatch.
-- Consequence: the outcome stays uncertain and is never re-sent.
-- Mitigation: resolve or cancel the held run after checking Scheduling.
-
-{/* Evidence: crates/registry-coordinator/tests/scheduling_adapter.rs
-    only_appointment_creation_and_confirmation_have_original_result_receipts,
-    unkeyed_hold_release_holds_an_ambiguous_dispatch_without_replay. */}
-
-### COORDINATOR-RES-06: same-command recovery trusts provider deduplication
-
-- Condition: the provider does not deduplicate on `Idempotency-Key`.
-- Consequence: `retry-same` can apply the effect twice; Coordinator cannot verify deduplication.
-- Mitigation: operator obligation 1.
-
-### COORDINATOR-RES-07: no receipt settles an uncertain external command
-
-- Condition: `external.command/v1` and `service.invoke-function/v1` have no original-result
-  receipt.
-- Consequence: `reconcile` cannot settle an uncertain command or function call.
-- Mitigation: check the provider's records, then retry or cancel the held run.
-
-### COORDINATOR-RES-08: an accepted result is the Transform's reading
-
-- Condition: Coordinator does not independently verify the effect of an external command or a
-  service function call.
-- Consequence: a Transform that maps an ambiguous answer to `accepted` records an effect that may
-  not have happened.
-- Mitigation: cover ambiguous answers in scenarios and review.
-
-### COORDINATOR-RES-09: a refusal or 429 after an uncertain attempt is held
-
-- Condition: a later declared refusal or 429 follows an uncertain attempt; a retried 503 counts as
-  one.
-- Consequence: the answer is held, not routed or retried, so a provider that replays a refusal for
-  a repeated key leaves the run for an operator to cancel.
-- Mitigation: cancel the run after checking the provider.
-
-### COORDINATOR-RES-10: lease-versus-expiry window for a retried 503
-
-- Condition: the check that keeps a 503's retry counts from the end of the attempt's lease, by
-  which a live worker normally records its answer.
-  A worker that records its answer after its lease has ended can still see the job expire.
-- Consequence: the run shows `attention` with the effect unknown, and `retry-same` refuses the
-  expired job.
-  Closing the window needs the job queue itself to hold, rather than expire, a retryable answer
-  that may follow an effect.
-- Mitigation: check the provider's records, then cancel the run.
-
-### COORDINATOR-RES-11: a 429 that followed an applied command ends the run `failed`
-
-- Condition: the provider answers 429 after applying the command.
-- Consequence: the final attempt ends the run `failed` with `external-rate-limited`, though the
-  effect happened.
-- Mitigation: the provider must not answer 429 for an applied command (operator obligation 1).
-
-{/* Evidence: crates/registry-coordinator/src/external_http.rs external-rate-limited;
-    crates/registry-coordinator/tests/external_command.rs
-    provider_statuses_are_classified_without_claiming_a_provider_failure;
-    crates/registry-coordinator/tests/external_command_project.rs
-    the_worker_interprets_a_response_into_one_of_three_results;
-    crates/registry-coordinator/tests/external_command_postgres.rs
-    a_busy_503_the_deadline_ends_holds_the_same_command_for_recovery,
-    a_deadline_that_passes_before_a_busy_503_is_retried_holds_the_effect;
-    crates/registry-coordinator/src/worker.rs
-    a_busy_answer_that_may_follow_an_effect_retries_only_when_the_retry_fits. */}
-
-### COORDINATOR-RES-12: the token-file open guards only the final path component
-
-- Condition: `coordinatorctl` runs on a machine where another local user can alter directory
-  components of the token path.
-- Consequence: the Unix open is race-safe for the final component only; broader filesystem and
-  directory-component races are not guarded.
-- Mitigation: use a trusted single-user machine.
-
-{/* Evidence: crates/registry-coordinator/src/cli.rs NOFOLLOW;
-    crates/registry-coordinator/tests/cli_remote.rs
-    token_file_refuses_symlinks_and_fifos_without_blocking. */}
-
-### COORDINATOR-RES-13: declared OIDC addresses may be private
-
-- Condition: the declared issuer and a declared key URI may resolve
-  to a private address.
-- Consequence: an operator who declares an internal address points Coordinator at it.
-  The residual is shared across products and set out in [Token issuer and key endpoints](../#token-issuer-and-key-endpoints).
-- Mitigation: declare only intended addresses (obligation 4).
-
-### COORDINATOR-RES-14: plain-HTTP issuer allows key substitution
-
-- Condition: `allowInsecureHttp: true` is set and an on-path attacker sits between Coordinator and
-  the issuer.
-- Consequence: the attacker can substitute keys (see [Token issuer and key endpoints](../#token-issuer-and-key-endpoints)).
-  The setting is explicit, named in the startup warning, and confined to the issuer's origin and
-  the declared key URI.
-- Mitigation: keep the setting unset outside trusted networks.
-
-### COORDINATOR-RES-15: a cross-origin private key endpoint is refused at startup
-
-- Condition: a discovery document names a key endpoint on another private origin.
-- Consequence: startup refuses it; this is an availability cost, not an integrity loss.
-- Mitigation: operator obligation 5.
-
-{/* Evidence: crates/registry-platform-oidc/src/lib.rs
+    crates/registry-coordinator/tests/external_command.rs a_command_posts_the_frozen_body_and_request_id_to_the_configured_path,
+    workflow_input_cannot_choose_destination_headers_or_credentials, a_lost_acknowledgement_is_uncertain_and_the_same_request_id_is_sent_again,
+    a_timeout_after_sending_is_uncertain_and_never_a_provider_failure, failures_before_anything_is_sent_stay_retryable_or_refused,
+    an_oversize_or_unusable_response_is_held_without_releasing_its_body, a_redirect_is_not_followed_and_the_credential_stays_at_the_origin,
+    provider_statuses_are_classified_without_claiming_a_provider_failure, no_secret_body_or_request_id_reaches_logs_or_outcomes,
+    the_runtime_routes_a_frozen_command_with_its_original_request_id, the_command_path_is_an_exact_operator_owned_relative_path;
+    crates/registry-coordinator/tests/external_command_project.rs check_refuses_a_command_without_its_bound_command_connection,
+    the_worker_interprets_a_response_into_one_of_three_results, a_command_without_a_refused_state_has_no_refusal_route,
+    scenarios_interpret_provider_responses_with_the_pinned_function, a_command_reply_reaches_its_result_only_through_the_interpret_function,
+    a_command_response_reply_carries_only_a_status_the_worker_interprets;
+    crates/registry-coordinator/tests/external_command_postgres.rs a_lost_acknowledgement_holds_and_retry_same_sends_the_same_command,
+    a_timeout_holds_as_uncertain_and_never_claims_a_provider_failure, a_restart_between_persist_and_send_sends_the_prepared_command_once,
+    a_busy_503_the_deadline_ends_holds_the_same_command_for_recovery, a_deadline_that_passes_before_a_busy_503_is_retried_holds_the_effect,
+    a_busy_503_then_an_accepted_command_clears_the_unknown_effect;
+    crates/registry-coordinator/src/cli.rs NOFOLLOW, NONBLOCK, CLOEXEC, token_text_file, run_api;
+    crates/registry-coordinator/tests/cli_remote.rs token_file_refuses_symlinks_and_fifos_without_blocking,
+    a_relative_token_file_is_read_from_the_current_directory;
+    crates/registry-cli-api/src/api.rs read_bounded_file;
+    crates/registry-coordinator/tests/api_cli.rs api_and_saved_connections_are_available_without_a_runtime_config,
+    raw_api_refuses_report_format_before_network_access;
+    crates/registry-platform-config/src/blocks.rs OidcIssuerConfig;
+    crates/registry-coordinator/src/access.rs AccessConfig, IssuerNetworkPolicy, fetch_discovery_for_issuer, declared_jwks_fetch_policy, issuer_diagnostics, admitted_subject;
+    crates/registry-coordinator/tests/deployment_surface.rs a_remote_http_issuer_is_refused_without_the_opt_in,
+    runtime_reads_the_explicit_http_issuer_opt_in_only_in_development;
+    crates/registry-platform-oidc/src/lib.rs non_loopback_http_requires_the_named_opt_in_while_loopback_does_not,
     declared_loopback_http_jwks_under_an_https_issuer_is_accepted_without_the_opt_in,
     a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
     discovered_cross_origin_private_or_loopback_jwks_stays_refused,
     cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints;
-    crates/registry-coordinator/tests/deployment_surface.rs runtime_reads_the_explicit_http_issuer_opt_in_only_in_development. */}
-
-### COORDINATOR-RES-16: Proposal wait commitments omit the BReg connection
-
-- Condition: two BReg connections have Proposals that share an id.
-- Consequence: the two waits share a commitment key, which at most widens a list result the caller
-  is already authorised to see; owner and workflow scope are reapplied on every page.
-- Mitigation: none needed.
-
-{/* Evidence: crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
-    runs_are_listed_by_the_proposal_they_follow_and_its_last_turn,
-    a_list_cursor_carries_the_proposal_and_turn_filters. */}
-
-### COORDINATOR-RES-17: an oversized BReg mutation answer is uncertain
-
-- Condition: a mutation answer exceeds the response ceiling.
-- Consequence: the outcome stays uncertain and needs the existing same-command recovery or operator
-  resolution.
-- Mitigation: resolve through recovery or the operator.
-
-{/* Evidence: crates/registry-coordinator/tests/breg_action_adapter.rs
-    overlarge_mutation_responses_remain_uncertain_after_dispatch. */}
-
-### COORDINATOR-RES-18: `smartstring` remains in the dependency graph
-
-- Condition: Rhai declares `smartstring` unconditionally.
-- Consequence: the unused package stays in the resolved dependency and advisory graph, though
-  Coordinator's strings avoid its reported unsound conversion.
-- Mitigation: the workspace advisory exception is scoped to this residual.
-
-{/* Evidence: crates/registry-platform-script/src/rhai.rs
-    rhai_maps_use_compact_string_keys_and_owned_unicode_round_trips. */}
-
-### COORDINATOR-RES-20: a trusted backend can pass an identifier it has not authorised
-
-- Condition: a listed backend passes a record, subject or recipient identifier it has not
-  authorised for the person it acts for.
-- Consequence: Coordinator cannot tell, because the input is the backend's assertion.
-  Service and task grants do not establish the backend's authority over those inputs.
-  A party step cannot establish that authority for another step.
-- Mitigation: operator obligation 11.
-
-### COORDINATOR-RES-21: a listed subject is trusted for everything its profile reaches
-
-- Condition: a listed backend credential is compromised.
-- Consequence: the subject binding does not contain it: the holder can reach every workflow and
-  operation its profile is listed on.
-- Mitigation: list each profile only on the workflow (`startingProfiles`, `operatorProfiles`,
-  `recoveryProfiles`) and deployment (`operatorProfiles`, `recoveryProfiles`) lists its client
-  needs, keep its scopes minimal, and protect the client credential.
-
-### COORDINATOR-RES-22: subjects are compared exactly
-
-- Condition: the identity provider changes a client's service-account subject.
-- Consequence: that client's starts are refused until `subjects` is updated.
-- Mitigation: operator obligation 10.
-
-{/* Evidence: crates/registry-coordinator/tests/deployment_postgres.rs
-    start_input_is_not_bound_to_the_caller_subject,
-    a_listed_client_token_for_an_unlisted_subject_is_refused_at_start_and_creates_no_run;
-    crates/registry-coordinator/tests/deployment_surface.rs
-    a_policy_admits_only_the_subjects_it_lists. */}
-
-### COORDINATOR-RES-23: a consent read before a Messaging send is advisory
-
-- Condition: in the reviewed-notice pattern, the workflow reads consent (`noticeAllowed`) again
-  immediately before the Messaging send.
-- Consequence: the read is advisory at commit time: consent revoked between the read and the send
-  is not seen.
-  Messaging does not own consent to be contacted (see
-  [Registry Messaging](../../start/messaging/)).
-- Mitigation: where revoked consent must stop a send, the source of record or Messaging's own
-  policy has to refuse it.
-
-### COORDINATOR-RES-24: an input digest is the starter's assertion
-
-- Condition: in the reviewed-notice example, the trusted starter computes `applicationDigest` over
-  the bounded projection and the workflow passes it to Casework as the review subject's digest.
-- Consequence: the workflow checks only that the record's identifier and revision still match the
-  input, so the digest is an input trust assumption, not a consent check.
-- Mitigation: operator obligation 11.
-
-{/* Evidence: crates/registry-coordinator/tests/catalog_scenarios.rs
-    reviewed_notice_example_settles_each_review_route_and_withdraws_at_timeout;
-    products/coordinator/examples/reviewed-notice/functions.rhai noticeAllowed, applicationDigest. */}
-
-### COORDINATOR-RES-25: workflows in one deployment share a Casework producer
-
-- Condition: several workflows run in one deployment.
-- Consequence: they call Casework under one producer identity.
-  The review-cancel rule (COORDINATOR-INV-11) is structural over the reviewed, pinned definition and
-  adds no runtime check, and Casework remains the authority for each cancel.
-- Mitigation: operator obligation 12.
-
-{/* Evidence: crates/registry-coordinator/src/definition.rs cancel_not_run_owned. */}
-
-### COORDINATOR-RES-26: this version cannot end a held run
-
-- Condition: a live run is held with `definition-refused`.
-- Consequence: `retry-same`, `reconcile` and `cancel` refuse it, and nothing runs for it; only a
-  release that accepts its definition can end it.
-  A run held while an earlier process's lease on its step is still open keeps that lease until it
-  lapses.
-  The lapse holds the step with its own failure code, replacing `definition-refused` on the run,
-  and the next serving check holds the run again with a second audit record.
-  Nothing runs for it in between, because every path restores the snapshot before acting.
-  A held run that had failed and is still recoverable keeps its job failure code, while the run's
-  failure code becomes `definition-refused`.
-- Mitigation: operator obligation 8.
-
-### COORDINATOR-RES-27: a held run's finding code is recomputed
-
-- Condition: a report lists a held run.
-- Consequence: the finding code is not stored on the run: it is in the hold's audit record, and
-  each report recomputes it from the retained snapshot.
-  Doctor restores retained snapshots to list held runs, so a snapshot that cannot be opened fails
-  the doctor report as it fails the serving check.
-- Mitigation: none needed; an unreadable snapshot is already a serving-check failure to
-  investigate.
-
-{/* Evidence: crates/registry-coordinator/src/store/recovery.rs hold_definition_refused;
-    crates/registry-coordinator/src/definition.rs DEFINITION_REFUSED;
-    crates/registry-coordinator/src/problem.rs RUN_DEFINITION_INCOMPATIBLE_PROBLEM;
-    crates/registry-coordinator/tests/deployment_postgres.rs
+    crates/registry-coordinator/tests/breg_proposal_follow.rs a_run_cancels_only_a_proposal_it_started_or_submitted,
+    proposal_operations_take_only_proposal_actions_and_invoke_keeps_refusing_them;
+    crates/registry-coordinator/tests/breg_proposal_adapter.rs start_sends_one_frozen_start_and_replays_it_under_the_same_key,
+    submit_sends_start_then_submit_as_two_frozen_commands_with_stable_keys, cancel_rebinds_to_the_current_proposal_and_sends_nothing_once_cancelled,
+    read_returns_the_pinned_actions_proposal_and_refuses_another_actions, each_follow_turns_the_current_proposal_into_the_contract_observation,
+    a_settled_follow_carries_the_decision_and_the_disclosed_input;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs each_read_keeps_the_latest_observation_and_when_its_state_and_turn_began,
+    the_observation_ends_with_the_wait, inspection_offers_the_configured_request_link, runs_are_listed_by_the_proposal_they_follow_and_its_last_turn,
+    a_list_cursor_carries_the_proposal_and_turn_filters, doctor_counts_proposal_waits_by_their_last_turn_without_reading_breg;
+    crates/registry-coordinator/tests/runtime_config.rs breg_proposal_follow_settings_are_bounded_and_outside_the_binding_digest,
+    caller_policies_list_the_exact_subjects_they_admit, every_connection_credential_states_its_client_assertion_audience,
+    runtime_authorization_syntax_is_checked_offline_without_values, task_bound_scheduling_requires_non_task_observation_authorization_offline,
+    binding_identity_never_resolves_secrets_and_pins_audience_and_task_authority;
+    crates/registry-coordinator/src/runtime.rs request_link, client_assertion_audience, function_credential_collisions, other_key_references,
+    normalised_resource, validate_workflow_effect_bindings;
+    crates/registry-coordinator/src/outbound.rs numeric_loopback;
+    crates/registry-coordinator/src/adapters.rs breg_metadata_client, with_audience, distinct_function_keys;
+    crates/registry-breg-client/src/metadata.rs MAX_BREG_METADATA_BYTES;
+    crates/registry-coordinator/tests/breg_action_adapter.rs metadata_has_a_separate_finite_budget_without_changing_frozen_action_authority,
+    metadata_above_the_native_metadata_ceiling_is_a_terminal_preparation_refusal, metadata_budget_never_widens_target_condition_response_bodies,
+    overlarge_mutation_responses_remain_uncertain_after_dispatch;
+    crates/registry-breg-client/tests/http_boundary.rs derived_response_limits_retain_credentials_and_leave_the_original_bound_unchanged;
+    crates/registry-coordinator/src/functions.rs MAXIMUM_FUNCTION_OPERATIONS, MAXIMUM_FUNCTION_SOURCE_BYTES, MAXIMUM_VALUE_BYTES, PURE_PROFILE,
+    INTERPRETER_ABI, register_deterministic_math, pow_int, pow_float, pow_float_matches_fixed_bit_vectors,
+    curry_is_refused_in_every_call_form, pad_refuses_before_it_builds_a_string_over_the_budget, padded_len_is_the_length_pad_would_build,
+    replace_refuses_before_it_builds_a_string_over_the_budget, replaced_len_is_the_length_replace_would_build;
+    crates/registry-coordinator/tests/helper_functions.rs a_function_that_curries_is_refused_at_check_with_a_way_forward,
+    pad_with_an_empty_padding_string_is_refused_instead_of_looping, package_string_helpers_end_on_empty_zero_and_extreme_arguments,
+    helpers_that_make_longer_strings_stay_inside_the_string_budget, only_math_whose_result_is_the_same_on_every_host_is_available,
+    power_operator_is_refused_at_check_with_pow_named, pow_float_base_matches_fixed_bit_vectors, pow_edge_cases,
+    pow_integer_is_checked, pow_refuses_a_float_exponent, a_result_holding_nan_or_infinity_is_refused_not_turned_into_null;
+    crates/registry-coordinator/tests/authoring.rs snapshot_restore_refuses_the_v3_interpreter_that_used_host_pow,
+    pure_profile_has_no_clock_sleep_or_io_and_limits_computation, resource_limits_include_recursion_input_values_and_non_object_commands;
+    crates/registry-coordinator/tests/deployment_postgres.rs v059_to_current_real_binaries_hold_retained_v3_run_while_fresh_v4_completes,
+    a_listed_client_token_for_an_unlisted_subject_is_refused_at_start_and_creates_no_run,
     a_run_whose_retained_definition_does_not_restore_is_held_alone,
-    an_unreadable_snapshot_or_store_outage_fails_the_check_and_holds_nothing. */}
-
-### COORDINATOR-RES-28: a function credential is distinct, not proven unusable at a product
-
-- Condition: a `service-function` connection names a resource, client and key that no product,
-  external or task authority credential in the same runtime file uses.
-- Consequence: Coordinator cannot see the authorization server or the products of other
-  deployments, so it cannot prove that the function host token is refused everywhere else.
-  An authorization server that mints a product audience for the function host resource, or a
-  product that accepts the function host resource, would give a function product authority.
-- Mitigation: obligation 15.
-  Register the function host resource only for the function host, and never list it as a product
-  audience.
-
-{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references;
-    crates/registry-coordinator/tests/service_function.rs
-    a_service_function_credential_is_never_a_product_credential. */}
-
-### COORDINATOR-RES-29: a function host bound as `external-http` is not checked
-
-- Condition: an operator binds a function host as `type: external-http` with a `commandPath` such
-  as `functions/<id>`, and calls it with `external.command/v1`.
-- Consequence: `external-http` credentials are never compared with product credentials, so that
-  connection can carry the BReg connection's resource, client and key, and a function that
-  forwards its bearer would act with product authority.
-- Mitigation: obligation 15.
-  Bind function hosts as `service-function`.
-  A later release is planned to refuse product credentials on `external-http` connections too.
-
-{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references. */}
-
-### COORDINATOR-RES-30: `operatorReference` is written to the audit journal in clear
-
-- Condition: an operator supplies `operatorReference` on a recovery or hold action.
-  The shared grammar (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`) refuses spaces, `@`, quotes, and query
-  punctuation, so it rejects free prose and email addresses, but a short identifier that names a
-  person (such as a national identifier, account number, dotted name like `jane.doe`, or URL path
-  like `https://host/x`) still fits the grammar.
-- Consequence: Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to
-  `registry-coordinator/audit/v2` entries, so a personal identifier supplied there enters the audit
-  journal in clear.
-- Mitigation: operator obligation 17.
-  Pass only the institution's change or incident tracker identifier and never personal data or free
-  prose.
-
-{/* Evidence: crates/registry-coordinator/src/reason.rs CoordinatorReasonCode, OperatorReference,
-    OPERATOR_REFERENCE_PATTERN;
-    crates/registry-coordinator/src/store.rs AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
-    crates/registry-coordinator/src/store/recovery.rs audit_begin. */}
-
-### COORDINATOR-RES-31: recovery profile lists grant grouped actions together
-
-- Condition: a profile is listed in a workflow's `recoveryProfiles` or in
-  `deployment.recoveryProfiles`.
-  Coordinator does not split those lists into per-action keys.
-- Consequence: a profile in a workflow's `recoveryProfiles` can run `retry-same`, `cancel`, and
-  `reconcile` together, including irreversible cancellation.
-  A profile in `deployment.recoveryProfiles` can run `restore-hold`, `release-restore-hold`,
-  `release-admission-hold`, `complete-execution-recovery`, and `retain` together.
-  If an institution places a scheduled retention machine client in `deployment.recoveryProfiles`,
-  that credential also holds hold-release and recovery-attestation authority, so a compromised
-  retention credential could release a restore or admission hold before fencing is complete.
-- Mitigation: operator obligation 18.
-  Keep unattended automation credentials out of recovery lists where possible, and assign recovery
-  lists to named human operators.
-
-{/* Evidence: crates/registry-coordinator/src/access.rs Caller::authorize,
-    Caller::authorize_deployment. */}
-
-### COORDINATOR-RES-32: deferred cancellation while a call is unknown keeps receipt-expiry and submit-then-cleanup residuals
-
-- Condition: an operator cancels a run after dispatch intent is recorded on a call directly
-  preceding an `onCancel` wait, and the call's outcome stays unknown with no runnable automatic
-  retry (lost reply, timeout, exhausted retries, or worker lease lapse).
-- Consequence: Coordinator holds the run in `attention` with deferred intent for authorised
-  `retry-same` with the frozen command and original idempotency key (or supported `reconcile`).
-  If the receiving product's idempotency receipt has already expired (for example at Casework),
-  `retry-same` reports an expired receipt and the run stays held unresolved without proving whether
-  a downstream request exists.
-  If the original request never reached the receiving product, `retry-same` can create the request
-  before the author's `onCancel` route runs, and that cleanup route is not guaranteed to succeed
-  (for example, a competing reviewer decision in Casework can win as `already-terminal`).
-- Mitigation: inspect the run and the receiving product's own records before retrying or cancelling.
-  Casework review requests have no read-only receipt, and the PostgreSQL regression suite verifies
-  this path against a simulated Casework adapter rather than a live Casework service.
-
-{/* Evidence: crates/registry-coordinator/tests/review_wait_postgres.rs
+    an_unreadable_snapshot_or_store_outage_fails_the_check_and_holds_nothing,
+    split_activation_and_real_router_enforce_owned_progress_and_operator_recovery;
+    crates/registry-coordinator/tests/support/upgrade_rehearsal.rs assert_workflow_replaced_plan, assert_unchanged_runs_held_plan;
+    crates/registry-platform-script/src/rhai.rs rhai_maps_use_compact_string_keys_and_owned_unicode_round_trips;
+    crates/registry-coordinator/tests/authoring_findings.rs a_thrown_rhai_error_names_its_kind_and_position_but_no_value;
+    crates/registry-coordinator/src/definition.rs cancel_not_run_owned, graph_findings, DEFINITION_REFUSED;
+    crates/registry-coordinator/tests/wait_for_authoring.rs a_run_cancels_only_a_review_request_it_submitted,
+    a_review_cancel_built_by_a_function_is_refused, a_snapshot_whose_review_cancel_is_not_run_owned_does_not_restore,
+    a_wait_with_on_cancel_must_directly_follow_the_call_it_observes, a_snapshot_whose_on_cancel_wait_does_not_directly_follow_its_call_does_not_restore;
+    crates/registry-coordinator/tests/catalog_scenarios.rs reviewed_notice_example_settles_each_review_route_and_withdraws_at_timeout;
+    crates/registry-coordinator/src/store/recovery.rs check_runtime_bindings, hold_definition_refused, scan_live_definitions, cancel_owned, reconcile_owned;
+    crates/registry-coordinator/tests/postgres_state.rs inspection_refuses_recovery_after_deadline_receipt_expiry_and_unsupported_abi,
+    an_exhausted_read_routes_after_restart_with_a_bounded_category_and_no_output, an_authorization_refusal_never_takes_a_read_failure_route;
+    crates/registry-coordinator/tests/review_wait_postgres.rs cancelling_a_wait_whose_definition_does_not_restore_never_routes_its_cleanup,
+    cancel_before_the_submit_is_dispatched_sends_nothing, cancel_while_the_submit_is_in_flight_withdraws_the_accepted_request,
     cancel_while_the_submit_outcome_is_unknown_keeps_the_cleanup_and_allows_same_command_retry,
-    cancel_during_a_submit_whose_worker_died_withdraws_after_recovery
-    (simulated Casework adapter in PostgreSQL tests, not a live Casework service);
-    crates/registry-coordinator/tests/casework_adapter.rs reconciliation-unavailable. */}
+    cancel_during_a_submit_whose_worker_died_withdraws_after_recovery, a_submit_refused_after_the_cancel_ends_cancelled_without_cleanup,
+    an_accepted_submit_that_cannot_correlate_its_wait_settles_cancelled_after_effect, a_repeated_cancel_during_an_in_flight_submit_keeps_the_cleanup,
+    a_decision_that_wins_the_race_takes_the_authored_late_route, reconcile_on_a_cancelled_uncertain_call_routes_directly_to_authored_cleanup;
+    crates/registry-coordinator/src/deployment.rs a_pinned_package_that_does_not_restore_gives_operator_context;
+    crates/registry-coordinator/tests/authored_project.rs reads_and_evaluations_accept_on_failure_but_mutations_refuse_it,
+    a_failure_route_has_no_call_output_and_names_a_declared_step;
+    crates/registry-coordinator/src/calendar_trigger.rs only_the_reviewed_monthly_cron_subset_is_accepted,
+    a_fold_produces_one_earlier_instant_and_an_exclusive_successor, catch_up_selects_only_the_latest_due_instant_and_counts_every_skipped_one;
+    crates/registry-coordinator/tests/calendar_trigger_authoring.rs a_calendar_trigger_is_checked_explained_and_restored,
+    calendar_admission_is_latest_only_atomic_and_fenced, a_revision_keeps_due_occurrences_unless_its_schedule_changed,
+    an_audit_outage_admits_and_reschedules_nothing;
+    crates/registry-payment-client/tests/http_boundary.rs collection_request_sends_only_authoritative_bill_identity,
+    original_request_receipt_is_a_read_with_the_exact_key_and_body, a_response_for_another_command_or_collection_is_a_protocol_failure,
+    malformed_or_duplicate_payment_evidence_fails_visibly, typed_problem_codes_preserve_authentication_and_uncertainty_semantics,
+    record_receipt_requires_confirmed_exactly_correlated_evidence;
+    crates/registry-coordinator/tests/payment_adapter.rs collection_request_and_recovery_use_the_exact_original_command,
+    ambiguous_mutation_response_holds_until_read_only_recovery_resolves, payment_authentication_failure_is_a_value_free_refusal,
+    payment_completion_settles_only_terminal_exactly_bound_state, disbursement_request_and_recovery_use_the_exact_original_command,
+    uncertain_disbursement_submission_never_becomes_a_fresh_send, provider_confirmation_report_is_one_exact_keyed_command,
+    disbursement_completion_settles_only_terminal_exactly_bound_state;
+    crates/registry-coordinator/tests/service_function_postgres.rs function_worker_retries_unknown_outcomes_and_holds_for_same_command_recovery,
+    an_accepted_function_call_records_the_step_and_its_typed_result, a_declared_refusal_takes_the_workflow_refusal_route,
+    an_authority_refusal_the_interpretation_does_not_recognise_holds_the_run;
+    crates/registry-rstack-dev/src/products.rs coordinator_function_client;
+    clients/typescript/preview/gateway.mjs startPreviewGateway;
+    clients/typescript/preview/function-identity.mjs machineTokenVerifier, coordinatorRun;
+    clients/typescript/preview/host.mjs startFunctionHost, functionHostAuthorizer;
+    clients/typescript/generate-service.ts generatePreviewFunctionBinding;
+    clients/typescript/tests/generate-preview.test.ts; clients/typescript/preview/tests/preview.test.mjs;
+    crates/registry-coordinator/tests/service_function.rs a_call_posts_to_the_bound_function_with_the_function_host_credential,
+    a_refusal_is_handed_to_the_interpretation_and_a_redirect_is_not_followed, the_function_name_is_one_local_identifier,
+    the_bound_function_is_part_of_the_binding_digest, a_service_function_connection_requires_its_own_credential,
+    a_service_function_credential_is_never_a_product_credential, a_host_key_credential_is_sent_as_the_bearer_to_the_bound_function,
+    a_function_connection_names_exactly_one_credential, a_host_key_is_never_a_product_signing_key,
+    a_function_resource_is_compared_after_normalisation, a_function_resource_is_never_a_casework_or_exchange_audience,
+    a_function_resource_is_never_a_scheduling_messaging_or_external_audience, a_function_resource_is_never_the_coordinator_audience,
+    a_taskauthority_refusal_names_the_service_function_remedy, the_same_signing_key_under_another_reference_is_refused_at_startup,
+    the_runtime_routes_a_function_call_with_its_oauth_token_and_frozen_request_id,
+    a_lost_acknowledgement_is_uncertain_and_the_same_request_id_is_sent_again, a_credential_collision_names_the_colliding_member_as_related,
+    a_function_resource_is_compared_with_any_trailing_slash_and_urn_case, a_host_key_is_never_an_evaluation_completion_or_event_key,
+    a_host_key_is_never_a_deployment_key, rotating_the_host_key_keeps_the_binding_and_changing_the_credential_kind_does_not,
+    the_same_host_key_or_jwk_under_another_form_is_refused_at_startup;
+    crates/registry-coordinator/tests/service_function_project.rs a_missing_function_name_is_refused_at_the_operation,
+    only_the_service_function_operation_names_a_function, an_unbound_function_name_is_refused_against_the_runtime_binding,
+    the_workflow_cannot_name_a_destination_or_credential, the_named_function_is_part_of_the_operation_revision,
+    a_function_reply_reaches_its_result_only_through_the_interpret_transform, unresolved_routed_straight_to_a_service_function_is_refused;
+    crates/registry-coordinator/src/http.rs run_caller, inspect;
+    crates/registry-coordinator/tests/standalone_review_postgres.rs
+    an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime,
+    runtime_inspection_refuses_unreadable_retained_review_outputs;
+    crates/registry-casework/tests/review_http.rs supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http. */}
+
+## Operator obligations
+
+Residuals reference these obligations by number. Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
+
+1. **Ensure external-command idempotency**: providers must deduplicate on `Idempotency-Key` and never return `429` after applying a command (do not use `retry-same` otherwise, see [External provider connections](../../reference/coordinator-configuration/#external-provider-connections)).
+2. **Verify provider records before recovering held external commands**: `reconcile` cannot settle them.
+3. **Investigate held Scheduling runs** (expired receipts or ambiguous hold releases) in Scheduling before resolving or cancelling.
+4. **Declare only intended issuer/JWKS addresses** and leave `allowInsecureHttp: true` off outside trusted development paths.
+5. **Pin cross-origin private JWKS** via `jwksSource.uri` or serve them on the issuer origin.
+6. **Grant the BReg profile Proposal `get`** beside Action `start`.
+7. **Run `coordinatorctl` on trusted single-user hosts** with regular token files.
+8. **Run `coordinatorctl test` before promotion** and monitor `attention=true`, `doctor`, and `deployment-status` for `definition-refused` runs (`COORDINATOR-INV-12`).
+9. **Review Transforms as production code** so ambiguous provider answers never map to `accepted`.
+10. **Maintain exact `subjects` lists** on every access profile and update them when service-account subjects rotate.
+11. **Authorise all start inputs in the calling backend** (record, subject, recipient IDs, and input digests).
+12. **Isolate distinct Casework producer identities** into separate Coordinator deployments.
+13. **Pin exact `clientAssertionAudience`** on every connection and drain live runs before upgrades that change binding identity (`COORDINATOR-INV-15`).
+14. **Grant Coordinator only Adapter payment capabilities** (keep BReg bill/instruction grants on Adapter) and inspect unresolved receipts before retrying or cancelling (`COORDINATOR-INV-16`).
+15. **Bind every function host as `type: service-function`**, with a function-only audience/client/key and downstream `Idempotency-Key` forwarding (`COORDINATOR-INV-17`, `RES-29`).
+16. **Retain immutable Helm bundle activation receipts** before deleting the initial activation Job, keeping the Session front closed if evidence does not match ([bundle recovery](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#include-coordinator-in-a-reviewed-service-bundle)).
+17. **Pass only ticket/incident IDs in `operatorReference`** (never personal data or prose), because `audit/v2` writes it in clear (`COORDINATOR-RES-30`).
+18. **Assign `recoveryProfiles` to named human operators**, keeping unattended retention automation out of `deployment.recoveryProfiles` (`COORDINATOR-RES-31`).
+
+{/* Evidence: deploy/stack_operator.py coordinator_activation_evidence; deploy/OPERATIONS.md;
+    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
+## Accepted residuals
+
+### `COORDINATOR-RES-01` to `COORDINATOR-RES-05`: reads and Scheduling
+
+- **`COORDINATOR-RES-01` (newer state on lapsed read)**: retried `read-again` calls observe current state, not historical state. Do not model reads that must freeze an earlier value.
+- **`COORDINATOR-RES-02` (misconfigured read side effects)**: a read endpoint with side effects will retry after lease lapse. Review providers before binding as reads.
+- **`COORDINATOR-RES-03` (exhausted read retries)**: repeated worker failures exhaust attempts/deadline and hold at `attention`. Investigate worker faults.
+- **`COORDINATOR-RES-04` (Scheduling mutations without receipts)**: hold creation, reschedule, and cancel stay held after idempotency expiry (no receipt lookup). Check Scheduling and resolve or cancel.
+- **`COORDINATOR-RES-05` (unkeyed hold release)**: ambiguous hold releases stay uncertain and never replay. Check Scheduling and resolve or cancel.
+
+### `COORDINATOR-RES-06` to `COORDINATOR-RES-11`: external commands and functions
+
+- **`COORDINATOR-RES-06` (provider deduplication trust)**: `retry-same` duplicates effects if the provider ignores `Idempotency-Key` (obligation 1).
+- **`COORDINATOR-RES-07` (no original-result receipt)**: `external.command/v1` and `service.invoke-function/v1` cannot use `reconcile`. Check provider records, then retry or cancel.
+- **`COORDINATOR-RES-08` (Transform trust)**: a buggy Transform mapping an ambiguous reply to `accepted` records an unverified effect (obligation 9).
+- **`COORDINATOR-RES-09` (refusal or 429 after uncertainty)**: holds for operator review rather than routing or retrying. Check provider records and cancel.
+- **`COORDINATOR-RES-10` (503 lease-vs-expiry race)**: a worker recording a 503 after its lease ended can see the job expire (`attention`, `retry-same` refused). Check provider records and cancel.
+- **`COORDINATOR-RES-11` (429 after applied command)**: ends the run `failed` (`external-rate-limited`) even though the effect ran (obligation 1).
+
+### `COORDINATOR-RES-12` to `COORDINATOR-RES-18`: CLI, OIDC, BReg, and Rhai
+
+- **`COORDINATOR-RES-12` (token-file parent dirs)**: Unix `NOFOLLOW` protects only the final path component. Run on trusted single-user hosts (obligation 7).
+- **`COORDINATOR-RES-13` (private declared OIDC)**: declared private issuer/JWKS URIs are trusted (obligation 4, [Token issuer and key endpoints](../#token-issuer-and-key-endpoints)).
+- **`COORDINATOR-RES-14` (plain-HTTP issuer)**: development `allowInsecureHttp: true` permits on-path key substitution (obligation 4).
+- **`COORDINATOR-RES-15` (cross-origin private JWKS)**: refused at startup as an availability limit (obligation 5).
+- **`COORDINATOR-RES-16` (wait commitment key)**: omits BReg connection ID, at most widening an already authorised list query (owner/workflow scope reapplied).
+- **`COORDINATOR-RES-17` (oversized BReg mutation answer)**: stays uncertain for operator recovery.
+- **`COORDINATOR-RES-18` (`smartstring` in dependency graph)**: Rhai declares unused `smartstring` unconditionally while Coordinator uses `compact_str` (tracked via scoped workspace advisory exception).
+
+### `COORDINATOR-RES-20` to `COORDINATOR-RES-32`: starters, holds, functions, and recovery
+
+- **`COORDINATOR-RES-20` (unauthorised start inputs)**: Coordinator and downstream products trust record, subject, and recipient IDs passed by listed backends (obligation 11).
+- **`COORDINATOR-RES-21` (compromised starter credential)**: reaches every workflow and operation its profile is listed on. Scope profiles narrowly.
+- **`COORDINATOR-RES-22` (exact subject match)**: IdP subject rotation blocks starts until `subjects` updates (obligation 10).
+- **`COORDINATOR-RES-23` (advisory consent read)**: consent revoked between a pre-send read and Messaging send is not caught by Coordinator or Messaging.
+- **`COORDINATOR-RES-24` (starter input digest)**: `applicationDigest` in reviewed-notice patterns is a starter trust assumption (obligation 11).
+- **`COORDINATOR-RES-25` (shared Casework producer)**: workflows in one deployment share one Casework producer (`COORDINATOR-INV-11` is structural). Separate deployments to isolate (obligation 12).
+- **`COORDINATOR-RES-26` (held incompatible run)**: `definition-refused` runs refuse `retry-same`, `reconcile`, and `cancel` until a compatible release ends them (obligation 8).
+- **`COORDINATOR-RES-27` (recomputed held finding code)**: `doctor` restores retained snapshots to compute finding codes, so unreadable snapshots fail `doctor`.
+- **`COORDINATOR-RES-28` (cross-deployment function audience)**: Coordinator checks credential collisions within `runtime.yaml` only, not at external products/IdPs (obligation 15).
+- **`COORDINATOR-RES-29` (`external-http` function bypass)**: binding a function host as `external-http` skips `service-function` credential checks (obligation 15).
+- **`COORDINATOR-RES-30` (cleartext `operatorReference`)**: grammar permits short personal IDs that enter `audit/v2` in clear (obligation 17).
+- **`COORDINATOR-RES-31` (grouped recovery authority)**: workflow `recoveryProfiles` bundles `retry-same`/`cancel`/`reconcile`, and `deployment.recoveryProfiles` bundles `retain` with hold releases and recovery attestations (obligation 18).
+- **`COORDINATOR-RES-32` (deferred cancel on unknown call)**: if a downstream receipt expires (for example at Casework), `retry-same` cannot prove absence, and if the original never arrived, `retry-same` may create the request before `onCancel` attempts cleanup (which can race terminal decisions). Inspect downstream records before retrying or cancelling (tested against a simulated Casework adapter).
+
+{/* Evidence: crates/registry-coordinator/src/external_http.rs external-rate-limited;
+    crates/registry-coordinator/src/problem.rs RUN_DEFINITION_INCOMPATIBLE_PROBLEM;
+    crates/registry-coordinator/tests/casework_adapter.rs reconciliation-unavailable;
+    products/coordinator/examples/reviewed-notice/functions.rhai noticeAllowed, applicationDigest. */}
 
 ### COORDINATOR-RES-33: a compromised service can falsely attribute a party request
 
@@ -1816,8 +397,7 @@ Each residual names the condition under which it applies, its consequence, and t
 
 ## Report a vulnerability
 
-Report a suspected vulnerability through the process in
-[Report a vulnerability](../report-a-vulnerability/).
+Report suspected vulnerabilities through [Report a vulnerability](../report-a-vulnerability/).
 
 ## Next
 
@@ -1825,4 +405,3 @@ Report a suspected vulnerability through the process in
 - [Deploy Registry Coordinator](../../operate/coordinator/)
 - [Author a Coordinator workflow](../../configure/coordinator/)
 - [Registry Coordinator configuration reference](../../reference/coordinator-configuration/)
-- [Report a vulnerability](../report-a-vulnerability/)

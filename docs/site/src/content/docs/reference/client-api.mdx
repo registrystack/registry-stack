@@ -14,12 +14,11 @@ standards_referenced:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-For Python, Node.js and Rust applications, [install the native client](#install-a-native-client).
-All three use the same Rust code to send requests, verify responses and report errors.
+For Python, Node.js, and Rust applications, [install the native client](#install-a-native-client).
+All three share one Rust implementation for request validation, response verification, and error classification.
 
-Try [reading and updating contacts](../../tutorials/query-breg-client/) or
-[checking someone's age](../../tutorials/request-evidence-from-an-application/) in your language.
-
+For worked examples, try [reading and updating contacts](../../tutorials/query-breg-client/) or
+[checking someone's age](../../tutorials/request-evidence-from-an-application/).
 For browsers and edge functions, use the Fetch-based [TypeScript client](../typescript-clients/) (`@registrystack/client`).
 
 {/* Evidence: clients/typescript/package.json; crates/registry-stack-client-node/package.json;
@@ -27,20 +26,19 @@ For browsers and edge functions, use the Fetch-based [TypeScript client](../type
 
 ## Install a native client
 
-Use the same version as the service you call.
-For a local project, run `rstack breg --version` or `rstack evidence --version`.
-Replace `<version>` with the number after `bregctl` or `evidencectl`.
+Match the client version to the service you call.
+For a local project, run `rstack breg --version` or `rstack evidence --version` and replace `<version>` with the version number.
 
 <Tabs syncKey="native-client">
 <TabItem label="Python">
 
-In a project with Python 3.11 or later, add the package with uv.
+In a project with Python 3.11 or later, add the package with `uv`.
 
 ```sh
 uv add "registry-stack-client==<version>"
 ```
 
-Import the product you use from `registry_client`.
+Import the product namespaces you use from `registry_client`.
 
 ```python
 from registry_client import breg, evidence
@@ -59,8 +57,7 @@ npm install "@registrystack/client-node@<version>"
 import { breg, evidence } from '@registrystack/client-node';
 ```
 
-For TypeScript, install the Node types for `Buffer` and include `"node"` in
-`compilerOptions.types` in `tsconfig.json`.
+For TypeScript, install `@types/node` and include `"node"` in `compilerOptions.types` in `tsconfig.json`.
 
 ```sh
 npm install --save-dev @types/node
@@ -69,7 +66,8 @@ npm install --save-dev @types/node
 </TabItem>
 <TabItem label="Rust">
 
-Add the product crate from the matching Git tag. For an age check, use the Evidence crate.
+Add the product crate from the matching Git tag.
+For an age check, add the Evidence crate.
 
 ```sh
 cargo add registry-evidence-client --git https://github.com/registrystack/registry-stack --tag "v<version>"
@@ -79,8 +77,8 @@ cargo add registry-evidence-client --git https://github.com/registrystack/regist
 use registry_evidence_client::EvidenceClient;
 ```
 
-For a register, use `registry-breg-client`. For several products, you can add the
-`registry-stack-client` crate and [import each product by name](#one-import-one-namespace-per-product).
+For a register, use `registry-breg-client`.
+For several products, add `registry-stack-client` and [import each product by name](#one-import-one-namespace-per-product).
 
 </TabItem>
 </Tabs>
@@ -89,36 +87,20 @@ For a register, use `registry-breg-client`. For several products, you can add th
     crates/registry-stack-client-py/README.md, crates/registry-stack-client/Cargo.toml,
     release/scripts/assemble-registry-client-wheel.py. */}
 
-## Availability and compatibility
+## Compatibility and namespaces
 
-Registry Stack releases are pre-1.0 (`v0.x`). Keep a client on the same Registry Stack release as the
-deployment it calls unless a release note states a wider compatibility range.
+Registry Stack releases are pre-1.0 (`v0.x`).
+Keep each client on the same release as the service it calls unless a release note widens that range.
 
-The native packages are published beginning with Registry Stack v0.26.1. For versions v0.26.1
-through v0.48.x, the Node package used the name `@registrystack/client`. Starting with v0.49.0,
-the native Node package is `@registrystack/client-node` and `@registrystack/client` is the
-browser and edge package. Releases through v0.26.0
-carry no Base Registry Engine (BReg) client package and no unified package; they distribute one standalone
-package per product instead. The `casework` namespace is present in those same unified packages
-beginning with Registry Stack v0.30.0<DocsetProduct product="registry-messaging">; the `messaging` namespace is present
-beginning with Registry Stack v0.38.0</DocsetProduct>; the `scheduling` namespace is present
-beginning with Registry Stack v0.40.0. The `coordinator` namespace is selected
-from v0.44.0. Published v0.43.0 packages have no Coordinator namespace. Runtime
-binary and image availability are separate release prerequisites: the binaries ship from v0.44.0
-and the image ships from v0.52.0.
-Python requires version 3.11 or later and the wheels use the
-Python 3.11 stable ABI (`abi3-py311`), so a later Python imports the same file. Node requires version 24.11
-or later. Both packages select a native build for Linux amd64 with glibc, Linux arm64 with glibc, or
-macOS arm64, and require glibc 2.17 or newer on Linux. The version-specific GitHub Release retains
-the exact wheel and npm tarballs for an offline install.
+- Python wheels require Python 3.11 or later (`abi3-py311`).
+- `@registrystack/client-node` requires Node.js 24.11 or later.
+- Both publish prebuilt binaries for Linux amd64 (glibc 2.17+), Linux arm64 (glibc 2.17+), and macOS arm64, with wheels and npm tarballs attached to each GitHub Release for offline installs.
+- Rust crates set `publish = false` and stay source-only in the Git repository.
 
-The Rust crates have `publish = false`, stay source-only in the Registry Stack workspace, and are
-not published to crates.io.
+### One import, one namespace per product
 
-## One import, one namespace per product
-
-The seven-product imports below target v0.44.0 and later packages, which carry Coordinator.
-For published v0.43.0, omit `coordinator`; do not infer availability from source.
+Import only the namespaces your application calls.
+Nothing crosses a namespace, and a Discovery selection grants no authority.
 
 <DocsetProduct product="registry-messaging">
 
@@ -154,50 +136,41 @@ use registry_stack_client::{breg, casework, discovery, evidence, scheduling};
 
 <DocsetProduct product="registry-coordinator">
 
-The v0.44.0 source exports `registry_stack_client::coordinator`,
-`registry_client.coordinator`, and `@registrystack/client-node/coordinator` (also
-available as the Node root's `coordinator` export). Construct
-`coordinator.CoordinatorClient(base_url)` in Python or
-`new coordinator.CoordinatorClient({ baseUrl })` in Node. Each operation takes
-its own authorised bearer token. `workflow` reads the active workflow revision;
-`start` admits an exact revision and input under a stable caller key; `status`
-and `inspect` read persisted progress. See the
-[Coordinator HTTP reference](../apis/registry-coordinator/) and
-[candidate evaluation tutorial](../../tutorials/review-an-application-and-send-a-notice/).
-Coordinator remains optional for direct BReg and Casework applications.
+Construct `coordinator.CoordinatorClient(base_url)` in Python or `new coordinator.CoordinatorClient({ baseUrl })` in Node.js.
+Each operation takes a bearer token: `workflow` reads the active workflow revision, `start` admits an exact revision and input under a caller key, and `status` and `inspect` read durable progress.
+See the [Coordinator API](../apis/registry-coordinator/) and [Coordinator tutorial](../../tutorials/review-an-application-and-send-a-notice/).
 
 </DocsetProduct>
 
 <DocsetProduct product="registry-documents">
 
-The unified packages carry no Registry Document Store namespace. Its client is the
-`registry-documents-client` Rust crate, with no Node.js or Python binding. The
-[Document Store API operations](../apis/documents/) reference describes the routes it reaches.
+The unified packages do not include Registry Document Store.
+Use the `registry-documents-client` Rust crate or the [Document Store API operations](../apis/documents/) directly.
 
 {/* Evidence: products/documents/AGENTS.md, client binding rule. */}
 
 </DocsetProduct>
 
-Import only the namespaces an application uses. Nothing crosses a namespace, and a Discovery
-selection is inert metadata that grants no access.
-
 {/* Evidence: crates/registry-stack-client-node/index.d.ts,
-    crates/registry-stack-client-py/python/registry_client/__init__.py,
+    `crates/registry-stack-client-py/python/registry_client/__init__.py`,
     crates/registry-stack-client/src/lib.rs */}
 
-## Shared protocol and authentication
+## Shared rules across clients
 
-The [HTTP problem and recovery contract](../errors/)
-defines the common fields, bodyless Casework result states, Scheduling concealment,
-meaningful Retry-After intervals and portable idempotency guidance. BReg keeps
-`limit`/`cursor`, as do Casework, Scheduling and Coordinator.
+The [errors and status codes reference](../errors/) defines the shared RFC 9457 problem envelope, response exceptions, and idempotency bounds.
+Use `from registry_client.auth import PrivateKeyJwt` in Python for a product-neutral token provider (also aliased at `breg.PrivateKeyJwt`).
+Construct one token provider per audience and scope set, because no bearer token grants access across products.
+See [token profiles by service](../../configure/request-an-access-token/#token-profile-each-service-accepts) for accepted claims and lifetimes.
 
-Use Python `from registry_client.auth import PrivateKeyJwt` for a product-neutral
-provider. The compatibility `breg.PrivateKeyJwt` is the same native class. Construct
-one provider per resource/audience and scope set; one OAuth registration may request
-separate tokens, and no bearer token grants universal product access. The
-[per-resource profile](../../configure/request-an-access-token/#token-profile-each-service-accepts)
-records token type, algorithms, actor rules, lifetime and network policy.
+- Rust methods that perform network I/O are `async`.
+- Python uses Rust names in `snake_case`, takes options as keyword arguments, and is synchronous (releasing the GIL during I/O on a private Tokio runtime).
+- Node.js uses `camelCase`, takes read options as one object, and returns promises for network calls.
+- Reads return native types (`dict`, `list`, `bytes` in Python, and plain objects, arrays, `Buffer` in Node.js).
+- Timeouts use seconds in Python and milliseconds in Node.js.
+- `trusted_root_certificates` takes a PEM `bytes` bundle in Python. `trustedRootCertificates` takes a PEM string in Node.js, except in Discovery where it takes a `Buffer`.
+- Base URLs may carry a path prefix and require HTTPS except on loopback HTTP. Credentials, query strings, fragments, and empty path segments are refused.
+- Clients never follow redirects, read ambient proxy variables, fetch external schemas, or auto-paginate.
+  Profile-driven Evidence methods (`request`, `prepare_progressive`, `contracts_candidate`, and `refresh_metadata`) are the only exception: they fetch service discovery metadata, JWKS for discovery trust profiles, and published definitions when configured.
 
 {/* Evidence: crates/registry-platform-httpsec/src/server.rs, ProblemBody;
     crates/registry-breg/src/auth.rs, allowed_typ;
@@ -206,45 +179,12 @@ records token type, algorithms, actor rules, lifetime and network policy.
     crates/registry-casework-client/src/accepted.rs;
     crates/registry-casework-client-py/tests/python/test_construction.py */}
 
-## What every client shares
-
-The naming convention is fixed across the bindings:
-
-- Rust methods that perform an exchange are asynchronous.
-- Python uses the Rust method and option names in snake case, takes options as keyword arguments,
-  and is synchronous. Each method releases the global interpreter lock while a private Tokio runtime
-  performs the exchange, so other Python threads keep running. Nothing here crosses into `asyncio`.
-- Node uses the camel case form, takes read options as one object, and returns a promise from every
-  method that performs an exchange. A method that performs none returns its value directly.
-- Reads return language-native values: dicts, lists, and `bytes` in Python; plain objects, arrays,
-  and `Buffer` in Node. No wrapper type is needed to read a result.
-- Timeouts are seconds in Python and milliseconds in Node. `trusted_root_certificates` accepts a PEM
-  bundle as `bytes` in Python; `trustedRootCertificates` accepts it as a string in Node, except in
-  the Discovery namespace, where it is a `Buffer`.
-
-A method that sends an already-prepared request performs at most one service exchange, except for
-the [same-key retry](#unknown-outcomes-and-the-same-key-retry) of a keyed mutation. A configured
-private-key-JWT provider can make a separate token-endpoint exchange when it needs to acquire or
-refresh a bearer. No client follows redirects, reads ambient proxy configuration, fetches referenced
-schemas, or advances pagination on its own, and none retries any other exchange.
-
-The Evidence client's profile-driven methods are the exception. `request`, `prepare_progressive`
-and `contracts_candidate` reuse an unexpired service snapshot. `refresh_metadata` refreshes it
-even before expiry. A refresh can fetch protected-resource metadata, authorization-server
-metadata and, for `https-discovery` and `local-loopback-discovery`, the service JWKS.
-The definitions catalogue is separate. `contracts_candidate` fetches it for review.
-`request` and `prepare_progressive` fetch it when the profile uses `published` contracts.
-
-Base URLs may carry a deployment prefix. HTTPS is required except for loopback HTTP, and the URL
-cannot contain credentials, a query, a fragment, or ambiguous empty path segments.
-
 ### Deployment peer policy
 
-Every binding accepts development peers by default. For a production runtime, pass
-`PeerPolicy::RefuseDevelopmentPeer` in Rust, `refuseDevelopmentPeer: true` in Node and TypeScript,
-or `refuse_development_peer=True` in Python. A response carrying `Registry-Posture: development`
-then raises a development-peer error. Only TypeScript exposes the mark on a successful answer as
-`answer.developmentPeer`. Node and Python omit the mark from successful answers.
+Every binding accepts development peers by default.
+For production, set `PeerPolicy::RefuseDevelopmentPeer` in Rust, `refuseDevelopmentPeer: true` in Node.js and TypeScript, or `refuse_development_peer=True` in Python.
+Responses carrying `Registry-Posture: development` then fail with a development-peer error.
+Only TypeScript exposes `answer.developmentPeer` on successful answers.
 
 {/* Evidence: crates/registry-breg-client/src/config.rs, BaseRegistryClientConfig;
     crates/registry-breg-client/src/transport.rs, DevelopmentPeer;
@@ -255,74 +195,45 @@ then raises a development-peer error. Only TypeScript exposes the mark on a succ
 
 ### Unknown outcomes and the same-key retry
 
-A 5xx answer may follow a commit. A BReg, Casework<DocsetProduct product="registry-messaging">, Messaging,</DocsetProduct>
-or Scheduling mutation that carries an idempotency key has an unknown outcome after every 5xx answer,
-after a timeout or a broken exchange once the request was sent, and after a protocol failure: a 3xx
-answer, or an answer that is oversized, cannot be parsed, or does not meet the contract. Its outcome
-is known after a refusal before sending, a connection that was never established (a connect timeout
-or a TLS failure included), and every typed 4xx refusal, such as a `429` limit or an idempotency
-conflict. A credential the BReg token provider could not supply is known too: the client acquires it
-once, before the first send. BReg's `410 idempotency.expired` is a known refusal as well: the first
-attempt committed, and only its held response is gone.
+A keyed mutation on Base Registry Engine (BReg), Casework<DocsetProduct product="registry-messaging">, Messaging,</DocsetProduct> or Scheduling has an unknown outcome after:
 
-Two typed BReg 500 failures are known outcomes too: `action.handler-failed` and
-`statistical-dataset.domain-violation`. The engine returns them only with the attempt rolled back,
-and the same request fails the same way, so the client never resends them. Every other 5xx answer
-stays unknown.
+- any `5xx` response, except BReg's `500 action.handler-failed` and `500 statistical-dataset.domain-violation` (both roll back before returning),
+- a timeout or broken connection after sending the request, or
+- a protocol failure (`3xx`, oversized, malformed, or contract-violating response).
 
-{/* Evidence: crates/registry-breg/src/mutation/action.rs, execute_immediate_action_after_attempt;
-    crates/registry-breg/src/postgres/statistics.rs, map_statistics_error;
-    crates/registry-breg-client/src/error.rs, fails_before_commit, is_outcome_unknown, and
-    IdempotencyExpired; crates/registry-breg-client/src/client.rs, send_keyed;
-    crates/registry-platform-httputil/src/client/outbound.rs, send_failure_kind;
-    crates/registry-breg/src/idempotency.rs, lock_and_load() */}
+Outcomes are known after local input or configuration errors, failed connections before send (including TLS and connect timeouts), token acquisition failures, and typed `4xx` refusals (including `410 idempotency.expired`, which means the original write committed and its receipt aged out).
 
-The client resends the identical request, with the same key, headers, and body bytes, after a 5xx
-answer with an unknown outcome, a timeout, or a broken exchange: at most twice by default, waiting 250 ms and then 500 ms, or
-the service's `Retry-After` when that is longer and at most 5 seconds. A longer requested wait, or a
-`Retry-After` that is not one delta-seconds value, ends the retries. A protocol failure is resent
-only when its answer carried a 5xx status, and nothing is resent after a 4xx status line, even when
-the rest of that answer could not be read. Each attempt has the full request timeout. Reads, and
-operations that carry no idempotency key, are never resent.
+By default, native clients resend the exact request (same key, headers, and body) up to twice on a `5xx` unknown outcome, timeout, broken exchange, or `5xx` protocol failure.
+Waits are 250 ms then 500 ms, or the server's delta-seconds `Retry-After` if longer and at most 5 seconds.
+A longer or non-numeric `Retry-After` stops retries.
+Each attempt gets the full request timeout.
+Configure the count (0 to 2) with `with_maximum_mutation_retries` in Rust, `maximum_mutation_retries` in Python, or `maximumMutationRetries` in Node.js.
+Check the outcome classification with `is_outcome_unknown()` (Rust), `outcome_unknown` (Python), or `outcomeUnknown` (Node.js).
 
-In Rust, `is_outcome_unknown()` on the client error reports the classification, and
-`with_maximum_mutation_retries` on the client configuration sets the count from 0, which sends once, to
-2. The Python and Node clients run the Rust client and apply the same rule. Python takes the count
-as the `maximum_mutation_retries` constructor keyword and Node as the `maximumMutationRetries` config member;
-a value outside 0 to 2 is a `configuration` error. The Python error's `outcome_unknown` attribute and
-the Node error's `outcomeUnknown` property report the classification as a boolean.
+Reads and unkeyed mutations are never resent.
+Specifically:
 
-When the returned error still has an unknown outcome, the safe recovery is the same request with the
-same key, sent within the service's receipt horizon: the service replays or settles it. A new key can
-apply the mutation twice. A refusal that answers a resend does not prove the earlier attempt left no
-effect, so the client returns the earlier unknown-outcome error instead of that refusal.
-
-The receipt horizon is how long a service holds a key's first answer: BReg's
-`retention.receiptRetentionDays`, 7 days by default<DocsetProduct product="registry-messaging">,
-Messaging's `retention.receiptRetentionDays`,</DocsetProduct> and Scheduling's
-`retention.receiptRetentionDays`. Every service answers a spent key by one rule: a different request
-under it is an idempotency conflict, `409 idempotency.key-reused`, whatever the key's age. Past the
-horizon the same request is refused with `410 idempotency.expired` and the key stays spent. In BReg
-that `410` means the first attempt committed: read the record or its history rather than sending
-the write again under a new key. In Casework it means an earlier attempt under the key committed and
-retention erased only its stored response: reconcile by reading the review request, task, or
-Directory before choosing a new key.<DocsetProduct product="registry-messaging"> In Messaging, once retention deletes
-the message record after `retention.recordRetentionDays`, the request hash goes with it and any request under
-the key is refused with `410`.</DocsetProduct>
+- **Scheduling** resends hold create, appointment create, reschedule, and cancel. Hold release carries no key and is never resent.
+- **Casework** resends keyed task and Directory mutations (`mutation_class()` is `Ambiguous` when `is_outcome_unknown()` is true, and `503` waits 5 seconds for `Retry-After: 5`). Producer review request create and cancel, grant revocation, and previews are never resent.
+- **Recovery after exhausted retries:** resend the identical request with the same key within the service's receipt retention window (`retention.receiptRetentionDays`). Never generate a fresh key for an unknown outcome, because a fresh key can apply the write twice. If a later resend is refused, the client preserves the earlier unknown-outcome error. Past receipt retention (`410 idempotency.expired`), reconcile by reading the target resource rather than retrying with a new key.
 
 {/* Evidence: crates/registry-platform-httputil/src/client/retry.rs, retry_keyed_mutation,
     classify_keyed_attempt, RetryAfter,
     DEFAULT_MUTATION_RETRIES, MAXIMUM_MUTATION_RETRIES, MAXIMUM_MUTATION_RETRY_AFTER_SECONDS;
+    crates/registry-breg/src/mutation/action.rs, execute_immediate_action_after_attempt;
+    crates/registry-breg/src/postgres/statistics.rs, map_statistics_error;
     crates/registry-breg/src/idempotency.rs, IdempotencyPolicy and lock_and_load;
     crates/registry-scheduling-core/src/problem.rs, IdempotencyExpired and IdempotencyKeyReused;
-    crates/registry-casework/src/http.rs, IdempotencyKeyReused;
-    crates/registry-breg-client/src/error.rs, is_outcome_unknown;
+    crates/registry-casework/src/http.rs, IdempotencyKeyReused, Retry-After on 503;
+    crates/registry-breg-client/src/error.rs, fails_before_commit, is_outcome_unknown, IdempotencyExpired;
     crates/registry-breg-client/src/config.rs, with_maximum_mutation_retries;
     crates/registry-breg-client/tests/mutation_retry.rs;
     crates/registry-breg-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
-    crates/registry-breg-client-node/__test__/mutation-retry.test.js;
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, maximum_mutation_retries,
-    outcome_unknown; crates/registry-breg-client-py/tests/python/test_mutation_retry.py */}
+    `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, maximum_mutation_retries, outcome_unknown;
+    crates/registry-scheduling-client/src/error.rs, is_outcome_unknown;
+    crates/registry-casework-client/src/error.rs, is_outcome_unknown, resend_may_settle, mutation_class;
+    crates/registry-casework-client/src/client.rs, send_keyed_json, send_keyed_empty, create_or_recover_review_request, cancel_review_request;
+    crates/registry-platform-httputil/src/client/outbound.rs, send_failure_kind. */}
 
 <DocsetProduct product="registry-messaging">
 
@@ -337,36 +248,11 @@ the key is refused with `410`.</DocsetProduct>
 
 </DocsetProduct>
 
-In Scheduling, the keyed commands are hold, appointment create, reschedule, and cancel. Releasing a
-hold carries no key and is never resent.
-
-{/* Evidence: crates/registry-scheduling-client/src/error.rs, is_outcome_unknown;
-    crates/registry-scheduling-client/tests/mutation_retry.rs;
-    crates/registry-scheduling-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
-    crates/registry-scheduling-client-py/tests/python/test_mutation_retry.py */}
-
-In Casework, every keyed review-task and Directory mutation is resent, and the error's
-`mutation_class()` is `Ambiguous` exactly when `is_outcome_unknown()` holds. Review request create
-and cancel carry a key but go through the review client's single exchange and are never resent.
-Grant revocation and the caseload and clock previews carry no key and are never resent either.
-Casework answers every 503 with `Retry-After: 5`, so a resend after one waits 5 seconds.
-
-{/* Evidence: crates/registry-casework-client/src/error.rs, is_outcome_unknown, resend_may_settle,
-    mutation_class; crates/registry-casework-client/src/client.rs, send_keyed_json,
-    send_keyed_empty, create_or_recover_review_request, cancel_review_request;
-    crates/registry-casework/src/http.rs, Retry-After on 503;
-    crates/registry-casework/src/problem.rs, IdempotencyExpired;
-    crates/registry-casework-client/tests/mutation_retry.rs;
-    crates/registry-casework-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
-    crates/registry-casework-client-node/__test__/mutation-retry.test.js;
-    crates/registry-casework-client-py/tests/python/test_mutation_retry.py */}
-
 ## Registry Discovery
 
-The Discovery client searches a published index, resolves a requirement to Evidence Types, and
-records an inert exact selection. It is not a trust broker: a selection carries catalogue metadata and
-proves nothing about origin authenticity, catalogue currentness, authorisation, or adopter trust.
-Endpoint trust and the call that follows stay with the relying application.
+The Discovery client queries a public index and persists inert selections.
+A selection carries catalogue metadata only and proves nothing about origin authenticity, currentness, or authorisation.
+Endpoint trust stays with your application.
 
 ### Construct a Discovery client
 
@@ -403,88 +289,58 @@ const client = new discovery.DiscoveryClient({
 });
 ```
 
-Node also accepts the base URL as a bare string. The client sends no credentials: a Discovery index
-is public by construction, so there is no authorisation option to set.
-
-`DiscoveryClientConfig` provides `with_attempt_timeout`, `with_connect_timeout`,
-`with_maximum_response_bytes`, and `with_trusted_root_certificates`.
+Node.js also accepts the base URL as a bare string.
+Discovery is public and sends no credentials.
+`DiscoveryClientConfig` also offers `with_attempt_timeout`, `with_connect_timeout`, `with_maximum_response_bytes`, and `with_trusted_root_certificates`.
 
 ### Discovery operations
 
-| Operation | Rust | Python | Node |
-| --- | --- | --- | --- |
-| Resolve a requirement to Evidence Types | `resolve_evidence_types` | `resolve_evidence_types` | `resolveEvidenceTypes` |
-| Search the catalogue | `search_services` | `search_services` | `searchServices` |
-| Search Evidence services | `search_evidence_services` | `search_evidence_services` | `searchEvidenceServices` |
-
-The operations above contact the index. You can make the selections below offline.
+| Operation | Rust and Python | Node.js |
+| --- | --- | --- |
+| Resolve a requirement to Evidence Types | `resolve_evidence_types` | `resolveEvidenceTypes` |
+| Search the catalogue | `search_services` | `searchServices` |
+| Search Evidence services | `search_evidence_services` | `searchEvidenceServices` |
 
 ### Selections
 
-A search returns `ServiceSearchResponse`, holding a `catalog_revision` and the matched
-`ServiceRecord` items. Selecting turns exactly one record into a selection bound to the capability
-that matched it.
+A search returns `ServiceSearchResponse` with `catalog_revision` and `ServiceRecord` items.
+Turn one matched record into an inert selection offline:
 
-| Selection | Rust | Python and Node |
+| Selection | Rust (`ServiceSearchSelectionExt` / `EvidenceTypeResolveSelectionExt`) | Python and Node.js |
 | --- | --- | --- |
-| One record by identifier and capability | `response.select_exact(request)` | `select_exact` and `selectExact` |
-| One Registry Evidence service | `response.select_evidence(request)` | `select_evidence_service` and `selectEvidenceService` |
-| One Evidence Type mapping alternative | `response.select_alternative(id)` | `select_evidence_alternative` and `selectEvidenceAlternative` |
+| One record by identifier and capability | `response.select_exact(request)` | `select_exact` / `selectExact` |
+| One Registry Evidence service | `response.select_evidence(request)` | `select_evidence_service` / `selectEvidenceService` |
+| One Evidence Type mapping alternative | `response.select_alternative(id)` | `select_evidence_alternative` / `selectEvidenceAlternative` |
 
-Rust supplies the selections as extension traits on the response, `ServiceSearchSelectionExt` and
-`EvidenceTypeResolveSelectionExt`. In Python and Node.js, use the client methods or call the module functions on a saved response.
+Manage persisted selections locally with three functions (Rust prefixes each with `*_service_selection*`):
 
-Three local operations act on a stored selection in Python and Node:
-
-- `validate_selection_structure` and `validateSelectionStructure` check closed shape and capability
-  binding, and nothing else. Structural validation grants no trust.
-- `accept_selection` and `acceptSelection` apply an adopter-owned local policy callback and return
-  an `AcceptedServiceSelection` carrying `endpoint_url` or `endpointUrl`. A callback that returns
-  false raises kind `local-acceptance-refused`.
-- `renew_unchanged_selection` and `renewUnchangedSelection` return a freshly reselected service only
-  when its trust-relevant semantics are unchanged, and raise kind `selection-changed` otherwise. The
-  current selection must come from a new online lookup.
-
-Rust names the same three `validate_service_selection_structure`, `accept_service_selection`, and
-`renew_unchanged_service_selection`.
+- `validate_selection_structure` / `validateSelectionStructure` checks closed shape and capability binding without granting trust.
+- `accept_selection` / `acceptSelection` runs your local policy callback and returns `AcceptedServiceSelection` (`endpoint_url` / `endpointUrl`), or raises `local-acceptance-refused`.
+- `renew_unchanged_selection` / `renewUnchangedSelection` confirms a fresh online lookup did not change trust-relevant semantics, or raises `selection-changed`.
 
 ### Discovery error contract
 
-Python raises `discovery.DiscoveryClientError` and Node throws the same named class. Both carry
-`kind` plus `status`, `problem`, and the transport subcategory (`transport_kind` in Python,
-`transportKind` in Node) when the failure carries them. `kind` is one of `configuration`, `query`,
-`no-matching-service`, `ambiguous-selection`, `no-matching-alternative`, `ambiguous-alternative`,
-`capability-mismatch`, `local-acceptance-refused`, `selection-changed`, `transport`, `problem`,
-`protocol`, and `client`. Rust returns the matching `DiscoveryClientError` variants.
+Failures raise `discovery.DiscoveryClientError` with `kind` (`configuration`, `query`, `no-matching-service`, `ambiguous-selection`, `no-matching-alternative`, `ambiguous-alternative`, `capability-mismatch`, `local-acceptance-refused`, `selection-changed`, `transport`, `problem`, `protocol`, or `client`) plus optional `status`, `problem`, `code`, `problemType` / `problem_type`, `traceId` / `trace_id`, and `transportKind` / `transport_kind`.
 
-For kind `problem`, a problem the client knows sets `problem` to `invalid-request`, `not-found`,
-`result-bound-exceeded`, or `unavailable`, and `code` to that problem's code. A problem the client
-does not recognise, either a newer type or a known type with a newer code, leaves `problem` unset
-and carries its type (`problemType` in Node, `problem_type` in Python) and, when the server
-supplied one, its `code`. In Rust, read the `problem_type` and optional `code` fields of
-`DiscoveryClientError::UnrecognizedProblem`. The TypeScript client's `RegistryError.code` is
-the response's `code` member, so it stays unset for a Discovery problem body that carries no code.
+Known `problem` values are `invalid-request`, `not-found`, `result-bound-exceeded`, and `unavailable`.
+Unfamiliar Discovery problems leave `problem` unset and expose `problemType` and optional `code` explicitly (`DiscoveryClientError::UnrecognizedProblem` in Rust).
+Default error formatting omits unfamiliar identifiers.
 
 {/* Evidence: crates/registry-stack-client-node/discovery/client.d.ts,
-    crates/registry-discovery-client-py/python/registry_discovery_client/__init__.pyi,
+    `crates/registry-discovery-client-py/python/registry_discovery_client/__init__.pyi`,
     crates/registry-discovery-client/src/client.rs,
     crates/registry-discovery-client/src/selection.rs,
     crates/registry-discovery-client/src/error.rs, UnrecognizedProblem */}
 
 ## Registry Evidence
 
-The Evidence client requests minimum-disclosure assertions over the public Evidence HTTP contract
-and verifies every response. Verification is the point of the client: a client built directly with
-`EvidenceClientConfig::new`, or read `from_profile` with the `pinned-jwks` trust profile, verifies
-against only a key set the caller pinned out of band; the deployment's own published key set is
-never fetched to judge a response it also produced. A profile using the default `https-discovery`
-trust (or `local-loopback-discovery`) instead fetches that published key set itself before verifying
-against it.
+The Evidence client requests minimum-disclosure assertions and verifies every response.
+Direct construction (`EvidenceClientConfig::new`) and `from_profile` with `pinned-jwks` verify only against keys pinned out of band.
+Profiles using `https-discovery` (the default) or `local-loopback-discovery` fetch the deployment's published JWKS before verifying.
 
 ### Construct an Evidence client
 
-`trusted_jwks` and `revoked_key_ids` are mandatory trust inputs pinned out of band. A key set or
-revoked-key list the verifier could never use is refused at construction.
+`trusted_jwks` and `revoked_key_ids` are mandatory trust inputs checked at construction.
 
 ```rust
 use std::sync::Arc;
@@ -527,55 +383,36 @@ const client = new evidence.EvidenceClient({
 });
 ```
 
-`maximumResponseBytes` and `maximum_response_bytes` bound the signed response `send` reads.
-`maxMetadataBytes` and `max_metadata_bytes` bound the documents `discover` and `fetch_jwks` read,
-which are neither signed nor verified, and are a separate decision. `user_agent` and `userAgent`
-replace the default; `trusted_root_certificates` and `trustedRootCertificates` add trust roots for
-the deployment.
+`maximumResponseBytes` / `maximum_response_bytes` bounds signed responses from `send`.
+`maxMetadataBytes` / `max_metadata_bytes` bounds unsigned metadata documents from `discover` and `fetch_jwks`.
+Both bindings also accept `user_agent` / `userAgent` and `trusted_root_certificates` / `trustedRootCertificates`.
 
 ### Token configurations
 
-`token` names exactly one credential source. A configuration naming two is refused, so merging two
-authentication settings cannot silently pick one. The two bindings spell the choice differently, and
-this is the one place in the package where they do:
+`token` names one credential source.
+Passing two sources is refused with kind `configuration`.
 
-| Source | Python | Node |
+| Source | Python | Node.js |
 | --- | --- | --- |
-| A fixed bearer, sent unchanged | the bearer as a plain string | `{ static: token }` |
-| A private-key-JWT client-credentials exchange | `{"private_key_jwt": {...}}` | `{ privateKeyJwt: {...} }` |
+| Fixed bearer token | plain string | `{ static: token }` |
+| Private-key JWT client credentials | `{"private_key_jwt": {...}}` | `{ privateKeyJwt: {...} }` |
 
-A Python `token` that is neither a string nor an object carrying exactly the one key
-`private_key_jwt` is refused at construction with kind `configuration`. Note that this differs from
-the `authorization` option of the BReg namespace, which names the static case explicitly
-in both languages.
+Unlike Evidence's `token`, the BReg namespace's `authorization` option spells the static form explicitly (`{"static": token}`) in both languages.
 
-The private-key-JWT configuration requires `token_endpoint`, `client_id`, `client_key`, and
-`audience` (Node: `tokenEndpoint`, `clientId`, `clientKey`, `audience`). `audience` is the
-authorization server's issuer identifier, exactly as its metadata publishes it: the client
-assertion's only audience (RFC 10070 section 4). It has no default, and the assertion carries
-`typ: client-authentication+jwt`. Its optional members in Python are `resource`, `scopes`,
-`assertion_lifetime_seconds`, `refresh_margin_seconds`, `attempt_timeout_seconds`,
-`connect_timeout_seconds`, and `user_agent`. Node takes the same seven
-in camel case, with `attemptTimeoutMilliseconds` and `connectTimeoutMilliseconds` for the timeouts, and adds string-valued
-`trustedRootCertificates` for the token endpoint. Python has no nested trust anchor for the token
-endpoint: its top-level `trusted_root_certificates` crosses as genuine `bytes` and the nested
-configuration crosses as JSON, which carries no byte values. `client_key` holds the private half; it
-stays in the process and reaches nothing but the token endpoint. Rust passes an
-`Arc<dyn TokenProvider>` instead, and can implement a custom provider.
+Private-key JWT requires `token_endpoint`, `client_id`, `client_key`, and `audience` (`camelCase` in Node.js).
+Set `audience` to the authorization server's exact issuer identifier (RFC 10070 section 4, `typ: client-authentication+jwt`).
+Optional keys are `resource`, `scopes`, `assertion_lifetime_seconds`, `refresh_margin_seconds`, `attempt_timeout_seconds`, `connect_timeout_seconds`, and `user_agent` (`camelCase` and `*Milliseconds` in Node.js).
+Node.js also accepts string `trustedRootCertificates` for the token endpoint.
+Python relies on the client's top-level `trusted_root_certificates` because the nested config crosses as JSON.
+`client_key` stays in-process and goes only to the token endpoint.
+Rust accepts `Arc<dyn TokenProvider>` for built-in or custom providers.
 
-The built-in exchange sends `grant_type`, `client_id`, `client_assertion_type`, and
-`client_assertion`, adds `scope` when `scopes` is set, and adds the RFC 8707 `resource` when
-`resource` is set. It sends no other form member. Use a pre-acquired short-lived static bearer when
-an issuer requires one.
+The built-in exchange sends only `grant_type`, `client_id`, `client_assertion_type`, `client_assertion`, and optional `scope` and RFC 8707 `resource`.
 
 ### Read a client from a profile
 
-[Create a client profile](../../tutorials/request-evidence-from-an-application/#create-the-client-profile)
-for your deployed service. The owner-only file `age-check-client.json` names the service URL,
-trust settings, contracts and credentials. Keep the private key separate.
-
-With `pinned-jwks`, the client reads the public keys from a file you reviewed.
-With `https-discovery` (the default) or `local-loopback-discovery`, it fetches the service's published keys.
+[Create a client profile](../../tutorials/request-evidence-from-an-application/#create-the-client-profile) for your deployed service.
+Keep the private key separate from the owner-only profile file.
 
 ```python
 from registry_client.evidence import EvidenceClient
@@ -589,8 +426,6 @@ import { evidence } from '@registrystack/client-node';
 const client = evidence.EvidenceClient.fromProfile('age-check-client.json', undefined, true);
 ```
 
-For Rust, use the `registry-evidence-client` crate from the matching release tag.
-
 ```rust
 use registry_evidence_client::{EvidenceClient, PeerPolicy};
 
@@ -600,75 +435,48 @@ let client = EvidenceClient::from_profile_path(
 )?;
 ```
 
-In Python and Node, you can pass a private JWK from a secret manager as the second argument.
+Python and Node.js accept a private JWK from a secret manager as the second argument.
 Errors redact profile paths and file-backed secrets.
+Node.js and Python profile factories accept development peers by default, so pass `true` (third argument in Node.js) or `refuse_development_peer=True` (Python) in production.
+Rust offers `from_profile`, `from_profile_with_key`, `from_profile_with_authorization`, and `*_path*` counterparts taking an explicit `PeerPolicy` (the transitional `_without_peer_policy` variants refuse development peers).
 
-If you replace the pinned key file at the same path, reload the keys on each running client.
-Use `client.refresh_metadata()` in Python, `await client.refreshMetadata()` in Node or
-`client.refresh_metadata().await?` in Rust.
-
-If the refresh fails, stop sending requests until it succeeds. The client may still have the
-previous keys cached. If you change a path or another profile setting, create a client from
-the updated profile.
-
-The Rust entry points for a decoded profile are `EvidenceClient::from_profile`,
-`EvidenceClient::from_profile_with_key`, and `EvidenceClient::from_profile_with_authorization`.
-Their file-based counterparts are `EvidenceClient::from_profile_path`,
-`EvidenceClient::from_profile_path_with_key`, and
-`EvidenceClient::from_profile_path_with_authorization`. Each takes the peer policy you
-choose. The transitional `_without_peer_policy` variants use `RefuseDevelopmentPeer`.
-The Node and Python profile factories accept development peers by default.
-The examples above refuse them with the third argument in Node and `refuse_development_peer=True` in Python.
+After replacing a pinned key file at the same path, reload keys on each running client with `refresh_metadata()` / `refreshMetadata()`.
+If refresh fails, stop sending requests until it succeeds because the client may still cache prior keys.
+If a profile path or setting changes, construct a new client.
 
 {/* Evidence: crates/registry-evidence-client/src/client.rs, from_profile_without_peer_policy;
     crates/registry-evidence-client/src/client.rs, refresh_metadata, acquire_service_snapshot;
     crates/registry-evidence-client/src/client.rs, progressive_snapshot, contracts_candidate;
     crates/registry-evidence-client/src/profile.rs, load_pinned_jwks;
     crates/registry-evidence-client-node/index.d.ts, refreshMetadata;
-    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, refresh_metadata;
+    `crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi`, refresh_metadata;
     crates/registry-evidence-client-node/src/lib.rs, AcceptDevelopmentPeer;
     crates/registry-evidence-client-py/src/lib.rs, AcceptDevelopmentPeer */}
 
 ### Prepare, send, and verify
 
-The three-step path closes what an application expects before anything is sent, spends that
-expectation on one exchange, and judges the bytes that come back:
-
-| Step | Rust and Python | Node | Returns |
+| Step | Rust and Python | Node.js | Returns |
 | --- | --- | --- | --- |
-| Close the expectations and generate a nonce | `prepare(spec)` | `prepare(spec)` | `PreparedEvidenceRequest` |
-| Send the prepared request | `send(prepared)` | `send(prepared)` | `RawEvidenceResponse` |
-| Verify the response against the request | `verify(prepared, response)` | `verify(prepared, response)` | `VerifiedEvidence` |
+| Build request and fresh nonce (no I/O) | `prepare(spec)` | `prepare(spec)` | `PreparedEvidenceRequest` |
+| Send prepared request (single-use) | `send(prepared)` | `send(prepared)` | `RawEvidenceResponse` |
+| Verify response against expectations | `verify(prepared, response)` | `verify(prepared, response)` | `VerifiedEvidence` |
 | Send and verify in one call | `request_and_verify(prepared)` | `requestAndVerify(prepared)` | `VerifiedEvidence` |
-| Verify at a stated instant | `verify_as_of(prepared, response, at)` | `verifyAsOf(prepared, response, atMillis)` | `VerifiedEvidence` |
-| Read the published definitions | `discover()` | `discover()` | The definitions document |
-| Read the published key set | `fetch_jwks()` | `fetchJwks()` | A JWKS document |
-| Refresh cached deployment metadata | `refresh_metadata()` | `refreshMetadata()` | Nothing |
+| Verify at a fixed instant | `verify_as_of(prepared, response, at)` | `verifyAsOf(prepared, response, atMillis)` | `VerifiedEvidence` |
+| Read permitted definitions | `discover()` | `discover()` | Definitions document |
+| Fetch published JWKS | `fetch_jwks()` | `fetchJwks()` | JWKS document |
+| Refresh cached deployment metadata | `refresh_metadata()` | `refreshMetadata()` | None |
 
-`prepare` performs no input or output. The request it returns is good for exactly one exchange:
-spend it with `send` or `request_and_verify`. Python takes the instant for `verify_as_of` as Unix
-seconds; Node takes `asOfMillis` as Unix milliseconds.
+`verify_as_of` takes Unix seconds in Python and `atMillis` (Unix milliseconds) in Node.js.
+Batch counterparts (`prepare_batch`, `send_batch`, `verify_batch`, `request_and_verify_batch`, `verify_batch_as_of`, `camelCase` in Node.js) return `items` with status `available` (with `verified`) or `not_available` (`notAvailable` in Node.js).
+`SdJwtVcBatchResponse` decodes multi-holder-key issuance envelopes (`credentials`, `count`, `credential_for_holder_key` / `credentialForHolderKey`), and each credential must still be verified individually.
 
-The batch forms take the same shape one level up: `prepare_batch`, `send_batch`, `verify_batch`,
-`request_and_verify_batch`, and `verify_batch_as_of` (camel case in Node). A verified batch carries
-`items`, each `{"status": "available", "verified": ...}` or `{"status": "not_available"}` (Node:
-`notAvailable`). `SdJwtVcBatchResponse` reads the issuance envelope answering a request that
-presented several holder keys: `credentials` in the order the request presented them, `count`, and
-`credential_for_holder_key(index)` or `credentialForHolderKey(index)`. Reading the envelope judges
-nothing; each credential is verified individually.
-
-A `VerifiedEvidence` carries `evidence` (the verified payload, field for field), the trace
-identifier, and `pinned_subject_expectations` or `pinnedSubjectExpectations`. Persist those bindings
-after a first-use acceptance and pass them back in the next request specification. Python spells the
-specification member `subject_expectations`, taking either `"accept_first_use"` or the sequence of
-role bindings itself. Node spells it `subjectExpectations`, taking either `'acceptFirstUse'` or
-`{ pinned: [...] }`.
+`VerifiedEvidence` carries `evidence`, the support-correlation `trace_id` / `traceId` (not an audit operation ID), and `pinned_subject_expectations` / `pinnedSubjectExpectations`.
+Persist pinned expectations after first use and pass them in `subject_expectations` (`"accept_first_use"` or pinned list in Python) or `subjectExpectations` (`'acceptFirstUse'` or `{ pinned: [...] }` in Node.js).
 
 ### One-call requests and progressive results
 
-With a client loaded from a profile, call `request` with the handle and selectors for your service.
-The client resolves the definition, prepares the request and verifies the answer.
-These examples use the age check project's `adult-status` handle and synthetic `adult` record.
+With a profile-loaded client, call `request` using the definition handle and selectors.
+The client resolves the definition, checks bounds locally, sends the request, and verifies the response.
 
 ```python
 result = client.request("adult-status", **{"record-id": "adult"})
@@ -692,85 +500,37 @@ let request = AudienceScopedRequest::new(
 let result = client.request(request).await?;
 ```
 
-In Rust, match `VerifiedAudienceScopedEvidence::Assertion` or
-`VerifiedAudienceScopedEvidence::Credential` and call `values()` on the verified result.
-In Python and Node, read `result.values`.
+In Rust, match `VerifiedAudienceScopedEvidence::Assertion` or `VerifiedAudienceScopedEvidence::Credential` and call `values()`.
+In Python and Node.js, read `result.values`.
+Pass `subjects` when a requirement has multiple roles or a selector collides with an option name (`response_format` and `binding_receipt` in Python, or `responseFormat` and `bindingReceipt` in Node.js).
+
+| `responseFormat` | Node.js type | Python type | Payload member |
+| --- | --- | --- | --- |
+| `signed-jws` | `ProgressiveVerifiedAssertion` | `VerifiedAssertion` | `assertion` (`credential` is `null`) |
+| `sd-jwt-vc` | `ProgressiveVerifiedAudienceScopedCredential` | `VerifiedAudienceScopedCredential` | `credential` (`assertion` is `null`) |
+
+Both carry `evidence`, `values`, `value`, `traceId` / `trace_id`, and `subjectContinuity` / `subject_continuity` (`status` of `firstUse`/`first_use` or `matched`, plus an opaque `receipt`).
+Your application persists the receipt and passes it back as `bindingReceipt` / `binding_receipt` (serialised with `SubjectBindingReceipt.to_json` and `from_json` in Python).
 
 {/* Evidence: crates/registry-evidence-client/src/client.rs, request;
     crates/registry-evidence-client/src/progressive.rs, AudienceScopedRequest, VerifiedAudienceScopedEvidence;
     crates/registry-evidence-client-py/src/lib.rs, request;
     crates/registry-evidence-client-node/client.d.ts, AudienceScopedRequest. */}
 
-Python takes the handle positionally or as `handle` and the selectors as keyword arguments, with
-`response_format`, `subjects`, and `binding_receipt` as named options. Node takes one
-`AudienceScopedRequest` object with `handle`, `responseFormat`, `selectors`, `subjects`, and
-`bindingReceipt`. Use `subjects` when a request has several roles, or when a selector field needs a
-name the option map reserves.
-
-The result is one of two variants, discriminated by the response format closed before the request
-was sent:
-
-| `responseFormat` | Node type | Python type | Payload member |
-| --- | --- | --- | --- |
-| `signed-jws` | `ProgressiveVerifiedAssertion` | `VerifiedAssertion` | `assertion`, the signed bytes; `credential` is null |
-| `sd-jwt-vc` | `ProgressiveVerifiedAudienceScopedCredential` | `VerifiedAudienceScopedCredential` | `credential`, the serialised credential; `assertion` is null |
-
-Both variants carry `evidence`, `values`, `value`, the trace identifier, and `subject_continuity` or
-`subjectContinuity`. Continuity has a `status` of `first_use` or `matched` (Node: `firstUse` or
-`matched`) and an opaque `receipt`. The receipt is the application's to keep: nothing in the package
-persists one. Pass a retained receipt back as `binding_receipt` or `bindingReceipt` to assert that
-the next answer describes the same subject. Python serialises one with
-`SubjectBindingReceipt.to_json` and reads it back with `SubjectBindingReceipt.from_json`.
-
 ### Published selector bounds and progressive preflight
 
-Published selector metadata and actual request values serve distinct checks.
+Every primary and alternative selector in `GET /v1/evidence-definitions` and reviewed contracts files carries a required `maximumAggregateBytes` integer (`1` to `8192`).
+Contract validation refuses documents missing `maximumAggregateBytes`, string or controlled-code fields with `maximumBytes > maximumAggregateBytes`, or UUID selectors with `maximumAggregateBytes < 36`.
 
-Published metadata comes from `GET /v1/evidence-definitions` (`discover()`) or from a reviewed
-contracts file. Every primary selector (`definitions[].subjects[].selector`) and every channel
-alternative (`definitions[].alternatives[].subjects[].selector`) carries a required
-`maximumAggregateBytes` integer from `1` through `8192`. Registry Evidence publishes this member for
-every `valueOrigin` (`request`, `authenticated-context`, and `authenticated-grant`). The client
-applies no default. Parsing refuses any document missing `maximumAggregateBytes` on a primary or
-alternative selector, and contract validation (`validate_for_request`, used by progressive calls and
-`contracts_candidate`) refuses these metadata violations:
+Before sending `POST /v1/evidence`, progressive preflight checks every request-origin selector against the published field set, per-field bounds, and `maximumAggregateBytes` (UTF-8 length for `string`, `date` (10), `uuid` (36), and `controlled-code`, signed decimal digits for `integer`, and `1` for `boolean`).
+An over-ceiling map fails locally with kind `configuration` (`ConfigurationError` in Python) without revealing selector values or sending `POST /v1/evidence`:
 
-- `maximumAggregateBytes` outside `1` through `8192` on a primary or alternative selector.
-- A `string` or `controlled-code` field declaring a `maximumBytes` value greater than `maximumAggregateBytes`.
-- A `uuid` field in a selector whose `maximumAggregateBytes` is less than `36`.
+- Reviewed contracts (`contracts: { type: "reviewed" }`) send zero token or Evidence API calls once the service snapshot is cached.
+- Published contracts (`contracts: { type: "published" }`) may fetch service metadata and `GET /v1/evidence-definitions` before refusing locally.
+- Signed Evidence sources (`signed-evidence-v1`) run the same preflight before acquiring an upstream token or calling `POST /v1/evidence`.
+- `evidence-oid4vci` `POST /offers` runs the same preflight and returns HTTP `400 invalid_request` before creating an offer or audit entry.
 
-Actual request values are checked separately during progressive preflight. Rust `request` and
-`prepare_progressive` (and Python and Node `request`) first obtain the progressive snapshot, then
-check every request-origin selector map against the published field set, scalar types, per-field
-bounds, and `maximumAggregateBytes`. The client counts combined size with the same byte accounting
-that Registry Evidence enforces at runtime:
-
-- `string`, `date` (`10` bytes), `uuid` (`36` bytes), and `controlled-code` values count their UTF-8 byte length.
-- `integer` values count their signed decimal digits, including any leading minus sign (for example, `-1234` counts `5`).
-- `boolean` values count `1`.
-
-A value map whose combined size equals `maximumAggregateBytes` passes preflight. A value map whose
-combined size exceeds `maximumAggregateBytes` is refused, even when each individual field fits its
-own `maximumBytes`. On refusal, progressive calls fail with kind `configuration`
-(`ConfigurationError` in Python) and the message
-`the client cannot be used as configured: the request did not select exactly one complete published definition`.
-The error carries no selector value or field name, and the client sends zero requests to
-`POST /v1/evidence`.
-
-What network exchanges can precede that preflight refusal depends on how the caller loads contracts:
-
-- Progressive calls with a reviewed contracts file (`contracts: { type: "reviewed" }`) read definitions from disk with zero token requests and zero `GET /v1/evidence-definitions` or `POST /v1/evidence` requests. When no fresh service snapshot is cached, the client may still fetch unauthenticated service metadata (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, and, for discovery trust profiles, the service JWKS) before preflight. With a fresh cached snapshot, refusal makes zero network requests.
-- Progressive calls with live published discovery (`contracts: { type: "published" }`) may fetch unauthenticated service metadata when no fresh snapshot is cached and call authenticated `GET /v1/evidence-definitions` (`discover()`), which can acquire a bearer token for that `GET`, before refusing locally with zero `POST /v1/evidence` requests.
-- Signed Evidence sources (`signed-evidence-v1`) read a bundle-pinned single-definition contract and run the same Rust preflight (`DefinitionSelector::accepts_request_values`) before acquiring an upstream token or sending `POST /v1/evidence`, so refusal makes zero upstream token or Evidence requests.
-
-`evidence-oid4vci` `POST /offers` runs the same Rust selector preflight against its cached catalog.
-A selector mismatch or over-ceiling value map answers HTTP `400` `invalid_request` with
-`the selector values do not fit the bounds this credential configuration publishes (fields, per-field bounds, maximumAggregateBytes)`.
-That refusal happens before creating an offer secret, store entry, or offer-creation audit entry, so
-existing offers stay redeemable.
-
-To update a reviewed contracts file that omits `maximumAggregateBytes`, fetch a fresh candidate from
-the upgraded deployment, review it, and replace the older file:
+If an older reviewed contracts file omits `maximumAggregateBytes`, fetch and review a fresh candidate:
 
 ```sh
 evidencectl client contracts fetch \
@@ -778,39 +538,8 @@ evidencectl client contracts fetch \
   --output evidence-contracts.candidate.json
 ```
 
-Add `--posture development` when fetching from a development deployment. Each primary and
-alternative selector in the file gains `maximumAggregateBytes` matching the deployment's lookup
-profile:
-
-Before:
-
-```json
-{
-  "profile": "record-lookup-v1",
-  "valueOrigin": "request",
-  "fields": [
-    { "type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 64 }
-  ]
-}
-```
-
-After:
-
-```json
-{
-  "profile": "record-lookup-v1",
-  "valueOrigin": "request",
-  "maximumAggregateBytes": 64,
-  "fields": [
-    { "type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 64 }
-  ]
-}
-```
-
-When progressive preflight or `POST /offers` refuses a request, read the definition's field bounds
-and `maximumAggregateBytes` from `discover()` or your reviewed contracts file. Shorten or correct
-the selector values so their combined byte count is at most `maximumAggregateBytes`, then send the
-request again.
+Add `--posture development` against a development deployment.
+On a preflight refusal, inspect the definition's field bounds and `maximumAggregateBytes` and shorten or correct the selector values before retrying.
 
 {/* Evidence: crates/registry-evidence-client/src/definitions.rs, DefinitionSelector,
     accepts_request_values, aggregate_bytes, valid_subjects, validate_for_request;
@@ -822,75 +551,41 @@ request again.
     crates/registry-evidence/src/source_evidence.rs, EvidenceSourceConfig::validate_contract,
     validate_subjects, SignedSourceError::InvalidPlan;
     crates/registry-evidencectl/src/client.rs, ContractsFetchArgs;
-    crates/registry-evidence-client-node/__test__/profile-exchange.test.js;
+    `crates/registry-evidence-client-node/__test__/profile-exchange.test.js`;
     crates/registry-evidence-client-py/tests/python/test_profile_exchange.py. */}
-
-### Trace identifiers
-
-`RawEvidenceResponse`, `VerifiedEvidence`, and every progressive result carry the validated W3C
-trace identifier for the exchange, as `trace_id` in Python and `traceId` in Node. It is `None` or
-`null` when the response carried none. It is support correlation only: it is not an Evidence audit
-operation identity, and it is not a substitute for the deployment's audit record.
 
 ### Evidence error contract
 
-Python raises `evidence.EvidenceClientError` or a subclass, so an application can catch the
-category it handles. Node throws `evidence.EvidenceClientError` with the same `kind` values.
+Python raises `evidence.EvidenceClientError` or a kind-specific subclass (`ConfigurationError`, `NonceError`, `TokenError`, `TransportError`, `DeniedError`, `NotAvailableError`, `InvalidRequestError`, `UnavailableError`, `ProtocolError`, `VerificationError`).
+Node.js throws `evidence.EvidenceClientError` with `kind` set to the matching kebab-case name.
+See [Evidence problem codes and client error kinds](../evidence-problems/#client-error-kinds) for how every Evidence HTTP problem maps to `denied`, `not-available`, `invalid-request`, and `unavailable`.
 
-| Kind | Python class | Meaning |
-| --- | --- | --- |
-| `configuration` | `ConfigurationError` | The construction inputs or the request specification were refused, or a prepared request had already spent its single send |
-| `nonce` | `NonceError` | The request nonce could not be generated |
-| `token` | `TokenError` | The configured credential source could not supply a bearer |
-| `transport` | `TransportError` | The exchange failed below HTTP |
-| `denied` | `DeniedError` | Evidence refused the request |
-| `not-available` | `NotAvailableError` | Evidence could not be produced: no match, an ambiguous match, a missing fact, or a source that answered with no record, all collapsed into one answer |
-| `invalid-request` | `InvalidRequestError` | Evidence refused the request shape, format, or named resource |
-| `unavailable` | `UnavailableError` | The Evidence service or an authoritative source is unavailable |
-| `protocol` | `ProtocolError` | The response violated the contract |
-| `verification` | `VerificationError` | The response did not satisfy the pinned verification |
+Client-side kinds cover local and transport failures: `configuration` (invalid config, spec, or already-spent prepared request), `nonce` (nonce generation failed), `token` (credential source failed), `transport` (network failure), `protocol` (contract violation), and `verification` (pinned signature or policy check failed).
 
-`kind` is always present. The other fields depend on the failure.
-
-| Field | When the error can carry it |
-|---|---|
-| `status` | `denied`, `invalid-request`, `unavailable`, `protocol`, an unfamiliar `not-available` Problem, or a token protocol failure |
-| `code` | `denied`, `invalid-request`, `unavailable`, `protocol`, `verification`, an unfamiliar `not-available` Problem, or a token refusal |
-| `problemType` (`problem_type` in Python) | A classified Evidence Problem that carries a code |
-| `traceId` (`trace_id` in Python) | `denied`, `not-available`, `invalid-request`, `unavailable`, or `protocol` |
-| `retryAfterSeconds` (`retry_after_seconds` in Python) | `denied` or `protocol` |
-| `transportKind` (`transport_kind` in Python) | A transport failure, including one from a token provider |
-| `tokenKind` (`token_kind` in Python) | Every token failure |
+Structured error fields (`status`, `code`, `problemType`/`problem_type`, `traceId`/`trace_id`, `retryAfterSeconds`/`retry_after_seconds`, `transportKind`/`transport_kind`, `tokenKind`/`token_kind`) are populated when relevant.
+Valid unfamiliar Problems fall back to HTTP status classification (`422` becomes `not-available` with status and identifiers, unlike registered `evidence.unavailable` which carries trace only).
+Read unfamiliar identifiers explicitly (`problem_code()` and `problem_type()` in Rust, `code` and `problemType`/`problem_type` in Node.js and Python), because default error formatting omits them.
 
 {/* Evidence: crates/registry-stack-client-node/evidence/client.d.ts,
     crates/registry-stack-client-node/evidence/index.d.ts,
-    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi,
+    `crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi`,
     crates/registry-evidence-client/src/client.rs,
     crates/registry-evidence-client/src/config.rs,
-    crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile::from_file, TrustProfile */}
-
-A valid unfamiliar Problem keeps the response status and correlated trace. Use
-`EvidenceClientError::problem_code()` and `problem_type()` in Rust, `code` and `problemType`
-in Node, or `code` and `problem_type` in Python to read its validated identifiers. Default
-error formatting omits those identifiers. Classification still follows status. An unfamiliar
-422 has kind `not-available` and carries status and identifiers. The registered
-`evidence.unavailable` uses the existing trace-only `NotAvailable` result.
-
-{/* Evidence: crates/registry-evidence-client/src/error.rs, EvidenceClientError, problem_code,
+    crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile::from_file, TrustProfile,
+    crates/registry-evidence-client/src/error.rs, EvidenceClientError, problem_code,
     problem_type, NotAvailableStatus; crates/registry-evidence-client/src/problem.rs, map_problem;
     crates/registry-evidence-client/src/client.rs,
     shared_problem_fixtures_use_status_fallback_and_redacted_diagnostics;
-    crates/registry-evidence-client-node/__test__/errors.test.js;
+    `crates/registry-evidence-client-node/__test__/errors.test.js`;
     crates/registry-evidence-client-py/tests/python/test_errors.py,
     test_shared_problems_retain_validated_identifiers_through_status_fallback */}
 
 ## Base Registry Engine
 
-The Base Registry Engine (BReg) client reads and writes Records, invokes Actions, and works
-Proposals in one registry. Every write goes through an opaque binding selected from the registry's
-caller-filtered metadata. This section covers construction, reads, writes, and errors. The
-[BReg client capabilities](../breg-client-capabilities/) reference lists every operation, with
-Proposals, recovery after a restart, and the full error tables.
+The Base Registry Engine (BReg) client reads and writes Records, invokes Actions, works Proposals, and verifies signed hook deliveries.
+Every mutation goes through an opaque binding selected from `registryContract(accessProfile)`.
+
+See the [BReg client capabilities reference](../breg-client-capabilities/) for the generated operation table, metadata bindings, Proposals, restart recovery, and full `BaseRegistryClientError` tables.
 
 ### Construct a BReg client
 
@@ -929,303 +624,62 @@ const client = new breg.BaseRegistryClient({
 });
 ```
 
-The Rust facade does not re-export `Url`; add the `url` crate beside it. `BaseRegistryClientConfig`
-provides `with_token_provider`, `with_attempt_timeout`, `with_connect_timeout`,
-`with_maximum_response_bytes`, `with_user_agent`, `with_trusted_root_certificates`, and
-`with_maximum_mutation_retries`. Node and Python take the same settings as constructor options.
+Add the `url` crate in Rust because `registry_stack_client` does not re-export `Url`.
+`BaseRegistryClientConfig` accepts `with_token_provider`, `with_attempt_timeout`, `with_connect_timeout`, `with_maximum_response_bytes`, `with_user_agent`, `with_trusted_root_certificates`, and `with_maximum_mutation_retries` (matching constructor options in Python and Node.js).
 
-`authorization` is optional. Without it the client reaches only the health and readiness probes,
-which never send a bearer token; every other route refuses a request without one. An unsupported
-shape is refused at construction with kind `configuration`.
+`authorization` is optional: without it, only `health` and `ready` succeed.
+Successful outcomes carry `kind` (`complete`), `value`, `trace_id` / `traceId`, optional `etag` (record reads) and `location`, and `continuation` (lists, passed unchanged to `continue_list` / `continueList`).
+Treat `metadata.operations` identifiers as opaque values from `registryContract`.
 
 {/* Evidence: crates/registry-stack-client/src/lib.rs, BaseRegistryClient, BaseRegistryClientConfig,
     crates/registry-breg-client/src/config.rs, with_token_provider, with_maximum_mutation_retries,
     crates/registry-breg-client-node/client.d.ts, attemptTimeoutMilliseconds,
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, attempt_timeout_seconds */}
-
-Python's `limit` list argument sets the maximum page size. Pass the returned
-continuation to the matching continuation method. Treat `metadata.operations` identifiers as opaque
-metadata selected from the compiled registry contract; do not construct or parse
-identifiers using an undocumented spelling.
+    `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, attempt_timeout_seconds,
+    crates/registry-breg-client/src/client.rs, get_record, list_records, continue_list,
+    lookup_record, registry_contract, crates/registry-breg-client/src/query.rs, BRegContinuation. */}
 
 ### Verify a hook delivery
 
-`verifyHookDelivery` in Node and `verify_hook_delivery` in Python authenticate one BReg
-Standard Webhooks delivery. Pass the received headers, exact body bytes, and current key.
-During rotation, pass the optional `previousKey` in Node or `previous_key` in Python.
-Each key is 32 to 64 exact bytes.
+Use `verify_hook_delivery` (Rust and Python) or `verifyHookDelivery` (Node.js) to authenticate a BReg Standard Webhooks delivery.
+Pass the received headers (ordered pairs in Python, rejecting duplicate headers from `request.rawHeaders` in Node.js), exact body bytes bounded to 1 MiB, the 32 to 64 byte `key`, and optional `previousKey` / `previous_key` during rotation.
+Node.js copies buffers before verification and refuses `SharedArrayBuffer`-backed views.
 
-The result contains `id`, `timestamp`, `source`, `type`, `time`, `dataschema`, and the
-exact `body`. The authenticated `id` matches both `webhook-id` and the envelope id.
-`timestamp` is the signed Unix seconds, returned as a decimal string in Node and an integer
-in Python. `time` is the event time as written in the envelope.
+The verifier returns `id`, `timestamp` (decimal string in Node.js, integer in Python), `source`, `type`, `time`, `dataschema`, and exact `body`.
+By default it rejects timestamps more than 300 seconds from the local clock (`stale-delivery`).
+Set `maxSkewSeconds` / `max_skew_seconds` (1 to 3600) or `callerEnforcedFreshness: true` / `caller_enforced_freshness=True` (choose at most one).
 
-The verifier refuses a timestamp more than 300 seconds from the receiver clock in either
-direction with code `stale-delivery`. Set `maxSkewSeconds` in Node or `max_skew_seconds` in
-Python to choose a window from 1 to 3600 seconds. Use
-`callerEnforcedFreshness: true` in Node or `caller_enforced_freshness=True` in Python to
-enforce the window yourself. Choose one freshness option.
-
-In both examples, `event_store.apply_once()` (`eventStore.applyOnce()` in Node) is an
-application-owned transaction that claims the event identity and commits the effect once, and
-`apply_registry_event()` applies the payload the receiver expects.
-
-```js
-const { breg } = require('@registrystack/client-node');
-
-const MAX_BODY_BYTES = 1_048_576;
-const EXPECTED_SOURCE = 'urn:registrystack:registry:example:instance:primary';
-const EXPECTED_TYPE = 'case-created-v1';
-const EXPECTED_DATASCHEMA =
-  'urn:registrystack:registry:example:event:case-created-v1:schema:sha256:aaa';
-
-function exactHeaders(rawHeaders) {
-  const headers = Object.create(null);
-  const names = new Set();
-  for (let index = 0; index < rawHeaders.length; index += 2) {
-    const name = rawHeaders[index];
-    const normalized = name.toLowerCase();
-    if (names.has(normalized)) throw new Error('duplicate webhook header');
-    names.add(normalized);
-    headers[name] = rawHeaders[index + 1];
-  }
-  return headers;
-}
-
-async function exactBody(request) {
-  const chunks = [];
-  let length = 0;
-  for await (const chunk of request) {
-    const bytes = Buffer.from(chunk);
-    length += bytes.length;
-    if (length > MAX_BODY_BYTES) throw new Error('webhook body is too large');
-    chunks.push(bytes);
-  }
-  return Buffer.concat(chunks, length);
-}
-
-async function receiveWebhook(request, response, key, eventStore, previousKey) {
-  const body = await exactBody(request);
-  const delivery = breg.verifyHookDelivery({
-    headers: exactHeaders(request.rawHeaders),
-    body,
-    key,
-    previousKey,
-  });
-
-  if (delivery.source !== EXPECTED_SOURCE
-      || delivery.type !== EXPECTED_TYPE
-      || delivery.dataschema !== EXPECTED_DATASCHEMA) {
-    throw new Error('unexpected webhook contract');
-  }
-
-  const eventIdentity = JSON.stringify([delivery.source, delivery.id]);
-  await eventStore.applyOnce(eventIdentity, async () => {
-    await applyRegistryEvent(JSON.parse(delivery.body.toString('utf8')));
-  });
-  response.writeHead(204).end();
-}
-```
-
-```python
-import json
-
-from registry_client import breg
-
-EXPECTED_SOURCE = "urn:registrystack:registry:example:instance:primary"
-EXPECTED_TYPE = "case-created-v1"
-EXPECTED_DATASCHEMA = (
-    "urn:registrystack:registry:example:event:case-created-v1:schema:sha256:aaa"
-)
-
-
-def receive_webhook(headers, body, key, event_store, previous_key=None):
-    delivery = breg.verify_hook_delivery(
-        headers=headers, body=body, key=key, previous_key=previous_key,
-    )
-
-    if (delivery["source"], delivery["type"], delivery["dataschema"]) != (
-        EXPECTED_SOURCE, EXPECTED_TYPE, EXPECTED_DATASCHEMA,
-    ):
-        raise ValueError("unexpected webhook contract")
-
-    event_identity = json.dumps([delivery["source"], delivery["id"]])
-    event_store.apply_once(
-        event_identity, lambda: apply_registry_event(json.loads(delivery["body"])),
-    )
-```
-
-Python takes `headers` as ordered name and value pairs. Forward every occurrence so the
-verifier can refuse repeated headers. In Node, check the raw pairs for duplicates before
-building the map. Bound the body size before reading it. Node copies the body and key buffers
-before verification and refuses buffers backed by shared memory.
-
-Keep keys in server-side secret storage. A refusal raises `BaseRegistryClientError` with kind
-`hook-verification`. Its code and message tell you what to check without exposing input values.
-After verification, confirm the source, type, and schema you expect. Deduplicate on `source`
-plus `id` before acting. Every retry and operator replay carries the same event id. Retain seen
-ids for at least the sender's retry span.
-[Webhooks](../../operate/breg-webhooks/) covers provisioning the key and building a receiver.
+A refusal raises `BaseRegistryClientError` with kind `hook-verification`.
+After verification, check `source`, `type`, and `dataschema`, and deduplicate durably on `(source, id)` for at least the sender's retry span.
+See [Receive signed deliveries](../delivery-signing/) and [Send events to a webhook](../../operate/breg-webhooks/) for key custody, rotation, and receiver setup.
 
 {/* Evidence: crates/registry-breg-client/src/hook.rs, verify_hook_delivery;
     crates/registry-breg-client-node/src/lib.rs, verify_hook_delivery;
     crates/registry-breg-client-node/client.js, verifyHookDelivery, isSharedArrayBuffer;
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, verify_hook_delivery,
+    `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, verify_hook_delivery,
     VerifiedHookDelivery;
     crates/registry-platform-hooks/src/receiver.rs, verify_hook_delivery;
     crates/registry-platform-crypto/src/delivery_signature.rs, verify;
     crates/registry-platform-crypto/tests/fixtures/standard-webhooks.json */}
 
-### Read records
+### Exact JSON in Node
 
-| Operation | Rust and Python | Node |
-| --- | --- | --- |
-| Probes | `health()`, `ready()` | `health()`, `ready()` |
-| Parsed registry metadata | `registry_contract(access_profile)` | `registryContract(accessProfile)` |
-| One Record | `get_record` | `getRecord(route, recordId, options)` |
-| First page of a list | `list_records` | `listRecords(route, options)` |
-| Next page | `continue_list(continuation)` | `continueList(continuation)` |
-| Lookup by selector | `lookup_record` | `lookupRecord(route, selector, values, options)` |
+If an integer can exceed `Number.MAX_SAFE_INTEGER`, keep the input as JSON text.
+Once JavaScript rounds a number, converting it back to text cannot recover its digits.
 
-`route` is the Record type's API route. Python takes read options as keyword arguments: `select`,
-`access_profile`, and `format` (`json` or `json-ld`), plus `top`, `filter`, `orderby`, `count`, and
-`bbox` for a list. Node takes the same options in one object, in camel case.
-
-An outcome is a dict in Python and an object in Node. It carries `kind` (`complete`), `value`, the
-trace identifier, and `etag` and `location` when the response had them. A record read carries an
-ETag; lists and lookups do not. A list outcome adds `continuation`: pass it unchanged to
-`continue_list` or `continueList`. It cannot be combined with first-page options.
-`registry_contract` returns `BRegMetadata` itself, the source of every binding below.
-
-{/* Evidence: crates/registry-breg-client/src/client.rs, get_record, list_records, continue_list,
-    lookup_record, registry_contract, crates/registry-breg-client/src/query.rs, BRegContinuation,
-    crates/registry-breg-client-node/client.d.ts, lookupRecord,
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, lookup_record */}
-
-### Bindings and writes
-
-Select a binding from `BRegMetadata` before a write: `selectCreate` or `selectPatch` (snake case in
-Python; `select_direct_write` in Rust), then pass it back to the client. A binding exposes nothing and
-grants nothing; it ties the call to the client's origin, profile, route, and request contract. If the
-metadata does not offer the operation, selection fails with kind `metadata-selection`.
-
-Python: `create_record(binding, data, idempotency_key, *, format="json")` and
-`patch_record(binding, record_id, etag, operations, idempotency_key, *, format="json")`.
-Node: `createRecord(binding, data, idempotencyKey, format)` and
-`patchRecord(binding, recordId, etag, operations, idempotencyKey, format)`. `data` maps API
-field names to JSON values. Each patch operation is `{"op": "add" | "replace" | "test", "field":
-..., "value": ...}` or `{"op": "remove", "field": ...}`. A patch needs the ETag from a fresh read
-through the same route and profile. The client checks field names, value bounds, nesting, and body
-size before sending; an input it refuses raises kind `invalid-request` with no exchange.
-
-An idempotency key is 1 to 256 visible ASCII characters, excluding comma and semicolon. The client
-never creates one, and resends a write only under the
-[same-key retry](#unknown-outcomes-and-the-same-key-retry): same binding, body, precondition,
-representation, and key. BReg keeps the response for a committed write for
-`retention.receiptRetentionDays`. A resend within that horizon replays it; a resend after it answers
-`410 idempotency.expired`. That `410` is a known outcome: the write committed.
-
-{/* Evidence: crates/registry-breg-client/src/metadata.rs, select_direct_write,
-    crates/registry-breg-client/src/mutation.rs, BRegIdempotencyKey,
-    crates/registry-breg/src/idempotency.rs, ERASED_TOMBSTONE_BODY, IdempotencyPolicy, and
-    lock_and_load(); crates/registry-breg-client/src/client.rs, send_keyed;
-    crates/registry-breg-client/src/error.rs, IdempotencyExpired */}
-
-### Actions and Proposals
-
-`selectAction` picks an Action, whose mode is fixed: an immediate Invoke or a durable Proposal
-Start. Invoke with `invokeAction`; start durable work with `startProposal`, then list, read, and move
-the Proposal through its transitions with `prepareProposal` and `executeProposal`. Each Proposal link
-carries its own `ifMatch` condition, never a Record ETag. Python takes dicts throughout. The
-[client capabilities](../breg-client-capabilities/#proposals) reference covers Proposals,
-submissions, review reads, attachments, batch, tombstone, and
-[recovery after a restart](../breg-client-capabilities/#recovery-after-a-restart).
-
-{/* Evidence: crates/registry-breg-client/src/actions.rs, invoke_action, start_proposal,
-    crates/registry-breg-client/src/proposal.rs, prepare_proposal, execute_proposal,
-    crates/registry-breg-client-node/client.d.ts, BRegProposalLink */}
-
-### Proposal objects in Node
-
-Three Node methods take plain JSON objects: `startProposal(binding, inputs, key)`,
-`listProposals(collection, query)`, and `prepareProposal(proposal, operation, body, key)`. They return
-opaque Proposal objects; read `documentJson` for the validated representation. Many other methods
-have a `*Json` twin that returns the validated response as exact text in `valueJson`, for
-applications that parse JSON numbers losslessly.
+Use a method such as `invokeActionJson` to send the original text.
+Read the response from `valueJson` with a lossless parser. Plain `JSON.parse` can round the same values on the way back.
+For [Proposals](../breg-client-capabilities/#proposals), read the validated document from `proposal.documentJson`.
 
 {/* Evidence: crates/registry-breg-client-node/client.d.ts, startProposal, listProposals,
     prepareProposal, documentJson, JsonOutcome, valueJson,
-    crates/registry-breg-client-node/__test__/exact-json.test.js,
+    `crates/registry-breg-client-node/__test__/exact-json.test.js`,
     crates/registry-breg-client/tests/exact_json.rs */}
-
-### BReg error contract
-
-Python raises `breg.BaseRegistryClientError`, an `Exception`, with `kind`, `code`, `problem_type`,
-`refusal_code`, `reason_code`, `guard_reason`, `field_path`, `constraint`, `status`, `trace_id`,
-`transport_kind`, `token_kind`, and the boolean `outcome_unknown`. An absent member is `None`.
-Node rejects with `breg.BaseRegistryClientError`, an `Error` with `kind`, the boolean `outcomeUnknown`, and the
-optional `code`, `problemType`, `refusalCode`, `reasonCode`, `guardReason`, `fieldPath`,
-`constraint`, `status`, `traceId`, `transportKind`, and `tokenKind`.
-
-| Kind | Meaning |
-| --- | --- |
-| `configuration` | Construction inputs were refused |
-| `invalid-request` | An input was refused before any exchange |
-| `token` | The token provider could not supply a bearer |
-| `transport` | The exchange failed below HTTP |
-| `development-peer` | The peer advertised development posture and the client policy refused it |
-| `not-found` | The server answered `resource.not-found` |
-| `problem` | The server answered with any other Problem |
-| `protocol` | The response broke the contract |
-| `metadata-selection` | No binding matched the metadata |
-| `hook-verification` | A hook delivery failed authentication |
-| `client` | Any other client-side failure |
-
-`refusalCode` carries the declared reason for `action.refused` or
-`statistical-dataset.release-refused`, and `reasonCode` the reason for
-`statistical-dataset.version-withdrawn`. A row-local constraint conflict sets `constraint`, with
-`recordType`, `constraintId`, `constraintKind`, and `left` and `right` for `compare` or `field` for
-`int-range` and `vocabulary`. The server omits it when any field involved is unreadable to the
-caller, and default error rendering leaves it out.
-
-For a valid unfamiliar Problem, read the bounded `code` and its matching type URI explicitly.
-In Rust, `BaseRegistryClientError::problem_code_str()` returns the string code and `problem_type()`
-returns the unfamiliar type URI. `problem_code()` still returns a typed `BRegProblemCode` for
-a registered Problem. In Node, read `error.code` and `error.problemType`. In Python, read
-`error.code` and `error.problem_type`.
-Default error formatting omits unfamiliar identifiers. The valid historical
-`request.plan_refused` fallback still carries only the HTTP status and correlated trace.
-
-Use the actual HTTP status for unfamiliar Problems. A valid `4xx` is a refusal, and a `5xx` may
-follow a commit. For an ambiguous keyed write, follow the [same-key recovery
-rules](#unknown-outcomes-and-the-same-key-retry). A malformed Problem is a `protocol` failure.
-A body or metadata decoding failure remains a local `protocol` failure, with binding code `body`.
-Rust exposes the specific metadata decoding category through `metadata_error_kind()` when present.
-See the [error tables](../breg-client-capabilities/#errors) for the fields carried by each kind.
-
-{/* Evidence: crates/registry-breg-client/src/error.rs, BaseRegistryClientError,
-    BRegConstraintViolation, problem_code_str, problem_type, metadata_error_kind,
-    crates/registry-breg-client/src/client.rs, parse_constraint_violation,
-    crates/registry-breg-client-node/src/lib.rs, client_error, selection_error,
-    hook_verification_error,
-    crates/registry-breg-client-py/src/lib.rs, sdk_error, MappedError,
-    crates/registry-breg-client-node/client.d.ts, reasonCode, refusalCode,
-    crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, reason_code,
-    crates/registry-breg-client/tests/write_http_boundary.rs,
-    row_local_constraint_conflicts_remain_typed,
-    crates/registry-breg-client-node/__test__/binding.test.js;
-    crates/registry-breg-client-node/__test__/action-refusals.test.js;
-    crates/registry-breg-client-py/tests/python/test_action_refusals.py;
-    crates/registry-breg-client-py/tests/python/test_errors.py,
-    test_unknown_problem_codes_fall_back_to_http_status_semantics;
-    crates/registry-breg-client/tests/proposal_response_http_boundary.rs,
-    proposal_get_classifies_shared_raw_problems */}
 
 ## Registry Casework
 
-The Casework client covers pinned review policies, producer requests and results, human review
-tasks, and Directory operations. A `ReviewResult` records the human outcome. You independently
-authorise any later business mutation in the producer's system.
+The Casework client covers pinned review policies, producer requests and results, human review tasks, and Directory operations.
+A `ReviewResult` records only the human decision: your producer system must independently authorise any resulting business change.
+For staff web pages behind Session, use the TypeScript client's [review task commands](../typescript-clients/#review-tasks-in-a-staff-page) instead.
 
 ### Construct a Casework client
 
@@ -1252,52 +706,23 @@ const client = new casework.CaseworkClient({
 });
 ```
 
-`CaseworkClientConfig` provides request and connection timeouts, a response-size bound, trusted
-root certificates, a user agent, and a mutation retry ceiling. Python takes these as constructor
-keyword arguments; Node uses config members. Responses are bounded to 4 MiB by default and 16 MiB
-at most. Configuration retains no bearer token or selected profile.
+Configuration accepts timeouts, trusted roots, user agent, mutation retry ceiling, and response size limit (default 4 MiB, max 16 MiB).
+The client retains no bearer token or profile.
+
+Pass the bearer token and Casework profile on each call (`CaseworkAuth::new(&token, profile)` in Rust, or the first two arguments in Python and Node.js).
+Human operations on current-source work also take a separate source-audience credential (`HumanSourceCredential::new(&source_token, source_profile)` in Rust, `sourceCredential: { sourceProfile, token }` in Node.js, or `source_credential={"source_profile": ..., "token": ...}` in Python), sent in `Registry-Source-Authorization` and `Registry-Source-Profile`.
+Agent assertion and grant-status calls take only a bearer token and grant ID.
 
 {/* Evidence: crates/registry-casework-client/src/config.rs, CaseworkClientConfig,
     DEFAULT_MAXIMUM_RESPONSE_BYTES, MAXIMUM_RESPONSE_BYTES;
-    crates/registry-casework-client-node/client.d.ts, CaseworkClientConfig;
-    crates/registry-casework-client-py/python/registry_casework_client/__init__.pyi */}
-
-### Casework authentication and profiles
-
-For producer, human-review, and Directory calls, pass the request's bearer token and Casework
-profile. Rust uses `CaseworkAuth::new(&token, profile)`; Node and Python take these as the first
-two arguments.
-Human operations on current-source work require a separate source-audience bearer token paired with
-the selected source profile for each call: Rust passes
-`with_source_credential(HumanSourceCredential::new(&source_token, source_profile))`, Node takes an
-optional `sourceCredential` object (`{ sourceProfile, token }`), and Python takes an optional
-`source_credential` mapping (`{"source_profile": ..., "token": ...}`).
-Submitted-context reviews need no provider, source bearer, or source profile. The source bearer
-travels in `Registry-Source-Authorization` and the selected source profile travels in
-`Registry-Source-Profile`, never in a decision body or retained client state.
-
-Producer authority is separate from human review authority. Agent assertion and grant-status
-calls take only a bearer token and grant ID. The local digest helper takes no credential and
-performs no I/O.
-
-{/* Evidence: crates/registry-casework-client/src/model.rs, CaseworkAuth, HumanSourceCredential;
-    crates/registry-casework-client-node/client.d.ts, HumanSourceCredential, taskAssertion, taskGrantStatus;
-    crates/registry-casework-client-py/python/registry_casework_client/__init__.pyi, HumanSourceCredential;
+    crates/registry-casework-client/src/model.rs, CaseworkAuth, HumanSourceCredential;
+    crates/registry-casework-client-node/client.d.ts, CaseworkClientConfig, HumanSourceCredential, taskAssertion, taskGrantStatus;
+    `crates/registry-casework-client-py/python/registry_casework_client/__init__.pyi`, HumanSourceCredential;
     crates/registry-casework-client-py/src/lib.rs, submission_digest */}
 
 ### Submit and recover a review
 
-Select the policy by ID in `ReviewCreateRequest.policy`; Casework freezes its concrete version and
-digest at acceptance. To require an exact pin, use `review_policy` (`reviewPolicy` in Node) to
-discover a compiled closure and supply its complete `identity`, or use your reviewed project's
-binding. See the [Casework API policy contract](../apis/registry-casework/#policy-pins-and-retries)
-for selector validation. Submitted context uses `mode: submitted` and a bounded snapshot;
-current-source context uses `mode: current-source` and a reference binding.
-The subject supplies all five immutable binding fields.
-
-These host-side functions take your complete `ReviewCreateRequest`, declared trusted-producer ID,
-and retained idempotency key. They use the shared Rust canonicaliser, including its portable JSON
-validation and Unicode key ordering.
+Compute `submission_digest` / `submissionDigest` locally with the shared Rust canonicaliser, then call `create_or_recover_review_request` / `createOrRecoverReviewRequest`:
 
 ```ts
 import { casework } from '@registrystack/client-node';
@@ -1321,20 +746,11 @@ def submit_review(token, producer_id, request, key):
     return client.create_or_recover_review_request(token, "requester", key, request, digest)
 ```
 
-Rust exposes the same local helper as `submission_digest(producer_id, source_namespace, &request)`.
-Persist the accepted concrete request binding. Recover a lost response with the original selector,
-subject, request body, key, and digest, even after a policy update. Do not rewrite an ID-only
-selector into the accepted exact binding during recovery: that changes the submission identity.
-Read `review_result` with the accepted binding or resume the authenticated `review_results` feed.
-The accepted binding has exactly `requestId`, `policy`, `subject`, and `submissionDigest`.
-Invalid bindings return fixed, bounded `validation.path` and `validation.reason` before
-credential validation or HTTP, without input values. Result reads keep bodyless
-202 pending, 404 concealed-or-unknown and 410 expired responses.
-`bootstrap_directory(staff=...)` accepts staff declarations and returns the resulting
-`members`; the argument and response deliberately use different names.
-See the [completion receiver contract](../../configure/casework-completion-receivers/)
-for authenticated, at-least-once wakes and Python/Node durable deduplication examples.
+Persist the accepted binding (`requestId`, `policy`, `subject`, `submissionDigest`).
+Recover an uncertain submission with the original selector, subject, request body, key, and digest without rewriting an ID-only policy selector into the resolved version.
 Producer create and cancel calls are never automatically resent.
+Read results with `review_result` (returns `available`, `pending`, `concealed_or_unknown`, or `expired`) or `review_results`.
+See [Casework API policy pins and retries](../apis/registry-casework/#policy-pins-and-retries) and [completion receivers](../../configure/casework-completion-receivers/).
 
 {/* Evidence: crates/registry-review-protocol/src/lib.rs, submission_digest, ReviewCreateRequest;
     crates/registry-review-client/src/client.rs;
@@ -1345,174 +761,45 @@ Producer create and cancel calls are never automatically resent.
     crates/registry-casework-client/src/client.rs, create_or_recover_review_request;
     crates/registry-casework-client-node/src/lib.rs, submission_digest;
     crates/registry-casework-client-py/src/lib.rs, submission_digest;
-    crates/registry-casework-client/tests/submission_digest.rs;
-    crates/registry-casework-client-node/__test__/submission-digest.test.js;
-    crates/registry-casework-client-py/tests/python/test_submission_digest.py */}
+    crates/registry-casework-client/tests/submission_digest.rs. */}
 
-### Casework operations by role
+### Casework operations and errors
 
-Rust and Python use snake case; Node uses the corresponding camel case.
+Rust and Python use `snake_case`, and Node.js uses `camelCase`.
 
-| Caller | Operations | Boundary |
-| --- | --- | --- |
-| Producer | `review_policies`, `review_policy`, request creation, cancellation, result reads and feed | Exact admitted producer and subject binding |
-| Human reviewer | `review_tasks`, `next_review_task`, `review_task_holdings`, task context, claim, release, assignment, delegation, private drafts, decisions, history and notes | Current profile, membership, exclusions and ownership; current source disclosure for lists, open work, context and new notes |
-| Deciding caller | `own_review_decisions`, own single-task receipt | Retained authorship, not prior holding |
-| Supervisor | `supervisory_review_tasks`, `review_accountability` | Currently served queues; accountability is a separate audited read |
-| Administrator | Directory, absence, holiday, caseload and clock preview/apply operations | Administration grants no review or external write authority |
+| Role | Operations |
+| --- | --- |
+| Producer | `review_policies`, `review_policy`, `create_or_recover_review_request`, `cancel_review_request`, `review_result`, `review_results` |
+| Human reviewer | `review_tasks`, `next_review_task`, `review_task_holdings`, `review_task`, `review_task_context`, `claim_review_task`, `release_review_task`, `assign_review_task`, `delegate_review_task`, draft operations, `decide_review_task`, `ask_applicant`, history, and notes |
+| Deciding caller | `own_review_decisions` and single-task `decisionReceipt` |
+| Supervisor | `supervisory_review_tasks` (optional `state`: `open`, `held`, or `decided`), `review_accountability` |
+| Administrator | Directory (`bootstrap_directory(staff=...)` returns `members`), absences, holidays, caseload and clock `preview`/`apply` |
 
-A staff page built on the generated TypeScript client uses its
-[review task commands](../typescript-clients/#review-tasks-in-a-staff-page) instead. They send no
-token or source profile: the session part in front of the page adds them.
+Task mutations take the task UUID, displayed numeric revision, and caller idempotency key.
+Successful calls return `CaseworkComplete<T>` (Rust) or `{ kind: "complete", value, traceId / trace_id }` with camelCase wire fields.
+Pass `nextCursor` unchanged with the same caller, profile, and filters.
+After `410 review.result-expired`, restart without the cursor.
+See [Casework API](../apis/registry-casework/) for header rules, supervisory filters, and inbox bounds.
 
-Retained decided-task and terminal-history reads use current Casework authority and result
-retention. They do not require current source disclosure and never release source context.
-Own-decisions and supervision lists still require current source disclosure.
-
-{/* Evidence: crates/registry-casework/src/review.rs, preflight_review_task_read_source,
-    preflight_review_request_read_source, preflight_review_request_note_source;
-    crates/registry-casework/tests/review_postgres.rs,
-    decided_review_state_stays_readable_after_the_source_conceals_context */}
-
-`ReviewStaffingQuery` supports queue, ownership, the task `marker` (`waiting`, `answered`, or `expired`), visible reference, and either all five exact
-subject selectors or none. Sort by `due`, `subject`, or `reference`. `next_review_task` is
-due-ordered and returns one task or no task; holdings return a bounded page.
-Caseload and clock apply calls send the reviewed preview ID and caller's key. The runtime
-revision-fences the complete preview set; clock recomputation uses pinned policy meaning.
+Failures raise `casework.CaseworkClientError` with `kind` (`configuration`, `invalid-request`, `transport`, `problem`, `protocol`), plus `status`, `code`, `problemType`/`problem_type`, `traceId`/`trace_id`, `validation` (`path` and closed `reason`), `transportKind`/`transport_kind`, `protocolFailure`/`protocol_failure`, and `outcomeUnknown`/`outcome_unknown`.
+Valid unfamiliar Problems keep `status`, `code`, `problemType`, and trace, omitted from default formatting.
+Calling the shared Rust Review client directly returns `ReviewClientError::Problem`, whose `Display` and `Debug` include `problem.code.as_str()`.
 
 {/* Evidence: crates/registry-casework-client/src/client.rs, review_tasks, next_review_task,
-    review_task_holdings, review_accountability, apply_caseload_move, apply_clock_recompute;
-    crates/registry-casework-core/src/staffing.rs, ReviewStaffingQuery;
-    crates/registry-casework-client-py/tests/python/test_capabilities.py */}
-
-### Revisions, actions, and recovery
-
-Task mutations take the task UUID, displayed numeric revision, and caller-chosen idempotency key.
-The client constructs the route and quoted revision header. Follow the
-[same-key retry contract](#unknown-outcomes-and-the-same-key-retry) for ambiguous keyed mutations;
-never invent a replacement key merely because the response was lost.
-
-Read `review_task` to recover the caller's retained `decisionReceipt`, or use
-`own_review_decisions` after a fresh sign-in. Receipts disclose the deciding caller's outcome and
-pinned label without private reason or structured result data. Supervisory discovery returns
-bounded task/accountability references with a holder-free state; it grants no decision or context
-authority. It intentionally omits holder identities and due dates and does not provide a team
-holdings board. The separate audited accountability read has its own retention.
-
-To find open tasks in Rust, set `state: Some(SupervisoryReviewTaskState::Open)` in `SupervisoryReviewTaskQuery`.
-If your code lists every field in a struct literal, add `state: None` to keep all states.
-In Node.js and Python, the optional `state` takes `open`, `held`, or `decided`.
-You can combine it with `queue` and `requestId` (`request_id` in Rust).
-Pass `nextCursor` (`next_cursor` in Rust) unchanged as `cursor` with the same filters, even after an empty partial page.
-
-{/* Evidence: crates/registry-casework-client/src/model.rs, SupervisoryReviewTaskQuery;
-    crates/registry-casework-client/src/lib.rs, SupervisoryReviewTaskState;
-    crates/registry-casework-client-node/client.d.ts, SupervisoryReviewTaskQuery, SupervisoryReviewTaskState;
-    crates/registry-casework-client-py/src/lib.rs, supervisory_review_tasks;
-    crates/registry-casework/tests/review_http.rs, supervisory_state_filter_preserves_partial_page_continuations_and_refuses_state_changes_over_http. */}
-
-Caseload preview selects the source officer's complete claimed set, optionally within one queue,
-up to 100 tasks. It has no subset, limit or continuation parameter. A larger set refuses with
-`review.query-too-broad`. Apply is atomic over the exact previewed set; individual task assignments
-remain available for a selected subset, with independent revisions and outcomes.
-
-{/* Evidence: crates/registry-casework-client/src/client.rs, claim_review_task, decide_review_task,
-    own_review_decisions, review_accountability;
-    crates/registry-casework-client/tests/http_boundary.rs;
-    crates/registry-casework-client-node/client.d.ts, ReviewDecisionReceipt, SupervisoryReviewTask */}
-
-Ask the applicant with `ask_applicant` (`askApplicant` in Node), which takes the task UUID, the
-displayed revision, a key and a `{text, wants}` body, and returns the task with its `waiting`
-marker and the open ask. The client refuses a response that is for another task, does not advance
-the revision by one, leaves no `waiting` marker or carries an ask that is not open. Task and
-task-context readers validate the ask member shapes, including `wants`, and ignore additive
-response fields. The task context lists the request's `asks`. A producer reads and answers asks
-through the shared Review client.
-
-{/* Evidence: crates/registry-casework-client/src/client.rs, ask_applicant;
-    crates/registry-casework-client/tests/http_boundary.rs,
-    ask_applicant_refuses_a_response_that_breaks_its_postconditions,
-    ask_responses_require_their_contract_shapes */}
-
-### Casework outcomes
-
-Successful calls return `CaseworkComplete<T>` in Rust, a Python dict with `kind: complete`,
-`value`, and `trace_id`, or a Node object with `kind`, `value`, and `traceId`. Wire DTO fields remain
-camel case in both language bindings. Result reads instead distinguish `available`, `pending`,
-`concealed_or_unknown`, and `expired`; only `available` carries a result.
-
-Pass `nextCursor` unchanged through the same operation with the same caller, profiles, and query.
-Staffing cursors are opaque visibility snapshots valid for at most 15 minutes. Holding,
-membership, or current-source visibility changes can invalidate them. After
-`410 review.result-expired`, restart without the cursor. Ordinary task-list, next-task, and
-holdings reads ordered by due date or subject select bounded SQL pages before reading current
-source visibility. Only reads that filter or sort by live source reference scan the complete
-bounded candidate set before sorting and paging, because display references come from source
-reads. A continuation rechecks its anchor and charges a current-source anchor against
-`maximumSourceReads` (minimum 2). Exhausted candidate, source-read, or deadline budgets return
-`422 review.query-too-broad` with no partial page. Narrow the queue or exact subject selectors, or
-reduce `limit` on an ordinary read, before retrying. A smaller page size does not reduce a
-live-reference scan. See the `inbox` keys of `casework.yaml` in
-[Casework list-read bounds](../../configure/casework/#bound-the-list-reads). An unavailable required
-provider is a failure, not an empty reviewer inbox.
-
-{/* Evidence: crates/registry-casework-client/src/model.rs, CaseworkComplete, ReviewResultResponse;
-    crates/registry-casework-client-node/client.d.ts, ReviewResultOutcome;
-    crates/registry-casework/src/review/staffing.rs, review_staffing_tasks_with_delegation,
-    staffing_candidates, QueryTooBroad;
-    crates/registry-casework-core/src/config.rs, InboxPolicy;
-    crates/registry-casework/tests/review_http.rs */}
-
-### Casework error contract
-
-`CaseworkClientError` is distinct from every other product's error. Rust uses `Configuration`,
-`InvalidRequest`, `Transport`, `Problem`, and `Protocol`. Python raises
-`casework.CaseworkClientError`; Node rejects with the same named error class. The language bindings
-expose `kind`, status, problem code, validated trace context, bounded validation detail, transport
-category, protocol failure, and `outcome_unknown` (Node: `outcomeUnknown`) when applicable.
-Errors do not repeat rejected values or credentials.
-
-A valid unfamiliar Casework Problem keeps its bounded code and validated type URI with
-the actual status and correlated trace. In Rust, read `code.code()` and `problem_type` from
-`CaseworkClientError::Problem`. In Node, read `error.code` and `error.problemType`. In Python,
-read `error.code` and `error.problem_type`. Default error formatting omits unfamiliar identifiers
-and structured validation details. Read `validation` explicitly when supplied. Unfamiliar codes
-carry no registered recovery meaning.
-
-When you call the shared Rust Review client directly, read the status and `ReviewProblem` from
-`ReviewClientError::Problem`. Read the provider's code from `problem.code.as_str()` and its type
-URI from `problem.problem_type()`. Rust's `Display` and `Debug` output both include the provider's
-code for this error. The `Debug` output also includes the validation details when present.
-
-`review.policy-mismatch` is a `409` refusal of the expected policy binding. Validation details name
-a bounded field `path` and closed `reason`, such as `policy-not-allowed`, `schema-mismatch`,
-`outcome-not-declared`, `result-required`, or `constraint-violated`. A `410 idempotency.expired`
-requires reconciling the original task, request, or Directory operation before choosing a new key.
-
-See the [Casework API contract](../apis/registry-casework/) for exact Problems and headers.
-
-{/* Evidence: crates/registry-casework-client/src/error.rs, CaseworkClientError,
-    CaseworkProblemCode, CaseworkProtocolFailure, expected_status;
-    crates/registry-review-client/src/error.rs, ReviewClientError and ReviewProblem;
-    crates/registry-casework-client/tests/http_boundary.rs, ask_responses_require_their_contract_shapes,
-    unknown_future_problem_code_remains_a_safe_typed_problem;
-    crates/registry-casework-client-py/tests/python/test_native_requests.py,
-    test_ask_responses_require_their_contract_shapes, test_description_preserves_unknown_problem_identifiers;
-    crates/registry-casework-client-node/__test__/facade.test.js;
-    crates/registry-casework-client-py/python/registry_casework_client/__init__.pyi;
-    crates/registry-casework-client-node/client.d.ts, CaseworkClientError */}
+    review_task_holdings, review_accountability, apply_caseload_move, apply_clock_recompute,
+    claim_review_task, decide_review_task, own_review_decisions, ask_applicant;
+    crates/registry-casework-client/src/model.rs, CaseworkComplete, ReviewResultResponse, SupervisoryReviewTaskQuery;
+    crates/registry-casework-client/src/error.rs, CaseworkClientError, CaseworkProblemCode, CaseworkProtocolFailure;
+    crates/registry-review-client/src/error.rs, ReviewClientError, ReviewProblem;
+    crates/registry-casework-client-node/client.d.ts, CaseworkClientError, SupervisoryReviewTaskQuery;
+    `crates/registry-casework-client-py/python/registry_casework_client/__init__.pyi`. */}
 
 <DocsetProduct product="registry-messaging">
 
 ## Registry Messaging
 
-The Messaging client covers six routes: liveness, readiness, the submission of one message, the
-read of one message's status, the cancellation of one message before dispatch, and the preview of
-one template version. It carries no operator route and no provider callback route. The client never
-reaches the Messaging runtime or its operator tooling; it speaks the public HTTP contract any caller
-uses.
-
-### Construct a Messaging client
+The Messaging client speaks the six public caller routes and carries no operator or callback routes.
+Pass a bearer token on every authenticated call. The client retains no credentials.
 
 ```rust
 use registry_messaging_client::{MessagingClient, MessagingClientConfig, PeerPolicy};
@@ -1538,69 +825,19 @@ const client = new messaging.MessagingClient({
 });
 ```
 
-`MessagingClientConfig` provides `with_attempt_timeout`, `with_connect_timeout`,
-`with_maximum_response_bytes`, `with_user_agent`, and `with_trusted_root_certificates`. The Python
-constructor takes the same settings as snake case keyword arguments, including
-`maximum_response_bytes`; the Node constructor takes camel case config members, including
-`maximumResponseBytes`.
-`with_maximum_mutation_retries`, the Python `maximum_mutation_retries` keyword, and the Node
-`maximumMutationRetries` member set the [same-key retry](#unknown-outcomes-and-the-same-key-retry) count
-for `submit`.
-A response is bounded to 4 MiB by default and to 16 MiB at most. The configuration holds no
-credential, and its debug output redacts the base URL, the user agent, and any trusted root
-certificates.
-
-{/* Evidence: crates/registry-messaging-client/src/config.rs, MessagingClientConfig,
-    DEFAULT_MAXIMUM_RESPONSE_BYTES, and MAXIMUM_RESPONSE_BYTES,
-    crates/registry-messaging-client-py/python/registry_messaging_client/__init__.pyi,
-    crates/registry-messaging-client-node/client.d.ts, MessagingClientConfig */}
+Configuration supports timeouts, trusted roots, user agent, mutation retry ceiling (for `submit`), and response cap (default 4 MiB, max 16 MiB).
 
 ### Messaging operations
 
-Method names are given in the Rust and Python form. Node uses the camel case form of the same name.
+Rust and Python use `snake_case`, and Node.js uses `camelCase`.
 
-| Method | Takes | Returns |
+| Method | Arguments | Returns |
 | --- | --- | --- |
-| `health` | Nothing | An empty value while the process serves |
-| `ready` | Nothing | An empty value when the runtime can serve, and a `service.unavailable` problem otherwise |
-| `submit` | The bearer token, an idempotency key, and the submission | The `MessageReceipt`: the message `id`, its `status`, and `links` |
-| `message` | The bearer token and a message identifier | The `MessageView`: `status`, `dispatch`, `report`, the attempt summaries, and `links` |
-| `cancel` | The bearer token and a message identifier | The `MessageView` as the cancellation left it |
-| `preview` | The bearer token, a template identifier, a version, and a `TemplatePreviewRequest` of `locale` and `data` | The `TemplatePreview`: the template reference, `locale`, `channel`, `packageDigest`, the rendered `parts`, and `sms` segment counts for an SMS template |
-
-Every call that reaches a caller route takes the request's bearer token as its first argument and
-retains none. In Rust it is a `BearerToken`, built with `BearerToken::new(token)`. The module is for
-a trusted server host, the way the Casework module is.
-
-A submission requires an idempotency key the caller chose: 1 to 128 visible ASCII characters,
-refused before any exchange otherwise. A key is scoped to the caller's verified issuer and subject.
-The client never generates or replaces a key, and resends a submission only under the
-[same-key retry](#unknown-outcomes-and-the-same-key-retry). After a lost response it still reports,
-send the same key with the same submission within `retention.receiptRetentionDays`, and the runtime
-answers the stored receipt instead of accepting a second message. A `403` or `422` answering an exact
-retry does not show that the first attempt failed, so never resubmit under a new key: have the
-operator restore the access, template version, or locale the refusal names, then retry under the
-same key within `retention.receiptRetentionDays`, as the
-[replay rule](../apis/registry-messaging/#contract-boundary) explains. A message
-identifier must be the lowercase hyphenated UUID the runtime answered; any other value is refused
-before any exchange. The view carries the recipient's channel with the value `redacted`, and no
-rendered content.
-
-{/* Evidence: products/messaging/contracts/recorded-decisions.yaml, MESSAGING-DEC-07,
-    an_idempotency_key_replays_one_request_and_refuses_another;
-    crates/registry-messaging-client/src/client.rs, submit;
-    crates/registry-messaging-client/tests/mutation_retry.rs,
-    a_refusal_after_an_unknown_outcome_keeps_the_outcome_unknown */}
-
-`cancel` withdraws a message whose dispatch has not started. A cancellation that lost the race
-answers `message.dispatch-started` when dispatch began first, and `message.terminal` when the
-message was already final; the client never retries either. `preview` renders one template version
-for a locale and data and sends nothing. The template identifier must be a lowercase kebab
-identifier of at most 64 bytes and the version a package version label of at most 32 bytes, and
-both are refused before any exchange otherwise. A version the active package does not ship answers
-`template.not-found`; data its schema refuses, a locale it does not carry, and a render the runtime
-stopped answer `template.data-invalid`, `template.locale-unavailable`, and
-`template.render-refused`.
+| `health`, `ready` | None | Empty value (`ready` raises `service.unavailable` when not ready) |
+| `submit` | Bearer token, idempotency key (1 to 128 ASCII chars), submission | `MessageReceipt` (`id`, `status`, `links`) |
+| `message` | Bearer token, message UUID | `MessageView` (`status`, `dispatch`, `report`, `attempts`, `links`, with `to` redacted) |
+| `cancel` | Bearer token, message UUID | Updated `MessageView` (refuses once dispatch started or terminal) |
+| `preview` | Bearer token, template ID, version, `{ locale, data }` | `TemplatePreview` (`parts`, `packageDigest`, optional `sms` counts) |
 
 ```python
 receipt = client.submit(
@@ -1615,92 +852,27 @@ receipt = client.submit(
     },
 )
 view = client.message(token, receipt["value"]["id"])
-cancelled = client.cancel(token, receipt["value"]["id"])
-preview = client.preview(
-    token,
-    "appointment-reminder-sms",
-    "1",
-    {"locale": "en", "data": {"name": "Ada", "day": "2026-10-01", "office": "North"}},
-)
 ```
 
-{/* Evidence: crates/registry-messaging-client/src/client.rs, MessagingClient, submit(),
-    message(), cancel(), preview(), is_idempotency_key(), and is_message_id();
-    crates/registry-messaging-core/src/access.rs, valid_identifier(),
-    MAXIMUM_PROFILE_IDENTIFIER_BYTES; crates/registry-messaging-core/src/package.rs,
-    valid_template_version(), MAXIMUM_TEMPLATE_VERSION_BYTES;
-    crates/registry-messaging-client-node/client.d.ts, MessagingClient;
-    crates/registry-messaging-client-py/README.md, crates/registry-stack-client-node/README.md,
-    Messaging notes; crates/CLIENTS.md */}
+Successful calls return `MessagingComplete<T>` (Rust) or `{ kind: "complete", value, traceId / trace_id }`.
+Failures raise `messaging.MessagingClientError` with `kind` (`configuration`, `invalid-request`, `transport`, `problem`, `protocol`), `outcomeUnknown`/`outcome_unknown`, and optional `status`, `code`, `title`, `detail`, `traceId`/`trace_id`, `retryAfterSeconds`/`retry_after_seconds` (429 only, 1 to 86,400 seconds, never auto-waited), `transportKind`/`transport_kind`, and `protocolFailure`/`protocol_failure`.
+Unrecognised codes become `protocol` failures because the Messaging problem catalogue is closed.
+See the [Messaging API](../apis/registry-messaging/) for idempotency replay rules, limits, and problem codes.
 
-### Messaging outcomes
-
-A successful call returns `MessagingComplete<T>` in Rust, a dict carrying `kind` (`complete`),
-`value`, and `trace_id` in Python, and an object carrying `kind`, `value`, and `traceId` in Node. The
-value is the camel case wire DTO the service returned; `health` and `ready` carry none.
-
-{/* Evidence: crates/registry-messaging-client/src/client.rs, MessagingComplete,
-    crates/registry-messaging-client-node/client.d.ts, MessagingOutcome,
-    crates/registry-messaging-client-py/python/registry_messaging_client/__init__.pyi, Complete */}
-
-### Messaging error contract
-
-`MessagingClientError` is distinct from every other namespace's error type. Rust answers with
-`Configuration`, `InvalidRequest`, `Transport`, `Problem`, or `Protocol`. A `Problem` carries the
-status, the typed `ProblemCode` from the Messaging problem catalogue, and the validated trace
-identifier. A `Protocol` carries a `MessagingProtocolFailure` of `HeaderBounds`, `TraceContext`,
-`Body`, `MediaType`, `Problem`, or `Status`.
-
-The catalogue is closed. A problem becomes a typed `Problem` only when its code is in the
-catalogue, its status is the one the code pins, its type URI is the pinned one, and its trace
-identifier matches the response's trace header. Anything else, including a code the client does
-not know, is a `Protocol` failure with `Problem`. The title and detail are not compared: the caller
-reads the pinned copies through `code.title()` and `code.detail()`, so a deployment that rewords
-them still answers a refusal the caller can match.
-
-A submission over its access profile's request rate or daily limit is refused with
-`rate-limit.exceeded` or `quota.exceeded` and status 429. That `Problem` also carries
-`retry_after_seconds`, the whole seconds the response's `Retry-After` asked the caller to wait. The
-client accepts only a single delta-seconds value from 1 through `MAXIMUM_RETRY_AFTER_SECONDS`
-(86,400, one day); an absent, repeated, or out-of-range header leaves the wait unset and the refusal
-still typed. The wait is unset on every other status. The client never waits out a 429 or resends
-the refused submission.
-
-Python raises `messaging.MessagingClientError`, an `Exception` whose attributes are `kind`, `code`,
-`title`, `detail`, `status`, `trace_id`, `retry_after_seconds`, `transport_kind`,
-`protocol_failure`, and the boolean `outcome_unknown`; an absent member is `None`. Node rejects with
-`messaging.MessagingClientError`, an `Error` with `kind`, the boolean `outcomeUnknown`, and the
-optional `code`, `title`, `detail`, `status`, `traceId`, `retryAfterSeconds`, `transportKind`, and
-`protocolFailure`; an absent member is undefined. The
-`MessagingProblemCode` type in both bindings names every code of the catalogue, including
-`rate-limit.exceeded` and `quota.exceeded`.
-
-| Kind | Meaning | Members set |
-| --- | --- | --- |
-| `configuration` | The construction inputs were refused | none |
-| `invalid-request` | An input was refused before any exchange | none |
-| `transport` | The exchange failed below HTTP | `transport_kind` |
-| `problem` | Messaging answered with an accepted problem | `status`, `code`, `title`, `detail`, and `trace_id`, plus `retry_after_seconds` on a 429 that named a wait |
-| `protocol` | The response violated the contract | `status`, `protocol_failure`, and `trace_id` when one was validated |
-
-{/* Evidence: crates/registry-messaging-client/src/error.rs, MessagingClientError and
-    MessagingProtocolFailure; crates/registry-messaging-client/src/client.rs, domain_problem(),
-    MAXIMUM_RETRY_AFTER_SECONDS; crates/registry-platform-httputil/src/lib.rs,
-    retry_after_seconds();
-    crates/registry-messaging-client-py/python/registry_messaging_client/__init__.pyi,
-    MessagingErrorKind and MessagingProblemCode; crates/registry-messaging-client-node/client.d.ts,
-    MessagingClientError and MessagingProblemCode */}
+{/* Evidence: crates/registry-messaging-client/src/config.rs, MessagingClientConfig,
+    DEFAULT_MAXIMUM_RESPONSE_BYTES, MAXIMUM_RESPONSE_BYTES;
+    crates/registry-messaging-client/src/client.rs, MessagingClient, submit(), message(), cancel(), preview(), domain_problem();
+    crates/registry-messaging-client/src/error.rs, MessagingClientError, MessagingProtocolFailure;
+    `crates/registry-messaging-client-py/python/registry_messaging_client/__init__.pyi`;
+    crates/registry-messaging-client-node/client.d.ts, MessagingClient, MessagingClientError. */}
 
 </DocsetProduct>
 
 ## Registry Scheduling
 
-The Scheduling client reads the published catalogue and availability, explains availability at one
-start, places and releases holds, and books, reschedules, cancels, and reads appointments. A hold, a
-booking, a reschedule, and a cancellation take a caller-chosen idempotency key, which a binding never
-generates. The
-[Registry Scheduling API](../apis/registry-scheduling/) holds the authority profiles, task grants,
-and problem codes each operation assumes.
+The Scheduling client reads the catalogue and availability, explains availability, manages holds, and books, reschedules, cancels, and reads appointments.
+Hold create, appointment create, reschedule, and cancel take a caller-chosen idempotency key that the client never generates.
+See the [Registry Scheduling API](../apis/registry-scheduling/) for authority profiles, task grants, and problem codes.
 
 ```rust
 use registry_scheduling_client::{SchedulingClient, SchedulingClientConfig, PeerPolicy};
@@ -1726,57 +898,17 @@ const client = new scheduling.SchedulingClient({
 });
 ```
 
-`SchedulingClientConfig` provides `with_attempt_timeout`, `with_connect_timeout`,
-`with_maximum_response_bytes`, `with_user_agent`, `with_trusted_root_certificates`, and
-`with_maximum_mutation_retries`. The Python constructor takes the same settings as snake case keyword
-arguments, including `maximum_response_bytes`; the Node constructor takes camel case config
-members, including `maximumResponseBytes`.
+Configuration accepts timeouts, response cap, user agent, trusted roots, and mutation retry ceiling.
 
 {/* Evidence: crates/registry-scheduling-client/src/config.rs, SchedulingClientConfig;
     crates/registry-scheduling-client/src/client.rs, SchedulingClient;
     crates/registry-stack-client/src/lib.rs, scheduling;
-    crates/registry-scheduling-client-py/python/registry_scheduling_client/__init__.pyi,
+    `crates/registry-scheduling-client-py/python/registry_scheduling_client/__init__.pyi`,
     SchedulingClient; crates/registry-scheduling-client-node/client.d.ts, SchedulingClientConfig */}
-
-## Shared implementation boundary
-
-The canonical Rust clients own product-neutral outbound policy, bearer acquisition, prefix-safe route
-construction, bounded reads, OAuth response decoding, trace validation, and Problem validation.
-Product-specific request models and fixed route semantics stay in each product client.
-Deployment-defined data stays dynamic at the SDK boundary.
 
 ## Related reference
 
-- [Query a registry from Python, Node.js or Rust](../../tutorials/query-breg-client/) for a worked BReg run
-  against the quickstart.
-- [Request Evidence from your application](../../tutorials/request-evidence-from-an-application/) for a
-  worked Evidence run.
-- [Base Registry Engine API reference](../breg-api/) for the BReg HTTP and Problem contracts.
-- [Registry Casework API](../apis/registry-casework/) for the Casework HTTP, header, and problem
-  contracts.
-- [Registry Scheduling API](../apis/registry-scheduling/) for the Scheduling HTTP, authority,
-  idempotency, and problem contracts.
-- [Errors and status codes](../errors/) for the wider Registry Stack error vocabulary.
-- [Control access per profile](../../configure/breg-access/) for the profiles and capability bindings
-  a BReg selection matches against.
-
-<DocsetProduct product="registry-messaging">
-
-- [Registry Messaging API](../apis/registry-messaging/) for the Messaging HTTP, idempotency, limit,
-  and problem contracts.
-
-</DocsetProduct>
-
-<DocsetProduct product="registry-coordinator">
-
-- [Registry Coordinator API](../apis/registry-coordinator/) for the Coordinator HTTP, run state, and
-  problem contracts.
-
-</DocsetProduct>
-
-<DocsetProduct product="registry-documents">
-
-- [Document Store API operations](../apis/documents/) for the Document Store HTTP and problem
-  contracts.
-
-</DocsetProduct>
+- [Base Registry Engine client capabilities](../breg-client-capabilities/) for every BReg operation, Proposal workflow, restart recovery, and error table.
+- [TypeScript clients](../typescript-clients/) for browser and edge clients (`@registrystack/client`).
+- [Errors and status codes](../errors/) for shared RFC 9457 rules across products.
+- [Product APIs](../#product-apis) for each product's HTTP contract and generated operations.

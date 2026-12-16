@@ -16,171 +16,95 @@ tutorial_test:
   skip: needs a TLS PostgreSQL holding the reader's active package, its package directory, and schema-test credentials for the reader's journeys
 ---
 
-You run a registry that is already active, deployed as [deploy a registry](../breg/) describes,
-and you have edited its project. This page takes the edit to a successor package that the database
-runs, and covers what to do when an activation fails or a change has to be undone.
-
-A successor goes through the same test, package, plan, and apply steps as the first package, with
-the active package as its baseline. Each successor names the digest of the package it follows, and
-each database keeps an activation ledger that `bregctl status` reads. Paths given to
-`--runtime-config`, `--package`, `--backup`, and `--output` must be absolute.
+Move an edited Base Registry Engine (BReg) project to a successor package on an active database,
+recover failed activations or blocked Proposals, and enable field encryption over stored plaintext.
+All `--runtime-config`, `--package`, `--backup`, and `--output` paths must be absolute with no `..`
+or symbolic links.
 
 ## Normalize module value types for the fresh baseline
 
-The current release accepts only scalar aliases in module `valueTypes`. If your authored source
-uses a reusable `reference`, `crs84-point`, or `structured` type, replace each `typeRef` with the
-same type and constraints declared directly on that Record field or Action input. Remove the
-compound alias, advance the edited module's version, and refresh its lock with the current CLI:
+This release accepts only scalar aliases in module `valueTypes` and requires named `lookups`
+declarations in projects and modules. If upgrading from a release prior to those changes:
+
+- Replace any compound (`reference`, `crs84-point`, or `structured`) `typeRef` with inline field or
+  input declarations, remove the compound alias, bump the module version, and finish any pending
+  source preparation with the release that created its journal first.
+- Refresh module locks and check offline:
 
 ```sh
 bregctl project lock ./normalized-registry
 bregctl check ./normalized-registry --posture production --require-package-closure
 ```
 
-Review the normalised source to confirm that requiredness, classification, grants, identifiers,
-and constraints are unchanged. Then use the current, matching `bregctl` and `breg` release to
-[check, test, and package](../breg/#check-test-package) the normalised project as an initial
-package.
-
-This release does not upgrade the previous database or package in place. Provision a fresh
-database as [deploy and serve](../breg/#provision-postgresql) describes, rehearse the initial
-activation with `bregctl plan`, and activate the new package with `bregctl apply --initial` by
-following [activate and serve](../breg/#activate-and-serve). Do not use the previous package as a
-successor baseline.
+- Rebuild as an initial package (`test`, `package`) and activate on a fresh provisioned database
+  (`apply --initial`), never over the previous package as a successor baseline.
 
 :::caution
 Keep the previous database and audit journal for reconciliation. The fresh activation does not
 carry its Records, pending work, or audit history into the new database.
 :::
 
-{/* Evidence: crates/registry-breg/src/authoring_integrity.rs, add_value_type_diagnostics();
-    crates/registry-breg/src/compiler.rs, validate_local_value_types();
-    crates/registry-breg/src/package.rs, compile_package_sources();
-    crates/registry-bregctl/src/lib.rs, PRE_1_0_SCHEMA_RECOVERY;
-    CONTRIBUTING.md, pre-1.0 compatibility contract. */}
-
-## Rebuild packages for lookups
-
-Write named Record type lookups under `lookups` in your project and module files.
-If a source preparation is pending, finish it with the release that wrote its journal before
-you edit the project. Refresh module locks with `bregctl project lock`.
-
-Predecessor loading checks the authored files and the compiled snapshot. Rebuild every package
-from before this change, including projects that declare no lookups. Keep earlier packages,
-databases, and audit journals for reconciliation. Use the current release to
-[check, test, and package](../breg/#check-test-package)
-an initial package, then [provision a fresh database](../breg/#provision-postgresql) and
-[activate the package](../breg/#activate-and-serve).
-
-{/* Evidence: crates/registry-breg/src/package.rs, load_predecessor_closure(),
-    parse_package_sources(), package_predecessor_governed_model();
-    crates/registry-breg/src/model.rs, CompiledEntity;
-    crates/registry-bregctl/src/prepare_source.rs, Pending::decode(). */}
-
-## What changes safely and what needs review
-
-`bregctl` sorts every change between two packages into a class. A compatible additive change, such
-as a new optional field, a code added to a vocabulary a field uses, or a widened length bound on a
-`text` field, applies with no further evidence. A widened or narrowed grant on a Record type's
-access profile is an access change and also applies without review: the review is the holder of the
-migration credential reading the diff before `apply`. Every change to an Action needs a reviewed
-migration, even a changed description, and so does a query inventory change that is more than a
-route gaining or losing a profile. Removing a field, changing its type, or anything else that can
-lose or rewrite stored Records needs a reviewed migration too, and a few changes, such as a new
-`project.version`, are refused outright: the version is bound to the database for its lifetime.
-
-{/* Evidence: crates/registry-breg/src/package.rs, CompiledRegistryChangeClass,
-    compiler_applicable_without_review(), automatic_query_inventory_change(), and
-    compare_registry_identity(); crates/registry-breg/src/tooling.rs, classify_change();
-    crates/registry-breg/src/contract.rs, FieldTypeSource::widens_text_length_of();
-    crates/registry-breg/src/migration.rs, apply_verified_package(). */}
+{/* Evidence: crates/registry-breg/src/authoring_integrity.rs;
+    crates/registry-breg/src/compiler.rs; crates/registry-breg/src/package.rs;
+    crates/registry-breg/src/model.rs; crates/registry-bregctl/src/prepare_source.rs;
+    crates/registry-bregctl/src/lib.rs; CONTRIBUTING.md. */}
 
 ## Compare the candidate with the active package
 
-Compare the edited project with the active package before anything else, so the review covers
-exactly what the successor would carry. Here the minimal starter's project changes one Action's
-description, and the comparison reads the active package directory:
+Diff the edited project against the active package before testing (pass `--package` for offline
+integrity-only review, or `--runtime-config` to compare against the database's active package):
 
 ```sh test-skip="needs the reader's active package directory"
 bregctl diff ./directory --package /srv/registry/build-1/package
 ```
 
-```text
-Classified the candidate against the baseline. 1 change.
-  profile                      authoring
-  baseline assurance           integrity-only
-  baseline package revision    sha256:f55a33146a03b318240ea9329f9707434cf24098910501b083a7ac30bdd5480f
-  baseline registry revision   sha256:1bff3a06d9fbe1a666a3961a48fc5eec8efd8ea4bd0b613ad0fe6d4495d90dfe
-  candidate registry revision  sha256:860bbd3a1f5734e46a7a363dd12b6d426e26b7bedf5da44d0cc7b108b44d2cfe
-  changes                      1
+`bregctl` classifies every change:
 
-  {"classification":"access-change","change":{"class":"access-or-disclosure-change","code":"action-changed","target":{"kind":"action","memberId":"update-contact-email"}}}
-```
+- Compatible additive changes (new optional field, added vocabulary code, widened `text` length)
+  and simple Record access changes (marked `widening` or `narrowing`) apply without a reviewed
+  migration, though the migration-credential holder still reviews the diff, especially when
+  `readableFields.upToClassification` widens grants or alters query projections (`review-required`).
+- Action behaviour changes (inputs, plans, conditions, effects, permissions, Action labels,
+  descriptions, input labels, refusal wording, and unrelated optional target fields do not need
+  migration review, checked via `migrationReviewRevision` in `bregctl explain actions`),
+  non-trivial query inventory changes, and field removals or type changes require a reviewed
+  migration.
+- Some changes (such as `project.version`) are refused outright.
+- Removing a field or Record type drops only live storage, leaving historical snapshots and backups
+  intact (`diff.history.removed-values-retained`): run
+  [history erasure](../breg-retention/#erase-retained-history) as well when removing data for
+  minimisation.
 
-`--package` checks only the package's integrity, so a reviewer can run it without runtime
-credentials; the report says `integrity-only`. Pass `--runtime-config` instead to compare against
-the package the database has activated. For an access change the diff also marks each detail as
-`widening`, `narrowing`, or `review-required`.
-
-When a permission uses `readableFields.upToClassification`, compare its compiled grant in both packages.
-The compiler includes newly eligible stored fields in the successor grant.
-A field addition or a lower classification can make a field eligible.
-The diff lists a widened direct field grant as `widening` and a changed read path as `review-required`.
-If the ceiling changes an existing list or read-path query's projection, prepare a reviewed migration before applying the successor.
-The holder of the migration credential reviews the changed access before applying the successor.
-
-{/* Evidence: crates/registry-breg/src/compiler.rs, resolve_readable_fields();
-    crates/registry-breg/src/tooling.rs, classify_registry_diff();
-    crates/registry-breg/tests/package_change_plan.rs, stored_field_ceiling_widens_compiled_access_on_successor_field_changes,
-    a_widened_list_or_read_path_ceiling_requires_review_before_apply. */}
-
-Removing a field or a Record type is not erasure. The successor drops the live column or table, but
-every earlier revision snapshot and every backup still holds the removed values, and the diff warns
-with `diff.history.removed-values-retained`. When the removal is for data minimisation, also
-[erase the retained history](../breg-retention/#erase-retained-history) of each affected Record.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, DiffArgs and removed_value_findings();
-    crates/registry-breg/src/tooling.rs, AccessChangeDirection.
-    Output observed with bregctl 0.42.0, offline, on the minimal starter. */}
+{/* Evidence: crates/registry-breg/src/package.rs; crates/registry-breg/src/tooling.rs;
+    crates/registry-breg/src/compiler.rs, resolve_readable_fields();
+    crates/registry-breg/src/immediate_actions.rs, migration_review_revision();
+    crates/registry-breg/tests/package_change_plan.rs;
+    crates/registry-breg/tests/refactor_contract.rs; crates/registry-bregctl/src/lib.rs. */}
 
 ## Write a reviewed migration descriptor
 
-When a change needs review, `test` refuses the candidate and names what to cover:
+When a candidate needs review, `bregctl test` refuses with `migration.review.required` and lists
+the uncovered changes.
 
-```text
-bregctl test refused.
+For access or disclosure changes that need no SQL (profiles, routes, queries, Actions, optionally
+paired with compatible-additive changes), generate the descriptor and rehearsal receipt directly
+with `bregctl migration draft`:
 
-  error    migration.review.required  reviewedMigrations
-           the successor cannot be applied automatically; the changes to review are:
-           action-changed at register-facility. Run diff, review the migration and its rehearsal
-           evidence, then provide --reviewed-migrations to both test and package
-
-1 error, 0 findings.
+```sh test-skip="needs the reader's baseline package and disposable database"
+bregctl migration draft ./directory \
+  --baseline-package /srv/registry/build-1/package \
+  --runtime-config /srv/registry/runtime-test.yaml \
+  --output /srv/registry/reviewed-migrations \
+  --module directory --id describe-email-update
 ```
 
-Action labels, descriptions, input labels, and refusal wording do not require
-migration review. Adding an unrelated optional field to a target Record type
-also does not make the Action itself a reviewed change. Changes to inputs,
-plans, conditions, effects, or permissions still do.
+(`draft` refuses with `nothing-to-review`, `sql-required`, `module-unknown`, `output-exists`,
+`id-invalid`, or `output-invalid` before opening the database.)
 
-For an authoring tool, compare each Action's `migrationReviewRevision` from
-`bregctl explain actions` before and after an edit. This is the identity used
-to classify Action changes; the complete `diff` still covers Record types,
-queries, and other registry changes. The separate `revision` protects frozen
-Proposals and includes their target row schema. An optional field can therefore
-require a frozen Proposal to be rebased even when the migration needs no review.
-
-{/* Evidence: crates/registry-breg/src/immediate_actions.rs, migration_review_revision();
-    crates/registry-breg/src/package.rs, compare_actions();
-    crates/registry-breg/tests/refactor_contract.rs. */}
-
-A reviewed migration is a directory you keep beside the project. When every change is an access or
-disclosure change that touches no table, column, or index, [draft it with `bregctl`](#draft-a-migration-that-needs-no-sql).
-Otherwise you write it. Each migration lives at
-`modules/<module>/migrations/<id>/` and holds a `descriptor.json`, a `rehearsal.json`, and any SQL
-steps, assertions, or fixtures the descriptor names. Every path inside it is relative to the
-directory root. The descriptor covers exactly the changes `diff` reported that are not compatible
-additive, each with its `code` and `target`. A change to an Action alone needs no SQL:
+For migrations requiring SQL steps, pre/post boolean assertions, or a destructive
+`backupBindingPath`, author `modules/<module>/migrations/<id>/descriptor.json` and `rehearsal.json`
+beside the project (covering every non-additive `diff` item, see
+[Migration descriptor](../../reference/breg-configuration/#migration-descriptor)):
 
 ```json title="reviewed-migrations/modules/directory/migrations/describe-email-update/descriptor.json" test-file
 {
@@ -204,74 +128,20 @@ additive, each with its `code` and `target`. A change to an Action alone needs n
 }
 ```
 
-A migration that rewrites stored Records adds SQL steps scoped to one `recordType`, pre-assertions
-and post-assertions that each return one boolean, and, when the change is destructive, a
-`backupBindingPath`. [Migration descriptor](../../reference/breg-configuration/#migration-descriptor)
-lists every key with its values and bounds.
-
-The rehearsal receipt, `rehearsal.json`, binds the migration to the exact baseline and candidate:
-the prior package digest and schema fingerprint, the descriptor's `planDigest`, the digest of every
-SQL file and fixture, the PostgreSQL major version, the row counts your rehearsal observed, and the
-candidate's final schema fingerprint. For a migration with SQL you write it from your own
-rehearsal, and `bregctl` checks it. Two commands give you the values it needs:
+Compute `planDigest` and the candidate schema fingerprint for `rehearsal.json`:
 
 ```sh test-skip="needs the reader's reviewed migration directory and disposable database"
 jq -jcS . descriptor.json | shasum -a 256
 bregctl test ./directory --fingerprint-only --runtime-config /srv/registry/runtime-test.yaml
 ```
 
-The first prints the `planDigest` (prefix it with `sha256:`) for a descriptor of ASCII text and
-integers. The second installs the candidate on the disposable database, reports its schema
-fingerprint, and rolls back without writing a receipt.
-
 {/* Evidence: crates/registry-bregctl/src/reviewed_migrations.rs;
-    crates/registry-breg/src/migration_plan.rs, read_migration_descriptor(),
-    read_rehearsal_receipt(), ReviewedMigrationStepDescriptor, and covers_are_metadata_only();
-    crates/registry-bregctl/src/test_lifecycle.rs, measure().
-    Refusal and descriptor observed with bregctl 0.42.0 on a disposable PostgreSQL 17. */}
-
-## Draft a migration that needs no SQL
-
-`bregctl migration draft` writes the descriptor and the rehearsal receipt for a successor whose
-changes are access or disclosure changes that alter no table, column, or index. Examples are an
-access profile, a route, a query, or an Action. The successor may also add compatible-additive
-changes, such as an optional field. The registry applies those through its own additive plan, so a
-reviewed migration never covers them and the draft leaves them out. The draft covers every other
-change. It installs the candidate on the disposable database to measure its schema fingerprint and
-the PostgreSQL major version, and binds both to the verified baseline package:
-
-```sh test-skip="needs the reader's baseline package and disposable database"
-bregctl migration draft ./directory \
-  --baseline-package /srv/registry/build-1/package \
-  --runtime-config /srv/registry/runtime-test.yaml \
-  --output /srv/registry/reviewed-migrations \
-  --module directory --id describe-email-update
-```
-
-It prints the covers it wrote and the directory,
-`modules/directory/migrations/describe-email-update/`, under `--output`. Read the covers against
-`diff`, then pass the same directory as `--reviewed-migrations`. The package validator still checks the
-coverage and the evidence when you run `test` and `package`.
-
-The command refuses before it reads the runtime configuration or opens a database when:
-
-- `migration.draft.nothing-to-review`: every change is compatible additive, so no migration is needed.
-- `migration.draft.sql-required`: a change needs authored SQL, a backup binding, or a descriptor of
-  another class. Write that migration by hand as above. The refusal names the first such change.
-- `migration.draft.module-unknown`: the project has no module with that identifier.
-- `migration.draft.output-exists`: the migration directory already exists. A draft never overwrites
-  one, so choose another `--id` or review the existing directory.
-- `migration.draft.id-invalid`: `--id` is not a local identifier.
-- `migration.draft.output-invalid`: `--output` is not an absolute path, or holds a `..` component or a symbolic link.
-
-{/* Evidence: crates/registry-bregctl/src/migration_draft.rs, run() and plan_covers();
-    crates/registry-bregctl/tests/migration_draft.rs;
-    products/breg/scripts/test-adopter-workflow.sh, the drafted review of the readable-field successor. */}
+    crates/registry-breg/src/migration_plan.rs; crates/registry-bregctl/src/test_lifecycle.rs;
+    crates/registry-bregctl/src/migration_draft.rs; crates/registry-bregctl/tests/migration_draft.rs. */}
 
 ## Test and package the successor
 
-Pass the active package directory as `--baseline-package` to both `test` and `package`, and the
-reviewed migration directory as `--reviewed-migrations` when there is one:
+Pass `--baseline-package` (and `--reviewed-migrations` when needed) to both `test` and `package`:
 
 ```sh test-skip="needs the reader's disposable database and schema-test credentials"
 bregctl test ./directory \
@@ -282,267 +152,93 @@ bregctl test ./directory \
   --output /srv/registry/build-2/schema-test-receipt.json
 ```
 
-```text
-Fixture run passed. 1 journey.
-  profile              production
-  registry revision    sha256:860bbd3a1f5734e46a7a363dd12b6d426e26b7bedf5da44d0cc7b108b44d2cfe
-  schema fingerprint   sha256:9c2373a0550d2c11dd8514931e2f789367a18666b658370b21bd3875cfcddc62
-  successful journeys  directory-contact
-```
+`test` rebuilds the predecessor on the empty disposable database, rehearses the migration order
+(pre-assertions, generated DDL, authored steps, post-assertions), checks the candidate schema
+fingerprint, rolls back, and runs journeys. Because the rehearsal uses empty tables, also rehearse
+data-modifying migrations on a restored copy of production. Recreate the disposable database before
+every rerun, then run `bregctl package` with the same baseline, migration directory, and receipt.
 
-With a baseline, `test` first rebuilds the predecessor schema on the disposable database, then runs
-the successor migration over it in the order `apply` will: pre-assertions, the generated
-statements, your steps, then post-assertions. It requires the result to reach the candidate's
-schema fingerprint, and rolls it all back before the journeys run. A statement PostgreSQL refuses
-fails `test`, so `package` cannot publish a migration `apply` would reject. The rehearsal runs over
-empty tables: it does not prove that your data satisfies a step or an assertion. Rehearse that on a
-restored copy of production. The run uses up its disposable database; recreate it before the next
-run.
-
-Package the successor with the same two arguments, as [deploy and serve](../breg/#check-test-package)
-describes:
-
-```text
-Sealed and published a deployment package.
-  profile            production
-  package digest     sha256:6efe2189c718b7383607b78fd2e3714fc54aaf630b7260e4083ac52dc2146111
-  registry revision  sha256:860bbd3a1f5734e46a7a363dd12b6d426e26b7bedf5da44d0cc7b108b44d2cfe
-  package files      24
-```
-
-If a source file, a reviewed file, or the baseline changes afterwards, test and package again. A
-refusal of the reviewed directory ends in `-refused` and names the part that failed, such as
-`migration.review.coverage-refused` for a cover that does not match the diff.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, PackageCandidateArgs;
-    crates/registry-breg/src/postgres/rehearsal.rs;
-    crates/registry-breg/tests/postgres_migration.rs,
-    real_postgres_rehearsal_refuses_a_reviewed_plan_activation_would_refuse;
-    crates/registry-bregctl/tests/cli/reviewed_migrations.rs.
-    Outputs observed with bregctl 0.42.0 on a disposable PostgreSQL 17. */}
+{/* Evidence: crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/postgres/rehearsal.rs;
+    crates/registry-breg/tests/postgres_migration.rs;
+    crates/registry-bregctl/tests/cli/reviewed_migrations.rs. */}
 
 ## Activate the successor
 
-For a successor, the runtime file still names the active package, and the target comes from
-`--package`. Run `plan` first. It takes the apply lock, makes every check `apply` makes before
-maintenance begins, then rolls back and records nothing:
+Keep `runtime.yaml` pointing at the active package while running `plan` and `apply --package`:
 
 ```sh test-skip="needs the reader's production database"
 bregctl plan --runtime-config /etc/breg/runtime.yaml --package /srv/registry/build-2/package
-```
-
-```text
-Planned a successor activation over the active package; nothing was changed. Run `bregctl apply --package DIR` to activate it.
-  activation                successor
-  package digest            sha256:6efe2189c718b7383607b78fd2e3714fc54aaf630b7260e4083ac52dc2146111
-  registry revision         sha256:860bbd3a1f5734e46a7a363dd12b6d426e26b7bedf5da44d0cc7b108b44d2cfe
-  active package digest     sha256:f55a33146a03b318240ea9329f9707434cf24098910501b083a7ac30bdd5480f
-  role mode                 split
-  plan kind                 reviewed
-  change count              1
-  reviewed migration count  1
-  checks passed             successor-binding, migration-role, runtime-write-authority, prerequisites, proposals, history-coverage, hook-bindings, active-state
-```
-
-`apply` activates a package only when it was built over the active one. It refuses a package built
-against another baseline, an older package, or another registry's package with
-`apply.package.refused`, and a runtime file that names another database with
-`apply.database.identity-mismatch`. A destructive migration needs a fresh backup of this
-environment's database: `plan` lists it under `requiredBackups`, and both commands take it as
-`--backup <backupBindingPath>=<binding file>`. The binding names the backup file, its digest and
-size, and when it was taken, at most 31 days ago; the file must be owner-only (`0600`) with one
-hard link. [Backup binding](../../reference/breg-configuration/#backup-binding) lists its keys, and
-a binding that fails a check refuses the apply with `apply.backup-evidence.refused` before anything
-changes.
-
-`plan` checks the binding and the backup file's size and digest. Restore the exact file you will
-bind before a destructive `apply`.
-
-1. Set up [an isolated disaster-recovery drill](../advanced/back-up-and-restore/#run-a-disaster-recovery-drill)
-   with a fresh PostgreSQL database. Keep every drill process unable to reach production or its
-   clients.
-2. Restore the exact backup file by following
-   [restore Base Registry Engine](../advanced/back-up-and-restore/#restore-base-registry-engine).
-   Use `pg_restore --exit-on-error` for a logical dump.
-3. Start Base Registry Engine in the drill with the package active at the backup point and its
-   required keys. Wait for `GET /ready` to return `200`.
-4. Compare one known Record and its revision history with the backup point. Stop the activation if
-   the restore or any check fails.
-5. Record the tested file's digest and size in the backup binding. Keep that file unchanged for
-   `plan` and `apply`.
-
-{/* Evidence: crates/registry-breg/src/migration.rs, verify_destructive_backup_evidence(),
-    open_bound_backup(), and verify_backup_digest() (the checks do not interpret backup contents);
-    products/breg/scripts/test-backup-restore.sh, checkpoints "restoring the backup into a fresh
-    database" and "serving the backup-point state from the adopted copy". */}
-
-If `plan` or `apply` reports `apply.hooks.local-retained`, the active package stays ready and no
-target is pinned. [Settle local hooks before go-live](../breg-webhooks/#settle-local-hooks-before-go-live),
-then run `plan` again. This refusal needs no migration reconciliation.
-
-Pass the digest you reviewed as `--expected-digest`, so a package directory replaced since the
-review is refused with `apply.package.digest-mismatch` before any database contact:
-
-```sh test-skip="needs the reader's production database"
 bregctl apply --runtime-config /etc/breg/runtime.yaml --package /srv/registry/build-2/package \
-  --expected-digest sha256:6efe2189c718b7383607b78fd2e3714fc54aaf630b7260e4083ac52dc2146111 \
-  --operator-reference change-2026-014
+  --expected-digest <plan-digest> --operator-reference change-2026-014
 ```
 
-```text
-Activated the package over its predecessor.
-  activation          successor
-  package digest      sha256:6efe2189c718b7383607b78fd2e3714fc54aaf630b7260e4083ac52dc2146111
-  schema fingerprint  sha256:9c2373a0550d2c11dd8514931e2f789367a18666b658370b21bd3875cfcddc62
-  activation id       b4db0b17-ae38-440b-a908-10096475a58b
-```
+Then update `package.root` in `runtime.yaml`, run `bregctl verify`, and restart `breg` (running
+servers return `503` on `/ready` and reads once the database moves forward).
 
-Then point the runtime file's `package.root` at the successor's package directory, run
-`bregctl verify --runtime-config /etc/breg/runtime.yaml`, and restart the server. The old process
-does not keep serving: its readiness check sees the database move forward, and `GET /ready` and
-Record reads return 503 until it restarts on the successor. `bregctl status` lists the activation
-with outcome `applied` beside every earlier one.
+Operational checks before and after `apply`:
 
-Applying the package that is already active is refused with `apply.package.already-active` and
-changes nothing; `plan` reports `pending: false` in that case. A deploy job that applies without a
-person applies only when `plan` reports `pending: true` and `appliesUnattended: true`. Any other
-pending plan waits for a person who reads `unattendedReasons`. An activation also closes every open import authority, because each
-is bound to the package it opened under; open a new one to continue a load, as
-[move data in bulk](../breg-data/) describes. Adding or widening a field on a Record type also
-changes the definition revision of every immediate Action that creates or patches that Record
-type, even when `plan` reports `appliesUnattended: true`. An adapter ingestion job reads its Action when it starts
-and keeps that reading while it runs. Restart adapter ingestion jobs after such an activation so
-they read the changed Action. A pass that stops with `adapter.job.breg-binding-changed` has kept
-its source position.
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, ApplyArgs, PlanArgs, and PlanSuccessReport;
-    crates/registry-breg/src/migration.rs, apply_verified_package(), MigrationError::AlreadyActive,
-    verify_successor_package_binding(), open_bound_backup(), and check_backup_binding();
-    crates/registry-breg/src/postgres/interlock.rs, retained_local_hook_deliveries();
-    crates/registry-breg/src/import_authority.rs, supersede_every_open();
-    crates/registry-breg/src/immediate_actions.rs, definition_revision();
-    crates/registry-adapter-connectors/src/breg/action.rs, invocation_request();
-    crates/registry-adapter-job/src/direct_breg.rs, fault_outcome();
-    crates/registry-adapter-job/src/main.rs, activate_pass_destination();
-    crates/registry-breg/src/postgres/context.rs, begin_record_transaction().
-    Outputs observed with bregctl 0.42.0 on a disposable PostgreSQL 17. */}
+- Destructive migrations require `--backup <backupBindingPath>=<binding-file>` pointing to a fresh
+  owner-only (`0600`, single link, `<= 31` days old) backup file matching its recorded digest and
+  size (`apply.backup-evidence.refused` on failure, see
+  [Backup binding](../../reference/breg-configuration/#backup-binding)). Before a destructive
+  `apply`, verify that exact backup file by restoring it (`pg_restore --exit-on-error`) into an
+  isolated [disaster-recovery drill](../advanced/back-up-and-restore/#run-a-disaster-recovery-drill),
+  starting BReg on the backup-point package, checking `GET /ready`, and confirming a known Record
+  and its history.
+- If `plan` or `apply` fails with `apply.hooks.local-retained`,
+  [settle local hooks](../breg-webhooks/#settle-local-hooks-before-go-live) and re-plan (no
+  migration reconciliation needed).
+- Activation closes every open import authority (reopen one to continue bulk loads) and changes
+  Action definition revisions when a target Record type adds or widens fields: restart Adapter
+  ingestion jobs afterwards (`adapter.job.breg-binding-changed` preserves cursor position).
 
 ### Decide whether a plan applies unattended
 
-`plan` also answers whether the activation it describes needs a person. `appliesUnattended` is
-`true` exactly when `unattendedReasons` is empty. `bregctl` computes both from the verified
-candidate, the verified active package and the database checks it just ran; no flag or file sets
-them. Each reason has a stable `code`, the `path` of the plan member that shows the cause, and a
-`message` that carries no Record value.
+Automated pipelines may run `apply` unattended only when `plan` reports `pending: true` and
+`appliesUnattended: true` (`unattendedReasons` empty), which holds only for an unchanged rebuild or
+purely additive plain optional fields / encrypted-field vocabulary or length widenings with no
+affected Proposal Actions, no table-locking constraints, and no compiler schema drift (apply a
+no-change rebuild first when crossing compiler releases, runtime-file changes always need a person).
 
-The answer is `true` only for cases this release recognises as safe. Nothing is pending and this
-release would serve the database as it is. Or the candidate rebuilds the active package with no
-change, no generated statement, the same governed model and the same schema fingerprint. Or every
-change in a successor is an added optional field whose column carries no check, pattern, index or
-foreign key, with a vocabulary code added to or a length bound widened on an encrypted field beside
-it. In that last case every generated statement must also be a plain added column, a replaced
-source or derived view, or a dropped Action or Proposal policy that activation reinstalls, and the two
-governed models must differ only by the added fields and the widened types. An added field that
-generates its value, plays a valid-time role, references another Record type, or carries a pattern
-or a lookup is not removed from that comparison. No Proposal Action may write a Record type
-that gains a field either. Its definition revision hashes that type's fields, and apply blocks every
-draft and submitted Proposal frozen under the old revision with `package-changed` and withdraws its
-Reviews. The plan does not count Proposals in flight, because one can start between plan and apply,
-so such a change needs a person even when none is waiting. Everything else names a reason:
-
-| Code | Why a person decides |
+| `breg.unattended.*` code | Why a person decides |
 | --- | --- |
-| `breg.unattended.initial-activation` | The database has no active package. |
-| `breg.unattended.role-mode-change` | Apply would activate the active package again to change its roles or restore its grants. |
-| `breg.unattended.interrupted-activation` | Apply would resume an activation an earlier apply left unfinished. |
-| `breg.unattended.package-not-servable` | Nothing is pending, but the database catalog differs from what this release expects, or the database is in maintenance after an apply that did not finish, so this release would not serve it. `bregctl doctor` names the cause. |
-| `breg.unattended.reviewed-migration` | The package carries reviewed migrations. |
-| `breg.unattended.access-or-disclosure-change` | A change alters who may read, write or receive data, in either direction. Besides access profiles, routes and events, this covers disclosure conditions, a mutation policy, membership, consent requirements, lookups, read paths and inverse names, batch limits, a Record type's dataset, a derived field's type or classification, a field's API name, and the registry's review authorities. |
-| `breg.unattended.derived-sql-changed` | A derived relation is added or its SQL changed. Its SQL may read any column the reader's row security admits, so new SQL behind a new or an unchanged field can disclose other data. |
-| `breg.unattended.frozen-proposals-affected` | The package changes a Proposal Action's definition revision, as an added field on a Record type the Action writes does. Apply blocks the Proposals frozen under the old revision and withdraws their Reviews, so a person checks them first. |
-| `breg.unattended.timezone-changed` | The registry time zone changed, which moves the dates timers, actions, statistics and derived relations evaluate. |
-| `breg.unattended.record-type-added` | A new Record type brings its own access, so it counts as an access change. |
-| `breg.unattended.lock-or-rewrite-risk` | An added index or constraint, a widened check on a plaintext field, or an added optional field whose column carries a check, a pattern, a unique lookup, a spatial index or a foreign key, locks a table while it checks or indexes every row. `bregctl diff` reports the same class. |
-| `breg.unattended.unrecognised-statement` | The listed changes would apply unattended, but the package generates a statement this release does not recognise as safe, such as views dropped and recreated because a field was added before existing ones. |
-| `breg.unattended.data-backfill-required`, `breg.unattended.destructive-or-irreversible`, `breg.unattended.unsupported-change` | The change's class needs a person. |
-| `breg.unattended.engine-schema-change` | The candidate's schema fingerprint differs from the active package's in a way its listed changes do not explain, or the package installs an engine store. |
-| `breg.unattended.timer-change`, `breg.unattended.statistical-release-hidden` | The plan lists timer previews or hidden statistical releases. |
-| `breg.unattended.unclassified-change` | No decision covers the change, or the candidate's governed model differs from the active package's in a way no listed change accounts for, as for a label edit. |
+| `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or catalog/maintenance fault |
+| `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
+| `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
+| `frozen-proposals-affected` | Proposal Action revision changed (blocks in-flight Proposals as `package-changed` and withdraws Reviews) |
+| `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint/index, non-trivial DDL, or engine schema change |
+| `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, hidden release series, or other model change |
 
-`schemaFingerprint` is the candidate's sealed fingerprint and `activeSchemaFingerprint` the active
-package's, which serving checks the database against. Within one published release, a difference
-comes from the listed changes. With no listed change, or across compiler releases, a difference is
-`engine-schema-change`: the apply may change tables the engine owns. Two unreleased builds of one
-version can differ in the DDL they generate, so answers from development builds are not covered. So a change built by a newer
-release over a package an earlier release sealed needs a person even when the change alone would
-apply unattended. Apply a rebuild with no change first, which seals the package with the current
-release. The change after it is then classified on its own.
-
-A reviewed successor names every non-additive change in a descriptor's `covers` list, the access
-and disclosure changes above included, even though they run no SQL. A package that leaves one
-unclaimed is refused with `migration.review.coverage-refused`, which names each unclaimed change.
-
-The answer covers the package and the database only. A runtime file change, such as another
-sign-in issuer, is not in the plan, so a deploy job still needs a person for one.
-
-{/* Evidence: crates/registry-breg/src/unattended.rs, unattended_reasons() and change_reason();
-    crates/registry-breg/src/tooling.rs, locks_or_rewrites_a_table();
-    crates/registry-breg/src/package.rs, compare_entity_authority() and governs_the_same_model();
-    crates/registry-breg/src/proposal_retention.rs,
-    mark_incompatible_proposals(); crates/registry-breg/tests/postgres_proposal_shape_activation.rs,
-    an_optional_field_alone_blocks_waiting_requests;
-    crates/registry-breg/src/migration_plan.rs, ReviewedMigrationError::Unclaimed;
-    crates/registry-breg/src/migration.rs, already_active_plan() and the catalog check on the
-    nothing-pending path; crates/registry-bregctl/src/lib.rs, PlanSuccessReport;
-    crates/registry-breg/src/unattended/tests.rs; crates/registry-bregctl/tests/provision_postgres.rs,
-    a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own. */}
+{/* Evidence: crates/registry-breg/src/migration.rs; crates/registry-breg/src/unattended.rs;
+    crates/registry-breg/src/tooling.rs; crates/registry-breg/src/package.rs;
+    crates/registry-breg/src/proposal_retention.rs;
+    crates/registry-breg/tests/postgres_proposal_shape_activation.rs;
+    crates/registry-breg/src/import_authority.rs;
+    crates/registry-breg/src/postgres/interlock.rs;
+    products/breg/scripts/test-backup-restore.sh. */}
 
 ## Recover a failed activation
 
-An `apply` that fails after maintenance begins leaves the database in maintenance with its target
-pinned. Readiness stays unavailable, a restart does not repair it, and no other successor can
-activate:
-
-```text
-bregctl apply refused.
-
-  error    apply.migration.failed  database
-           the Registry package apply failed and requires exact-target reconciliation
-
-1 error, 0 findings.
-```
-
-Fix the cause and retry the same `apply` if you can.
-Otherwise, assess the exact pinned package with `migration reconcile`.
-Without `--apply` the command takes the migration lock for the assessment and changes nothing.
+An `apply` failing after maintenance starts pins the target package, keeps `/ready` down, and
+blocks other successors (`apply.migration.failed`). Fix the cause and retry the exact `apply` if
+possible. Otherwise assess the exact pinned package without mutating state:
 
 ```sh test-skip="needs the reader's production database"
 bregctl migration reconcile --runtime-config /etc/breg/runtime.yaml \
   --package /srv/registry/build-3/package --operator-reference change-2026-015
 ```
 
-The preview says `Assessed`. With `--format json`, look for `applied: false`.
-For a failed activation that you can revert, expect `outcome` to be `revertible` and
-`maintenance status` to remain `failed` with the target still pinned.
+Outcomes: `ready` (nothing pinned), `in_progress` (lock held, wait), `completable` (target
+catalogue and checkpoints complete), `revertible` (catalogue still matches predecessor with no
+committed reviewed step or first encryption key binding), or `unresolvable` (fix findings and retry
+exact `apply`, or restore the pre-activation backup).
 
-The outcome is one of five. `ready` means nothing is pinned. If you see `in_progress`, wait for the
-other apply or reconciliation to release the lock and assess again. `completable` means the target
-catalog and required checkpoints are ready for activation. `revertible` means the catalog still
-matches the active package, with no committed migration step or first field-encryption key binding
-from the failed attempt.
-
-For `unresolvable`, read the reason and any catalog findings in the diagnostic.
-If the reason names committed reviewed steps, fix the cause and retry the exact pinned `apply`.
-Follow the same recovery if the diagnostic names the first field-encryption key binding.
-For other reasons, investigate the findings and reassess the exact pinned target.
-If you cannot safely continue, follow the [backup recovery steps](#roll-back-by-rolling-forward).
-
-Run the same command with `--apply` only for `completable` or `revertible`.
+Run with `--apply` only for `completable` (activates target, update `runtime.yaml`, verify, and
+restart) or `revertible` (abandons target as `reverted`, keeping active package):
 
 :::caution
-`--apply` reassesses the target under the migration lock.
-It completes the activation or abandons it according to that assessment.
-You cannot undo this transition.
+`--apply` reassesses the target under the migration lock. It completes the activation or abandons
+it according to that assessment. You cannot undo this transition.
 :::
 
 ```sh test-skip="needs the reader's production database"
@@ -550,241 +246,120 @@ bregctl migration reconcile --runtime-config /etc/breg/runtime.yaml \
   --package /srv/registry/build-3/package --operator-reference change-2026-015 --apply
 ```
 
-After either transition the report says `Reconciled` and shows `applied` as `true`.
-The `maintenance status` is now `ready` and the `pinned target digest` is `none`.
-With `--format json`, check for `applied: true`, `maintenanceStatus` of `ready` and
-`maintenanceTargetPackageDigest` of `null`.
-The `outcome` and catalogue findings still describe the assessment.
-When `applied` is `true`, use the outcome to identify which transition the registry committed.
-
-- `revertible` means the registry abandoned the target and closed its ledger entry as `reverted`.
-  The `activePackageDigest` stays unchanged.
-  You can apply the same package again after fixing the cause.
-- `completable` means the registry activated the target.
-  The `activePackageDigest` now matches `targetPackageDigest`.
-  [Update the runtime file, verify the package and restart](#activate-the-successor).
-
-{/* Evidence: crates/registry-bregctl/src/lib.rs, MigrationReconcileArgs,
-    write_migration_reconcile_human() and unresolvable_reconcile_failure();
-    crates/registry-breg/src/migration_reconcile.rs, classify();
-    crates/registry-breg/src/migration_reconcile.rs, reconcile_under_lock();
-    crates/registry-breg/src/postgres/migration_ledger.rs, record_reverted;
-    crates/registry-bregctl/src/reconcile_lifecycle.rs, ReconcileLifecycleOutcome;
-    crates/registry-bregctl/tests/cli/posture.rs,
-    migration_reconcile_reports_applied_only_after_reverting_the_pinned_target();
-    crates/registry-breg/tests/postgres_package/reconcile_predecessor.rs,
-    v059_predecessor_reconciles_applying_s1_back_to_s0() and
-    v059_predecessor_reconciles_applying_s2_to_s3().
-    Apply refusal observed with bregctl 0.42.0 on a disposable PostgreSQL 17, by applying a successor
-    whose pre-assertion was false over one stored Record. */}
+{/* Evidence: crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/migration_reconcile.rs;
+    crates/registry-bregctl/src/reconcile_lifecycle.rs;
+    crates/registry-bregctl/tests/cli/posture.rs;
+    crates/registry-breg/tests/postgres_package/reconcile_predecessor.rs. */}
 
 ## Roll back by rolling forward
 
-Packages only move forward: the package that was active before is refused with
-`apply.package.refused`. When the activated model is wrong but the data is sound, undo the change
-with a new successor. Restore the earlier project sources, keep `project.version`, run `diff`
-against the active package, and test, package, and apply the result with the active package as
-`--baseline-package`. The diff classifies the revert like any other change: undoing an added field
-is a field removal and needs a reviewed migration and a backup. Records written under the undone
-model stay, reshaped by the revert's migration.
+Active packages never move backward (`apply.package.refused`). When data is sound, restore the
+earlier project sources (keeping `project.version`), diff against the active package, and test,
+package, and apply a new successor (undoing an added field requires a reviewed migration and
+backup).
 
 :::caution
-An incompatible activation withdraws in-flight Reviews and closes their application jobs.
-A successor that restores the earlier Action does not revive them. Check the affected submitted
-Proposals before activation and arrange [requester recovery](#recover-a-blocked-proposal).
+An incompatible activation withdraws in-flight Reviews and closes their application jobs. A
+successor that restores the earlier Action does not revive them. Check affected submitted Proposals
+before activation and arrange [requester recovery](#recover-a-blocked-proposal).
 :::
 
-Restore the backup you took before `apply` if you cannot safely continue the pinned migration.
-You also need that backup if an applied migration changed rows that a successor cannot recover.
+If a failed migration cannot proceed or an applied migration corrupted rows, restore the
+pre-activation backup following [Back up, restore, and drill recovery](../advanced/back-up-and-restore/).
 
 :::danger
 Restoring the pre-activation backup discards every write and activation committed after it, for good.
 :::
 
-Follow [back up, restore, and drill recovery](../advanced/back-up-and-restore/) for the procedure,
-including the instance-claim adoption a restored database needs before it serves. Point
-`package.root` at the package that was active when the backup was taken, and build the next
-successor over that package. A restore also brings back history that a later `history erase`
-removed, so repeat those erasures before the registry serves.
+After restoring, adopt the instance claim, point `package.root` at the backup-point package,
+repeat any `history erase` run after the backup before serving traffic, and reconcile retained
+reviews with Casework (a BReg restore cannot undo cancellations Casework already settled, so
+recover ended reviews via requester Cancel or Rebase and Submit).
 
-Restoring Base Registry Engine alone also restores its earlier view of Review work, but cannot
-undo cancellations already settled by Casework. Compare affected retained rounds with Casework
-before resuming that work; recover ended rounds through requester Cancel or Rebase and Submit
-for fresh Review. A database restore does not restore cross-service Review authority.
-
-{/* Evidence: crates/registry-breg/src/migration.rs, MigrationError::PackageBinding;
-    crates/registry-bregctl/src/lib.rs, apply_lifecycle_failure();
-    crates/registry-breg/src/package.rs, CompiledRegistryChangeCode::FieldRemoved;
-    crates/registry-breg/src/instance_claim.rs, check() and adopt_in();
-    crates/registry-breg/src/review_store.rs, run_one_cancellation();
-    crates/registry-breg/tests/support/review_go_live.rs,
-    late_approval_after_rollback_cannot_reopen_a_withdrawn_round_without_a_job;
-    crates/registry-casework/src/review.rs. */}
+{/* Evidence: crates/registry-breg/src/migration.rs; crates/registry-breg/src/instance_claim.rs;
+    crates/registry-breg/src/review_store.rs; crates/registry-breg/tests/support/review_go_live.rs. */}
 
 ## Recover a blocked Proposal
 
 :::caution
-When activation reports `package-changed`, its withdrawn Review and closed application stay
-closed after rollback. The requester must Cancel, or Rebase and Submit for fresh Review.
-Operator Resubmit and Retry cannot reopen that round, and a late approval cannot authorise Apply.
+When activation reports `package-changed`, its withdrawn Review and closed application stay closed
+after rollback. The requester must Cancel, or Rebase and Submit for fresh Review. Operator
+Resubmit and Retry cannot reopen that round, and a late approval cannot authorise Apply.
 :::
 
-You can still read and list these submitted Proposals. An automatic application reports
-`blocked`, reason `package-changed`, recovery `rebase`, and `automaticRetry.scheduled: false`,
-including when a withdrawn Review received approval before any application job existed.
-The historical decision remains evidence; the current turn belongs to the requester.
+Read `applicationStatus` on submitted Proposals and check the
+[audit journal](../breg-monitor/#interpret-refusal-reasons) before retrying:
 
-{/* Evidence: crates/registry-breg/src/mutation/proposal.rs, proposal_application_status()
-    and review_progress(); crates/registry-breg/src/review_recovery.rs;
-    crates/registry-breg/tests/support/review_go_live.rs,
-    already_terminal_approval_after_activation_remains_readable_without_a_job,
-    manual_late_approval_after_rollback_keeps_the_requester_turn. */}
+- `dependency-outage`, `source-unavailable`, `executor-unavailable` (legacy), or held/exhausted
+  Evidence faults (`evidence_not_accepted` holds even with attempts left, `evidence_outage`
+  exhausts attempts): restore the dependency, provider binding, credentials, or clock sync, then
+  requeue. Each accepted retry after attempt exhaustion grants one additional attempt up to 1,000
+  total attempts (after 1,000 attempts, HTTP Retry returns `412 precondition.failed` and CLI
+  refuses with `application-state`, a verified human with a separate `apply` grant can still use
+  manual Apply).
+- `lease-expired` with attempts remaining: retryable without extending the attempt budget.
+- `application-refused`, exhausted `lease-expired` (`correct-input`), `target-outside-party`, or
+  `transfer-refused`: not retryable, so the requester must Revise, Rebase, or Cancel (`target-outside-party`
+  and `transfer-refused` allow Cancel only).
+- Missing `reviewAuthorities` binding: restore exact endpoint, producer, policy, and credential
+  (never treat an outage as approval).
 
-A Proposal reports its `applicationStatus` with a safe reason and a recovery hint.
-Automatic application uses the package's compiled built-in system grant, with no executor OAuth
-credential or self-HTTP binding.
-A missing `reviewAuthorities` binding stops only reviewed Proposals that depend on that authority.
-Restore its exact endpoint, producer, policy, and credential, and never read an authority outage as
-an approval.
+Two retry paths return an eligible `blocked` job on an unwithdrawn, unblocked submitted Proposal to
+`queued` (preserving its frozen binding, idempotency key, and attempt count):
 
-To requeue a blocked automatic application, confirm that the Proposal itself is still `submitted` at
-that `submissionVersion`, unwithdrawn, and unblocked (`blockedReason` absent).
-Its application job must be `blocked`. A `cancelled` job cannot resume.
-Both retry paths return an eligible job to `queued`.
-They keep the original job, frozen binding, idempotency key, and consumed attempt count, and cannot
-replace a review decision.
-A Proposal-level block or a `cancelled` job overrides transient job errors in `applicationStatus`.
-
-Both paths accept `dependency-outage`, `source-unavailable`, and retained `executor-unavailable` errors.
-For these errors, `applicationStatus` reports `dependency-outage` with recovery `retry` while the job is blocked.
-The built-in worker never writes `executor-unavailable` and needs no executor credentials.
-For all three errors, check the [audit journal](../breg-monitor/#interpret-refusal-reasons)
-and restore the affected dependency before retrying.
-
-For an Evidence outage, `pending` with `automaticRetry.scheduled: true` means the worker will try again.
-A held Evidence fault and an exhausted outage both show `state: blocked`, `reason: dependency-outage`, `recovery: retry` and `automaticRetry.scheduled: false`.
-Look for Apply refusals with the same `actionId` around the time the job stopped and check `refusalReason`.
-If available, use the job's last update time (`updated_at`) as a guide.
-The audit entry and job have no shared Proposal or job identifier, so you may be unable to distinguish concurrent jobs for the same Action.
-
-- `evidence_not_accepted` normally puts the job on hold even with attempts left. Check the provider, binding, credentials, trust settings and clock synchronisation.
-- `evidence_outage` with no attempts left means the worker has spent its budget. Confirm the provider is available again.
-
-A missing Evidence term does not identify the cause. Another dependency may have failed, the attempt may have stalled, or the audit journal may have been unavailable.
-If the journal could not record the refusal and the job had attempts left, expect one further attempt in the journal.
-If the records are inconclusive, investigate before retrying. Each attempt counts and requests fresh Evidence when it reaches the provider.
-
-While attempts remain, requeuing preserves the budget.
-If an outage spends the last attempt, the job stays `blocked` with the same reason and recovery.
-The turn stays with officials. An outage never calls for `correct-input`.
-Each accepted HTTP Retry or operator `retry-application` then grants one further attempt.
-`automaticRetry.maximumAttempts` includes that extra attempt and can exceed the configured limit.
-The worker cannot extend its own budget.
-
-After 1,000 attempts the outage status stays the same, but HTTP Retry returns `412 precondition.failed` and the CLI refuses with `application-state`.
-A verified human with a separate `apply` grant can still use manual Apply.
-
-Both paths accept `lease-expired` only while attempts remain.
-Neither path extends the budget after a refusal.
-A final `application-refused` or `lease-expired` gives `attempts-exhausted` with recovery `correct-input`.
-Ask the requester to Revise, Rebase, or Cancel.
-For `target-outside-party` or `transfer-refused`, only Cancel is available.
-
-Fix the underlying cause, then choose the matching retry path:
-
-- CLI operator path: uses an absolute `--runtime-config`, the migration database role, matching
-  posture, and a working audit destination, with no bearer token. It verifies the active package and
-  database catalogue under the migration lock, and checks that the frozen snapshot and built-in
-  grant binding stay intact. It refuses active jobs, erased detail, withdrawn or superseded versions,
-  `package-changed`, and refusals on the merits (`application-refused`, `target-outside-party`, or `transfer-refused`).
-- HTTP serving path (`POST /v1/proposals/{proposal_id}/retry`): for automatic application, requires
-  a verified human caller with an explicit `retry` grant, an `Idempotency-Key`, and `If-Match`.
-  Service, agent, and unspecified-actor callers fail automatic `Retry` authorisation and see no
-  `retry` link. Depending on route-wide admission and Proposal visibility, refused callers see
-  either `403` or a concealed `404`. HTTP Retry also nudges an unleased `pending`, `uncertain`, or
-  `accepted` review submission without a recorded result.
+- CLI operator path (migration role, absolute `--runtime-config`, working audit journal, no token):
 
 ```sh test-skip="needs the reader's production database and a blocked Proposal"
 bregctl review-recovery retry-application --runtime-config /etc/breg/runtime.yaml \
   --action-id <action> --proposal-id <proposal-id> --submission-version <version>
 ```
 
-{/* Evidence: crates/registry-breg/src/postgres/proposal.rs, EvidenceRecoveryClass, proposal_mutation_with_deadline();
-    crates/registry-breg/src/audit.rs, action_resource_pre_io_record();
-    crates/registry-breg/src/action_evidence_client.rs, validate_observation_age();
-    crates/registry-breg/src/mutation.rs, evidence_refusal_reason();
-    crates/registry-breg/tests/postgres_proposal_guard_failure.rs,
-    automatic_proposal_evidence_denied_credential_holds_with_no_scheduled_retry,
-    a_refusal_the_journal_cannot_record_requeues_as_an_outage_and_the_next_attempt_is_audited_before_the_provider_call,
-    operator_retry_application_requeues_a_held_evidence_fault_without_resetting_attempts,
-    human_retry_of_a_held_evidence_fault_sends_one_fresh_request_and_applies_when_the_provider_recovers,
-    outage_exhausted_job_reads_dependency_outage_retry_and_each_human_retry_grants_one_attempt,
-    a_job_at_the_stored_attempt_ceiling_refuses_retry_and_still_allows_manual_apply;
-    crates/registry-breg/src/mutation/proposal.rs, automatic_application_recovery();
-    crates/registry-breg/src/review_recovery.rs, ReviewRecoveryOperatorService,
-    retry_application_in_transaction(), and ReviewRecoveryRefusal;
-    crates/registry-breg/src/review_store.rs, requeue_application(), submission_work_is_retryable() and
-    retry_submission_work();
-    crates/registry-breg/src/mutation/proposal.rs, proposal_application_status();
-    crates/registry-breg/src/lifecycle.rs, proposal_turn();
-    crates/registry-breg/src/postgres/proposal.rs, run_automatic_proposal_once();
-    crates/registry-breg/src/postgres/proposal_context.rs, for_system();
-    crates/registry-breg/src/api/mod.rs, router();
-    crates/registry-breg/src/api/proposals.rs, external_recovery_actor_allowed(),
-    admitted_proposal_route_authorities(), authorize_target(), and known_action_refusal();
-    crates/registry-breg/src/proposal_retention.rs, begin_verified_transaction();
-    crates/registry-breg/tests/postgres_native_retention.rs,
-    native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exhausted_work;
-    crates/registry-breg/tests/postgres_proposal_human_recovery.rs,
-    automatic_retry_requires_human_and_preserves_the_exact_job_and_budget;
-    crates/registry-bregctl/src/review_recovery.rs, recover();
-    crates/registry-bregctl/src/lib.rs, ReviewRecoveryCommand;
-    crates/registry-bregctl/tests/review_recovery.rs,
-    retry_application_help_explains_blocked_work_and_attempt_limits(). */}
+- HTTP path (`POST /v1/proposals/{proposal_id}/retry` with `Idempotency-Key` and `If-Match`):
+  requires a verified human caller with an explicit `retry` grant (service/agent tokens are
+  refused). Also nudges an unleased `pending`, `uncertain`, or `accepted` review submission without
+  a result.
+
+{/* Evidence: crates/registry-breg/src/postgres/proposal.rs;
+    crates/registry-breg/src/mutation/proposal.rs; crates/registry-breg/src/review_recovery.rs;
+    crates/registry-breg/src/review_store.rs; crates/registry-breg/src/api/proposals.rs;
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs;
+    crates/registry-breg/tests/postgres_native_retention.rs;
+    crates/registry-breg/tests/postgres_proposal_human_recovery.rs;
+    crates/registry-bregctl/src/review_recovery.rs. */}
 
 ## Resubmit or close a review the authority lost
 
-When the review authority lost or never answered an accepted review, two commands take the same
-arguments as `retry-application`. `bregctl review-recovery resubmit` sends the exact retained review
-request again under its original idempotency key. It applies when the authority reports the result
-unknown, when polling ran out of attempts, when submission recovery expired, or after an operator
-close. `bregctl review-recovery close` ends the wait for an accepted review without a result, and
-marks it failed as `operator-closed`. Neither runs on a withdrawn Proposal, one with a recorded
-result, or one whose retained request was erased. Fetch the Proposal again afterwards and keep its
-`submissionVersion`.
+Using the same arguments as `retry-application`: `bregctl review-recovery resubmit` resends the
+retained review request under its original idempotency key (for unknown results, exhausted polls,
+expired recovery, or after an operator close), and `bregctl review-recovery close` ends an
+unanswered wait as `operator-closed`. Neither runs on withdrawn, settled, or erased Proposals.
+Re-fetch the Proposal afterwards and keep its `submissionVersion`.
 
-{/* Evidence: crates/registry-bregctl/src/lib.rs, ReviewRecoveryExactArgs;
-    crates/registry-breg/src/review_recovery.rs. */}
+{/* Evidence: crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/review_recovery.rs. */}
 
 ## Turn encryption on over existing plaintext
 
-Adding `encrypted: true` to a field that already holds values is a reviewed migration with a
-backfill step and a history choice, as
-[encrypt a field that already holds data](../../configure/breg-field-encryption/#encrypt-a-field-that-already-holds-data)
-explains. Around its `apply` you run two commands.
+Adding `encrypted: true` to a field with stored values requires a reviewed migration with a
+backfill step and history choice (see
+[Encrypt a field that already holds data](../../configure/breg-field-encryption/#encrypt-a-field-that-already-holds-data)).
 
-Before the apply, while the runtime file still names the active package, run the preflight:
+1. Before `apply` (in a quiet window: scans hold an `ACCESS EXCLUSIVE` lock per scanned Record
+   type table), run preflight to count plaintext rows, retained snapshots/payloads, and up to 64
+   colliding unique-lookup Records (resolve collisions before `apply`):
 
-```sh test-skip="needs the reader's production database"
-bregctl field-encryption preflight --runtime-config /etc/breg/runtime.yaml \
-  --package /srv/registry/build-4/package
-```
+   ```sh test-skip="needs the reader's production database"
+   bregctl field-encryption preflight --runtime-config /etc/breg/runtime.yaml \
+     --package /srv/registry/build-4/package
+   ```
 
-It changes nothing and reports no values. It binds the same predecessor the apply binds, and
-reports per covered field the rows still holding plaintext and the retained revisions, Proposal
-snapshots, idempotency responses, and outbox payloads that mention it. When the field has a unique
-lookup, it names up to 64 Records whose values would collide; correct one of each pair first, since
-the apply refuses the same collision before it seals anything. It runs in one transaction on the
-serving registry and holds an `ACCESS EXCLUSIVE` lock on each scanned Record type's table until it
-ends, so that Record type's reads and writes wait for the whole scan; run it in a quiet window.
+   With `retain-plaintext-history`, `apply` refuses if retained Proposal snapshots still hold
+   plaintext (`field-encryption.history.retained-proposal-snapshot`): switch to
+   `erase-and-rebaseline` and rebuild.
 
-When the history choice is `retain-plaintext-history`, the apply also refuses while a retained
-Proposal snapshot still holds the field's plaintext, with
-`field-encryption.history.retained-proposal-snapshot`. Choose `erase-and-rebaseline` instead and
-build the package again.
-
-With `erase-and-rebaseline`, the apply seals the live values but erases nothing. Once the package is
-active, write an owner-only request file with an operator reference and a reason:
+2. After activating an `erase-and-rebaseline` package, write an owner-only (`chmod 600`) request
+   file containing only `operatorReference` and `reason`, then erase pre-flip plaintext history and
+   rebaseline snapshot coverage in a maintenance window (blocks reads and writes until commit,
+   pre-flip backups keep plaintext until retired):
 
 ```json title="erase-history.json" test-file
 {
@@ -806,33 +381,14 @@ bregctl field-encryption erase-history --runtime-config /etc/breg/runtime.yaml \
   --request-file /srv/registry/private/erase-history.json
 ```
 
-The request names no Record or field: its scope is the recorded `erase-and-rebaseline` flips, and a
-file with any other key, or one other users can read, is refused before a connection opens. For
-each affected Record it uses the same erasure as [`history erase`](../breg-retention/#erase-retained-history),
-including its effect on applied Proposals, and keeps the Record's files. It then restores snapshot
-coverage with one rebaseline, which blocks reads and writes until it commits;
-run it in a maintenance window as
-[restore snapshot coverage](../breg-retention/#restore-snapshot-coverage-after-an-erasure)
-describes. Backups taken before the flip still hold plaintext until you retire them.
+See [Monitor and recover](../breg-monitor/#troubleshooting) for remaining diagnostic codes.
 
-{/* Evidence: crates/registry-bregctl/src/lib.rs, FieldEncryptionPreflightArgs and
-    FieldEncryptionEraseHistoryArgs; crates/registry-bregctl/src/field_encryption_lifecycle.rs,
-    run_preflight(), run_erase_history(), RawFieldEncryptionEraseRequest, and
-    read_owner_only_request_file(); crates/registry-breg/src/field_encryption_backfill.rs,
-    FieldEncryptionBackfillPreflightReport, MAX_NAMED_DUPLICATE_RECORDS,
-    erase_field_encryption_history(), and pending_erase_targets();
-    crates/registry-breg/src/postgres/interlock.rs, field_encryption_duplicate_preflight() and
-    refuse_retained_plaintext_proposal_snapshots(); crates/registry-bregctl/src/lib.rs,
-    the field-encryption.history.retained-proposal-snapshot report. */}
-
-Codes this page does not cover, and what each asks of you, are on
-[monitor and recover](../breg-monitor/#troubleshooting).
+{/* Evidence: crates/registry-bregctl/src/field_encryption_lifecycle.rs;
+    crates/registry-breg/src/field_encryption_backfill.rs;
+    crates/registry-breg/src/postgres/interlock.rs. */}
 
 ## Next
 
-- [Change a registry with an Action](../../tutorials/change-a-registry-with-an-action/) to practise
-  an Action and a Proposal on a local registry.
-- [Retain, erase, and audit](../breg-retention/) for erasure and the audit journal every activation
-  writes to.
-- [Base Registry Engine configuration reference](../../reference/breg-configuration/) for the
-  descriptor and backup binding keys.
+- [Change a registry with an Action](../../tutorials/change-a-registry-with-an-action/)
+- [Retain, erase, and audit](../breg-retention/)
+- [Base Registry Engine configuration reference](../../reference/breg-configuration/)

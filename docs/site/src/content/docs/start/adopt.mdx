@@ -11,155 +11,74 @@ locale: en
 standards_referenced: []
 ---
 
-Registry Stack is a set of separate products.
-Each product runs as its own service, and each one is optional.
-A new register starts from one product, the Base Registry Engine (BReg).
-You add another product only when you need what it does.
-For the model that the products share, read [How the products fit together](../concepts/).
+Registry Stack is a set of independent products.
+A new register starts with Base Registry Engine (BReg), and you add another product only when you need it.
+For the shared model, read [How the products fit together](../concepts/).
 
-You can adopt Registry Stack in four ways:
+You can adopt Registry Stack in four ways, alone or in combination:
 
-- Configure a register: you change configuration files, not code.
-- Add a small extension: you add a small piece of your own logic where a product allows it.
-- Build your own application: you write software that calls the products over their APIs.
-- Run your own module: you write, deploy, and run a separate service beside the products.
+- Configure a register: change YAML files and write no code.
+- Add a small extension: write bounded logic where a product allows it.
+- Build your own application: call the product APIs from your own software.
+- Run your own service: deploy a separate service or worker beside the products.
 
-Choose the ways that fit your institution's systems and your team.
-You can combine them, and none of them is a prerequisite for another.
-Use the smallest set that does the job.
-For example, a licensing board might configure a register, add one rule of its own, and deploy a
-separate worker that sends renewal reminders.
-
-For the product that serves an exchange with another institution, read
-[Which product serves which exchange](../concepts/#which-product-serves-which-exchange).
+None of these ways is a prerequisite for another.
 
 ## Configure a register
 
-BReg is the product that holds the register.
-It is a database of record with an API.
-You describe your register in a registry project: a folder kept in version control.
-It holds YAML files and, where a register needs them, small scripts.
-BReg builds the data model and the API from that project.
-BReg knows nothing about licences or facilities in advance.
-Your project declares them.
+Choose this path when a starter project matches your Records, Actions, and review policy.
+BReg builds the data model and API from a version-controlled YAML project and ships no built-in domain model.
+If changes need human review, pair it with [Registry Casework](../casework/).
 
-Choose this way when a starter fits your work.
-A starter is a ready-made registry project that you copy and change.
-It fits when three things match what your institution does:
-
-- Its Records, the entries in the register, such as one licence or one facility
-- Its Actions, the named changes that the register allows, such as "renew a licence"
-- Its review policy, which says who reviews which changes, and in which stages
-
-You change YAML and write no code of your own.
-A starter can include a rule that is already written.
-BReg keeps the Records and carries out the changes as you configured them.
-If you select Registry Casework, the product for human review, it runs the reviews.
-
-Your team owns the data model and the access decisions about who may read or change what.
-You also own the deployment and the data.
-Finally, you own acceptance: you decide whether the configured register is right for your
-institution.
-
-Start with the [BReg quickstart](../breg-quickstart/).
-For a first public run, follow the [first registry tutorial](../../tutorials/first-breg/).
-BReg's command-line tool ships public templates, such as a facility registry.
-
-A larger starter collection is in a private repository.
-App Kit, a kit for the user interface of an application, is private too.
-To read their instructions, ask a Registry Stack maintainer for access.
-With access, you can open the
-[reviewed licensing starter guide](https://github.com/registrystack/breg-registry-starters/blob/main/docs/reviewed-licensing.md)
-and App Kit's guide, the file `project/docs/customization.md`.
-Without access, the GitHub link shows a "not found" page.
+Your team owns the data model, access rules, deployment, data, and acceptance.
+Start with [Base Registry Engine](../breg-quickstart/), run [Try a local register](../../tutorials/first-breg/), or copy the [facility template](../../configure/breg/#start-from-the-facility-template) from `bregctl`.
 
 ## Add a small extension
 
-Choose this way when configuration almost fits, and one small piece of your own logic closes the
-gap.
-You keep the maintained products.
-You add code only in a place that a product documents for this purpose.
-The most common places are a rule, a route, and a page.
-[Where each rule lives](../../explanation/where-each-rule-lives/) lists the others.
+Choose this path when configuration almost fits and a small piece of logic closes the gap.
+A BReg Action Plan can run a bounded Rhai script or a [WebAssembly handler](../../configure/breg-wasm-action-handlers/) written in Rust.
 
-A rule is a small function that a BReg Action calls.
-A rule is usually written in Rhai, a small scripting language that the products run under fixed
-limits.
-Some Actions can use a WebAssembly function written in Rust instead.
-The [WebAssembly handler guide](../../configure/breg-wasm-action-handlers/) says which ones.
-The rule works out what the Action writes, or it refuses the Action.
-For example, a rule can refuse a renewal when the requested period is longer than three years.
-The rule works from the inputs that its Action passes to it.
-A Rhai rule can also ask Registry Evidence for facts that the Action declares.
-It cannot read stored Records, and it can write only what the Action declares.
-A check against stored data, such as whether the licence is suspended, is not a rule.
-It is a guard that you configure on the Action.
+The rule computes outputs or refuses the Action from the inputs passed to it.
+A Rhai plan can call Registry Evidence for facts declared on the Action, while a WebAssembly plan reads its inputs only.
+Neither can read stored Records, because checks on stored data belong in Action commit guards.
 
-Routes and pages are places in App Kit, the kit for an application's user interface.
-A page is one screen of the application.
-A route is an address inside the application that leads to a page.
-App Kit lets you replace a page or add a route.
-App Kit is private, as the previous section explains.
+You own the extension code and its decisions, and it gets [no special rights](#your-code-gets-no-special-rights).
+See [Where each rule lives](../../explanation/where-each-rule-lives/) for hooks and other extension points, and [Declare Actions and plan code](../../configure/breg/#declare-actions-and-plan-code) to start.
 
-You own the extension code and the decision it makes.
-The extension gets [no special rights](#your-code-gets-no-special-rights).
-Start with the [BReg extension guidance](../../configure/breg/#declare-actions-and-plan-code).
+{/* Evidence: crates/registry-breg/src/tests/rhai_planner_sandbox_tests.rs,
+    a_plan_cannot_read_the_clock; crates/registry-breg/src/wasm_handler.rs. */}
 
 ## Build your own application
 
-Choose this way when you need your own screens and steps for users.
-It also fits when you need your own integration with another system.
-You write the application in the programming language that your team uses.
-It calls the products over their APIs.
-
-For Python, Node.js or Rust, [install the native client](../../reference/client-api/#install-a-native-client).
-Try [updating a contact](../../tutorials/query-breg-client/) or
-[requesting an age check](../../tutorials/request-evidence-from-an-application/).
-For browsers and edge functions, use the [TypeScript client](../../reference/typescript-clients/).
-Other languages can call the public HTTP APIs directly.
+Choose this path when you need your own screens, user steps, or system integrations.
+Use the [native clients](../../reference/client-api/#install-a-native-client) for Python, Node.js, or Rust, the [TypeScript client](../../reference/typescript-clients/) for browsers and edge functions, or the HTTP APIs directly.
+Try [Query from your app](../../tutorials/query-breg-client/) or [Check age from your app](../../tutorials/request-evidence-from-an-application/).
 
 Your team owns four things:
 
-- The user interface: you build the screens and steps that your users follow.
-- Credentials: your application holds its own client key.
-  It gets its own access tokens from your deployment's OAuth issuer, the service that issues
-  access tokens.
-  The [access-token guide](../../configure/request-an-access-token/) explains how to request one.
-- Correlation: your application matches each result to the request that asked for it.
-  For example, you send a licence application for review and keep its request ID.
-  Days later, the ID tells you which application the review result belongs to.
-- Recovery: your application decides what to do when a response never arrives, for example
-  after a timeout.
-  Many requests carry an idempotency key, a unique label that you attach to the request.
-  For those, the safe move is to send the same request again with the same key.
-  The product then applies the change once and not twice.
-  BReg returns its first answer to a repeated request for 7 days by default.
-  After that, it refuses the repeat with `410 idempotency.expired`.
-  That answer means that the first request completed.
-  Read its result, such as the Record or the Proposal, and do not send the request again.
+- User interface: screens and user steps.
+- Credentials: client keys and [access tokens](../../configure/request-an-access-token/) from your OAuth issuer.
+- Correlation: matching asynchronous results, such as review outcomes, back to your request IDs.
+- Recovery: retrying timed-out writes with the same `Idempotency-Key`. After BReg's 7-day default receipt window, `410 idempotency.expired` means the first request completed. Read back the Record or Proposal instead of sending the request again.
 
-Add [Registry Messaging](../../reference/glossary/#registry-messaging) only when the application
-must send messages from templates that were reviewed in advance.
-Messaging sends one message to one destination over one channel, such as SMS or email.
-It sends through a messaging provider that is configured for your deployment.
-It then reports what it knows about delivery.
+Add [Registry Messaging](../messaging/) when the application needs reviewed templates and provider delivery tracking.
+
+{/* Evidence: crates/registry-breg/src/idempotency.rs, DEFAULT_RECEIPT_RETENTION_DAYS;
+    crates/registry-breg/src/problem.rs, IdempotencyExpired. */}
 
 ### Choose a service function or a Coordinator flow
 
-Use a service function when the work finishes within one request, such as preparing the input
-for a licence renewal. The function holds no authority of its own. It asks the owning product
-to make the change, and the product checks the caller's authority and stores the result.
+Use a service function when the work finishes within one request.
+For signed-in users, each product checks the user's permissions.
+A public function runs under its own restricted service role.
 
-Use a [Registry Coordinator](../coordinator/) flow when the work must wait or someone needs to
-review the procedure's steps. For example, the flow can ask for a review, wait for the
-decision, and then send the applicant a notice. Call a service function for a step the flow
-cannot express. If you write the whole procedure as function code, you give up the drawing
-and the record of each step. See [how to choose a service function or a flow](../../configure/run-a-project-with-rstack-dev/#choose-a-service-function-or-a-coordinator-flow).
+Use a [Registry Coordinator](../coordinator/) flow when the work must wait or someone must review the procedure's steps.
+Call a service function for a step the flow cannot express.
+Writing the whole procedure in code gives up the flow diagram and the per-step record.
+See [Choose a service function or a Coordinator flow](../../configure/run-a-project-with-rstack-dev/#choose-a-service-function-or-a-coordinator-flow).
 
-If the work is a single review of a BReg change, your application can submit a Proposal to
-BReg and let BReg and Casework handle the review. BReg freezes what will change when the
-Proposal is submitted. Where the Action requires review, BReg applies the change only after
-approval.
+For a single review of a BReg change, submit a Proposal to BReg directly without Coordinator.
+BReg freezes the planned change at submission and applies it only after approval.
 
 {/* Evidence: crates/registry-coordinator/src/definition.rs, Step::WaitUntil, Step::WaitFor;
     crates/registry-coordinator/src/cli.rs, render_explain;
@@ -167,54 +86,30 @@ approval.
     crates/registry-breg/src/api/actions.rs, authorize_action_mode;
     products/breg/contracts/security-invariant-matrix.yaml. */}
 
-## Run your own module
+## Run your own service
 
-On this page, a module is a service or worker that you write, deploy, and run yourself.
-The glossary uses "module" for something else: a reusable file inside a BReg project.
+Choose this path when a separate service or worker, such as a renewal-reminder job, needs its own release schedule, storage, and operating rules.
+You choose its language and own its code, storage, releases, and operations.
+It calls the products through the [client libraries](../../reference/client-api/) or public HTTP APIs, while each product keeps its own database.
 
-Choose this way when the work needs its own release schedule, storage, and rules for running it.
-A worker that sends renewal reminders is an example.
-You own the service, its storage, its releases, and its operating policy.
-You also choose its programming language.
-The products keep their own data.
-Your module reaches them as an application does, through the client libraries or over HTTP.
+Follow these shared integration contracts when your service talks to Registry Stack:
 
-Start with [Module conventions](../../configure/module-conventions/).
-It lists the shared rules that a module follows for tokens, errors, retries, tracing, and signed
-deliveries.
-A signed delivery is a notification that a product sends to your module.
-It carries a signature, so that your module can check that the product sent it.
+- Request a separate access token for each product audience and scope using the [access-token guide](../../configure/request-an-access-token/) and [shared token profile](../../configure/request-an-access-token/#token-profile-each-service-accepts). Keep private keys server-side.
+- Handle errors through the [common HTTP problem contract](../../reference/errors/#problem-envelope) and keep response trace context for diagnosis. Do not expose raw tokens or upstream transport errors to callers.
+- Preserve the original `Idempotency-Key`, body, profile, and revision guards after a timed-out write. Never add retries to operations without an idempotency key (Render's correlation key is not a deduplication promise).
+- Follow [Receive signed deliveries](../../reference/delivery-signing/) to verify raw webhook bodies before parsing, check `webhook-id`, and deduplicate per sender. Read current state from the owning product after a completion wake.
 
-Your module can publish a static
-[description of itself](../../products/registry-manifest/reference/#adopter-owned-modules)
-through Registry Manifest.
-Registry Manifest is a tool that checks a metadata file and produces a catalogue description of
-your registers and services from it.
-It runs no service.
-The description is optional.
-It lets you describe the module in the same metadata file as your registers and services.
-Publishing it does not switch the module on, and it does not certify the module.
+You can optionally describe a worker under `modules`, or a service serving declared datasets under `data_services`, in the [Registry Manifest reference](../../products/registry-manifest/reference/#adopter-owned-modules).
+Publishing metadata performs no health check, activation, authentication, or certification.
 
 ## Your code gets no special rights
 
-This rule applies to all four ways.
-Your code gets no special rights, wherever it runs.
-An extension, an application, or a module needs authority that the receiving product accepts.
-In practice, every product checks every call itself.
-The caller needs an access token whose audience names that product.
-Give each product its own audience, so that a token for one product does not open another.
+This rule applies to every adoption path.
+For protected APIs, give each product its own audience so a token for one product never opens another.
 
-For example, a reviewer approves a change in
-[Registry Casework](../../reference/glossary/#registry-casework).
-That approval does not write the BReg Record.
-BReg applies the reviewed Proposal itself, under its own authority.
+For example, a reviewer approval in [Registry Casework](../casework/) never writes a BReg Record.
+BReg applies the reviewed Proposal under its own authority.
 
 ## Before you deploy
 
-An operator is the person or team that runs the deployment.
-Use the [operator handoff](../../operate/) to give each of these tasks to a named operator:
-
-- Credentials
-- Backups
-- Retention, which is how long data is kept
-- Recovery after a failure
+Use the [operator handoff](../../operate/) to assign credentials, backups, retention, and failure recovery to a named operator.
