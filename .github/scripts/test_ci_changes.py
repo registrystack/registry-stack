@@ -4034,6 +4034,51 @@ class CiChangesTest(unittest.TestCase):
             classify(self.workspace, (".github/workflows/ci.yml",))["typescript_clients"]
         )
 
+    def test_typescript_clients_run_the_reference_store_against_their_postgres(self) -> None:
+        for path in (
+            "deploy/examples/business-registration/store.mjs",
+            "deploy/examples/business-registration/package-lock.json",
+            "deploy/examples/business-registration/tests/store-postgres.test.mjs",
+            "clients/typescript/functions/store.ts",
+            "clients/typescript/tests/store-suite.ts",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["typescript_clients"])
+        job = self.workflow_jobs["typescript-clients"]
+        self.assertEqual(job["services"]["postgres"]["env"]["POSTGRES_DB"], "session")
+        steps = job["steps"]
+        names = [step.get("name") for step in steps]
+        store = steps[names.index("Test the reference host store against PostgreSQL")]
+        self.assertNotIn("if", store)
+        self.assertEqual(
+            store["env"],
+            {
+                "REGISTRY_STORE_TEST_DATABASE_URL": "postgresql://session:session_test@localhost:"
+                "${{ job.services.postgres.ports['5432'] }}/session",
+            },
+        )
+        # The store suite wants an empty database, so it runs before the Session journeys use it.
+        self.assertLess(names.index("Setup Node"), steps.index(store))
+        self.assertLess(steps.index(store), names.index("Check preview Session sign-in and renewal journeys"))
+        logical_lines = store["run"].replace("\\\n", "").splitlines()
+        commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
+        # A skipped test is a failure: without a database every test in the file skips and passes.
+        self.assertEqual(commands, [
+            ["set", "-euo", "pipefail"],
+            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
+            ["report=$RUNNER_TEMP/store-postgres.tap"],
+            ["npm", "--prefix", "$recipe", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+            [
+                "node", "--test", "--test-reporter=spec", "--test-reporter-destination=stdout",
+                "--test-reporter=tap", "--test-reporter-destination=$report",
+                "$recipe/tests/store-postgres.test.mjs",
+            ],
+            ["if", "!", "grep", "-qx", "# skipped 0", "$report;", "then"],
+            ["echo", "::error::A PostgreSQL store test skipped, so it proved nothing."],
+            ["exit", "1"],
+            ["fi"],
+        ])
+
     def test_python_composition_and_release_client_example_run_native_clients(self) -> None:
         for path in (
             "products/platform/examples/python-composition/service.py",
