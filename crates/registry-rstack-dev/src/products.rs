@@ -12954,7 +12954,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             );
 
             let input = Arc::new(input);
-            let mut runner = ProductRunner::new(Arc::clone(&input), &run_root, &terminate).unwrap();
+            let mut runner = runner_with_context(Arc::clone(&input), &run_root, &terminate);
             runner.check().unwrap();
 
             let recorded: Vec<String> = fs::read_to_string(&check_args_file)
