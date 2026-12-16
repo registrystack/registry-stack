@@ -1618,6 +1618,41 @@
             "properties": {
               "code": {
                 "enum": [
+                  "call-context.invalid"
+                ],
+                "type": "string"
+              },
+              "detail": {
+                "enum": [
+                  "the signed call context could not be verified for this request"
+                ],
+                "type": "string"
+              },
+              "failedCheck": false,
+              "status": {
+                "enum": [
+                  400
+                ],
+                "type": "integer"
+              },
+              "title": {
+                "enum": [
+                  "Call context is invalid"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "https://id.registrystack.org/problems/registry-evidence/call-context/invalid"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
                   "auth.invalid-credential"
                 ],
                 "type": "string"
@@ -1683,6 +1718,43 @@
               "type": {
                 "enum": [
                   "https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "acting-for.unsupported"
+                ],
+                "type": "string"
+              },
+              "detail": {
+                "enum": [
+                  "Evidence does not accept requests on behalf of a represented party"
+                ],
+                "type": "string"
+              },
+              "failedCheck": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  403
+                ],
+                "type": "integer"
+              },
+              "title": {
+                "enum": [
+                  "Acting for a party is unsupported"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "https://id.registrystack.org/problems/registry-evidence/acting-for/unsupported"
                 ],
                 "type": "string"
               }
@@ -1949,8 +2021,10 @@
               "evidence.invalid-request",
               "request.nonce-invalid",
               "request.selector-invalid",
+              "call-context.invalid",
               "auth.invalid-credential",
               "platform.task-grant.development-assertion",
+              "acting-for.unsupported",
               "evidence.denied",
               "format.unsupported",
               "evidence.unavailable",
@@ -1966,8 +2040,10 @@
               "the Evidence request is invalid",
               "requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request",
               "selector does not match an available request profile",
+              "the signed call context could not be verified for this request",
               "bearer access token validation failed",
               "task grant was issued in the development posture",
+              "Evidence does not accept requests on behalf of a represented party",
               "the Evidence request is not permitted",
               "the requested format is not supported",
               "evidence could not be produced for this request",
@@ -2000,8 +2076,10 @@
               "Evidence request is invalid",
               "Request nonce is invalid",
               "Selector is invalid",
+              "Call context is invalid",
               "Bearer access token is invalid",
               "Development task assertion refused",
+              "Acting for a party is unsupported",
               "Evidence request is not permitted",
               "Requested format is not supported",
               "Evidence could not be produced",
@@ -2021,8 +2099,10 @@
               "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request",
               "https://id.registrystack.org/problems/registry-evidence/request/nonce-invalid",
               "https://id.registrystack.org/problems/registry-evidence/request/selector-invalid",
+              "https://id.registrystack.org/problems/registry-evidence/call-context/invalid",
               "https://id.registrystack.org/problems/registry-evidence/auth/invalid-credential",
               "https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion",
+              "https://id.registrystack.org/problems/registry-evidence/acting-for/unsupported",
               "https://id.registrystack.org/problems/registry-evidence/evidence/denied",
               "https://id.registrystack.org/problems/registry-evidence/format/unsupported",
               "https://id.registrystack.org/problems/registry-evidence/evidence/unavailable",
@@ -3162,12 +3242,54 @@
                           "type": "object"
                         }
                       ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "call-context.invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the signed call context could not be verified for this request"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Call context is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/call-context/invalid"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     }
                   ]
                 }
               }
             },
-            "description": "Malformed request, request nonce outside its canonical form, or invalid selector",
+            "description": "Malformed request, request nonce outside its canonical form, invalid selector, or invalid call context",
             "headers": {
               "Cache-Control": {
                 "description": "Evidence responses are never cacheable.",
@@ -3328,50 +3450,96 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "allOf": [
+                  "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Problem"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "evidence.denied"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the Evidence request is not permitted"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                403
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Evidence request is not permitted"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     },
                     {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "evidence.denied"
-                          ],
-                          "type": "string"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
                         },
-                        "detail": {
-                          "enum": [
-                            "the Evidence request is not permitted"
-                          ],
-                          "type": "string"
-                        },
-                        "status": {
-                          "enum": [
-                            403
-                          ],
-                          "type": "integer"
-                        },
-                        "title": {
-                          "enum": [
-                            "Evidence request is not permitted"
-                          ],
-                          "type": "string"
-                        },
-                        "type": {
-                          "enum": [
-                            "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
-                          ],
-                          "type": "string"
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "acting-for.unsupported"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "Evidence does not accept requests on behalf of a represented party"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                403
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Acting for a party is unsupported"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/acting-for/unsupported"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         }
-                      },
-                      "type": "object"
+                      ]
                     }
                   ]
                 }
               }
             },
-            "description": "Request is not authorized, including a recognized response format the bundle or matched grant does not permit",
+            "description": "Acting for a party is unsupported, or the request is not authorized, including a recognized response format the bundle or matched grant does not permit",
             "headers": {
               "Cache-Control": {
                 "description": "Evidence responses are never cacheable.",
@@ -3803,50 +3971,96 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "allOf": [
+                  "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Problem"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "evidence.invalid-request"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the Evidence request is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Evidence request is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     },
                     {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "evidence.invalid-request"
-                          ],
-                          "type": "string"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
                         },
-                        "detail": {
-                          "enum": [
-                            "the Evidence request is invalid"
-                          ],
-                          "type": "string"
-                        },
-                        "status": {
-                          "enum": [
-                            400
-                          ],
-                          "type": "integer"
-                        },
-                        "title": {
-                          "enum": [
-                            "Evidence request is invalid"
-                          ],
-                          "type": "string"
-                        },
-                        "type": {
-                          "enum": [
-                            "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
-                          ],
-                          "type": "string"
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "call-context.invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the signed call context could not be verified for this request"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Call context is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/call-context/invalid"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         }
-                      },
-                      "type": "object"
+                      ]
                     }
                   ]
                 }
               }
             },
-            "description": "Malformed discovery request",
+            "description": "Malformed discovery request or invalid call context",
             "headers": {
               "Cache-Control": {
                 "description": "Evidence responses are never cacheable.",
@@ -3989,50 +4203,96 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "allOf": [
+                  "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Problem"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "evidence.denied"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the Evidence request is not permitted"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                403
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Evidence request is not permitted"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     },
                     {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "evidence.denied"
-                          ],
-                          "type": "string"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
                         },
-                        "detail": {
-                          "enum": [
-                            "the Evidence request is not permitted"
-                          ],
-                          "type": "string"
-                        },
-                        "status": {
-                          "enum": [
-                            403
-                          ],
-                          "type": "integer"
-                        },
-                        "title": {
-                          "enum": [
-                            "Evidence request is not permitted"
-                          ],
-                          "type": "string"
-                        },
-                        "type": {
-                          "enum": [
-                            "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
-                          ],
-                          "type": "string"
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "acting-for.unsupported"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "Evidence does not accept requests on behalf of a represented party"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                403
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Acting for a party is unsupported"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/acting-for/unsupported"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         }
-                      },
-                      "type": "object"
+                      ]
                     }
                   ]
                 }
               }
             },
-            "description": "Caller is not permitted",
+            "description": "Acting for a party is unsupported, or the caller is not permitted",
             "headers": {
               "Cache-Control": {
                 "description": "Evidence responses are never cacheable.",
@@ -4385,12 +4645,54 @@
                           "type": "object"
                         }
                       ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "call-context.invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the signed call context could not be verified for this request"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Call context is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/call-context/invalid"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     }
                   ]
                 }
               }
             },
-            "description": "Malformed batch request, a request nonce outside its canonical form or repeated across items, or invalid selector",
+            "description": "Malformed batch request, a request nonce outside its canonical form or repeated across items, invalid selector, or invalid call context",
             "headers": {
               "Cache-Control": {
                 "description": "Evidence responses are never cacheable.",
@@ -4551,50 +4853,96 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "allOf": [
+                  "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Problem"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "evidence.denied"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the Evidence request is not permitted"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                403
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Evidence request is not permitted"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     },
                     {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "evidence.denied"
-                          ],
-                          "type": "string"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
                         },
-                        "detail": {
-                          "enum": [
-                            "the Evidence request is not permitted"
-                          ],
-                          "type": "string"
-                        },
-                        "status": {
-                          "enum": [
-                            403
-                          ],
-                          "type": "integer"
-                        },
-                        "title": {
-                          "enum": [
-                            "Evidence request is not permitted"
-                          ],
-                          "type": "string"
-                        },
-                        "type": {
-                          "enum": [
-                            "https://id.registrystack.org/problems/registry-evidence/evidence/denied"
-                          ],
-                          "type": "string"
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "acting-for.unsupported"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "Evidence does not accept requests on behalf of a represented party"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                403
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Acting for a party is unsupported"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/acting-for/unsupported"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         }
-                      },
-                      "type": "object"
+                      ]
                     }
                   ]
                 }
               }
             },
-            "description": "At least one batch item is not authorized for signed audience-scoped evidence",
+            "description": "Acting for a party is unsupported, or at least one batch item is not authorized for signed audience-scoped evidence",
             "headers": {
               "Cache-Control": {
                 "description": "Evidence responses are never cacheable.",

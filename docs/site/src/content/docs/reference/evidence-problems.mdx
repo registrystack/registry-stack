@@ -39,7 +39,9 @@ identifier. All responses use `Cache-Control: no-store`.
 | `platform.task-grant.development-assertion` | 401 | Development task assertion refused | task grant was issued in the development posture | Obtain a task grant from a production issuer for this deployment. |
 | `request.nonce-invalid` | 400 | Request nonce is invalid | requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request | Send a new nonce of 32 random bytes in unpadded base64url, as [Verify an Evidence answer](../../configure/verify-an-evidence-answer/#send-a-new-request-nonce-with-every-request) shows. A UUID is refused. In a batch request, give every item its own nonce. No source was contacted. |
 | `request.selector-invalid` | 400 | Selector is invalid | selector does not match an available request profile | Read `GET /v1/evidence-definitions` and send a lookup it lists, with values the Source's inputs schema accepts. No source was contacted. |
+| `call-context.invalid` | 400 | Call context is invalid | the signed call context could not be verified for this request | Send the request through the Session deployment the operator configured, so its `txn-token` call context is current and bound to the same access token and this Evidence deployment. No source was contacted. |
 | `auth.invalid-credential` | 401 | Bearer access token is invalid | bearer access token validation failed | Send one valid Bearer access token. The response carries `WWW-Authenticate: Bearer realm="registry-evidence"`. |
+| `acting-for.unsupported` | 403 | Acting for a party is unsupported | Evidence does not accept requests on behalf of a represented party | Send the request without `registry-acting-for` or `registry-acting-for-actor` headers. Evidence answers only for the authenticated caller. No source was contacted. |
 | `evidence.denied` | 403 | Evidence request is not permitted | the Evidence request is not permitted | Ask the operator for a grant that covers the requirement, purpose, and lookup. The response does not say which condition failed. |
 | `resource.not-found` | 404 | Requested resource was not found | the requested resource was not found | Check the route and HTTP method. |
 | `format.unsupported` | 406 | Requested format is not supported | the requested format is not supported | Send one exact supported `Accept` value. |
@@ -65,9 +67,9 @@ problem code from the error's `code`. Python raises the exception in the table; 
 
 | Kind | Problem codes | Python |
 | --- | --- | --- |
-| `denied` | `auth.invalid-credential`, `evidence.denied`, `evidence.rate-limited`, `platform.task-grant.development-assertion` | `DeniedError` |
+| `denied` | `acting-for.unsupported`, `auth.invalid-credential`, `evidence.denied`, `evidence.rate-limited`, `platform.task-grant.development-assertion` | `DeniedError` |
 | `not-available` | `evidence.unavailable` | `NotAvailableError` |
-| `invalid-request` | `evidence.invalid-request`, `request.nonce-invalid`, `request.selector-invalid`, `resource.not-found`, `format.unsupported` | `InvalidRequestError` |
+| `invalid-request` | `call-context.invalid`, `evidence.invalid-request`, `request.nonce-invalid`, `request.selector-invalid`, `resource.not-found`, `format.unsupported` | `InvalidRequestError` |
 | `unavailable` | `source.unavailable`, `service.unavailable` | `UnavailableError` |
 
 An HTTP `429` response may set the retry delay (`retry_after_seconds` in Python,

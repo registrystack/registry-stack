@@ -67,6 +67,26 @@
     {
       "properties": {
         "code": {
+          "const": "call-context.invalid"
+        },
+        "detail": {
+          "const": "the signed call context could not be verified for this request"
+        },
+        "failedCheck": false,
+        "status": {
+          "const": 400
+        },
+        "title": {
+          "const": "Call context is invalid"
+        },
+        "type": {
+          "const": "https://id.registrystack.org/problems/registry-evidence/call-context/invalid"
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
           "const": "auth.invalid-credential"
         },
         "detail": {
@@ -105,6 +125,28 @@
         },
         "type": {
           "const": "https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion"
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "acting-for.unsupported"
+        },
+        "detail": {
+          "const": "Evidence does not accept requests on behalf of a represented party"
+        },
+        "failedCheck": {
+          "type": "string"
+        },
+        "status": {
+          "const": 403
+        },
+        "title": {
+          "const": "Acting for a party is unsupported"
+        },
+        "type": {
+          "const": "https://id.registrystack.org/problems/registry-evidence/acting-for/unsupported"
         }
       }
     },
@@ -261,8 +303,10 @@
         "evidence.invalid-request",
         "request.nonce-invalid",
         "request.selector-invalid",
+        "call-context.invalid",
         "auth.invalid-credential",
         "platform.task-grant.development-assertion",
+        "acting-for.unsupported",
         "evidence.denied",
         "format.unsupported",
         "evidence.unavailable",
@@ -278,8 +322,10 @@
         "the Evidence request is invalid",
         "requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request",
         "selector does not match an available request profile",
+        "the signed call context could not be verified for this request",
         "bearer access token validation failed",
         "task grant was issued in the development posture",
+        "Evidence does not accept requests on behalf of a represented party",
         "the Evidence request is not permitted",
         "the requested format is not supported",
         "evidence could not be produced for this request",
@@ -312,8 +358,10 @@
         "Evidence request is invalid",
         "Request nonce is invalid",
         "Selector is invalid",
+        "Call context is invalid",
         "Bearer access token is invalid",
         "Development task assertion refused",
+        "Acting for a party is unsupported",
         "Evidence request is not permitted",
         "Requested format is not supported",
         "Evidence could not be produced",
@@ -333,8 +381,10 @@
         "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request",
         "https://id.registrystack.org/problems/registry-evidence/request/nonce-invalid",
         "https://id.registrystack.org/problems/registry-evidence/request/selector-invalid",
+        "https://id.registrystack.org/problems/registry-evidence/call-context/invalid",
         "https://id.registrystack.org/problems/registry-evidence/auth/invalid-credential",
         "https://id.registrystack.org/problems/registry-evidence/platform/task-grant/development-assertion",
+        "https://id.registrystack.org/problems/registry-evidence/acting-for/unsupported",
         "https://id.registrystack.org/problems/registry-evidence/evidence/denied",
         "https://id.registrystack.org/problems/registry-evidence/format/unsupported",
         "https://id.registrystack.org/problems/registry-evidence/evidence/unavailable",
