@@ -20335,7 +20335,7 @@ mod tests {
             }],
         });
         let mut lines = report::Lines::new();
-        push_access_explanation(&explanation, &mut lines);
+        assert!(push_access_explanation(&explanation, &mut lines).is_ok());
         let rendered = plain(lines.finish().as_bytes());
         let expected_stated = r#"required (source label "permits \"A\"\nintake")"#;
         let stated_lines: Vec<&str> = rendered
