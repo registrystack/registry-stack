@@ -768,7 +768,8 @@ pub(crate) fn generate_ddl_with_locks(
         }
     }
     for entity in entities.values() {
-        let runtime_privileges = runtime_privileges(entity, entities, actions, &membership_probes);
+        let runtime_privileges =
+            runtime_privileges(entity, entities, actions, &membership_probes, locks);
         let runtime_lock_column = !runtime_privileges.contains(&TablePrivilege::Update)
             && (membership_probes
                 .iter()
@@ -1677,6 +1678,7 @@ fn runtime_privileges(
     entities: &BTreeMap<String, CompiledEntity>,
     actions: &CompiledActionInventory,
     membership_probes: &[crate::membership::MembershipProbe<'_>],
+    locks: MembershipLocks,
 ) -> BTreeSet<TablePrivilege> {
     let operations = entity
         .access_profiles
@@ -1696,7 +1698,7 @@ fn runtime_privileges(
                 | Operation::Reference
         )
     }) || path_select_entities(entities).contains(&entity.id)
-        || entity.membership.is_some()
+        || (locks == MembershipLocks::Current && entity.membership.is_some())
         || membership_probes
             .iter()
             .any(|probe| probe.boundary.membership_entity == entity.id)
@@ -3663,6 +3665,75 @@ use crate as breg_fixture_crate;
 mod membership_targets;
 
 #[cfg(test)]
+pub(crate) fn compile_membership_with_unreferenced_source() -> crate::CompiledRegistry {
+    let project = crate::contract::parse_project_json(
+        br#"{
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+          "kind":"BRegProject",
+          "project":{"id":"proposal-membership-reserve","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://proposal.example.test"},
+          "datasets":{"directory":{}},
+          "recordTypes":{
+            "organization":{"primaryDataset":"directory","route":"organizations","mutationMode":"mutable",
+              "fields":[{"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"}]
+            },
+            "membership":{"primaryDataset":"directory","route":"memberships","mutationMode":"mutable",
+              "membership":{"key":"organization","principal":"principal","active":"active","profiles":["clerk"]},
+              "fields":[
+                {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"},
+                {"id":"principal","type":"string","required":true,"maximumLength":64,"classification":"restricted"},
+                {"id":"active","type":"boolean","required":true,"classification":"internal"}
+              ]
+            },
+            "reserve":{"primaryDataset":"directory","route":"reserves","mutationMode":"mutable",
+              "membership":{"key":"organization","principal":"principal","active":"active","profiles":["clerk"]},
+              "fields":[
+                {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"},
+                {"id":"principal","type":"string","required":true,"maximumLength":64,"classification":"restricted"},
+                {"id":"active","type":"boolean","required":true,"classification":"internal"}
+              ]
+            },
+            "target":{"primaryDataset":"directory","route":"targets","mutationMode":"mutable",
+              "fields":[
+                {"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"},
+                {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"}
+              ]
+            }
+          },
+          "actions":{"create-target":{
+            "execution":{"mode":"proposal","proposal":{"review":{"type":"none"},"retention":{"mode":"operator-erase"}}},
+            "inputs":[
+              {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"},
+              {"id":"value","type":"string","required":true,"maximumLength":64,"classification":"internal"}
+            ],
+            "plan":{"type":"fixed","effects":[{
+              "id":"record","target":{"recordType":"target"},"operation":"create",
+              "set":{"name":{"fromInput":"value"},"organization":{"fromInput":"organization"}}
+            }]}
+          }},
+          "accessProfiles":{"clerk":{
+            "default":true,"principalClaim":"registry_principal",
+            "requiredScopes":["proposal:manage"],"requiredPurposes":["registry-administration"],
+            "permissions":{
+              "actions":[{"action":"create-target","operations":["start"],"targets":[
+                {"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]},
+                {"recordType":"organization","rowBoundaries":[{"field":"id","membership":"membership"}]}
+              ]}],
+              "proposals":[{"action":"create-target","party":"owner","operations":["get","add","answer","submit","cancel"],
+                "readableInputs":["organization","value"],"targets":[
+                  {"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]},
+                  {"recordType":"organization","rowBoundaries":[{"field":"id","membership":"membership"}]}
+                ]
+              }]
+            }
+          }}
+        }"#,
+    )
+    .expect("membership project with unreferenced source parses");
+    crate::compiler::compile_project(&project, &[], crate::compiler::CompileProfile::Authoring)
+        .expect("membership project with unreferenced source compiles")
+}
+
+#[cfg(test)]
 mod tests {
     use serde_json::json;
 
@@ -3822,6 +3893,52 @@ mod tests {
         assert!(helper.next().is_none());
         assert!(sql.contains("(uuid) RETURNS TABLE(record_id uuid, record_revision bigint) LANGUAGE plpgsql VOLATILE STRICT SECURITY INVOKER SET search_path = pg_catalog"));
         assert!(sql.contains("ORDER BY membership.record_id FOR SHARE;"));
+    }
+
+    #[test]
+    fn v058_runtime_privileges_skip_unreferenced_membership_source() {
+        let registry = super::compile_membership_with_unreferenced_source();
+        let mut v058_entities = registry.entities().clone();
+        for entity_id in ["membership", "reserve"] {
+            v058_entities
+                .get_mut(entity_id)
+                .unwrap()
+                .membership
+                .as_mut()
+                .unwrap()
+                .profiles
+                .clear();
+        }
+        let table_privileges = |ddl: &super::DdlInventory, entity_id: &str| {
+            ddl.tables
+                .iter()
+                .find(|table| table.entity_id == entity_id)
+                .expect("compiled entity table")
+                .runtime_privileges
+                .clone()
+        };
+        let select_only = std::collections::BTreeSet::from([super::TablePrivilege::Select]);
+        let empty = std::collections::BTreeSet::new();
+
+        for entities in [registry.entities(), &v058_entities] {
+            let historical = super::generate_ddl_with_locks(
+                entities,
+                registry.physical_names(),
+                registry.actions(),
+                super::MembershipLocks::V058,
+            );
+            assert_eq!(table_privileges(&historical, "membership"), select_only);
+            assert_eq!(table_privileges(&historical, "reserve"), empty);
+
+            let current = super::generate_ddl_with_locks(
+                entities,
+                registry.physical_names(),
+                registry.actions(),
+                super::MembershipLocks::Current,
+            );
+            assert_eq!(table_privileges(&current, "membership"), select_only);
+            assert_eq!(table_privileges(&current, "reserve"), select_only);
+        }
     }
 
     #[cfg(feature = "runtime")]
