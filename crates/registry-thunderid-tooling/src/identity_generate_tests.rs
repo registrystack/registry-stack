@@ -3954,8 +3954,8 @@ fn walk_paths(root: &Path) -> Vec<PathBuf> {
 }
 
 /// BReg facts whose `case-write` profile selects by a renamed scope claim, as
-/// Messaging states its own. Users carry only string claims, so no user holds
-/// that profile here.
+/// Messaging states its own. Only the machine client states that claim here,
+/// so the user who keeps `case-write` is given it separately.
 fn scope_claim_case(case_portal_scopes: &str) -> Case {
     let mut case = case();
     case.facts[0].1 = case.facts[0]
@@ -4000,25 +4000,315 @@ fn a_scope_claim_may_carry_only_scopes_the_grants_give() {
 }
 
 #[test]
-fn a_user_facing_an_array_claim_selector_is_told_why() {
-    let mut case = scope_claim_case("[records:get, records:search]");
-    case.deployment = case.deployment.replacen(
-        "      registry_role: officer\n    grants:\n      - product: breg\n        accessProfiles: [case-read]",
-        "      registry_role: officer\n    grants:\n      - product: breg\n        accessProfiles: [case-read, case-write]",
-        1,
+fn a_user_selects_an_array_claim_profile_with_a_list() {
+    let officer = |scopes: Option<&str>| {
+        let mut case = scope_claim_case("[records:get, records:search]");
+        let claim = scopes.map_or_else(String::new, |scopes| {
+            format!("      registry_scopes: {scopes}\n")
+        });
+        case.deployment = case.deployment.replacen(
+            "      registry_role: officer\n    grants:\n      - product: breg\n        accessProfiles: [case-read]",
+            &format!("      registry_role: officer\n{claim}    grants:\n      - product: breg\n        accessProfiles: [case-read, case-write]"),
+            1,
+        );
+        case
+    };
+    let generated = officer(Some("[records:get, records:search, records:patch]"))
+        .run()
+        .expect("a user list selects the granted profile");
+    let documents = resources(&generated);
+    let user = of_type(&documents, "user")
+        .into_iter()
+        .find(|user| user["attributes"]["username"] == "officer-one")
+        .expect("officer-one");
+    assert_eq!(
+        user["attributes"]["registry_scopes"],
+        json!(["records:get", "records:search", "records:patch"])
     );
-    let Err(refused) = case.run() else {
+    // Without the claim, or with too few of the selected values, nothing
+    // selects the granted profile; a scalar is the wrong type.
+    let Err(refused) = officer(None).run() else {
         panic!("the run was accepted")
     };
     let diagnostics = refused.report().expect("a report").diagnostics();
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         diagnostics[0].code,
-        "identity.deployment.user-claim-needs-array"
+        "identity.deployment.profile-not-selectable"
     );
-    assert!(diagnostics[0].path.ends_with("/claims/registry_scopes"));
-    assert!(diagnostics[0].message.contains("single strings"));
-    assert!(diagnostics[0].suggested_action.contains("machine client"));
+    assert!(diagnostics[0].path.ends_with("/roles"));
+    assert_eq!(
+        officer(Some("[records:get, records:search]")).refusal(),
+        [
+            "identity.deployment.profile-not-selectable",
+            "identity.deployment.scope-claim-incomplete-role-union"
+        ]
+    );
+    assert!(
+        officer(Some("records:patch"))
+            .refusal()
+            .contains(&"identity.deployment.claim-type".to_owned())
+    );
+}
+
+/// The shipped staff fixture with BReg declaring `review_districts` as a
+/// list and the officer's role carrying it, as a reviewer's district
+/// assignment would be.
+struct Staff {
+    deployment: String,
+    service: String,
+    breg: String,
+}
+
+fn staff() -> Staff {
+    Staff {
+        deployment: fixture("deployment.yaml"),
+        service: fixture("service.yaml").replacen(
+            "  case-officer:\n    actorKind: human\n    claims: [registry_role]\n",
+            "  case-officer:\n    actorKind: human\n    claims: [registry_role, review_districts]\n",
+            1,
+        ),
+        breg: fixture("facts-breg.yaml").replacen(
+            "  registry_role: string\n",
+            "  registry_role: string\n  review_districts: string-array\n",
+            1,
+        ),
+    }
+}
+
+impl Staff {
+    /// State `claims` for officer-one after its existing claims.
+    fn officer_claims(mut self, claims: &str) -> Self {
+        self.deployment = self.deployment.replacen(
+            "      registry_role: officer\n",
+            &format!("      registry_role: officer\n{claims}"),
+            1,
+        );
+        self
+    }
+
+    /// Add officer-two, placed in the south unit with its own districts, and
+    /// carry the districts in the staff portal's tokens.
+    fn with_second_officer(mut self) -> Self {
+        self.deployment = self
+            .deployment
+            .replacen(
+                "    roles: [case-officer]\n",
+                "    roles: [case-officer]\n  - id: officer-two\n    username: officer-two\n    email: officer.two@agency.example\n    passwordRef: secret:env/OFFICER_TWO_PASSWORD\n    claims:\n      ouHandle: south\n      registry_role: officer\n      review_districts: [east, west]\n    roles: [case-officer]\n",
+                1,
+            )
+            .replacen(
+                "tokenAttributes: [registry_actor_kind, registry_role]",
+                "tokenAttributes: [registry_actor_kind, registry_role, review_districts]",
+                1,
+            );
+        self
+    }
+
+    fn check(&self) -> Vec<(String, String)> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("keys")).unwrap();
+        for name in ["case-portal", "field-agent", "task-agent"] {
+            let key = format!("keys/{name}.jwks.json");
+            fs::write(root.join(&key), fixture(&key)).unwrap();
+        }
+        for (name, text) in [
+            ("deployment.yaml", &self.deployment),
+            ("service.yaml", &self.service),
+            ("facts-breg.yaml", &self.breg),
+            ("facts-evidence.yaml", &fixture("facts-evidence.yaml")),
+        ] {
+            fs::write(root.join(name), text).unwrap();
+        }
+        let report = crate::identity_check::check_file(
+            &root.join("deployment.yaml"),
+            &[root.join("facts-breg.yaml"), root.join("facts-evidence.yaml")],
+        )
+        .report;
+        placed(&report)
+            .into_iter()
+            .map(|(code, path, _)| (code, path))
+            .collect()
+    }
+
+    fn generate(&self) -> Result<Generated, ToolingError> {
+        let evidence = fixture("facts-evidence.yaml");
+        let facts = [
+            Source {
+                label: "facts-breg.yaml",
+                bytes: self.breg.as_bytes(),
+            },
+            Source {
+                label: "facts-evidence.yaml",
+                bytes: evidence.as_bytes(),
+            },
+        ];
+        generate(&Inputs {
+            deployment: Source {
+                label: "deployment.yaml",
+                bytes: self.deployment.as_bytes(),
+            },
+            service: Source {
+                label: "service.yaml",
+                bytes: self.service.as_bytes(),
+            },
+            facts: &facts,
+            public_jwks: &case().jwks,
+        })
+    }
+}
+
+fn refused_at(code: &str, path: &str) -> Vec<(String, String)> {
+    vec![(code.to_owned(), path.to_owned())]
+}
+
+#[test]
+fn two_staff_users_carry_their_own_string_array_claims() {
+    let staff = staff()
+        .officer_claims("      review_districts: [north, south]\n")
+        .with_second_officer();
+    assert_eq!(staff.check(), []);
+    let generated = staff.generate().expect("generates");
+    let documents = resources(&generated);
+    let person = of_type(&documents, "user_type")
+        .into_iter()
+        .find(|user_type| user_type["name"] == "RegistryPerson")
+        .expect("RegistryPerson");
+    assert_eq!(
+        person["schema"]["review_districts"],
+        json!({"type": "array", "items": {"type": "string"}, "displayName": "review_districts"})
+    );
+    assert_eq!(
+        person["schema"]["registry_role"],
+        json!({"type": "string", "displayName": "registry_role"})
+    );
+    let users = of_type(&documents, "user");
+    let user = |name: &str| {
+        users
+            .iter()
+            .find(|user| user["attributes"]["username"] == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    for (name, unit, districts) in [
+        ("officer-one", "registry/north", json!(["north", "south"])),
+        ("officer-two", "registry/south", json!(["east", "west"])),
+    ] {
+        let user = user(name);
+        assert_eq!(user["ouHandle"], unit, "{name}");
+        assert_eq!(user["attributes"]["review_districts"], districts, "{name}");
+        assert_eq!(user["attributes"]["registry_role"], "officer", "{name}");
+        assert!(user["attributes"].get("ouHandle").is_none(), "{name}");
+    }
+    let farmer = user("farmer-one");
+    assert_eq!(farmer["attributes"]["registry_role"], "farmer");
+    assert!(farmer["attributes"].get("review_districts").is_none());
+    let app = of_type(&documents, "application")[0];
+    let carried = &app["inboundAuthConfig"][0]["config"]["token"]["accessToken"]["userConfig"]
+        ["attributes"];
+    assert!(
+        carried
+            .as_array()
+            .unwrap()
+            .contains(&json!("review_districts"))
+    );
+}
+
+#[test]
+fn a_staff_claim_must_have_its_declared_type() {
+    assert_eq!(
+        staff()
+            .officer_claims("      review_districts: north\n")
+            .check(),
+        refused_at("identity.deployment.claim-type", "/users/0/claims")
+    );
+    let mut scalar_declared = staff().officer_claims("      review_districts: [north, south]\n");
+    scalar_declared.breg = scalar_declared
+        .breg
+        .replace("review_districts: string-array", "review_districts: string");
+    assert_eq!(
+        scalar_declared.check(),
+        refused_at("identity.deployment.claim-type", "/users/0/claims")
+    );
+    // A single string still meets a string declaration.
+    scalar_declared.deployment = scalar_declared
+        .deployment
+        .replace("review_districts: [north, south]", "review_districts: north");
+    assert_eq!(scalar_declared.check(), []);
+    // An application carries a declared list claim in its tokens, but not an
+    // undeclared one.
+    let mut undeclared = staff().with_second_officer();
+    undeclared.deployment = undeclared.deployment.replace(
+        "registry_role, review_districts]",
+        "registry_role, review_districts, review_wards]",
+    );
+    assert_eq!(
+        undeclared.officer_claims("      review_districts: [north]\n").check(),
+        refused_at(
+            "identity.deployment.unknown-claim",
+            "/browserApps/0/tokenAttributes"
+        )
+    );
+}
+
+#[test]
+fn a_staff_claim_list_holds_only_declared_bounded_strings() {
+    let mut undeclared = staff().officer_claims("      review_wards: [one, two]\n");
+    undeclared.service = undeclared
+        .service
+        .replace("[registry_role, review_districts]", "[registry_role, review_wards]");
+    assert_eq!(
+        undeclared.check(),
+        refused_at("identity.deployment.unknown-claim", "/users/0/claims")
+    );
+    assert_eq!(
+        staff()
+            .officer_claims("      review_districts: [north, 3]\n")
+            .check(),
+        refused_at(
+            "config.expected-string",
+            "/users/0/claims/review_districts/1"
+        )
+    );
+    let long = format!("[{}]", "x".repeat(513));
+    let many = format!(
+        "[{}]",
+        (0..33).map(|n| format!("d{n}")).collect::<Vec<_>>().join(", ")
+    );
+    for value in ["[]", "[north, \"\"]", long.as_str(), many.as_str()] {
+        assert_eq!(
+            staff()
+                .officer_claims(&format!("      review_districts: {value}\n"))
+                .check(),
+            refused_at("identity.deployment.invalid-claim", "/users/0/claims"),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_staff_users_unit_and_actor_kind_stay_single_strings() {
+    let listed_unit = Staff {
+        deployment: fixture("deployment.yaml")
+            .replacen("      ouHandle: north\n", "      ouHandle: [north]\n", 1),
+        ..staff()
+    };
+    assert_eq!(
+        listed_unit.check(),
+        refused_at(
+            "identity.deployment.unknown-unit",
+            "/users/0/claims/ouHandle"
+        )
+    );
+    assert_eq!(
+        staff()
+            .officer_claims("      registry_actor_kind: [human]\n")
+            .check(),
+        refused_at(
+            "identity.deployment.unknown-actor-kind",
+            "/users/0/claims/registry_actor_kind"
+        )
+    );
 }
 
 #[test]

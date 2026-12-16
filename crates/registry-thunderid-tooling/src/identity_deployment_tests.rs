@@ -265,7 +265,10 @@ fn units_read_with_a_name_or_without_one() {
     assert_eq!(units[1].handle, "south");
     assert_eq!(units[1].name, None);
     assert_eq!(units[1].name_or_handle(), "south");
-    assert_eq!(deployment.users[0].claims["ouHandle"], "north");
+    assert_eq!(
+        deployment.users[0].claims["ouHandle"],
+        ClaimValue::One("north".into())
+    );
 }
 
 #[test]
