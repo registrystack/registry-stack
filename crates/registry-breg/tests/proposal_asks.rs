@@ -111,7 +111,11 @@ fn answer_openapi_declares_the_exact_problem_set_and_closed_ask_documents() {
     let expected = BTreeSet::from([
         Code::AccessProfileAmbiguous,
         Code::AuthenticationRefused,
+        Code::CallContextInvalid,
         Code::ProfileNotAuthorized,
+        Code::RequestActingForInvalid,
+        Code::RequestActingForNotApplicable,
+        Code::RequestActingForStatementNotAccepted,
         Code::ResourceNotFound,
         Code::ServiceUnavailable,
         Code::SourceUnavailable,
