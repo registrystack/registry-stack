@@ -987,6 +987,9 @@ with `evidence.target.trust-profile-unused` at
 | `package.root` | yes | Absolute path to the single governed package directory. No alternate, overlay, or fallback package exists. |
 | `authority.root`, `authority.target` | normalized packages | Absolute owned activation-store directory and exact governed target identifier. Startup requires a committed authority snapshot for this project, target and package digest. Activation prepares the next controlled restart. |
 | `package.expectedDigest` | no | The `sha256:` package digest the operator approved. When set, startup is refused unless the package at `package.root` computes exactly this digest. Omission still verifies and loads the package found there. |
+| `authentication.callContext` | no | Verifies Session's signed call context independently of the access token. Omit `authentication` to leave the verifier unconfigured. The governed bundle alone declares access token issuers. When present, `trustDomain` and `jwksSource` are required, and startup is refused if the key set cannot be read or is invalid. |
+| `authentication.callContext.trustDomain` | with `callContext` | Session's canonical public origin, without a default port or trailing slash. |
+| `authentication.callContext.jwksSource.type`, `authentication.callContext.jwksSource.documentRef` | with `callContext` | `type` is literal `static`. `documentRef` is a `secret:file/` reference to Session's public key set under `secretProviders.file.root`. |
 | `listener.bind` | yes | Numeric socket address written `host:port`, with an IPv6 host in brackets (`[addr]:port`). Port `0` is refused. Under the default `private-address` exposure, the host must be loopback, RFC 1918 private IPv4, or RFC 4193 unique-local IPv6. Under explicit `container-private`, the unspecified IPv4 or IPv6 wildcard is also accepted. Hostnames, concrete public addresses, and multicast are always rejected. |
 | `listener.networkExposure` | no | `private-address` by default. `container-private` permits a wildcard bind only when the operator confines the container network and terminates TLS upstream. It does not enable direct public exposure. |
 | `listener.tlsTermination` | yes | Literal `operator-controlled-upstream`. |
@@ -1637,6 +1640,12 @@ audit.destination
 audit.path
 audit.retentionDays
 audit.rotateBytes
+authentication
+authentication.callContext
+authentication.callContext.jwksSource
+authentication.callContext.jwksSource.documentRef
+authentication.callContext.jwksSource.type
+authentication.callContext.trustDomain
 authority
 authority.root
 authority.target
