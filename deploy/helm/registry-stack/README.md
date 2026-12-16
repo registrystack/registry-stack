@@ -768,8 +768,8 @@ NetworkPolicy. The core workloads' own egress is not subject to this guard.
 
 The database manifests in `deploy/postgres` admit connections only from Pods
 labelled `registrystack.org/database-client: "true"`. The chart sets that
-label on BReg, Casework, Coordinator, Messaging, Document Store and App Kit
-serving Pods. It also sets it on the BReg, Casework, Coordinator, Messaging
+label on BReg, Casework, Coordinator, Messaging, Document Store, App Kit and
+Session serving Pods. It also sets it on the BReg, Casework, Coordinator, Messaging
 and Document Store operation Pods, the function database provisioning Pod
 and every PostgreSQL relay Pod (mapped, provided or the service store's).
 Generic `tcp` relays do not declare a PostgreSQL destination and receive no
