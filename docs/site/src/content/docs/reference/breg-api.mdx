@@ -164,12 +164,15 @@ BReg validates it on reads and direct writes, stores it in `accessLog` entries (
 
 ### Acting for another party
 
-Send `Registry-Acting-For: <uuid>` (lowercase canonical party UUID) when a signed-in person acts for one party.
-BReg checks active, in-window membership inside the request transaction and binds reads, writes, snapshots, revisions, Actions, Proposals, cursors, idempotency keys, and Proposal ETags to that party:
+On a signed-in page, [choose a party through Session](../../configure/breg-access/#choose-a-party-through-session).
+When calling BReg directly, send `Registry-Acting-For: <uuid>` (lowercase canonical party UUID) to act for one party.
+BReg checks the active, in-window membership of the caller or [stated actor](../../configure/breg-access/#configure-a-service-profile-for-a-stated-actor) inside the request transaction and binds reads, writes, snapshots, revisions, Actions, Proposals, cursors, idempotency keys, and Proposal ETags to that party:
 
-- **Refusals:** malformed or repeated header -> `400 request.acting-for-invalid`, grant lacks a single-type membership boundary (or delegated token / parties route) -> `400 request.acting-for-not-applicable`, no active membership -> `403 acting-for.not-held`, cross-party Proposal or Action target -> `409 acting-for.target-outside-party`, and moving a party's Record out of the party -> `409 acting-for.transfer-refused` (perform inter-party transfers without `Registry-Acting-For`). Proposal Get conceals mismatched parties as `404 resource.not-found`.
-- **Confirmation:** every `2xx` response echoes `Registry-Acting-For` (if BReg cannot confirm binding, it answers `503 source.unavailable` with no `Retry-After`, which may follow a committed write). Receipts and Proposals record `actingFor`. Audit records keyed `actingForReference` pseudonyms and committed membership writes record `memberships`.
-- **Discover reachable parties:** `GET /v1/acting-for/parties` (non-delegated token) returns `{"register": "<accepted audience>", "parties": [...], "pageInfo": {"hasMore", "nextCursor"}}`. Each `parties` item lists `party`, `recordType`, and matching `sources` (`profiles`, optional `validFrom`/`validUntil`). Behind Session, pass `register` and `party` to `PUT /session/acting-for`, and read party display names through normal Record routes.
+- **Refusals:** malformed or repeated header -> `400 request.acting-for-invalid`, grant lacks a single-type membership boundary (or delegated token / parties route) -> `400 request.acting-for-not-applicable`, caller or stated actor holds no active, in-window membership under the selected profile -> `403 acting-for.not-held`, cross-party Proposal or Action target -> `409 acting-for.target-outside-party`, and moving a party's Record out of the party -> `409 acting-for.transfer-refused` (perform inter-party transfers without `Registry-Acting-For`). Proposal Get conceals mismatched parties as `404 resource.not-found`.
+- **Confirmation:** every `2xx` response echoes `Registry-Acting-For` (if BReg cannot confirm binding, it answers `503 source.unavailable` with no `Retry-After`, which may follow a committed write). Receipts and Proposals record `actingFor`. [Party audit entries](../../operate/breg-monitor/#party-and-stated-actor-entries) carry keyed `actingForReference` pseudonyms, and committed membership writes record `memberships`.
+- **Discover reachable parties:** before choosing a party, `GET /v1/acting-for/parties` (non-delegated token) returns `{"register": "<accepted audience>", "parties": [...], "pageInfo": {"hasMore", "nextCursor"}}`. Each `parties` item lists `party`, `recordType`, and matching `sources` (`profiles`, optional `validFrom`/`validUntil`). The list is for display only and grants no access. Behind Session, pass `register` and `party` to `PUT /session/acting-for`, and read party display names through normal Record routes.
+- **Headers per operation:** the generated OpenAPI document and your caller-filtered `/openapi.json` list the party, actor and run headers each operation accepts or requires. The Rust client sends the party and actor together through `BaseRegistryClient::with_actor_statement`.
+- **Mandate checks:** an authorized service checks one person's mandate for one party with `POST /v1/mandate-checks`. The [mandate check contract](../mandate-checks/) specifies how to send the signed selection and interpret the answer.
 
 {/* Evidence: crates/registry-breg/src/acting_for.rs;
     crates/registry-breg/src/auth.rs, VerifiedBearer and authenticate_checked;
@@ -182,7 +185,8 @@ BReg checks active, in-window membership inside the request transaction and bind
     crates/registry-breg/src/api/proposals.rs, authorize_target;
     crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch;
     crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
-    crates/registry-breg/src/api/mod.rs, authorize_read_path_route_mode() and concealed();
+    crates/registry-breg/src/api/mod.rs, route_set(), fit_route(), read_path_for_route(), admit_record_read(), audited_read_concealment() and concealed();
+    crates/registry-breg/src/api/mandate_checks.rs, check() and admit_profile();
     crates/registry-breg/tests/http_auth.rs, parties_list_names_the_register_the_bearer_was_accepted_for;
     crates/registry-breg/tests/support/postgres_acting_for.rs. */}
 
@@ -200,7 +204,7 @@ Send `Content-Type: application/json` for Create and Batch, `Content-Type: appli
 Send `Idempotency-Key` (1 to 256 visible ASCII bytes, no comma or semicolon) on direct Record writes, `:batch`, Proposal starts/transitions, attachment changes, immediate Actions, and statistics publications.
 
 - Scoped per verified issuer and principal.
-- Binding covers route, method, target, body, package activation, profile, negotiated representation, and verified claims. Any mismatch returns `409 idempotency.key-reused`.
+- Binding covers route, method, target, body, package activation, profile, negotiated representation, verified claims and, when acting for a party, the party, basis and any stated actor. Any mismatch returns `409 idempotency.key-reused`.
 - Only committed successes spend a key. Fix a refused request and retry with the same key.
 - Exact replays return the held response for `retention.receiptRetentionDays` (default 7 days), then answer `410 idempotency.expired` without re-executing (the original write committed: read the record instead).
 
@@ -208,7 +212,7 @@ Send `Idempotency-Key` (1 to 256 visible ASCII bytes, no comma or semicolon) on 
     crates/registry-breg/src/generated_ddl.rs, record_reference_lifecycle;
     crates/registry-breg/src/problem_location.rs, batch item members operation, recordId, ifMatch, patch;
     crates/registry-breg/src/artifacts.rs, batch_response_schema;
-    crates/registry-breg/src/idempotency.rs, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, SpentKeyCaller;
+    crates/registry-breg/src/idempotency.rs, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, SpentKeyCaller and PartyBinding;
     crates/registry-breg/tests/postgres_reference_integrity.rs, active_references_refuse_tombstones_and_preserve_retained_links();
     crates/registry-breg/tests/postgres_mutation.rs, real_postgres_http_mutations_are_guarded_and_exactly_replayable,
     real_postgres_retry_after_receipt_horizon_is_refused_and_the_sweep_keeps_the_key_spent. */}

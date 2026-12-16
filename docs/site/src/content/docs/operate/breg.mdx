@@ -195,6 +195,58 @@ the serving host when no activation is running.
     crates/registry-platform-yaml/src/secret.rs; crates/registry-platform-audit/src/lib.rs;
     crates/registry-breg/src/cursor.rs; crates/registry-platform-postgres/src/lib.rs. */}
 
+### Verify Session call contexts
+
+Configure `authentication.callContext` when Registry Session signs the party a person selected, or
+when an access profile grants `mandateChecks`. If any profile grants `mandateChecks` without it,
+`bregctl check <project> --runtime-config <file>` and startup refuse with
+`breg.runtime.mandate-checks-without-call-context` at `/authentication/callContext`.
+
+1. Export Session's public key set as
+   [Configure call context signing](../../configure/session/#configure-call-context-signing)
+   describes, and mount only the public output under `secretProviders.file.root`.
+2. Add the block under `authentication`, beside `oidc`. Set `trustDomain` to Session's public
+   origin. Only `type: static` is supported, with the fields of the Document Store's
+   [Session verification keys](../../reference/documents-configuration/#session-verification-keys).
+
+   ```yaml
+   authentication:
+     callContext:
+       trustDomain: https://session.example.test
+       jwksSource:
+         type: static
+         documentRef: secret:file/session-context-jwks
+   ```
+
+3. Restart `breg`. `bregctl check` does not read the key set, but startup does. If startup refuses
+   `/authentication/callContext/jwksSource/documentRef`, check file access and the exported set.
+
+BReg reads the key set once at startup and never refreshes it. When the Document Store asks this
+register to check a mandate, both verify the same signed context, so rotate them together:
+
+1. Export the next key with a fresh `kid` and combine the current and next public keys in one JWKS
+   `keys` array.
+2. Mount it and restart every BReg instance and every Document Store instance.
+3. Switch Session to the next signer only once both services trust the next public key.
+4. Keep the previous key until every context it signed has expired (the 60-second lifetime plus 30
+   seconds of clock leeway). Then mount the next set alone and restart each verifier again.
+
+If the register missed the rotation, it answers the Document Store with `400 call-context.invalid`,
+and the Document Store returns `503 mandate.unavailable` with `register-rejected-request` in its log.
+Restore the combined set and restart any instance that missed it. See
+[Verify Session call contexts](../documents/#verify-session-call-contexts) for the Document Store
+side.
+
+{/* Evidence: crates/registry-breg/src/runtime_config.rs, call_context_verifier, check_mandate_checks, runtime_stand_in;
+    crates/registry-breg/src/startup.rs, with_call_context_verifier;
+    crates/registry-breg/src/auth.rs, invalid_context;
+    crates/registry-breg/src/api/mandate_checks.rs, verify_forwarded_token_at;
+    crates/registry-breg/tests/runtime_config.rs, check_refuses_mandate_checks_without_a_call_context_key,
+    call_context_loads_the_mounted_session_key_set_only_at_startup,
+    call_context_without_mandate_grants_allows_distinct_audiences_and_a_deferred_origin;
+    crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-platform-oidc/src/mandate.rs, RegisterRejectedRequest. */}
+
 ## Provision PostgreSQL
 
 Create an empty directory at `package.root` if none exists yet, then run `bregctl provision` once

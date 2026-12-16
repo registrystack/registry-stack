@@ -20,6 +20,9 @@ Set `allowedClients` for every issuer, even in development. Scheduling refuses t
 
 - Reserve `availabilityScope` for `GET /v1/availability`. The scope must be distinct from every other scope. Queries span at most 62 days and require a value-free audit entry before the reply.
 - Each commitment needs a [task grant](../../reference/apis/registry-scheduling/#task-grants) matching service, location and action. When `taskGrantStatus` lists authorities, Scheduling checks status before commitments and receipt replays. Assisted replays also need the same source manager.
+- Scheduling does not yet support self-booking for a represented party. After authentication, every protected route refuses `Registry-Acting-For` or `Registry-Acting-For-Actor` with `403 acting-for.unsupported`, even with a signed context.
+- With `authentication.callContext` configured, Scheduling verifies any `Txn-Token` against Registry Session's public keys and trust domain, bound to the exact bearer and the audience accepted by the verifying issuer entry. An invalid context or a signed party without its header returns `400 call-context.invalid`. Without the verifier, Scheduling ignores `Txn-Token`. A context supplies no booking authority and cannot replace a task grant.
+- On audited function calls with a verified context, only the `request` entry in `registry-scheduling-audit/v1` carries `callContext`. It identifies the call and function and pseudonymises the initiating person or service with the audit key. Responses, including unfinished outcomes, omit it. The `availabilityScope` read writes only a response entry, so it carries no `callContext`.
 - A failed request audit stops the transaction. A response audit can fail after commit. If you see `service.unavailable`, [check the outcome](../../reference/apis/registry-scheduling/#recover-an-unknown-outcome) before making another booking. Audit health affects `/ready`.
 - The private `scheduling_request_refusals_total{check}` counter tracks [fresh refusals](../#refused-requests) across 45 checks. Replaying a receipt leaves those counters unchanged.
 
@@ -39,7 +42,18 @@ Keep both clocks accurate. PostgreSQL transaction time governs capacity and hook
     an_unreadable_clock_refuses_to_judge_an_expiry_rather_than_passing_it;
     crates/registry-scheduling/src/http.rs, a_development_assertion_answers_with_one_bearer_challenge_and_claims_check,
     record_refusals, a_replayed_authority_refusal_projects_only_a_stored_check, ready;
-    crates/registry-scheduling/src/service.rs, availability_with_selection, published_offering, audit_ready;
+    crates/registry-scheduling/src/service.rs, availability_with_selection, published_offering, audit_ready,
+    audit_availability_read;
+    crates/registry-scheduling/src/http.rs, finish_authentication, authenticate_request, invalid_context;
+    crates/registry-scheduling/src/runtime.rs, call_context_verifier;
+    crates/registry-scheduling/src/auth.rs, call_context_uses_the_verifying_issuers_audience_and_never_admits_a_party;
+    crates/registry-scheduling/src/audit.rs, SchedulingAudit::begin, call_context_on_request_phase_only,
+    absent_context_record_unchanged;
+    crates/registry-scheduling/tests/postgres_commitments.rs, scheduling_refuses_a_party_header_on_every_route,
+    unsupported_product_refuses_party_header_with_and_without_context_key,
+    invalid_call_context_follows_bearer_verification_and_is_ignored_without_a_key,
+    signed_call_context_binds_the_service_bearer_and_accepted_audience,
+    audit_records_call_context_with_pseudonyms_only;
     crates/registry-scheduling/tests/postgres_commitments/operational_reads.rs;
     crates/registry-scheduling/tests/postgres_commitments/public_availability.rs
     the_availability_scope_reads_only_the_bounded_availability_route,

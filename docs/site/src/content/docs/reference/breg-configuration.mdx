@@ -55,6 +55,29 @@ Required keys inside an optional object apply only when that object is present.
     crates/registry-breg/src/event_destination.rs, EventDestinationNetworkProfile;
     crates/registry-breg/src/api/mod.rs, ready. */}
 
+## Mandate checks
+
+A service calls [`POST /v1/mandate-checks`](../mandate-checks/) to check whether a person can act for a party, with no Record read permission.
+
+- **Grant:** in `registry.yaml`, list the membership Record type IDs under `permissions.mandateChecks` on an access profile with `actorKind: service`. The service token must satisfy a profile that lists the requested source. Profiles with `requireAccessReason: true` cannot grant mandate checks. For the [Registry Document Store example](../documents-configuration/#register-binding), list `guardianship` under `mandateChecks`, `documents-mandate-check` under `requesterClients`, and `registry:mandates:check` under `requiredScopes`.
+- **Call context:** in `runtime.yaml`, use one register audience across all `authentication.oidc.issuers` entries. Set `authentication.callContext` to verify Session's signed party selection, with the same [verification settings as the Document Store](../documents-configuration/#session-verification-keys): `trustDomain` set to Session's public origin, `jwksSource.type: static`, and `jwksSource.documentRef` set to a `secret:file/` reference to Session's mounted public ES256 key set. If any profile grants `mandateChecks` and `authentication.callContext` is missing, both `bregctl check <project> --runtime-config <file>` and startup refuse the configuration with `breg.runtime.mandate-checks-without-call-context` at `/authentication/callContext`.
+- **`bregctl check` diagnostics:** `breg.access-profile.mandate-check-actor-kind` (move the grant to a profile that explicitly declares `actorKind: service`), `breg.access-profile.permission-record-type-unknown` (use an ID declared under `recordTypes`), `breg.access-profile.mandate-check-not-membership` (choose a Record type that declares `membership`), and `breg.access-profile.mandate-check-principal-claim` (choose a source where every profile in `membership.profiles`, including profiles from modules, uses `principalClaim: sub`).
+- **Subject matching:** BReg matches the membership principal on the person's `sub` alone. If two issuers assign the same subject, BReg cannot tell those people apart in this lookup.
+
+{/* Evidence: crates/registry-breg/src/api/mandate_checks.rs, admit_profile(), verify_forwarded_token_at() and match_mandate_request();
+    crates/registry-breg/src/api/mod.rs, authorize_profile_claims();
+    crates/registry-breg/src/access.rs, validate_mandate_access();
+    crates/registry-breg/src/compiler/disclosure.rs, validate_access_reason_operations();
+    crates/registry-bregctl/src/check.rs, action_for();
+    crates/registry-breg/src/postgres/read.rs, probe_mandate();
+    crates/registry-breg/src/runtime_config.rs, check_runtime_config() and check_mandate_checks();
+    crates/registry-platform-config/src/blocks.rs, default_mandate_check_scope(), CallContextVerifierConfig and CallContextJwksSource;
+    crates/registry-breg/tests/compiler_contract.rs, mandate_checks_retain_service_authority_without_record_access,
+    mandate_checks_also_require_sub_on_module_profiles,
+    compile_refuses_mandate_checks_when_the_profile_requires_an_access_reason;
+    crates/registry-breg/tests/runtime_config.rs, mandate_project(), check_refuses_mandate_checks_without_a_call_context_key
+    and call_context_loads_the_mounted_session_key_set_only_at_startup. */}
+
 ## Authored values, display, and indexes
 
 - **Inspect defaults:** `bregctl --format json explain model <project>` emits `authoring.documents` with `bindings` (`explanationPointer` to `sourcePointer`) and `authoredPaths` so tools can distinguish authored values from defaults or fallback `apiName` Action labels.

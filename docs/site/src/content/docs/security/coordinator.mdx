@@ -11,12 +11,12 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-19`), numbered operator obligations (1 to 18), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-32`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 19), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-33`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
 - **Operator vs author vs provider**: operator `runtime.yaml` owns endpoints, credentials, issuers, Base Registry Engine (BReg) profiles, payment connections, and bound service functions (trusted). Workflow authors supply bodies, mappings, and pure Transforms only (untrusted), and the closed operation catalogue controls destinations, methods, and recovery. Receiving products (BReg, Casework, Scheduling, Adapter payments, external HTTP) remain authoritative and check every call independently. Service functions hold no product credentials.
-- **Access profiles and visibility**: `deployment.authentication.issuers` requires explicit `allowedClients` (or single-issuer `from-access-profiles`), with each client bound to one issuer and one profile (`actsAs: requester` or `operator`, exact `subjects`, `requiredScopes`). Workflows declare required `startingProfiles`, `operatorProfiles`, and `recoveryProfiles` (subset of `operatorProfiles`), and deployment-wide routes use `deployment.operatorProfiles` (`doctor`) and `deployment.recoveryProfiles` (`restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, `retain`). Owners cannot inspect or recover their own runs. Recovery routes check operator visibility first (`404 run.not-visible` vs `403 operation.not-authorized`). `GET /v1/doctor` returns deployment-wide counts and `heldRuns` across all workflows to `deployment.operatorProfiles`. Start input is the caller's assertion (not compared against `sub`).
+- **Access profiles and visibility**: `deployment.authentication.issuers` requires explicit `allowedClients` (or single-issuer `from-access-profiles`), with each client bound to one issuer and one profile (`actsAs: requester` or `operator`, exact `subjects`, `requiredScopes`). Workflows declare required `startingProfiles`, `operatorProfiles`, and `recoveryProfiles` (subset of `operatorProfiles`), and deployment-wide routes use `deployment.operatorProfiles` (`doctor`) and `deployment.recoveryProfiles` (`restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, `retain`). Owners cannot inspect or recover their own runs. Recovery routes check operator visibility first (`404 run.not-visible` vs `403 operation.not-authorized`). `GET /v1/doctor` returns deployment-wide counts and `heldRuns` across all workflows to `deployment.operatorProfiles`. Start input is the caller's assertion (not compared against `sub`). A BReg step marked `as: party` states a verified actor separately from the input, and the register decides whether that actor holds a mandate for the party (`COORDINATOR-INV-20`).
 - **Audit and clear references**: durable audit uses `registry-coordinator/audit/v2` (reading historical `v1`) with tamper evidence via append-only off-host shipping. Recovery and hold actions write `reasonCode` (8-code closed set) and `operatorReference` (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, required on `other`, hold releases, and execution recovery) in clear (`COORDINATOR-RES-30`).
 - **Signed ingress**: Standard Webhooks verifies `webhook-id`, `webhook-timestamp` (within 300 s), and body over keys selected by trigger URL or `Registry-Recipient-Binding`. Startup refuses reused current or previous key bytes across triggers and completions. Events admit idempotently by `(producer URI, webhook-id, trigger)` and reject envelopes carrying `posture` as `event.invalid`. Completions only wake an authoritative Casework result read.
 - **Posture, metrics, tooling, and DB**: run one posture stack-wide (development adds `Registry-Posture: development` and omits loopback HSTS, and production clients/`doctor` refuse development peers). Private `coordinator_request_refusals_total{check}` tracks 45 closed checks beside legacy `coordinator_authentication_refusals_total{reason}` ([Refused requests](../#refused-requests)). `coordinatorctl` is local tooling for trusted single-user hosts. Coordinator does not defend against PostgreSQL superusers, and plaintext PostgreSQL is allowed only to Unix sockets, loopback IPs, or `localhost` (matched by spelling, not resolved IP).
@@ -79,7 +79,11 @@ Follows [Token issuer and key endpoints](../#token-issuer-and-key-endpoints): de
 
 ### `COORDINATOR-INV-07`: a run never decides, and cancels only what it opened, a BReg Proposal
 
-The catalogue includes `read-proposal`, `start-proposal`, `submit-proposal` (frozen start + `<key>:submit`), and `cancel-proposal` (no approve, reject, decide, or apply). `breg.invoke-action/v1` refuses Proposal Actions and vice versa. Cancel requires `proposalId` mapped from a start/submit step in the same workflow (`definition.proposal-not-run-owned`). Follows settle only from Proposal Get (never events), keeping only latest state/turn/version/allowlisted hand-off refusal code (deleted with the wait) and keying list lookups over `(databaseId, proposalId)`. `requestLink` requires HTTPS or numeric loopback IP (never `localhost`) and appears only to authorised inspectors.
+The catalogue includes `read-proposal`, `start-proposal`, `submit-proposal` (frozen start + `<key>:submit`, and a retry reuses both keys and still needs permission for each request), and `cancel-proposal` (no approve, reject, decide, or apply). `breg.invoke-action/v1` refuses Proposal Actions and vice versa. Cancel requires `proposalId` mapped from a start/submit step in the same workflow (`definition.proposal-not-run-owned`).
+
+A refused first start creates no draft. If BReg accepts the start but refuses submission, inspection shows an `accepted` effect even after restart, for service and party calls, whether or not a refusal route runs. A run cancellation during or after that refusal gives `cancelled-after-effect`. Coordinator records the effect without retaining the draft ID. If submission is uncertain, inspection shows `unknown` even after an accepted start, and a later mandate refusal cannot settle it or take a refusal route. Cancelling the run does not undo the start: Coordinator never automatically cancels the draft or switches to service authority to remove it. A draft does not expire and cannot be rejected. For a party draft, cancellation by its owner requires the Action's `cancel` grant and a current mandate.
+
+Follows settle only from Proposal Get (never events). A party read refused with `403 acting-for.not-held` holds the run with `mandate-not-held` (`COORDINATOR-INV-20`), other `401`, `403` or `404` responses and a missing get grant hold it with `proposal-unreadable`, and a Proposal of another Action holds it with `completion-invalid-response`. Follows keep only latest state/turn/version/allowlisted hand-off refusal code (deleted with the wait) and keying list lookups over `(databaseId, proposalId)`. `requestLink` requires HTTPS or numeric loopback IP (never `localhost`) and appears only to authorised inspectors.
 
 ### `COORDINATOR-INV-08`: BReg control metadata has its own response ceiling
 
@@ -91,7 +95,7 @@ Transforms run Rhai `=1.27.0` with `compact_str` (`COORDINATOR-RES-18`), no cloc
 
 ### `COORDINATOR-INV-10`: only listed subjects start runs, and delegated tokens are refused
 
-Every profile declares 1 to 64 exact `subjects` (max 512 B, no unrestricted form). Tokens carrying `act`, `may_act`, or `cnf` fail `401 authentication.refused`, and unlisted `sub` fails `403 operation.not-authorized` before admission. Verified `(iss, sub, client)` owns the run and admission idempotency.
+Every profile declares 1 to 64 exact `subjects` (max 512 B, no unrestricted form). Tokens carrying `act`, `may_act`, or `cnf` fail `401 authentication.refused`, and unlisted `sub` fails `403 operation.not-authorized` before admission. The verified bearer's `iss`, `sub` and client determine the keyed owner commitment and scope the start key, so two clients sharing a subject own separate runs. A person named in a signed call context gains no access to the run through that context.
 
 ### `COORDINATOR-INV-11`: a run cancels only a review request it submitted
 
@@ -272,7 +276,121 @@ Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` o
     crates/registry-coordinator/tests/standalone_review_postgres.rs
     an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime,
     runtime_inspection_refuses_unreadable_retained_review_outputs;
-    crates/registry-casework/tests/review_http.rs supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http. */}
+    crates/registry-casework/tests/review_http.rs supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http;
+    crates/registry-coordinator/src/breg_proposal.rs start, submit_failure;
+    crates/registry-coordinator/src/store.rs inspect_bound, cancellation_outcome;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
+    a_refused_start_still_completes_without_effect,
+    a_submit_refused_after_an_accepted_start_follows_the_route_and_keeps_its_effect,
+    an_unrouted_submit_refusal_after_an_accepted_start_fails_the_run_and_keeps_its_effect,
+    a_cancel_racing_a_submit_refused_after_an_accepted_start_is_cancelled_after_effect,
+    cancellation_after_a_service_submit_refusal_counts_an_accepted_draft,
+    a_service_submit_refusal_preserves_the_accepted_draft_effect_after_restart,
+    mandate_refusal_on_owned_retry_keeps_an_unknown_submit_held;
+    crates/registry-breg/src/proposal_workflow.rs ProposalState, cancel, reject;
+    crates/registry-breg/tests/support/postgres_acting_for.rs
+    real_postgres_acting_for_proposal_requires_the_recorded_party_on_every_member_request;
+    crates/registry-coordinator/tests/deployment_postgres.rs
+    clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_keys,
+    retried_start_with_another_pair_is_an_idempotency_mismatch;
+    crates/registry-coordinator/src/store/recovery.rs owner. */}
+
+### `COORDINATOR-INV-20`: party calls keep the verified actor and the party named at start
+
+Coordinator fixes the actor and party at start without checking or granting a mandate, so a workflow cannot take an actor from untrusted input or retry a refused request under a more powerful identity. Each BReg request for party data requires a fresh decision by the register.
+
+#### Who can name the actor and party
+
+`workflow.actingFor` requires at least one BReg step marked `as: party`. Only [eight BReg operations](../../configure/coordinator/#bind-the-calls-to-breg-profiles) accept it, all without a task grant. Neither an event nor a calendar occurrence supplies a verified actor, and Coordinator refuses an actor path into input.
+
+- **`type: starter`**: the actor is the verified start token's subject, and the caller supplies the party at the input path named by `party.input`.
+- **`type: context`**: Session's signed `Txn-Token` must identify a person calling through a page and name the selected party. The actor is that person's subject from their sign-in issuer. Missing context or selection gives `400 call-context.required`. The signed register must equal `authorization.resource` on every party step's BReg connection, and a mismatch on even an unused branch, or a nil signed party, gives `400 call-context.invalid`.
+
+Both sources require a non-nil canonical party UUID and an actor subject of 1 to 512 visible ASCII bytes. An invalid starter party or an unusable actor subject gives `400 request.acting-for-invalid`.
+
+On bearer operations Coordinator checks the bearer first. With `deployment.authentication.callContext` configured, it verifies any supplied context against Session's keys, the expected audience and the exact bearer hash, with a signed lifetime of at most 60 seconds and 30 seconds of clock leeway. Invalid context gives `400 call-context.invalid` even on a status read. Without a verifier Coordinator ignores `Txn-Token`, so a context start lacks the required evidence. After those checks, either incoming `Registry-Acting-For` or `Registry-Acting-For-Actor` gives `403 acting-for.unsupported`, even if the party matches. Only a context start uses the signed party to form the pair. Starter and service-only starts ignore the signed selection, as do all other operations, though the request audit can still record the register and a keyed party reference.
+
+{/* Evidence: crates/registry-coordinator/tests/authoring.rs
+    acting_for_event_source_is_refused_at_check, acting_for_calendar_only_workflow_is_refused_at_check,
+    acting_for_actor_from_input_is_refused_at_check, acting_for_without_a_party_step_is_refused_at_check;
+    crates/registry-coordinator/src/event_trigger_tests.rs
+    unverified_start_by_plain_producer_or_signed_event_cannot_admit_or_replay;
+    crates/registry-coordinator/src/problem.rs http_status;
+    crates/registry-coordinator/src/access.rs authenticate_request,
+    start_refuses_a_party_header_for_every_source_even_when_it_equals_the_signed_party,
+    non_start_checks_the_bearer_then_context_before_refusing_a_party,
+    an_invalid_context_is_refused_on_every_operation_whether_or_not_it_is_read,
+    call_context_without_a_verifier_ignores_malformed_and_duplicate_headers,
+    status_read_with_a_signed_party_is_served;
+    crates/registry-coordinator/tests/deployment_postgres.rs call_context_on_request_phase_only;
+    crates/registry-platform-oidc/src/call_context.rs MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_structure, validate_at;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at. */}
+
+#### What survives a wait
+
+Coordinator seals the actor's issuer and subject, the party and the source together in the encrypted run snapshot, and retention erases this pair with the payload. The starter's client ID stays out of the pair and cannot be recovered from the owner commitment. The pair also enters the input commitment, so reusing a start key for the same owner and workflow with a different pair gives `409 idempotency.key-reused`.
+
+On every party data request the connection authenticates as its service and sends the party in `Registry-Acting-For` and the actor's subject in `Registry-Acting-For-Actor`. It omits the actor's issuer and forwards neither the start token nor the context. `Registry-Run-Id`, `Registry-Run-Step` and `Registry-Run-Attempt` describe the current lease for audit, and attempt numbers can restart at one after recovery. The same five headers travel together on target checks, retries and Proposal reads during a wait, where the wait uses its own step and attempt and the followed call's pair. Metadata reads, ordinary `as: service` calls (the default) and task-granted calls carry none of the five. Coordinator never retries a party call as the service alone or as the operator.
+
+{/* Evidence: crates/registry-coordinator/src/store.rs ActingForPair, RunSnapshot,
+    changing_the_pair_changes_only_the_input_commitment;
+    crates/registry-coordinator/src/store/recovery.rs for_start, from_context, owner,
+    starter_start_ignores_a_signed_party_and_seals_the_input_party,
+    a_signed_party_leaves_the_run_unpaired_without_acting_for,
+    context_pair_uses_the_signed_person_and_party, context_pair_checks_each_party_resource,
+    context_without_party_is_refused, start_refuses_a_noncanonical_party,
+    start_refuses_a_non_ascii_actor_subject, a_nil_signed_party_is_refused_only_for_context_starts,
+    pair_is_sealed_and_erased_with_the_payload;
+    crates/registry-coordinator/tests/deployment_postgres.rs
+    retried_start_with_another_pair_is_an_idempotency_mismatch;
+    crates/registry-coordinator/src/protocol.rs party_calls_are_limited_to_the_reviewed_versions;
+    crates/registry-coordinator/tests/authoring.rs acting_for_refuses_a_task_granted_breg_read,
+    acting_for_refuses_messaging_and_service_function_calls;
+    crates/registry-coordinator/src/adapters.rs stated_breg_client,
+    http_adapter_never_downgrades_a_party_attempt_to_service,
+    every_party_data_request_of_each_operation_carries_all_five_headers;
+    crates/registry-coordinator/tests/breg_action_adapter.rs
+    metadata_reads_of_a_party_step_carry_no_statement_and_no_run_header;
+    crates/registry-coordinator/tests/http_boundary.rs task_grant_calls_never_carry_a_statement;
+    crates/registry-breg-client/tests/actor_statement_http_boundary.rs
+    a_stated_client_sends_all_five_headers_on_every_party_data_request,
+    a_keyed_retry_of_a_stated_client_resends_the_same_five_headers;
+    crates/registry-coordinator/tests/breg_proposal_adapter.rs
+    party_submit_proposal_replays_start_and_submit_with_the_current_lease,
+    observation_of_a_party_proposal_carries_all_five_headers_under_the_wait_lease,
+    observation_of_a_service_proposal_carries_no_statement;
+    crates/registry-coordinator/tests/read_in_force_postgres.rs
+    statement_and_run_headers_are_sent_on_every_attempt_and_on_recovery. */}
+
+#### When BReg refuses a mandate
+
+Only `403 acting-for.not-held` on a party data request becomes `mandate-not-held`. The party may be wrong or the actor may never have held a mandate. Other forbidden calls, including forbidden metadata reads, remain `product-forbidden`. `coordinatorctl check` refuses a party call to an immediate Action that declares the same refusal code, while a service call can still route that Action's own refusal.
+
+- **On a call, including preparation**: `onDeclaredRefusal` receives only `refusalCode` set to `mandate-not-held`. Without that route the run fails with that code. An earlier unknown outcome on that step holds the run instead (`COORDINATOR-INV-07`).
+- **On a Proposal wait**: the run enters `attention` with `mandate-not-held` and keeps the last good observation. Inspection reveals neither the sealed pair nor the Proposal contents. Polling stops without taking a route or failing the run, and `check-now` cannot resume it. After the mandate returns, `retry-same` reads with the sealed pair under the original deadline and read floor. A missing pair holds the wait with `protected-state-invalid` before any request. A transient register fault leaves the wait pending within its time limit.
+
+A hold does not withdraw a submitted Proposal. Authorised reviewers can still decide it, and reviewer and system Apply do not recheck the submitter's mandate.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs
+    party_invoke_of_an_action_that_declares_mandate_not_held_is_refused_at_check,
+    service_invoke_of_the_same_action_checks_and_routes_its_own_refusal;
+    crates/registry-coordinator/src/breg_action.rs
+    only_a_party_call_with_a_typed_not_held_403_declares_a_mandate_refusal;
+    crates/registry-coordinator/tests/breg_action_adapter.rs
+    a_forbidden_metadata_read_on_a_party_step_is_product_forbidden;
+    crates/registry-coordinator/src/worker.rs mandate_not_held_during_preparation_routes_only_for_a_party,
+    not_held_on_an_observation_never_routes_and_never_fails_the_run,
+    unrouted_mandate_not_held_fails_the_run_with_that_code, revocation_after_unknown_outcome_holds_the_run;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs
+    inspect_of_a_held_party_wait_shows_the_code_and_the_last_observation_only,
+    a_restored_mandate_resumes_a_held_wait_after_retry_same,
+    a_missing_pair_holds_the_party_wait_before_any_breg_request,
+    a_register_fault_on_a_party_observation_keeps_the_wait_pending,
+    other_forbidden_answers_on_a_party_observation_stay_proposal_unreadable;
+    crates/registry-breg/tests/support/postgres_acting_for.rs
+    real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships,
+    real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
 
 ## Operator obligations
 
@@ -288,7 +406,7 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 8. **Run `coordinatorctl test` before promotion** and monitor `attention=true`, `doctor`, and `deployment-status` for `definition-refused` runs (`COORDINATOR-INV-12`).
 9. **Review Transforms as production code** so ambiguous provider answers never map to `accepted`.
 10. **Maintain exact `subjects` lists** on every access profile and update them when service-account subjects rotate.
-11. **Authorise all start inputs in the calling backend** (record, subject, recipient IDs, and input digests).
+11. **Authorise all start inputs in the calling backend** (record, subject, recipient IDs, and input digests). A mandate check covers only the specific party request. Coordinator warns if a workflow can change product state before its first party call. Where that change depends on a mandate, put a party read first on every path to it.
 12. **Isolate distinct Casework producer identities** into separate Coordinator deployments.
 13. **Pin exact `clientAssertionAudience`** on every connection and drain live runs before upgrades that change binding identity (`COORDINATOR-INV-15`).
 14. **Grant Coordinator only Adapter payment capabilities** (keep BReg bill/instruction grants on Adapter) and inspect unresolved receipts before retrying or cancelling (`COORDINATOR-INV-16`).
@@ -296,9 +414,14 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 16. **Retain immutable Helm bundle activation receipts** before deleting the initial activation Job, keeping the Session front closed if evidence does not match ([bundle recovery](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#include-coordinator-in-a-reviewed-service-bundle)).
 17. **Pass only ticket/incident IDs in `operatorReference`** (never personal data or prose), because `audit/v2` writes it in clear (`COORDINATOR-RES-30`).
 18. **Assign `recoveryProfiles` to named human operators**, keeping unattended retention automation out of `deployment.recoveryProfiles` (`COORDINATOR-RES-31`).
+19. **Use party steps only with a register that checks the stated actor's mandate on every attempt**, including replay. Limit the BReg service profile to named `requesterClients` and membership-bounded grants with `actingFor`. The membership source must list that profile, and all its profiles must identify actors by `sub`. Require `party: owner` on Proposal grants and ownership bound to the client principal, profile and stated actor, so a party call cannot reach another actor's draft or one filed directly with a person's own token. Keep the service's own work on a separate profile and connection. A dedicated statement client lets you rotate its credential independently (`COORDINATOR-RES-33`).
 
 {/* Evidence: deploy/stack_operator.py coordinator_activation_evidence; deploy/OPERATIONS.md;
-    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT;
+    crates/registry-coordinator/tests/authoring.rs effect_before_the_first_party_step_warns;
+    crates/registry-coordinator/src/adapters.rs stated_breg_client;
+    crates/registry-breg/tests/membership_authoring.rs
+    proposal_target_refuses_membership_source_that_does_not_list_the_profile. */}
 
 ## Accepted residuals
 
@@ -331,7 +454,7 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 
 ### `COORDINATOR-RES-20` to `COORDINATOR-RES-32`: starters, holds, functions, and recovery
 
-- **`COORDINATOR-RES-20` (unauthorised start inputs)**: Coordinator and downstream products trust record, subject, and recipient IDs passed by listed backends (obligation 11).
+- **`COORDINATOR-RES-20` (unauthorised start inputs)**: Coordinator and downstream products trust record, subject, and recipient IDs passed by listed backends. Service and task grants do not establish the backend's authority over those inputs, and a party step cannot establish that authority for another step (obligation 11).
 - **`COORDINATOR-RES-21` (compromised starter credential)**: reaches every workflow and operation its profile is listed on. Scope profiles narrowly.
 - **`COORDINATOR-RES-22` (exact subject match)**: IdP subject rotation blocks starts until `subjects` updates (obligation 10).
 - **`COORDINATOR-RES-23` (advisory consent read)**: consent revoked between a pre-send read and Messaging send is not caught by Coordinator or Messaging.
@@ -350,21 +473,11 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
     crates/registry-coordinator/tests/casework_adapter.rs reconciliation-unavailable;
     products/coordinator/examples/reviewed-notice/functions.rhai noticeAllowed, applicationDigest. */}
 
-### COORDINATOR-RES-33: a compromised service can falsely attribute a party request
+### `COORDINATOR-RES-33`: a compromised service can falsely attribute a party request
 
-- Condition: someone controls a client credential trusted to state actors and knows an actor and
-  party with a live mandate.
-- Consequence: the holder can falsely attribute work to that actor within the grant's operations and fields.
-  The statement cannot expand the grant.
-  BReg receives only the subject, so identical subjects from different issuers are indistinguishable.
-- Mitigation: apply obligation 19 and keep subjects unambiguous across trusted issuers.
-  Require the register to refuse statements on party and membership-source lists.
-  It must give the same answer for an unknown party and a missing mandate.
-  Audit stated calls and mandate refusals as `service-stated` with the client and keyed actor and run references.
-  Run headers alone prove neither authority nor uniqueness.
-  The run ID cannot identify a draft left after a refused Submit.
-  [Match the accepted Start in BReg](../../operate/coordinator/#recover-a-draft-after-a-refused-submit) only with a keyed `runReference` you already hold independently.
-  If more than one record matches, stop.
+- **Condition**: someone controls a client credential trusted to state actors and knows an actor and party with a live mandate.
+- **Consequence**: the holder can falsely attribute work to that actor within the grant's operations and fields. The statement cannot expand the grant. BReg receives only the subject, so identical subjects from different issuers are indistinguishable.
+- **Mitigation**: apply obligation 19 and keep subjects unambiguous across trusted issuers. Require the register to refuse statements on party and membership-source lists, and to give the same answer for an unknown party and a missing mandate. Audit stated calls and mandate refusals as `service-stated` with the client and keyed actor and run references. Run headers alone prove neither authority nor uniqueness, and the run ID cannot identify a draft left after a refused Submit. [Match the accepted Start in BReg](../../operate/coordinator/#recover-a-draft-after-a-refused-submit) only with a keyed `runReference` you already hold independently. If more than one record matches, stop.
 
 {/* Evidence: crates/registry-coordinator/src/adapters.rs stated_breg_client;
     crates/registry-coordinator/src/store.rs dispatch_audit, EffectStatus;

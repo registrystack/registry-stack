@@ -204,75 +204,68 @@ replace the file and restart `serve` to change keys.
 
 ## Verify Session call contexts
 
-Configure verification before a page calls the Document Store directly for a selected party.
-Also configure it for non-public Session functions, even when nobody has selected a party.
-For bearer-only calls you can omit `authentication.callContext` if no policy declares
+Configure verification before a page calls the Document Store directly for a selected party, and
+for non-public Session functions even when nobody has selected a party. Bearer-only calls can omit
+`authentication.callContext` if no policy declares
 [`representation`](../../reference/documents-configuration/#representative-access).
 
-If your audit reader rejects unknown fields, update it before upgrading the Document Store.
-Accept an optional `record.callContext` object on `request` entries under the existing `registry-documents-audit/v1` schema.
-For representative access, also accept the [membership and outcome fields](../../security/documents/#what-the-journal-records).
-Without verification configured or without a context, the journal format stays the same.
-You need no additional audit key.
+If your audit reader rejects unknown fields, update it before upgrading the Document Store. It must
+accept an optional `record.callContext` object on `request` entries under the existing
+`registry-documents-audit/v1` schema and, for representative access, the
+[membership and outcome fields](../../security/documents/#what-the-journal-records). Without
+verification configured or without a context, the journal format stays the same. No additional
+audit key is needed.
 
-1. Follow [Configure call context signing](../../configure/session/#configure-call-context-signing) to export Session's public key set.
-   Mount only the public output under the Document Store's file provider root.
-2. Add the [Session verification keys](../../reference/documents-configuration/#session-verification-keys) to the runtime file.
-   `documentsctl check --runtime-config <file>` checks the configuration without reading the key set.
-3. For a first deployment, continue with [Create the secret files](#create-the-secret-files) below.
-   For an existing deployment, restart `documents --runtime-config <absolute-file> serve`.
-   If startup refuses `authentication.callContext.jwksSource.documentRef`, check file access and the exported set.
-   Use only EC P-256 public keys for ES256 with distinct, nonblank `kid` values.
-   After startup, confirm that an authorised call through Session succeeds.
-   Use a function or make a direct page request for a selected party.
-   For an audited call, look for `record.callContext.callId` on the request entry.
+1. Export Session's public key set as [Configure call context signing](../../configure/session/#configure-call-context-signing)
+   describes. Mount only the public output under the Document Store's file provider root.
+2. Add the [Session verification keys](../../reference/documents-configuration/#session-verification-keys)
+   to the runtime file. `documentsctl check --runtime-config <file>` checks the configuration without
+   reading the key set.
+3. For a first deployment, continue with [Create the secret files](#create-the-secret-files). For an
+   existing deployment, restart `documents --runtime-config <absolute-file> serve`. If startup
+   refuses `authentication.callContext.jwksSource.documentRef`, check file access and the exported
+   set: it takes only EC P-256 public keys for ES256 with distinct, nonblank `kid` values.
+4. Confirm that an authorised call through Session succeeds, using a function or a direct page
+   request for a selected party. For an audited call, look for `record.callContext.callId` on the
+   request entry.
 
-The journal adds `callContext` to an audited request entry when the Document Store verifies Session's context.
-For a direct page request for a selected party, the context omits `function` and `declarationDigest`.
-For a function call, it includes both fields.
+When the store verifies Session's context, the journal adds `callContext` to the audited request
+entry. A direct page request for a selected party omits `function` and `declarationDigest`, and a
+function call includes both. Responses and later worker entries omit the context, so match them to
+the request by the journal correlation, even for an `unfinished` outcome. With no context the field
+is absent, never `null`. A `call-context.invalid` refusal happens before the operation writes a
+request entry.
 
-Only three operations accept a representative's party selection.
-The request can come directly from a page or through a function acting as the caller.
-
-- Document lists (`documents.document-list`)
-- Metadata reads (`documents.document-read`)
-- Content downloads (`documents.content-download`)
-
-Without a party selection, the journal can record a verified function context for these operations.
-
-- Upload reservation, content upload, or content download
-- Grant issue or revocation
-- Erasure request
-- Operator replay or discard (`documents.operator-action`)
-
+Only document lists (`documents.document-list`), metadata reads (`documents.document-read`), and
+content downloads (`documents.content-download`) accept a representative's party selection, directly
+from a page or through a function acting as the caller. Without a party selection, the journal can
+record a verified function context for upload reservation, content upload or download, grant issue
+or revocation, an erasure request, and operator replay or discard (`documents.operator-action`).
 Listing or reading your own document metadata writes no audit entry.
-A `call-context.invalid` refusal occurs before the operation writes a request entry.
-When a request has no context, the journal omits the field entirely and never writes `null`.
-Use the journal correlation to match the response to the request, even for an `unfinished` outcome.
-Responses and subsequent worker entries omit the context.
 
-For a planned rotation, export the next key with a fresh `kid`.
-Combine the current and next public keys in one JWKS `keys` array.
-Mount it and restart every Document Store instance before switching Session to the next signer.
-The running process never refreshes this file.
+### Rotate the Session verification key
 
-When the Document Store asks the register to check a mandate, both verify the same signed context.
-Mount the combined set and restart every register instance too.
-Switch Session to the next signer only once both services trust the next public key.
-If the register missed the rotation, the Document Store can return `503 mandate.unavailable`
-with `register-rejected-request` in the Document Store log.
-Restore the combined set on the register and restart the affected instances.
+The running process never refreshes the mounted key set. When the Document Store asks the register
+to check a mandate, both verify the same signed context, so rotate them together:
 
-Keep the previous key until every context it signed has expired.
-Allow for the 60-second lifetime and 30 seconds of clock leeway.
-Then mount the next set alone and restart each verifier again.
+1. Export the next key with a fresh `kid` and combine the current and next public keys in one JWKS
+   `keys` array.
+2. Mount the combined set and restart every Document Store instance and every register instance.
+3. Switch Session to the next signer only once both services trust the next public key.
+4. Keep the previous key until every context it signed has expired (the 60-second lifetime plus 30
+   seconds of clock leeway). Then mount the next set alone and restart each verifier again.
 
-- For `400 call-context.invalid` after rotation, restore the combined set and restart any instance that missed it.
-  If the failure persists, check the Session origin, clocks, and whether the gateway forwarded the original bearer and `Txn-Token` together.
-- For `400 call-context.required` on list, read, or download with a bare `Registry-Acting-For` header, check that verification is configured and the request went through Session.
-  Never add the header yourself.
-- If both `Txn-Token` and the party header arrived, check the log for `call-context-key-not-configured`.
-  This reason for `400 call-context.required` means the store lacks `authentication.callContext`.
+If the register missed the rotation, the Document Store can return `503 mandate.unavailable` with
+`register-rejected-request` in its log. Restore the combined set on the register and restart the
+affected instances.
+
+### If a call context is refused
+
+| Symptom | What to check |
+| --- | --- |
+| `400 call-context.invalid` after rotation | Restore the combined set and restart any instance that missed it. If it persists, check the Session origin, clocks, and whether the gateway forwarded the original bearer and `Txn-Token` together. |
+| `400 call-context.required` on list, read, or download with a bare `Registry-Acting-For` header | Check that verification is configured and the request went through Session. Never add the header yourself. |
+| `400 call-context.required` with both `Txn-Token` and the party header, and `call-context-key-not-configured` in the log | The store lacks `authentication.callContext`. |
 
 {/* Evidence: crates/registry-session/src/check/pass_door.rs, sign_call_context;
     crates/registry-session/src/check.rs, supports_direct_acting_for, sign_direct_party_allow;
@@ -300,17 +293,15 @@ Then mount the next set alone and restart each verifier again.
 
 ### Diagnose mandate checks
 
-If every source refuses the mandate, a list returns `403 mandate.refused` with `membership` as the failed check in the log.
-Reads and downloads return `404 resource.not-found` to conceal whether the document exists.
-Check the person's mandate for the selected party with the register owner.
+If every source refuses the mandate, a list returns `403 mandate.refused` and logs `membership` as
+the failed check. Reads and downloads return `404 resource.not-found` to conceal whether the
+document exists. Check the person's mandate for the selected party with the register owner.
 
-If even one source is unavailable, the store stops before looking up documents.
-The caller receives `503 mandate.unavailable` with `Retry-After: 5`.
-In the Document Store's `request refused` log entry, look for `fields.failed_check` set to `mandate-check`.
-Read the reason in `fields.remedy`. The response omits this reason.
-The [refusal counter](#watch-the-metrics) counts each failure even when the log rate limit applies.
-
-For connection and credential failures, check the
+If even one source is unavailable, the store stops before looking up documents and returns
+`503 mandate.unavailable` with `Retry-After: 5`. Its `request refused` log entry sets
+`fields.failed_check` to `mandate-check` and gives the reason in `fields.remedy`, which the response
+omits. The [refusal counter](#watch-the-metrics) counts each failure even when the log rate limit
+applies. For connection and credential failures, check the
 [register binding](../../reference/documents-configuration/#register-binding).
 
 | Reason | What happened | What to check |
@@ -381,7 +372,7 @@ Check the project and runtime file (add `--environment` to check `${VAR}` values
 new directory, inspect the plan, apply, verify status, and start serving:
 
 ```sh
-documentsctl check --project "<project-directory>" --runtime-config /etc/registry-documents/runtime.yaml
+documentsctl check "<project-directory>" --runtime-config /etc/registry-documents/runtime.yaml
 documentsctl package "<project-directory>" --output /srv/registry-documents/package
 documentsctl plan --runtime-config /etc/registry-documents/runtime.yaml
 documentsctl apply --runtime-config /etc/registry-documents/runtime.yaml \
@@ -390,9 +381,17 @@ documentsctl status --runtime-config /etc/registry-documents/runtime.yaml
 documents --runtime-config /etc/registry-documents/runtime.yaml serve
 ```
 
-`plan` writes nothing. `apply` runs schema migrations, activates the package digest, and grants
-the runtime role (re-applying the active package is a no-op). `serve` never migrates the schema,
-refuses mismatched runtime files, unactivated or mismatched packages, wrong schema versions, or
+Pass `"<project-directory>"` alone to `check` to check only the project, or `--runtime-config` alone
+to check only the runtime file. `package` takes exactly one of `--output DIR` or `--dry-run`. With
+`--dry-run` it checks the project and prints the package digest without writing anything.
+
+`plan` writes nothing. `apply` runs pending schema migrations, activates the package digest, and
+grants the runtime role. Re-applying the active package records nothing only when no migration or
+grant was pending, so run `apply` on every upgrade even if the package digest has not changed.
+Check with `status` that your package's digest is active, the schema version is `102`, and the
+runtime role mode is `split` when migration and runtime roles are separate. Migration `102` adds
+the register and party fields and leaves existing documents without a party. `serve` never migrates
+the schema, refuses mismatched runtime files, unactivated or mismatched packages, wrong schema versions, or
 missing runtime grants before binding, and exits with status 1 if any background worker stops, so
 run it under a restarting supervisor. Uploads wake the local verification worker immediately, and
 idle workers poll every 5 seconds for cross-instance jobs and retries.
@@ -427,13 +426,18 @@ and `503 service.unavailable` otherwise (including when another package has been
     crates/registry-documents/src/http.rs, Readiness, ready;
     crates/registry-documents/tests/postgres_documents.rs;
     crates/registry-documents/src/audit.rs;
+    crates/registry-documents/src/store.rs, MIGRATIONS and DOCUMENT_PARTY_MIGRATION,
+    crates/registry-documents/src/activation.rs, schema_versions_applied,
+    crates/registry-documentsctl/src/lib.rs, render_activation,
+    crates/registry-documents/tests/postgres_operator.rs, status_reports_the_active_package_and_its_history and apply_requires_the_migration_credential,
+    crates/registry-documents/tests/postgres_documents.rs, the_party_migration_leaves_existing_custody_unassigned;
     observed with documentsctl and documents 0.43.0-dev on 2026-10-22. */}
 
 ## Choose who may grant
 
-Each policy's `custodian` sets who holds documents placed for a named person:
-`represented-principal` assigns custody to that person, while `institution` keeps custody with the
-reserving service. Only the custodian grants. `representedPrincipalGrants` (`permitted` or
+Each policy's `custodian` sets who holds documents placed for a named person: `person` assigns
+custody to that person, while `institution` keeps custody with the reserving service and gives the
+named person no standing without a grant. Only the custodian grants. `personGrants` (`permitted` or
 `refused`) controls whether a custodian person may grant, and `grantingProfiles` lists custodian
 profiles allowed to grant (a reserving service that is not the custodian cannot grant even if
 listed). In the starter's `citizen-delivery` policy, `grantingProfiles` is empty, so the issuing
@@ -890,7 +894,7 @@ a fixed private IP, set `metricsListener.networkExposure: container-private` (se
 | `documents_hook_oldest_overdue_age_seconds` | none | Seconds the oldest due pending hook delivery is overdue (0 when none) |
 | `documents_worker_last_success_age_seconds` | `worker: cleanup` | Seconds since the cleanup pass finished without unconfirmed orphaned objects (counts from process start until first success) |
 | `documents_metrics_sample_failures_total` | `sample` (`verification-jobs`, `erasure-jobs`, `hook-deliveries`) | Scrapes where reading that queue failed |
-| `documents_request_refusals_total` | `check` (closed set of 45 checks, published at zero) | Refused requests by failed check, carrying no token, claim, client, subject, or ID |
+| `documents_request_refusals_total` | `check` (the shared checks plus `membership` and `mandate-check`, each published at zero) | Refused requests by failed check. Neither the counter nor the `request refused` log line carries a token, claim value, client ID, or subject |
 
 Queue gauges share a 5-second read-only statement timeout per scrape. On a read failure, the
 runtime logs the failure class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`,
@@ -901,7 +905,9 @@ failed read rather than zero, so alert on `absent(documents_verification_jobs)` 
 gauges reflect the shared database. On shutdown, in-flight scrapes have 10 seconds to finish without
 delaying the document listener.
 
-{/* Evidence: crates/registry-documents/src/metrics.rs, Metrics, Sampler, render;
+{/* Evidence: crates/registry-documents/src/metrics.rs, Metrics, Sampler, render,
+    document_refusals_count_membership_and_mandate_outages_separately and the_refusal_counter_lists_every_check_from_zero_and_counts_by_check;
+    crates/registry-platform-authcommon/src/refusal.rs, with_additional_checks and REFUSAL_LOG_LINES_PER_WINDOW;
     crates/registry-documents/src/runtime.rs, serve_metrics_until_stopped, Cleanup;
     crates/registry-documents/tests/postgres_metrics.rs;
     products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-45. */}

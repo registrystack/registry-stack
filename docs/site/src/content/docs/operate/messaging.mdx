@@ -79,7 +79,9 @@ configure:
 - `listener.bind` on a private address with `tlsTermination: operator-controlled-upstream`
   (`loopback-plaintext` is refused off loopback, public unicast binds are always refused).
 - `authentication.oidc.issuers`: issuer, audience, and `allowedClients: from-package` (or an
-  explicit list covering every profile's clients).
+  explicit list covering every profile's clients). If Session calls Messaging through a function,
+  also [configure the Session verifier](../../reference/messaging-configuration/#verify-session-calls)
+  to include the initiating caller in the audit journal.
 - Database URLs following `database.transport`: default `verified-tls` verifies cert chain and
   hostname against `database.caBundleRef` or system roots (omitted `sslmode`, `require`, or
   `verify-full`, refuses `verify-ca`), while `loopback-plaintext` accepts loopback hosts with
@@ -309,11 +311,45 @@ delete sealed segments after `audit.retentionDays` (ship off-host before deletio
 is best-effort). `messagingctl` writes to a sibling `<stem>.messagingctl<ext>` file (or stderr in
 `stdout` mode), so operators need write permission in the audit directory. A failed audit writer
 stays unhealthy (`503` on `/ready`) until restart. If an outcome entry fails after DB commit, the
-DB write stands. Audited operations write a `*.requested` entry first (incomplete runs end as
-`unfinished`), covering `messaging.runtime.started`, `package.activation.finished`,
+DB write stands. Audited operations write a `*.requested` entry first (an operation that stops
+early leaves `unfinished` under its request event or `messaging.operation`), covering
+`messaging.runtime.started`, `package.activation.finished`,
 `message.{accepted,refused,replayed,quarantined,settled,receipt-read}`,
 `attempt.{started,finished}`, `dispatch.transition`, `receipt.recorded`, `retention.erased`, and
-`template.previewed`.
+`template.previewed`. `messaging.receipt.recorded` means Messaging stored a provider receipt or
+advanced the delivery report: a distinct receipt can enter history with `applied: false` and an
+unchanged `disposition`. `messaging.message.receipt-read` means a submission receipt lookup ended
+with `observed` or `unresolved`.
+
+To find an audited HTTP request, match the trace ID in the response `traceparent` to
+`record.traceId`, then pair the request with its outcome by the envelope's `correlation`. Messaging
+continues a single valid inbound trace. If the header is missing, invalid, or repeated, Messaging
+creates the trace it returns.
+
+For a verified [Session call context](../../security/messaging/#scope-and-trust-boundaries), match
+`record.callContext.callId` to `record.callId` in Session's journal. Only four request events can
+carry this context:
+
+- `messaging.message.requested` covers submission, including replay.
+- `messaging.template.preview.requested` covers preview.
+- `messaging.message.receipt-read` covers lookup of a retained submission receipt.
+- `messaging.dispatch.transition` covers cancellation when the request reaches the transition audit.
+
+An early refusal can precede the receipt or cancellation audit. The status route checks the headers
+but writes no entry. Provider callbacks use their own verifier, and their
+`messaging.receipt.requested` record carries the trace and omits `callContext` even if a `Txn-Token`
+arrives.
+
+{/* Evidence: crates/registry-messaging/src/http.rs http_boundary, submit_message, preview_template,
+    get_message, message_receipt and cancel_message;
+    crates/registry-messaging/src/messages.rs message_receipt and cancel;
+    crates/registry-messaging/src/dispatch.rs capture_context and begin_transition_audit;
+    crates/registry-messaging/src/audit.rs MessagingAudit::begin;
+    crates/registry-messaging/src/callbacks.rs receive_callback;
+    crates/registry-messaging/src/receipts.rs record_receipt;
+    crates/registry-messaging/tests/postgres_callbacks.rs duplicate_and_out_of_order_receipts_never_regress_the_report;
+    crates/registry-platform-httpsec/src/server.rs TraceContext::from_headers;
+    crates/registry-session/src/journal.rs CallFacts. */}
 
 With `metricsListener` configured (use `networkExposure: container-private` in containers, see
 [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)), `GET /metrics`
@@ -331,13 +367,28 @@ serves:
 | `messaging_metrics_sample_failures_total` | `sample: dispatch-queue` | Failed DB scrapes |
 | `messaging_dispatch_jobs` | `state` (`pending`, `leased`, `unknown`) | DB gauge (5s scrape timeout, omitted on read failure, never zero) |
 
+{/* Evidence: crates/registry-messaging/src/audit.rs; crates/registry-messaging/src/metrics.rs;
+    crates/registry-messaging/src/runtime.rs; crates/registry-messaging/src/main.rs. */}
+
+## Troubleshooting
+
 Startup troubleshooting: `MESSAGING_LOG` validation exits 2. Package tamper (`SHA256SUMS`),
 `package.expectedDigest` mismatch, missing/unsafe secret files (see
 [secret file codes](../../reference/errors/#secret-file-codes)), TLS/DB connection failures,
 unactivated packages, `identity.databaseId` mismatch, or unreadable OIDC JWKS exit 1 on stderr.
 
-{/* Evidence: crates/registry-messaging/src/audit.rs; crates/registry-messaging/src/metrics.rs;
-    crates/registry-messaging/src/runtime.rs; crates/registry-messaging/src/main.rs. */}
+For `400 call-context.invalid`, search the rate-limited `request refused` logs for the trace ID
+from the response `traceparent` to find the reason. Check the mounted Session keys and
+`trustDomain`. The context must match the exact bearer and the audience of the issuer entry that
+verified it. Check both clocks: Messaging tolerates up to 30 seconds of clock skew for expiry, issue
+time, and optional not-before time, and the signed lifetime must still be 1 to 60 seconds.
+
+{/* Evidence: crates/registry-messaging/src/runtime.rs; crates/registry-messaging/src/main.rs;
+    crates/registry-messaging/src/http.rs authenticate and record_refusals;
+    crates/registry-messaging/src/auth.rs MessagingAuthenticator;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at;
+    crates/registry-platform-oidc/src/call_context.rs CALL_CONTEXT_CLOCK_LEEWAY_SECS and MAX_CALL_CONTEXT_LIFETIME_SECS;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_lifetime and validate_at. */}
 
 ## Next
 
