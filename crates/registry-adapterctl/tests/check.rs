@@ -1607,6 +1607,39 @@ fn check_refuses_a_runtime_file_writable_by_others() {
     );
 }
 
+/// `.` never changes which file opens, so `--runtime-config ./runtime.yaml`
+/// passes, while a `..` component is still refused as the operator wrote it.
+#[test]
+fn check_drops_dot_components_and_refuses_parent_components_in_the_runtime_path() {
+    let (root, project) = mutated_project(|root| {
+        write_runtime(root, "90");
+    });
+    let directory = root.path().join("minimal");
+    for (spelling, expected) in [("./runtime.yaml", 0), ("./missing/../runtime.yaml", 1)] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_adapterctl"))
+            .current_dir(&directory)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args([
+                "--format=json",
+                "check",
+                &project,
+                "--runtime-config",
+                spelling,
+            ])
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{report}");
+        if expected == 0 {
+            assert_eq!(report["diagnostics"], json!([]), "{report}");
+        } else {
+            let finding = &report["diagnostics"][0];
+            assert_eq!(finding["code"], "platform.runtime-config.path", "{report}");
+            assert_eq!(finding["source"]["file"], spelling, "{report}");
+        }
+    }
+}
+
 /// Without `--environment` the runtime file is checked the way the runtime
 /// reads it before the environment exists: an expression is checked by
 /// syntax and position only, and the text member it fills accepts the
@@ -2218,7 +2251,7 @@ fn job_check_in(directory: &Path, pack: &str, flags: &[&str], expected: u8) -> V
 }
 
 #[test]
-fn job_check_rejects_dot_components_before_looking_for_the_runtime() {
+fn job_check_rejects_parent_components_before_looking_for_the_runtime() {
     let root = job_directory_without_runtime();
     for (pack, flags, runtime) in [
         (
@@ -2226,7 +2259,11 @@ fn job_check_rejects_dot_components_before_looking_for_the_runtime() {
             &["--runtime-config", "missing/../job-runtime.yaml"][..],
             "missing/../job-runtime.yaml",
         ),
-        ("./pack/pack.yaml", &[][..], "./pack/job-runtime.yaml"),
+        (
+            "./pack/pack.yaml",
+            &["--runtime-config", "./missing/../job-runtime.yaml"][..],
+            "./missing/../job-runtime.yaml",
+        ),
     ] {
         let report = job_check_in(root.path(), pack, flags, 1);
         let finding = &report["diagnostics"][0];
@@ -2255,6 +2292,25 @@ fn assert_job_runtime_unavailable(directory: &Path) {
 fn job_check_reports_an_absent_runtime_as_unavailable() {
     let root = job_directory_without_runtime();
     assert_job_runtime_unavailable(root.path());
+}
+
+/// `.` never changes which file opens, so a pack typed as `./pack/pack.yaml`
+/// or a runtime typed as `./pack/job-runtime.yaml` reaches the file itself.
+#[test]
+fn job_check_drops_dot_components_before_looking_for_the_runtime() {
+    let root = job_directory_without_runtime();
+    for flags in [
+        &["--runtime-config", "./pack/job-runtime.yaml"][..],
+        &["--runtime-config", "pack/./job-runtime.yaml"][..],
+        &[],
+    ] {
+        let report = job_check_in(root.path(), "./pack/pack.yaml", flags, 3);
+        assert_eq!(report["status"], "operational-failure", "{report}");
+        assert_ne!(
+            report["diagnostics"][0]["code"], "platform.runtime-config.path",
+            "{report}"
+        );
+    }
 }
 
 #[cfg(unix)]

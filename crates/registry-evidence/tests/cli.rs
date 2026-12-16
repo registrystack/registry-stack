@@ -432,6 +432,45 @@ fn offline_check_refuses_a_directory_named_runtime_yaml() {
     assert_runtime_path_refused(&runtime, "regular file");
 }
 
+/// The offline check drops `.` components from the path the operator typed,
+/// since they never change which file opens, and still refuses `..`.
+#[test]
+fn offline_check_drops_dot_components_and_refuses_parent_components() {
+    let deployment = Deployment::stage("all-definitions");
+    refresh_package_envelope(&deployment.path("bundle"));
+    let runtime = deployment.path("runtime.yaml");
+    set_mode(&runtime, 0o600);
+    let posture = fixture_posture(&deployment.path("bundle/evidence.yaml"));
+    let check = |spelling: &str| {
+        Command::new(env!("CARGO_BIN_EXE_evidence"))
+            .current_dir(runtime.parent().expect("staged runtime has a directory"))
+            .args(["check", "--posture", posture, "--format", "json"])
+            .args(["--runtime-config", spelling])
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env_remove("REGISTRY_EVIDENCE_RUNTIME")
+            .output()
+            .expect("evidence binary starts")
+    };
+
+    for spelling in ["./runtime.yaml", "./bundle/./../runtime.yaml"] {
+        let output = check(spelling);
+        let report: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+        if spelling.contains("..") {
+            assert_eq!(output.status.code(), Some(1), "{report}");
+            let diagnostic = &report["diagnostics"][0];
+            assert_eq!(
+                diagnostic["code"], "platform.runtime-config.path",
+                "{report}"
+            );
+            assert_eq!(diagnostic["source"]["file"], spelling, "{report}");
+        } else {
+            assert!(output.status.success(), "{report}");
+            assert_eq!(report["ok"], true, "{report}");
+            assert_eq!(report["requirements"], 4, "{report}");
+        }
+    }
+}
+
 fn assert_runtime_path_refused(runtime: &Path, correction: &str) {
     let output = invoke(runtime, &["check", "--format", "json"]);
     assert!(output.stderr.is_empty(), "the JSON form wrote to stderr");

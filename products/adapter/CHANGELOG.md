@@ -18,8 +18,8 @@
   Background events leave both columns `NULL`.
 - BREAKING: `adapterctl check`, `adapterctl job check`, and
   `adapterctl payments check` now enforce runtime path and permission rules
-  offline. Replace `./runtime.yaml` with `runtime.yaml` or an absolute path
-  without dot segments or symbolic links. When you omit `--runtime-config`,
+  offline. Name the file by a path without `..` components or symbolic
+  links. When you omit `--runtime-config`,
   the job check applies the same rules to `job-runtime.yaml` beside the pack.
   It exits `1` for a directory or dangling link and `3` for a missing or
   unreadable file. Job and payment diagnostics keep the supplied path. See

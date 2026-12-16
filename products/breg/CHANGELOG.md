@@ -25,10 +25,10 @@
   `bregctl proposal-retention cleanup-attachments` is unchanged and still acts
   immediately without `--apply`.
 - BREAKING: `bregctl check <project> --runtime-config <file>` now checks the
-  runtime path and permissions under the declared posture. Replace
-  `./runtime.yaml` with `runtime.yaml` or an absolute path without dot
-  segments or symbolic links. Check the owner and write permissions of the
-  file and its ancestors under the account running the check. See
+  runtime path and permissions under the declared posture. Name the file by a
+  path without `..` components or symbolic links. Check the owner and write
+  permissions of the file and its ancestors under the account running the
+  check. See
   [offline runtime file checks](../../docs/site/src/content/docs/reference/configuration-files.mdx#offline-runtime-file-checks).
 
 - A profile without required scopes (`requiredScopes: unrestricted`) can now

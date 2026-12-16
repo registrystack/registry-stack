@@ -99,14 +99,13 @@ Each must belong to `root` or the account running the check.
 
 - `adapterctl check` and `adapterctl job check` take the runtime file through `--runtime-config`.
   Without that option, the job check uses `job-runtime.yaml` beside the pack.
-  In that case, change `./pack/pack.yaml` to `pack/pack.yaml` to remove `.` from the runtime path.
 - `adapterctl payments check <file>` takes the payments file as a positional argument.
 
 </DocsetProduct>
 
-When upgrading scripts, replace `./runtime.yaml` with `runtime.yaml` or the absolute path.
 These checks accept paths relative to the working directory and report the spelling you supplied.
-Use a regular file and avoid symbolic links, `.` and `..` anywhere in its path.
+A `.` component, as in `./runtime.yaml`, is dropped before the check.
+Use a regular file and avoid symbolic links and `..` anywhere in its path.
 
 - An invalid path or unsafe permissions cause exit `1`.
   This includes a directory, a dangling symbolic link, or the wrong filename for Registry Evidence.
@@ -121,18 +120,23 @@ Rerun the same check after the correction.
 
 {/* Evidence: products/platform/config-formats.yaml;
     crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path, require_trusted_entry;
-    crates/registry-bregctl/src/check.rs, check_runtime_file, runtime_check_refuses_dot_components_as_written;
+    crates/registry-bregctl/src/check.rs, check_runtime_file, runtime_check_drops_dot_components_before_the_path_rule,
+    runtime_check_refuses_parent_components_as_written;
     crates/registry-breg/src/runtime_config.rs, check_runtime_config;
     crates/registry-evidence/src/check.rs, check_runtime_file, same_runtime_file, runtime_unavailable;
-    crates/registry-evidence/tests/cli.rs, check_passes_offline_without_secrets_or_immutable_modes;
+    crates/registry-evidence/tests/cli.rs, check_passes_offline_without_secrets_or_immutable_modes,
+    offline_check_drops_dot_components_and_refuses_parent_components;
     crates/registry-adapterctl/src/check.rs, absolute_runtime_path, restore_runtime_path;
     crates/registry-adapterctl/src/job.rs, run;
     crates/registry-adapterctl/src/lib.rs, job_command;
     crates/registry-adapterctl/src/payments.rs, PaymentsCommand;
-    crates/registry-adapterctl/tests/check.rs, job_check_rejects_dot_components_before_looking_for_the_runtime,
+    crates/registry-adapterctl/tests/check.rs, job_check_drops_dot_components_before_looking_for_the_runtime,
+    job_check_rejects_parent_components_before_looking_for_the_runtime,
+    check_drops_dot_components_and_refuses_parent_components_in_the_runtime_path,
     job_check_refuses_a_directory_or_dangling_link_as_an_unsafe_runtime,
     job_check_reports_an_unreadable_runtime_as_unavailable;
-    crates/registry-adapterctl/tests/payments.rs, payment_check_keeps_the_dot_component_in_a_refused_path. */}
+    crates/registry-adapterctl/tests/payments.rs, payment_check_keeps_the_parent_component_in_a_refused_path,
+    payment_check_drops_dot_components_before_the_path_rule. */}
 
 ### Fix a mounted configuration file at the source
 
