@@ -45,13 +45,13 @@ Run these commands in the verified directory.
 
 ```sh
 SCHEDULING_ASSET_DIR="$PWD" bash scheduling-install.sh
+export PATH="${SCHEDULING_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
 scheduling --version
 schedulingctl --version
 ```
 
 The installer defaults to `~/.local/bin` (`SCHEDULING_INSTALL_DIR` overrides), checks `SHA256SUMS`,
 and refuses a `SCHEDULING_VERSION` that differs from its embedded tag.
-If your shell cannot find the commands, run `export PATH="$HOME/.local/bin:$PATH"`.
 
 If you want checksum checks alone without publisher verification, do not run the verified install.
 Replace `<tag>` with your numbered tag and run this in an empty directory:
@@ -60,6 +60,7 @@ Replace `<tag>` with your numbered tag and run this in an empty directory:
 tag='<tag>'
 curl -fsSLO "https://github.com/registrystack/registry-stack/releases/download/${tag}/scheduling-install.sh" &&
   bash scheduling-install.sh
+export PATH="${SCHEDULING_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
 scheduling --version
 schedulingctl --version
 ```

@@ -74,12 +74,12 @@ Run these commands in the verified directory.
 
 ```sh
 BREG_ASSET_DIR="$PWD" bash breg-install.sh
+export PATH="${BREG_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
 breg --version
 bregctl --version
 ```
 
-The installer verifies `SHA256SUMS` and places both binaries atomically into `BREG_INSTALL_DIR`
-(default `~/.local/bin`). If your shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
+The installer checks `SHA256SUMS`. Confirm that both versions match your chosen release.
 Each release also publishes `ghcr.io/registrystack/breg:<tag>` (`linux/amd64`): pin the digest
 from `registry-stack-<tag>-release-manifest.json` (see
 [Serve the container image](#serve-the-container-image)). Use one release version across test,

@@ -1149,6 +1149,18 @@ test('both specimen verification pages lead to instructions for checking a PDF w
   assert.match(render, /validate-seal\.py[^`]*--pdf \S+ --trust-root \S+test-root\.pem/);
 });
 
+test('provisioning guides install the standalone tools their commands invoke', () => {
+  for (const product of ['adapter', 'documents']) {
+    const page = readFileSync(resolve(siteRoot, 'src/content/docs/operate', product + '.mdx'), 'utf8');
+    const provision = product + 'ctl provision';
+    const before = page.slice(0, page.indexOf(provision));
+    assert.ok(page.includes(provision));
+    assert.ok(before.includes('bash ' + product + '-install.sh'));
+    assert.doesNotMatch(before, /^rstack\b.*\binstall /m);
+    assertOrdered(before, ['export PATH=', product + 'ctl --version'], product);
+  }
+});
+
 test('operator installations offer publisher verification before executing downloaded files', () => {
   for (const name of ['adapter', 'breg', 'casework', 'coordinator', 'documents', 'messaging', 'scheduling']) {
     const page = readFileSync(resolve(siteRoot, 'src/content/docs/operate', name + '.mdx'), 'utf8');

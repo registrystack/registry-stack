@@ -33,12 +33,12 @@ Run these commands in the verified directory.
 
 ```sh
 COORDINATOR_ASSET_DIR="$PWD" bash coordinator-install.sh
+export PATH="${COORDINATOR_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
 coordinator --version
 coordinatorctl --version
 ```
 
-The installer places both binaries into `COORDINATOR_INSTALL_DIR` (default `~/.local/bin`).
-If your shell cannot find them, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check that both versions match your chosen release.
 
 For container deployments (from `v0.52.0`), pin `ghcr.io/registrystack/coordinator` by release-manifest digest, mount `/etc/registry-coordinator/runtime.yaml`, supply its secrets and packages, and make the audit directory writable by UID `65532`.
 To build from source, run `cargo build --locked --release -p registry-coordinator --bins` (on macOS arm64, bundle the AWS-LC FIPS library with `release/scripts/macos_fips_packaging.py` as linked from [Build from source](../../configure/run-a-project-with-rstack-dev/#build-from-source)).
