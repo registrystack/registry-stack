@@ -1059,7 +1059,7 @@ fn a_verified_claim_lookup_requires_its_claim() {
 #[test]
 fn a_row_boundary_on_a_boolean_or_integer_field_is_refused_and_writes_nothing() {
     // BReg reads such a claim as a JSON boolean or integer, and the hosted
-    // generator issues every claim value as a string.
+    // generator issues a claim value only as a string or a list of strings.
     for (kind, field_type) in [("boolean", "boolean"), ("int64", "int64")] {
         let scratch = tempfile::tempdir().unwrap();
         let runtime = runtime(scratch.path());
@@ -1089,6 +1089,13 @@ fn a_row_boundary_on_a_boolean_or_integer_field_is_refused_and_writes_nothing() 
                 && stderr.contains("`record`")
                 && stderr.contains("`tier`")
                 && stderr.contains(kind),
+            "{kind}: {stderr}"
+        );
+        // The report wraps its lines, so compare the words.
+        let words = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("issues a claim value only as a string or a list of strings")
+                && !words.contains("every claim value as a string"),
             "{kind}: {stderr}"
         );
         assert!(!output.exists(), "{kind}");
