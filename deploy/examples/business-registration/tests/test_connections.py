@@ -193,7 +193,9 @@ class ConnectionsTest(unittest.TestCase):
                 self.assertFalse(relay.get("ports"))
                 self.assertFalse(relay.get("volumes"))
                 self.assertEqual(relay["cap_drop"], ["ALL"])
-                config = json.loads(relay["command"][2])["static_resources"]
+                # Envoy refuses --log-level=warning: the level is its own argument, as in the chart.
+                self.assertEqual(relay["command"][:2], ["--log-level", "warning"])
+                config = self.envoy_static_resources(relay)
                 listener, = config["listeners"]
                 self.assertEqual(listener["address"]["socket_address"]["address"],
                                  relay["networks"]["function-egress"]["ipv4_address"])
@@ -371,7 +373,7 @@ class ConnectionsTest(unittest.TestCase):
                         self.assertEqual(ledger, expected)
                         tcp = json.loads(overlay["configs"]["connection-unused-tcp"]["content"])
                         self.assertEqual(tcp, {"kind": "tcp", "host": "connection-unused-tcp", "port": 15432})
-                        cluster, = json.loads(overlay["services"]["connection-ledger"]["command"][2])["static_resources"]["clusters"]
+                        cluster, = self.envoy_static_resources(overlay["services"]["connection-ledger"])["clusters"]
                         endpoint, = cluster["load_assignment"]["endpoints"][0]["lb_endpoints"]
                         self.assertEqual(endpoint["endpoint"]["address"]["socket_address"], {
                             "address": ledger_ip, "port_value": MAPPINGS["ledger"]["port"],

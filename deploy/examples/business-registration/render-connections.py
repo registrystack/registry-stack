@@ -495,7 +495,7 @@ def compose_overlay(manifest, digest, mappings, credential_directory):
             "read_only": True, "security_opt": ["no-new-privileges:true"],
             "networks": networks,
             "cap_drop": ["ALL"],
-            "command": ["--log-level=warning", "--config-yaml", json.dumps(relay_config(front, upstream, port, cluster_type))],
+            "command": ["--log-level", "warning", "--config-yaml", json.dumps(relay_config(front, upstream, port, cluster_type))],
         }
         if provided or store:
             overlay["services"][relay]["depends_on"] = {
