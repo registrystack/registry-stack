@@ -2606,7 +2606,11 @@ test('a webhook delivery reaches its function only through the Session webhook c
       return
     }
     if (request.url.startsWith('/pass/')) {
-      response.writeHead(200, { 'x-envoy-auth-headers-to-remove': 'authorization' }).end()
+      // The swap of an inline webhook's pass is where Session signs its context.
+      response.writeHead(200, {
+        authorization: 'Bearer synthetic-product-token', 'txn-token': 'synthetic.swap.context',
+        'x-envoy-auth-headers-to-remove': 'authorization',
+      }).end()
       return
     }
     const signature = request.headers['webhook-signature']
@@ -2633,6 +2637,9 @@ test('a webhook delivery reaches its function only through the Session webhook c
       'registry-call-key': 'webhook:' + callId,
       'registry-call-webhook-event': callId,
       'registry-call-webhook-received-at': receivedAt,
+      // An admission never hands the function a context, even one Session sent.
+      'txn-token': 'synthetic.admission.context',
+      'registry-acting-for': '00000000-0000-4000-8000-0000000000aa',
       'x-envoy-auth-headers-to-remove': 'authorization',
     }).end()
   })
@@ -2714,6 +2721,9 @@ test('a webhook delivery reaches its function only through the Session webhook c
     'registry-call-webhook-event': 'forged',
     'registry-call-webhook-received-at': '2000-01-01T00:00:00.000Z',
     'x-registry-preview-function': 'forged',
+    'txn-token': 'synthetic.provider.context',
+    'registry-acting-for': '00000000-0000-4000-8000-0000000000bb',
+    'registry-acting-for-actor': '00000000-0000-4000-8000-0000000000cc',
     'x-provider-extra': 'kept',
   }
   const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x80, 0x7b, 0x0d, 0x0a, 0xc3])
@@ -2764,7 +2774,8 @@ test('a webhook delivery reaches its function only through the Session webhook c
   const forwardedTimeout = Number(call.headers['registry-call-timeout'])
   assert.ok(forwardedTimeout > 60_000 && forwardedTimeout <= 90_000, String(forwardedTimeout))
   for (const name of ['authorization', 'cookie', 'x-registry-preview-function', 'x-registry-preview-origin',
-    'x-registry-preview-caller', 'x-registry-preview-machine', 'x-registry-preview-generation']) {
+    'x-registry-preview-caller', 'x-registry-preview-machine', 'x-registry-preview-generation',
+    'txn-token', 'registry-acting-for', 'registry-acting-for-actor']) {
     assert.equal(call.headers[name], undefined, name)
   }
   assert.deepEqual(Object.fromEntries(Object.keys(provider).map(name => [name, call.headers[name]])), provider)
@@ -2778,6 +2789,9 @@ test('a webhook delivery reaches its function only through the Session webhook c
   })
   assert.equal(passed.kind, 'allow')
   assert.ok(Number(passed.headers.get('registry-call-timeout')) > 60_000)
+  // The product gets Session's context from the swap, beside the bearer it signs for.
+  assert.equal(passed.headers.get('authorization'), 'Bearer synthetic-product-token')
+  assert.equal(passed.headers.get('txn-token'), 'synthetic.swap.context')
 
   // A path token reaches Session only. Neither the handler nor a log sees it.
   const token = randomBytes(32).toString('base64url')
