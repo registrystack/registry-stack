@@ -3275,3 +3275,50 @@ fn item_5_rstack_positional_check_catches_project_flag_and_broken_dev_shapes() {
         );
     }
 }
+
+/// CFG-CLI-1 and CFG-CLI-3 together: no command of any product `*ctl` binary or
+/// `rstack` accepts `--project` or `--starter`, including hidden commands,
+/// hidden arguments, and aliases.
+#[test]
+fn no_ctl_or_rstack_command_accepts_a_project_or_starter_flag() {
+    let roots = [
+        registry_adapterctl::command(),
+        registry_bregctl::command(),
+        registry_caseworkctl::command(),
+        registry_coordinator::cli::command(),
+        registry_discoveryctl::command(),
+        registry_documentsctl::command(),
+        registry_evidencectl::command(),
+        registry_messagingctl::command(),
+        registry_rstack::command(),
+        registry_schedulingctl::command(),
+    ];
+    let covered = roots
+        .iter()
+        .map(|root| root.get_name().to_owned())
+        .collect::<BTreeSet<_>>();
+    let published = registry_cli_docs::catalog()
+        .binaries
+        .into_iter()
+        .map(|binary| binary.name)
+        .filter(|name| name.ends_with("ctl") || name == "rstack")
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        covered, published,
+        "cover every *ctl binary and rstack the catalog publishes"
+    );
+
+    let violations = roots
+        .into_iter()
+        .flat_map(|root| {
+            let mut violations = check_item_5_positional_project(root.clone());
+            violations.extend(check_item_9_no_starter(root));
+            violations
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        violations.is_empty(),
+        "project and starter grammar violations:\n{}",
+        violations.join("\n")
+    );
+}
