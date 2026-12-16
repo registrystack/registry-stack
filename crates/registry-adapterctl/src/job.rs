@@ -142,7 +142,7 @@ pub(crate) fn run(
         None => pack_directory.join("job-runtime.yaml"),
     };
     // Both compile forms canonicalize the runtime path. Check the operator's
-    // spelling first, before a symlink or dot component can disappear.
+    // spelling first, before a symlink or `..` component can disappear.
     let absolute =
         crate::check::absolute_runtime_path(&runtime).map_err(|source| JobCheckFailure::Io {
             path: runtime.display().to_string(),

@@ -1438,13 +1438,10 @@ fn explicit_setting_notes(settings: Option<&[registry_cli_report::ExplicitSettin
         .collect()
 }
 
-/// Keep `.` and `..` components for the runtime loader to reject.
+/// Drop `.` components lexically and keep `..` components for the runtime
+/// loader to reject.
 fn absolute_runtime_path(path: &Path) -> Option<PathBuf> {
-    if path.is_absolute() {
-        Some(path.to_path_buf())
-    } else {
-        Some(std::env::current_dir().ok()?.join(path))
-    }
+    std::path::absolute(path).ok()
 }
 
 fn check_package(package: &Path, outcome: &mut Outcome) {
@@ -2144,8 +2141,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runtime_check_refuses_dot_components_as_written() {
-        for given in ["config/./runtime.yaml", "config/../runtime.yaml"] {
+    fn runtime_check_drops_dot_components_before_the_path_rule() {
+        // `.` never changes which file opens, so a typed `./runtime.yaml`
+        // reaches the file itself: here, an absent one.
+        for given in ["./runtime.yaml", "config/./runtime.yaml"] {
+            let mut outcome = Outcome::default();
+            check_runtime_file(
+                crate::DEFAULT_POSTURE,
+                Path::new(given),
+                false,
+                None,
+                &mut outcome,
+            );
+            assert!(
+                outcome
+                    .report
+                    .diagnostics()
+                    .iter()
+                    .all(|diagnostic| diagnostic.code != "platform.runtime-config.path"),
+                "{given} was refused by the path rule"
+            );
+            assert!(outcome.unavailable, "{given} should reach the file lookup");
+        }
+    }
+
+    #[test]
+    fn runtime_check_refuses_parent_components_as_written() {
+        for given in ["config/../runtime.yaml", "./config/../runtime.yaml"] {
             let mut outcome = Outcome::default();
             check_runtime_file(
                 crate::DEFAULT_POSTURE,

@@ -197,13 +197,46 @@ fn payments_check_refuses_a_runtime_file_writable_by_others() {
 }
 
 #[test]
-fn payment_check_keeps_the_dot_component_in_a_refused_path() {
+fn payment_check_keeps_the_parent_component_in_a_refused_path() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("payments.yaml"), collection_example()).unwrap();
-    let report = payment_check_in(directory.path(), &["./payments.yaml"], 1);
+    let report = payment_check_in(directory.path(), &["./missing/../payments.yaml"], 1);
     let finding = &report["diagnostics"][0];
     assert_eq!(finding["code"], "platform.runtime-config.path", "{report}");
-    assert_eq!(finding["source"]["file"], "./payments.yaml", "{report}");
+    assert_eq!(
+        finding["source"]["file"], "./missing/../payments.yaml",
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn payment_check_drops_dot_components_before_the_path_rule() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let directory = root.path().canonicalize().unwrap();
+    let file = directory.join("payments.yaml");
+    std::fs::write(&file, collection_example()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let plain = payment_check_in(
+        &directory,
+        &["payments.yaml", "--posture", "development"],
+        0,
+    );
+    let dotted = payment_check_in(
+        &directory,
+        &["./payments.yaml", "--posture", "development"],
+        0,
+    );
+    // The same findings, each still naming the file as the operator spelled it.
+    let mut expected = plain["diagnostics"].clone();
+    for diagnostic in expected.as_array_mut().unwrap() {
+        assert_eq!(diagnostic["source"]["file"], "payments.yaml", "{plain}");
+        diagnostic["source"]["file"] = "./payments.yaml".into();
+    }
+    assert_eq!(dotted["diagnostics"], expected, "{dotted}");
 }
 
 #[test]

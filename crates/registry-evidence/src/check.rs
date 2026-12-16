@@ -264,14 +264,15 @@ pub fn check_runtime_file(
             "Pass --runtime-config the path to the deployment's `runtime.yaml` file.",
         );
     }
-    // Keep symlinks and dot components visible to startup's path policy.
-    let absolute = if path.is_absolute() || path.as_os_str().is_empty() {
+    // Drop `.` components lexically, keeping symlinks and `..` components
+    // visible to startup's path policy.
+    let absolute = if path.as_os_str().is_empty() {
         path.to_owned()
     } else {
-        let Ok(directory) = std::env::current_dir() else {
+        let Ok(absolute) = std::path::absolute(path) else {
             return check.runtime_unavailable();
         };
-        directory.join(path)
+        absolute
     };
     if let Err(error) = require_trusted_runtime_path(&absolute, declared.posture) {
         if error.deciding_diagnostic().code == UNAVAILABLE_CODE {

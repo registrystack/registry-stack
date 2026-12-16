@@ -881,12 +881,13 @@ pub(crate) fn read<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// Keep symlinks and literal dot components visible to the runtime loader.
+/// Drop `.` components lexically, keeping symlinks and `..` components
+/// visible to the runtime loader.
 pub(crate) fn absolute_runtime_path(path: &Path) -> io::Result<PathBuf> {
-    if path.is_absolute() || path.as_os_str().is_empty() {
+    if path.as_os_str().is_empty() {
         Ok(path.to_owned())
     } else {
-        Ok(std::env::current_dir()?.join(path))
+        std::path::absolute(path)
     }
 }
 
