@@ -527,7 +527,15 @@ roles:
         assert.deepEqual(Object.keys(runtime.functions.entries), ['session-probe'])
         assert.equal(runtime.functions.entries['session-probe'].timeoutSeconds, timeout)
       }
-      return status.functionReload.generation
+      const generation = status.functionReload.generation
+      if (!forwarded) {
+        // The built page polls for changes after the gateway publishes. Wait
+        // for this generation before the next call or edit can race a reload.
+        const script = page.locator(`script[src="/_rstack/reload.js?generation=${generation}"]`)
+        await script.waitFor({ state: 'attached' })
+        assert.equal(await script.count(), 1)
+      }
+      return generation
     }
 
     assert.equal((await call()).status, 404)
@@ -575,7 +583,6 @@ roles:
       page.waitForEvent('load'),
       replace(entry, hotCode).then(() => published(limited, 3)),
     ])
-    assert.equal(await page.locator(`script[src="/_rstack/reload.js?generation=${hot}"]`).count(), 1)
     assert.equal((await call()).body.codeReloaded, true)
     assert.equal((await requestJson(context, origin, '/session/me')).status, 200)
 
