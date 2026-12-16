@@ -1124,6 +1124,56 @@ fn external_session_exchange_grants_enforce_all_seven_agreement_checks_g1_throug
 }
 
 #[test]
+fn exchange_grant_hold_requires_observed_issuer_refusals() {
+    // Decision 4 of #3210: the hold lifts on evidence, not on a version
+    // number. No issuer observation is recorded yet, so the capability stays
+    // false. The change that sets it to true replaces this test with one tied
+    // to the five issuer observations in the token conformance corpus (one
+    // exact admission and four refusals) and brings their record shape.
+    const {
+        assert!(!session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS);
+    }
+}
+
+#[test]
+fn exchange_grant_unenforced_names_the_function_path() {
+    let applicant_role = json!({
+        "resident-applicant": {
+            "actorKind": "human",
+            "accessProfiles": {"casework": ["resident-applications"]}
+        }
+    });
+    let scoped_runtime = SESSION_EXCHANGE_RUNTIME.replace(
+        "      scopes: []",
+        "      scopes:\n        urn:breg:example: []\n        urn:casework:review: [casework:apply]\n        urn:breg:source: []",
+    );
+    let Err(ToolingError::FileRefused { report, .. }) = run_session_projection_with(
+        &scoped_runtime,
+        &DEFAULT_EXCHANGE_CLIENT_ENTRY.replace("roles: []", "roles: [resident-applicant]"),
+        &applicant_role,
+        session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
+    ) else {
+        panic!("the held scoped grant must be refused");
+    };
+    let [diagnostic] = report.diagnostics() else {
+        panic!("one refusal expected: {:?}", report.diagnostics());
+    };
+    assert_eq!(diagnostic.code, "identity.session.exchange-grant-unenforced");
+    assert_eq!(
+        diagnostic.message,
+        "the pinned ThunderID does not enforce scoped grants for external sign-ins"
+    );
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Set roles to [] and every requested scope list to []. For an action that needs a scope, call it from a page function with an asService role. That function must then check which person may reach which record."
+    );
+    // The pinned version lives in the pin record, not in the wording.
+    assert!(!diagnostic
+        .message
+        .contains(&ThunderIdPin::load().unwrap().version));
+}
+
+#[test]
 fn the_host_keeps_the_exchange_key_in_owner_only_session_custody() {
     use std::os::unix::fs::PermissionsExt as _;
     let case = session_exchange_case();

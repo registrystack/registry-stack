@@ -630,8 +630,8 @@ impl Projection {
                 findings.error(
                     &format!("{pointer}/roles"),
                     "identity.session.exchange-grant-unenforced",
-                    "ThunderID 1.0.3 does not enforce scoped grants for external sign-ins",
-                    "Set roles to [] and every requested scope list to [] until the pinned ThunderID version enforces exchange grants.",
+                    "the pinned ThunderID does not enforce scoped grants for external sign-ins",
+                    "Set roles to [] and every requested scope list to []. For an action that needs a scope, call it from a page function with an asService role. That function must then check which person may reach which record.",
                 );
             }
 
