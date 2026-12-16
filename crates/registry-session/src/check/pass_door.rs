@@ -230,6 +230,15 @@ impl SwapHandoff<'_> {
                 }
                 CallContextCallerKind::Service
             }
+            PassHolder::Webhook { event } => {
+                if event.is_empty() {
+                    return Err("the webhook pass holder is missing its event id");
+                }
+                if self.service_role.is_none() {
+                    return Err("a webhook pass holder cannot swap as caller");
+                }
+                CallContextCallerKind::Service
+            }
             PassHolder::Public { .. } => {
                 return Err("public passes stay outside the per-call context path");
             }
@@ -427,6 +436,19 @@ fn swap_signing_input(
                 service_role: handoff.service_role.map(str::to_owned),
             }
         }
+        // The source identity an inline delivery is signed as: the
+        // function itself, never the provider's own name.
+        PassHolder::Webhook { event } => CallContextCall::ServiceFunction {
+            service: CallContextService::InlineWebhook {
+                subject: format!(
+                    "urn:registry:service:{}:function:{}",
+                    function.service, function.function
+                ),
+                event_id: event.clone(),
+            },
+            function,
+            service_role: handoff.service_role.map(str::to_owned),
+        },
         PassHolder::Public { .. } => {
             tracing::error!("a pass swap was refused: invalid swap handoff");
             return Err(SwapRefusal::UNAVAILABLE);
@@ -806,7 +828,9 @@ impl<G: Grants> Checker<G> {
                 Ok(None) => return Err(SwapRefusal::EXPIRED),
                 Err(StoreError::Unavailable) => return Err(SwapRefusal::UNAVAILABLE),
             },
-            PassHolder::Service { .. } | PassHolder::Public { .. } => None,
+            PassHolder::Service { .. } | PassHolder::Public { .. } | PassHolder::Webhook { .. } => {
+                None
+            }
         };
         if !matches!(self.inner.passes.lookup(pass), Lookup::Live(_)) {
             return Err(SwapRefusal::CALL_ENDED);
@@ -874,7 +898,9 @@ impl<G: Grants> Checker<G> {
             PassHolder::Person { .. } => {
                 live.map(|live| (live.issuer.clone(), live.subject.clone()))
             }
-            PassHolder::Service { .. } | PassHolder::Public { .. } => None,
+            PassHolder::Service { .. } | PassHolder::Public { .. } | PassHolder::Webhook { .. } => {
+                None
+            }
         };
         let input = swap_signing_input(handoff, function, person_identity, acting_for)?;
         let clock = self.inner.store.clock();
@@ -2813,6 +2839,7 @@ mod tests {
             timeout_milliseconds: 7,
             traceparent: "trace-shown".to_owned(),
             machine: None,
+            webhook: None,
             public: false,
         };
         let printed = format!("{headers:?}");
@@ -2984,7 +3011,9 @@ mod tests {
             PassHolder::Person { .. } => {
                 ("renew", vec![product()], "0123456789abcdef0123456789abcdef")
             }
-            PassHolder::Service { .. } => ("renew", Vec::new(), "fedcba9876543210fedcba9876543210"),
+            PassHolder::Service { .. } | PassHolder::Webhook { .. } => {
+                ("renew", Vec::new(), "fedcba9876543210fedcba9876543210")
+            }
             PassHolder::Public { .. } => ("browse", Vec::new(), "0123456789abcdef0123456789abcdef"),
         };
         PassGrant {
@@ -3088,7 +3117,9 @@ mod tests {
                     );
                     (Some(client_id.as_str()), role.as_deref())
                 }
-                PassHolder::Person { .. } | PassHolder::Public { .. } => (None, None),
+                PassHolder::Person { .. }
+                | PassHolder::Public { .. }
+                | PassHolder::Webhook { .. } => (None, None),
             };
             let expected_client_id = match (expected_kind, expected_caller_role) {
                 (CallContextCallerKind::Service, Some(_)) => Some("scheduler-client"),
@@ -3143,6 +3174,73 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    /// An inline delivery is signed as the function itself, via webhook,
+    /// with its event and no run; it can never swap as a caller.
+    #[tokio::test]
+    async fn a_webhook_swap_signs_the_inline_delivery() {
+        use registry_platform_oidc::call_context::{CallVia, WebhookDelivery};
+
+        let clock = crate::clock::ManualClock::new();
+        let (signer, verifier) = signed_swap_keys();
+        let webhook = grant_for(
+            &clock,
+            PassHolder::Webhook {
+                event: "msg_2Lc7".to_owned(),
+            },
+            Some("lookup"),
+        );
+        let handoff = SwapHandoff {
+            grant: &webhook,
+            audience: CASEWORK,
+            service_role: Some("lookup"),
+        };
+        assert_eq!(handoff.verify(), Ok(CallContextCallerKind::Service));
+        let signed = sign_handoff_for_test(&signer, &handoff, "webhook-bearer").await;
+        let verified = verifier
+            .verify_token_at(
+                signed.as_str(),
+                CASEWORK,
+                "webhook-bearer",
+                SYNTHETIC_WALL_SECS,
+            )
+            .expect("valid signed context");
+        let service = verified.service().expect("a service subject");
+        assert_eq!(
+            service.client,
+            "urn:registry:service:permits:function:renew"
+        );
+        assert_eq!(service.via, CallVia::Webhook);
+        assert_eq!(service.caller_role, None);
+        assert_eq!(service.run, None);
+        let context = service.webhook.as_ref().expect("webhook context");
+        assert_eq!(context.event_id, "msg_2Lc7");
+        assert_eq!(context.delivery, WebhookDelivery::Inline);
+        assert_eq!(verified.service_role.as_deref(), Some("lookup"));
+
+        let as_caller = SwapHandoff {
+            grant: &webhook,
+            audience: PERSON,
+            service_role: None,
+        };
+        assert_eq!(
+            as_caller.verify(),
+            Err("a webhook pass holder cannot swap as caller")
+        );
+        let mut no_event = webhook.clone();
+        no_event.holder = PassHolder::Webhook {
+            event: String::new(),
+        };
+        let handoff = SwapHandoff {
+            grant: &no_event,
+            audience: CASEWORK,
+            service_role: Some("lookup"),
+        };
+        assert_eq!(
+            handoff.verify(),
+            Err("the webhook pass holder is missing its event id")
+        );
     }
 
     #[tokio::test]

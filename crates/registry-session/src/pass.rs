@@ -161,6 +161,13 @@ pub enum PassHolder {
     /// An unsigned visitor. Only the exact function's service authority
     /// and declaration apply.
     Public { declaration: String },
+    /// A webhook delivery the webhook door verified. It reaches only the
+    /// function's service authority.
+    Webhook {
+        /// The delivery's event id: the provider's `webhook-id`, or under
+        /// `path-token`, the call id.
+        event: String,
+    },
 }
 
 impl fmt::Debug for PassHolder {
@@ -169,6 +176,7 @@ impl fmt::Debug for PassHolder {
             Self::Person { .. } => "Person",
             Self::Service { .. } => "Service",
             Self::Public { .. } => "Public",
+            Self::Webhook { .. } => "Webhook",
         };
         formatter.debug_struct(variant).finish_non_exhaustive()
     }
@@ -186,7 +194,7 @@ impl PassHolder {
     pub const fn caller_kind(&self) -> Option<CallContextCallerKind> {
         match self {
             Self::Person { .. } => Some(CallContextCallerKind::Person),
-            Self::Service { .. } => Some(CallContextCallerKind::Service),
+            Self::Service { .. } | Self::Webhook { .. } => Some(CallContextCallerKind::Service),
             Self::Public { .. } => None,
         }
     }
@@ -278,7 +286,9 @@ impl PassGrant {
     fn session(&self) -> Option<SessionKey> {
         match &self.holder {
             PassHolder::Person { session, .. } => Some(*session),
-            PassHolder::Service { .. } | PassHolder::Public { .. } => None,
+            PassHolder::Service { .. } | PassHolder::Public { .. } | PassHolder::Webhook { .. } => {
+                None
+            }
         }
     }
 }

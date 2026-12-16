@@ -185,6 +185,13 @@ pub struct RuntimeConfig {
         schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
     )]
     pub machine_check_listener: Option<ListenerBind>,
+    /// Loopback check that verifies each webhook delivery, body included.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+    )]
+    pub webhook_check_listener: Option<ListenerBind>,
     /// The gateway's loopback check for Casework source reads.
     #[serde(default)]
     #[cfg_attr(
@@ -601,6 +608,13 @@ pub struct GatewayServiceConfig {
         schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
     )]
     pub machine_check_port: Option<BoundedU32<1, 65535>>,
+    /// The port of the webhook check listener.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
+    )]
+    pub webhook_check_port: Option<BoundedU32<1, 65535>>,
     /// The port of the service's review check listener.
     #[serde(default)]
     #[cfg_attr(
@@ -1140,11 +1154,13 @@ pub use address::{AddressForm, GatewayAddress};
 #[cfg(test)]
 pub(crate) use functions::tests as functions_tests;
 pub use functions::{FunctionHostConfig, InternalDoorsConfig, RELEASE_PATH};
-pub(crate) use registry_platform_config::session_functions::MACHINE_FUNCTIONS_PREFIX;
 pub use registry_platform_config::session_functions::{
     FunctionCallers as FunctionCallersConfig, PageCaller as PageCallerConfig,
     PassCaps as PassesConfig, ProductModule, ResourceUri, ServiceCallsPerPerson as RateLimitConfig,
     SessionFunction as FunctionConfig, SessionFunctionsBlock, FUNCTIONS_PREFIX,
+};
+pub(crate) use registry_platform_config::session_functions::{
+    MACHINE_FUNCTIONS_PREFIX, WEBHOOK_FUNCTIONS_PREFIX,
 };
 pub use source_reads::SourceReadsConfig;
 
@@ -1410,6 +1426,7 @@ impl RuntimeConfig {
                 SESSION_PREFIX.trim_end_matches('/'),
                 FUNCTIONS_PREFIX.trim_end_matches('/'),
                 MACHINE_FUNCTIONS_PREFIX.trim_end_matches('/'),
+                WEBHOOK_FUNCTIONS_PREFIX.trim_end_matches('/'),
                 RELEASE_PATH,
             ]
             .iter()
@@ -2525,6 +2542,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
         "/checkListener" => "127.0.0.1:8081",
         "/passCheckListener" => "127.0.0.1:8083",
         "/machineCheckListener" => "127.0.0.1:8086",
+        "/webhookCheckListener" => "127.0.0.1:8088",
         "/reviewCheckListener" => "127.0.0.1:8087",
         "/functions/machineAudience" => "urn:deferred:machine",
         "/gateway/internalDoors/functions" => "127.0.0.1:8084",

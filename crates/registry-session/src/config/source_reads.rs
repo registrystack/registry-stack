@@ -238,6 +238,7 @@ fn listener_findings(
             (Some(config.check_listener), "/checkListener"),
             (config.pass_check_listener, "/passCheckListener"),
             (config.machine_check_listener, "/machineCheckListener"),
+            (config.webhook_check_listener, "/webhookCheckListener"),
             (check, "/reviewCheckListener"),
         ];
         let occupied = conflicts.iter().any(|(other, pointer)| {

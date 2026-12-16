@@ -267,6 +267,12 @@ impl Expected {
         if config.has_machine_door() {
             paths.push((PageMatch::Prefix, MACHINE_FUNCTIONS_PREFIX.to_owned()));
         }
+        if config.has_webhook_door() {
+            paths.push((
+                PageMatch::Prefix,
+                WEBHOOK_FUNCTIONS_PREFIX.trim_end_matches('/').to_owned(),
+            ));
+        }
         let mut protected: Vec<String> = clusters
             .iter()
             .map(|cluster| name_of(cluster).to_owned())
@@ -372,6 +378,7 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
             Some(service.check_port.get()),
             service.pass_check_port.map(|port| port.get()),
             service.machine_check_port.map(|port| port.get()),
+            service.webhook_check_port.map(|port| port.get()),
             service.review_check_port.map(|port| port.get()),
         ]
         .into_iter()
@@ -385,6 +392,7 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
         Some(config.check_listener.0),
         config.pass_check_listener.map(|bind| bind.0),
         config.machine_check_listener.map(|bind| bind.0),
+        config.webhook_check_listener.map(|bind| bind.0),
         config.review_check_listener.map(|bind| bind.0),
     ]
     .into_iter()
@@ -430,6 +438,10 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
             .machine_check_port
             .map(|port| port.get())
             .zip(config.machine_check_listener.map(|bind| bind.0)),
+        service
+            .webhook_check_port
+            .map(|port| port.get())
+            .zip(config.webhook_check_listener.map(|bind| bind.0)),
         service
             .review_check_port
             .map(|port| port.get())
@@ -561,6 +573,7 @@ fn standalone_internal_listener(
         .into_iter()
         .chain(config.pass_check_listener.map(|bind| bind.0))
         .chain(config.machine_check_listener.map(|bind| bind.0))
+        .chain(config.webhook_check_listener.map(|bind| bind.0))
         .chain(config.review_check_listener.map(|bind| bind.0))
         .chain([listen])
         .chain(upstreams.values().copied())
@@ -809,6 +822,7 @@ fn validate_checked_transport(
     let pass = config.pass_check_listener.map(|bind| bind.0);
     let review = config.review_check_listener.map(|bind| bind.0);
     let machine = config.machine_check_listener.map(|bind| bind.0);
+    let webhook = config.webhook_check_listener.map(|bind| bind.0);
     // The function host remains loopback or Unix in the checked transport.
     // The two gateway-bound internal doors use the runtime's private policy.
     let mut function_sockets = Vec::new();
@@ -838,6 +852,7 @@ fn validate_checked_transport(
         .into_iter()
         .chain(pass)
         .chain(machine)
+        .chain(webhook)
         .chain(review)
         .chain(function_sockets)
         .chain(upstreams)
@@ -856,6 +871,7 @@ fn validate_checked_transport(
         CHECK_CLUSTER,
         PASS_CLUSTER,
         MACHINE_CLUSTER,
+        WEBHOOK_CLUSTER,
         REVIEW_CLUSTER,
         FUNCTIONS_CLUSTER,
     ]);
@@ -2533,7 +2549,13 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
 /// The clusters of private listeners that may answer with credentials and
 /// trust the gateway to hold the generated
 /// routes in front of them.
-const PRIVATE_CLUSTERS: [&str; 4] = [CHECK_CLUSTER, PASS_CLUSTER, REVIEW_CLUSTER, MACHINE_CLUSTER];
+const PRIVATE_CLUSTERS: [&str; 5] = [
+    CHECK_CLUSTER,
+    PASS_CLUSTER,
+    REVIEW_CLUSTER,
+    MACHINE_CLUSTER,
+    WEBHOOK_CLUSTER,
+];
 
 /// The packages of the Envoy extensions that run code this check cannot
 /// read, inline or loaded from elsewhere: Lua, Wasm, Go and dynamic modules,
@@ -7074,6 +7096,86 @@ end
             &document,
             needle,
             &format!("{label} {filter_name} appending context header"),
+        );
+    }
+
+    #[test]
+    fn an_assembled_webhook_gateway_verifies_and_keeps_its_door_closed() {
+        let runtime = crate::config::functions_tests::with_webhooks();
+        let valid = assembled_from(&runtime);
+        verified_against(&runtime, &valid).expect("the webhook assembly passes");
+
+        fn webhook_route(document: &mut Value) -> &mut Value {
+            host_routes(document)
+                .iter_mut()
+                .find(|route| text(route, "name") == Some("webhook-function-receive"))
+                .expect("the webhook route")
+        }
+        type Tamper = fn(&mut Value);
+        let tampered: [(&str, Tamper); 5] = [
+            ("a body check turned off", |document| {
+                webhook_route(document)["typed_per_filter_config"]["registry-session.webhook"]
+                    ["check_settings"] = json!({});
+            }),
+            ("a path token passed to the host", |document| {
+                webhook_route(document)["route"]
+                    .as_object_mut()
+                    .expect("route action")
+                    .remove("regex_rewrite");
+            }),
+            ("a cookie sent to the check", |document| {
+                filter_mut(chain(document), "registry-session.webhook")["typed_config"]
+                    ["allowed_headers"]["patterns"]
+                    .as_array_mut()
+                    .expect("patterns")
+                    .push(json!({"exact": "cookie"}));
+            }),
+            ("a bearer allowed upstream", |document| {
+                filter_mut(chain(document), "registry-session.webhook")["typed_config"]
+                    ["http_service"]["authorization_response"]["allowed_upstream_headers"]
+                    ["patterns"]
+                    .as_array_mut()
+                    .expect("patterns")
+                    .push(json!({"exact": "authorization"}));
+            }),
+            ("the check sent elsewhere", |document| {
+                let clusters = document
+                    .pointer_mut("/static_resources/clusters")
+                    .and_then(Value::as_array_mut)
+                    .expect("clusters");
+                let cluster = clusters
+                    .iter_mut()
+                    .find(|cluster| text(cluster, "name") == Some("registry-session-webhook"))
+                    .expect("the webhook cluster");
+                *cluster
+                    .pointer_mut("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address/port_value")
+                    .expect("port") = json!(9999);
+            }),
+        ];
+        for (label, tamper) in tampered {
+            let mut document = valid.clone();
+            tamper(&mut document);
+            assert!(
+                matches!(
+                    verified_against(&runtime, &document),
+                    Err(GatewayError::Assembled(_))
+                ),
+                "{label}"
+            );
+        }
+        // Only the generated webhook routes reach the webhook check: another
+        // listener that could hand it a forged delivery is refused.
+        let mut document = valid.clone();
+        let mut side = listener("side", json!(["side.internal"]), json!([]));
+        side["filter_chains"][0]["filters"][0]["typed_config"]["route_config"]["virtual_hosts"]
+            [0]["routes"] = json!([{"name": "side", "match": {"prefix": "/"},
+                                    "route": {"cluster": "registry-session-webhook"}}]);
+        listeners(&mut document).push(side);
+        assert_refused_against(
+            &runtime,
+            &document,
+            "registry-session-webhook",
+            "a side listener reaching the webhook check",
         );
     }
 

@@ -90,6 +90,9 @@ pub enum Action {
     ActingForCleared,
     /// A page's call to a service function was admitted and given a pass.
     FunctionAdmit,
+    /// A verified webhook delivery was admitted, or refused for want of a
+    /// pass. An unverified delivery is never journaled.
+    WebhookAdmit,
     /// A function's host presented its live pass for the person's token to
     /// one module.
     FunctionSwap,
@@ -110,6 +113,7 @@ impl Action {
             Self::ActingForSet => "acting-for-set",
             Self::ActingForCleared => "acting-for-cleared",
             Self::FunctionAdmit => "function-admit",
+            Self::WebhookAdmit => "webhook-admit",
             Self::FunctionSwap => "function-swap",
             Self::SourceSwap => "source-swap",
             Self::FunctionEnd => "function-end",
@@ -239,6 +243,14 @@ impl CallFacts {
             .with("declarationDigest", declaration)
     }
 
+    /// A verified webhook delivery to `function`, at the webhook door. The
+    /// holder adds its event.
+    pub(crate) fn webhook_admission(function: &str, call_id: &str, declaration: &str) -> Self {
+        Self::call(function, call_id, "webhook", CallContextCallerKind::Service)
+            .with("delivery", "inline")
+            .with("declarationDigest", declaration)
+    }
+
     pub(crate) fn run(self, run: &RunCorrelation) -> Self {
         self.with("runId", run.id.as_str())
             .with("runStep", run.step.as_str())
@@ -300,6 +312,9 @@ impl CallFacts {
                 CallContextCallerKind::Service,
                 Some(run.as_ref()),
             ),
+            crate::pass::PassHolder::Webhook { .. } => {
+                ("webhook", CallContextCallerKind::Service, None)
+            }
             crate::pass::PassHolder::Public { .. } => return Self(Map::new()),
         };
         let swaps: Map<String, Value> = ended
@@ -728,6 +743,14 @@ impl Journal {
                 };
                 (None, None, facts)
             }
+            PassHolder::Webhook { event } => (
+                None,
+                None,
+                facts
+                    .with("callerKind", CallContextCallerKind::Service.as_str())
+                    .with("via", "webhook")
+                    .with("webhookEvent", event.as_str()),
+            ),
             PassHolder::Public { .. } => return Err(JournalError::PublicCall),
         };
         self.begin_with(action, kind, person, facts.0)

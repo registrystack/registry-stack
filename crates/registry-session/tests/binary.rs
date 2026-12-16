@@ -1478,6 +1478,468 @@ async fn pinned_envoy_routes_review_reads_through_real_session() {
     assert!(audit.contains("\"outcome\":\"ok\""));
 }
 
+/// What the function host received for one call.
+#[derive(Clone, Debug)]
+struct Received {
+    target: String,
+    headers: axum::http::HeaderMap,
+    body: Vec<u8>,
+}
+
+/// A request written by hand, so its body can go in chunks: the answer's
+/// status line and body.
+async fn raw_request(address: &str, head: &str, chunks: &[&[u8]]) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("the gateway");
+    stream.write_all(head.as_bytes()).await.expect("head");
+    for chunk in chunks {
+        stream
+            .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+            .await
+            .expect("chunk size");
+        stream.write_all(chunk).await.expect("chunk");
+        stream.write_all(b"\r\n").await.expect("chunk end");
+    }
+    stream.write_all(b"0\r\n\r\n").await.expect("last chunk");
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.expect("the answer");
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    let status = answer
+        .split(' ')
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .expect("a status line");
+    (status, answer)
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte() {
+    use axum::{body::to_bytes, extract::Request, http::StatusCode, Router};
+    use registry_platform_crypto::delivery_signature::{self, DeliveryKey, DeliveryKeys};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
+    let listen = public.local_addr().expect("ingress address").to_string();
+    let origin = format!("http://{listen}");
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let function_address = functions.local_addr().unwrap();
+    let received: Arc<Mutex<Vec<Received>>> = Arc::default();
+    let seen = received.clone();
+    let host = Router::new().fallback(move |request: Request| {
+        let seen = seen.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            let body = to_bytes(body, 4 << 20).await.expect("the body").to_vec();
+            seen.lock().expect("lock").push(Received {
+                target: parts.uri.to_string(),
+                headers: parts.headers,
+                body,
+            });
+            (StatusCode::OK, "delivered")
+        }
+    });
+    tokio::spawn(async move { axum::serve(functions, host).await.unwrap() });
+    let product = Router::new().fallback(|| async { (StatusCode::OK, "product") });
+    tokio::spawn(async move { axum::serve(upstream, product).await.unwrap() });
+
+    let harness = Harness::start_with(Options {
+        gateway_origin: Some(origin.clone()),
+        functions: true,
+        source_reads: true,
+        webhook: true,
+        edit: Box::new(move |text| {
+            text.replace(
+                "unix:/run/registry/doors/functions.sock",
+                "unix:/tmp/webhook-functions.sock",
+            )
+            .replace(
+                "unix:/run/registry/doors/review.sock",
+                "unix:/tmp/webhook-review.sock",
+            )
+            .replace(
+                "unix:/run/registry/functions/host.sock",
+                &function_address.to_string(),
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let config = harness.directory.path().join("envoy.json");
+    let runtime = runtime_file(&harness);
+    let mut command = runtime_command(&runtime);
+    command
+        .args([
+            "gateway",
+            "envoy",
+            "--posture",
+            "development",
+            "--standalone-out",
+        ])
+        .arg(&config)
+        .args(["--listen", &listen]);
+    for cluster in ["registry", "documents", "casework", "pages"] {
+        command.args(["--upstream", &format!("{cluster}={upstream_address}")]);
+    }
+    let (exit, _, stderr) = run_command(&mut command);
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "development",
+                "--verify-assembled",
+            ])
+            .arg(&config),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+
+    drop(public);
+    let container = Container::pinned_envoy(&config, &["--network", "host"]);
+    let post = |path: &str| harness.http.post(format!("{origin}{path}"));
+    let mut ready = false;
+    for _ in 0..100 {
+        if post("/api/webhooks/functions/absent").send().await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "the gateway answers");
+
+    let keys = DeliveryKeys::new(DeliveryKey::new(&support::WEBHOOK_KEY).expect("key"), None)
+        .expect("keys");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs();
+    let body: &[u8] = b"{\"amount\":\"12.50\"}\xff\xfe\x00\x80 tail";
+    let signed = |id: &str, at: u64, body: &[u8]| -> Vec<(&'static str, String)> {
+        vec![
+            ("webhook-id", id.to_owned()),
+            ("webhook-timestamp", at.to_string()),
+            (
+                "webhook-signature",
+                delivery_signature::sign(&keys, id, at, body).expect("signature"),
+            ),
+        ]
+    };
+    let deliver = |path: &str, headers: Vec<(&'static str, String)>, body: Vec<u8>| {
+        let mut request = post(path).body(body);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        request.send()
+    };
+    let host_calls = || received.lock().expect("lock").len();
+
+    // 1. A signed delivery in chunks, with a forged call key, a cookie and a
+    // bearer the host must never see.
+    let mut head = format!(
+        "POST /api/webhooks/functions/receive?x=1 HTTP/1.1\r\nhost: {listen}\r\n\
+         transfer-encoding: chunked\r\nconnection: close\r\n\
+         registry-call-key: webhook:forged\r\ncookie: registry-session=forged\r\n\
+         authorization: Bearer forged\r\n"
+    );
+    for (name, value) in signed("msg_chunked", now, body) {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    let (status, answer) = raw_request(&listen, &head, &[&body[..7], &body[7..]]).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.ends_with("delivered"), "{answer}");
+    {
+        let calls = received.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert_eq!(call.target, "/api/functions/receive?x=1");
+        assert_eq!(call.body, body, "the host reads the exact bytes");
+        let header = |name: &str| call.headers.get(name).and_then(|value| value.to_str().ok());
+        assert_eq!(header("registry-call-key"), Some("webhook:msg_chunked"));
+        assert_eq!(header("registry-call-webhook-event"), Some("msg_chunked"));
+        assert!(header("registry-call-webhook-received-at").is_some());
+        assert!(header("registry-call-pass").is_some());
+        assert_eq!(header("cookie"), None);
+        assert_eq!(header("authorization"), None);
+    }
+
+    // 2. The same delivery with a length, and again: each is admitted.
+    for _ in 0..2 {
+        let answer = deliver(
+            "/api/webhooks/functions/receive",
+            signed("msg_length", now, body),
+            body.to_vec(),
+        )
+        .await
+        .expect("an answer");
+        assert_eq!(answer.status(), StatusCode::OK);
+    }
+    assert_eq!(host_calls(), 3);
+
+    // 3. What fails verification never reaches the host.
+    let mut changed = body.to_vec();
+    changed[2] ^= 1;
+    let mut repeated = signed("msg_bad", now, body);
+    repeated.push(repeated[2].clone());
+    type Headers = Vec<(&'static str, String)>;
+    let refusals: Vec<(&str, Headers, Vec<u8>)> = vec![
+        ("a changed byte", signed("msg_bad", now, body), changed),
+        (
+            "301 seconds old",
+            signed("msg_bad", now - 301, body),
+            body.to_vec(),
+        ),
+        (
+            "an absent signature",
+            signed("msg_bad", now, body)[..2].to_vec(),
+            body.to_vec(),
+        ),
+        ("a repeated signature", repeated, body.to_vec()),
+    ];
+    for (label, headers, sent) in refusals {
+        let answer = support::page(
+            deliver("/api/webhooks/functions/receive", headers, sent)
+                .await
+                .expect("an answer"),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{label}");
+        assert_eq!(answer.json()["code"], "session.refused", "{label}");
+    }
+    assert_eq!(host_calls(), 3);
+
+    // 4. A path token reaches Session alone.
+    let token = support::WEBHOOK_PATH_TOKEN;
+    let answer = deliver(
+        &format!("/api/webhooks/functions/notify/{token}?y=2"),
+        Vec::new(),
+        body.to_vec(),
+    )
+    .await
+    .expect("an answer");
+    assert_eq!(answer.status(), StatusCode::OK);
+    {
+        let calls = received.lock().expect("lock");
+        let call = calls.last().expect("the token call");
+        assert_eq!(call.target, "/api/functions/notify?y=2");
+        assert_eq!(call.body, body);
+        for (name, value) in &call.headers {
+            assert!(
+                !value
+                    .as_bytes()
+                    .windows(token.len())
+                    .any(|window| window == token.as_bytes()),
+                "{name} carries the token"
+            );
+        }
+    }
+    let mut other = token.to_owned();
+    other.replace_range(0..1, "d");
+
+    // 5. Status parity with the preview gateway.
+    for (method, path, status, code) in [
+        (
+            "POST",
+            format!("/api/webhooks/functions/notify/{other}"),
+            401,
+            Some("session.refused"),
+        ),
+        (
+            "POST",
+            "/api/webhooks/functions/notify".to_owned(),
+            404,
+            Some("session.not-found"),
+        ),
+        (
+            "POST",
+            "/api/webhooks/functions/notify/".to_owned(),
+            404,
+            Some("session.not-found"),
+        ),
+        (
+            "POST",
+            format!("/api/webhooks/functions/notify/{token}/extra"),
+            404,
+            Some("session.not-found"),
+        ),
+        (
+            "POST",
+            "/api/webhooks/functions/absent".to_owned(),
+            404,
+            Some("session.not-found"),
+        ),
+        (
+            "POST",
+            "/api/webhooks/functions".to_owned(),
+            404,
+            Some("session.not-found"),
+        ),
+        (
+            "POST",
+            "/api/webhooks/functions/receive/extra".to_owned(),
+            404,
+            Some("session.not-found"),
+        ),
+        (
+            "GET",
+            "/api/webhooks/functions/receive".to_owned(),
+            405,
+            Some("session.method-not-allowed"),
+        ),
+    ] {
+        let answer = support::page(
+            harness
+                .http
+                .request(method.parse().unwrap(), format!("{origin}{path}"))
+                .body(body.to_vec())
+                .send()
+                .await
+                .expect("an answer"),
+        )
+        .await;
+        assert_eq!(answer.status.as_u16(), status, "{method} {path}");
+        if let Some(code) = code {
+            assert_eq!(answer.json()["code"], code, "{method} {path}");
+        }
+        if status == 405 {
+            assert_eq!(answer.header("allow"), Some("POST"));
+        }
+    }
+    // The signer refuses a body over the limit too: the gateway answers
+    // before any signature is read.
+    let large = vec![b'a'; 1_048_577];
+    let mut over = signed("msg_large", now, b"");
+    over[2].1 = "v1,unsigned".to_owned();
+    let answer = support::page(
+        deliver("/api/webhooks/functions/receive", over, large)
+            .await
+            .expect("an answer"),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(answer.json()["code"], "function.body-too-large");
+    let limit = vec![b'a'; 1_048_576];
+    let answer = deliver(
+        "/api/webhooks/functions/receive",
+        signed("msg_limit", now, &limit),
+        limit.clone(),
+    )
+    .await
+    .expect("an answer");
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        received.lock().expect("lock").last().expect("call").body,
+        limit
+    );
+    assert_eq!(host_calls(), 5);
+
+    // 6. The access log names the door and the function, never the token,
+    // the query or the signature.
+    let mut lines: Vec<serde_json::Value> = Vec::new();
+    for _ in 0..50 {
+        let output = Command::new("docker")
+            .args(["logs", &container.0])
+            .output()
+            .expect("the gateway's output");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        for secret in [
+            token,
+            &other[..],
+            "x=1",
+            "y=2",
+            "v1,",
+            "forged",
+            "registry-call-pass",
+        ] {
+            assert!(!stdout.contains(secret), "{secret} in the access log");
+        }
+        lines = stdout
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        if lines
+            .iter()
+            .filter(|line| line["door"] == "webhook")
+            .count()
+            >= 18
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let webhook_lines: Vec<_> = lines
+        .iter()
+        .filter(|line| line["door"] == "webhook")
+        .collect();
+    for route in ["/receive", "/notify"] {
+        assert!(
+            webhook_lines
+                .iter()
+                .any(|line| line["route"] == route && line["status"] == 200),
+            "no 200 line for {route}: {webhook_lines:#?}"
+        );
+    }
+    assert!(webhook_lines.iter().any(|line| line["status"] == 413));
+    // Each webhook call is logged once, under its own door: the readiness
+    // probe, 3 admitted, 4 refused, 1 by token, and 9 of the parity checks
+    // (the bare prefix names no function and is the host's to log).
+    assert_eq!(webhook_lines.len(), 18, "{webhook_lines:#?}");
+    assert!(
+        !lines.iter().any(|line| line["door"] != "webhook"
+            && ["/receive", "/notify"].contains(&line["route"].as_str().unwrap_or(""))),
+        "{lines:#?}"
+    );
+
+    // 7. An unreachable webhook check tells the provider when to retry: the
+    // same configuration, its check cluster aimed at a closed port, served
+    // once the first gateway has stopped and freed its listeners.
+    drop(container);
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let closed_port = closed.local_addr().expect("address").port();
+    drop(closed);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).expect("configuration")).expect("JSON");
+    let cluster = document["static_resources"]["clusters"]
+        .as_array_mut()
+        .expect("clusters")
+        .iter_mut()
+        .find(|cluster| cluster["name"] == "registry-session-webhook")
+        .expect("the webhook check cluster");
+    cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
+        ["socket_address"]["port_value"] = json!(closed_port);
+    let unreachable = harness.directory.path().join("envoy-unreachable.json");
+    std::fs::write(&unreachable, serde_json::to_vec(&document).expect("JSON"))
+        .expect("configuration");
+    let _second = Container::pinned_envoy(&unreachable, &["--network", "host"]);
+    let mut answer = None;
+    for _ in 0..100 {
+        let delivery = deliver(
+            "/api/webhooks/functions/receive",
+            signed("msg_unreachable", now, body),
+            body.to_vec(),
+        );
+        if let Ok(response) = delivery.await {
+            answer = Some(support::page(response).await);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let answer = answer.expect("the second gateway answers");
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer.header("retry-after"), Some("1"));
+    assert_eq!(answer.json()["code"], "session.unavailable");
+    assert!(answer.header("registry-session-status").is_none());
+    assert_eq!(host_calls(), 5);
+}
+
 fn review_standalone_runtime(address: &str) -> String {
     functions_standalone_runtime()
         .replace("passCheckListener: 127.0.0.1:8124\n",

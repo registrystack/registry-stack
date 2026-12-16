@@ -161,6 +161,20 @@ pub const PASS_CHECK_REQUEST_HEADERS: [&str; 10] = [
     TXN_TOKEN_HEADER,
 ];
 
+/// The request headers the gateway forwards to the webhook door, beside the
+/// delivery's exact body: the provider's Standard Webhooks headers.
+pub const WEBHOOK_CHECK_REQUEST_HEADERS: [&str; 3] =
+    ["webhook-id", "webhook-timestamp", "webhook-signature"];
+
+/// The headers the webhook door sets on a verified delivery beside
+/// [`CALL_HEADERS`]: the call key `webhook:<eventId>`, the event id, and when
+/// Session received the delivery, in RFC 3339 UTC with milliseconds.
+pub const CALL_WEBHOOK_HEADERS: [&str; 3] = [
+    "registry-call-key",
+    "registry-call-webhook-event",
+    "registry-call-webhook-received-at",
+];
+
 /// The headers the check sets on a function call, in the order the gateway
 /// allows them upstream.
 pub const CALL_HEADERS: [&str; 5] = [
