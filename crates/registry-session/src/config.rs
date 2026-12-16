@@ -1306,6 +1306,10 @@ impl RuntimeConfig {
         self.cookie_namespace().is_some()
     }
 
+    fn preview_fallback(&self, pointer: &str, prefix: &str) -> bool {
+        prefix == "/" && pointer.starts_with("/pages/") && self.preview_root()
+    }
+
     /// The `:authority` the gateway matches signed-in routes on: the
     /// configured one, else the host and port of `publicOrigin`. `None` when
     /// the file has no `gateway` block.
@@ -2156,8 +2160,7 @@ fn route_findings(
     let mut seen = BTreeMap::new();
     for (base, prefix, match_mode) in prefixes {
         let pointer = format!("{base}/prefix");
-        let preview_fallback =
-            prefix == "/" && base.starts_with("/pages/") && config.preview_root();
+        let preview_fallback = config.preview_fallback(&pointer, prefix);
         if !clean_prefix(prefix) {
             findings.push(Finding::new(
                 "platform.session-runtime.invalid-prefix",

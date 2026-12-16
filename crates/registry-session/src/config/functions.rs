@@ -1151,7 +1151,10 @@ fn webhook_findings(
                 )
             }));
         for (pointer, route, mode) in paths {
-            if !defers(&pointer) && mode.overlaps_namespace(route, WEBHOOK_FUNCTIONS_PREFIX) {
+            if !defers(&pointer)
+                && !config.preview_fallback(&pointer, route)
+                && mode.overlaps_namespace(route, WEBHOOK_FUNCTIONS_PREFIX)
+            {
                 findings.push(Finding::new(
                     "platform.session-runtime.webhook-function-prefix-overlap",
                     &pointer,
@@ -2864,6 +2867,28 @@ roles:
             let config = load(&text).expect("webhook runtime loads");
             assert!(config.has_webhook_door());
         }
+    }
+
+    #[test]
+    fn a_preview_root_page_leaves_the_webhook_routes_to_session() {
+        let root = with_webhook_only().replace("prefix: /apply/", "prefix: /");
+        let preview = development_preview(&root);
+        let config = load(&preview).expect("a preview can serve both the root page and webhooks");
+        assert!(matches!(
+            config.route("/"),
+            Some(crate::config::Route::Page(_))
+        ));
+        for path in ["/api/webhooks/functions", "/api/webhooks/functions/receive"] {
+            assert!(config.route(path).is_none(), "{path}");
+        }
+
+        let overlap = code("webhook-function-prefix-overlap");
+        found(&root, &overlap, "/pages/0/prefix");
+        found(
+            &preview.replace("prefix: /\n", "prefix: /api/webhooks/\n"),
+            &overlap,
+            "/pages/0/prefix",
+        );
     }
 
     #[test]
