@@ -48,7 +48,8 @@ pub use plan::{
 
 #[cfg(feature = "cli")]
 pub use cli::{
-    provision_transport, run_provision, run_provision_in_section, ProvisionArgs, ProvisionInput,
+    provision_transport, report_nothing_to_provision, run_provision, run_provision_in_section,
+    ProvisionArgs, ProvisionInput,
 };
 #[cfg(feature = "cli")]
 pub use refusal::{

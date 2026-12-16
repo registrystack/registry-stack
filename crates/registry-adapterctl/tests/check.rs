@@ -1444,6 +1444,8 @@ oidc:
 allowedPrivateCidrs:
   - 10.0.0.0/8
 audit:
+  hashKeyRef: secret:env/CASE_AUDIT_KEY
+  path: /var/lib/registry-adapter/audit/audit.jsonl
   retentionDays: {retention}
 "
     )

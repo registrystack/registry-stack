@@ -4,8 +4,9 @@
 //! starts on the dhis2-tracker example with a runtime config, a loopback
 //! upstream replays the committed captures, and a facade call comes back
 //! shaped, as the not-found problem, or refused before any upstream
-//! call. Needs `ADAPTER_TEST_DATABASE_URL` (the journal is written before
-//! every answer); without it every test fails on the spot.
+//! call. Needs `ADAPTER_TEST_DATABASE_URL` (the example project serves a
+//! write, so it keeps custody in PostgreSQL); without it every test fails
+//! on the spot.
 #![cfg(feature = "postgres-test")]
 
 #[allow(dead_code)]
@@ -922,9 +923,7 @@ async fn a_journal_that_fails_mid_exchange_answers_500_and_discloses_nothing() {
         let served = std::sync::Arc::clone(&served);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            served
-                .execute_sql("ALTER TABLE adapter_journal_events RENAME TO adapter_journal_broken")
-                .await;
+            served.break_audit();
         })
     };
     let (status, _, body) = served.get("/v1/records/person/EeBJ3Sn9uLg", Some(&token));
@@ -935,14 +934,11 @@ async fn a_journal_that_fails_mid_exchange_answers_500_and_discloses_nothing() {
         body.get("data").is_none(),
         "no record is disclosed without its journal entry: {body}"
     );
-    served
-        .execute_sql("ALTER TABLE adapter_journal_broken RENAME TO adapter_journal_events")
-        .await;
-    let kinds = served.journal_kinds().await;
+    let recorded = std::fs::read_to_string(served.audit_path.with_extension("jsonl.moved"))
+        .expect("read the moved audit file");
     assert!(
-        kinds.contains(&"exchangeCreated".to_owned())
-            && !kinds.contains(&"exchangeCompleted".to_owned()),
-        "{kinds:?}"
+        recorded.contains("exchangeCreated") && !recorded.contains("exchangeCompleted"),
+        "{recorded}"
     );
 }
 

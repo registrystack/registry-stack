@@ -201,7 +201,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
     endpoints: [], listener: { bind: `127.0.0.1:${adapterPort}` }, secretProviders: { file: { root: secrets } },
     database: { runtimeUrlRef: 'secret:file/adapter-runtime', migrationUrlRef: 'secret:file/adapter-migration', caBundleRef: 'secret:file/postgres-ca' },
     oidc: { issuers: { primary: { issuer: issuer.issuer, audience: 'urn:registry:payment-adapter', jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: ['coordinator-payments'] } } },
-    allowedPrivateCidrs: ['127.0.0.0/8'], audit: { retentionDays: 90 } });
+    allowedPrivateCidrs: ['127.0.0.0/8'], audit: { hashKeyRef: 'secret:file/audit-key', destination: 'stdout' } });
   await startAdapter(); check('PostgreSQL TLS startup grants the split runtime role its payment privileges');
 
   const bill = await createBill('recovery');

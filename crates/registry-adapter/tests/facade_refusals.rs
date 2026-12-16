@@ -525,25 +525,38 @@ async fn the_journal_qualifies_the_same_subject_at_two_issuers() {
         assert_eq!(status, 403, "{body}");
     }
 
-    async fn refused_callers(served: &Served) -> Vec<String> {
-        let (database, connection) =
-            tokio_postgres::connect(&served.database, tokio_postgres::NoTls)
-                .await
-                .unwrap();
-        tokio::spawn(connection);
-        database.query(
-            "SELECT DISTINCT caller_ref FROM adapter_journal_events WHERE event_kind = 'callRefused'",
-            &[],
-        ).await.unwrap().iter().map(|row| row.get(0)).collect()
+    fn refused_callers(served: &Served) -> Vec<String> {
+        let mut callers: Vec<String> = served
+            .audit_entries()
+            .iter()
+            .filter(|entry| {
+                entry["record"]["events"]
+                    .as_array()
+                    .is_some_and(|events| events.iter().any(|event| event["kind"] == "callRefused"))
+            })
+            .map(|entry| {
+                entry["record"]["callerRef"]
+                    .as_str()
+                    .expect("a caller reference")
+                    .to_owned()
+            })
+            .collect();
+        callers.sort();
+        callers.dedup();
+        callers
     }
 
-    assert_eq!(refused_callers(&single).await, ["subject"]);
-    let references = refused_callers(&multiple).await;
+    // Every caller is a keyed reference, whether one issuer or several are
+    // configured, so no subject reaches the journal.
+    let single_references = refused_callers(&single);
+    assert_eq!(single_references.len(), 1, "{single_references:?}");
+    let references = refused_callers(&multiple);
     assert_eq!(references.len(), 2, "{references:?}");
     assert!(
         references
             .iter()
-            .all(|reference| reference.starts_with("sha256:")),
-        "{references:?}"
+            .chain(&single_references)
+            .all(|reference| reference.starts_with("hmac-sha256:")),
+        "{references:?} {single_references:?}"
     );
 }

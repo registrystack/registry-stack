@@ -278,7 +278,17 @@ impl NativeStack {
         let database = isolated_database_url().await;
         let adapter_port = free_port();
         let runtime_path = directory.path().join("adapter-runtime.yaml");
-        write_adapter_runtime(&runtime_path, adapter_port, &source.origin, &authorization);
+        let audit_directory = directory.path().join("adapter-audit");
+        std::fs::create_dir(&audit_directory).expect("create the Adapter audit directory");
+        std::fs::set_permissions(&audit_directory, std::fs::Permissions::from_mode(0o700))
+            .expect("owner-only Adapter audit directory");
+        write_adapter_runtime(
+            &runtime_path,
+            adapter_port,
+            &source.origin,
+            &authorization,
+            &audit_directory.join("audit.jsonl"),
+        );
         let pinned_prepared = pinned_project.prepare(&adapter_root, directory.path());
         let runtime_prepared = if runtime_project == pinned_project {
             pinned_prepared.clone()
@@ -454,17 +464,20 @@ impl NativeStack {
         }
     }
 
+    /// Move the Adapter's active audit file aside. The writer holds the file
+    /// it opened and refuses to append once the path names something else,
+    /// so the next exchange cannot record its request entry.
     pub async fn break_journal(&self) {
-        let (client, connection) = tokio_postgres::connect(&self.database, tokio_postgres::NoTls)
-            .await
-            .expect("connect native adapter journal");
-        tokio::spawn(connection);
-        client
-            .batch_execute(
-                "ALTER TABLE adapter_journal_events RENAME TO adapter_journal_events_unavailable",
-            )
-            .await
-            .expect("make the owned adapter journal unavailable");
+        let active = self.adapter_audit_path();
+        std::fs::rename(&active, active.with_extension("jsonl.moved"))
+            .expect("move the Adapter audit file aside");
+    }
+
+    fn adapter_audit_path(&self) -> PathBuf {
+        self.directory
+            .path()
+            .join("adapter-audit")
+            .join("audit.jsonl")
     }
 
     pub fn gateway_audit(&self) -> Vec<Value> {
@@ -480,21 +493,7 @@ impl NativeStack {
     }
 
     pub async fn adapter_journal_text(&self) -> String {
-        let (client, connection) = tokio_postgres::connect(&self.database, tokio_postgres::NoTls)
-            .await
-            .expect("connect native adapter journal");
-        tokio::spawn(connection);
-        client
-            .query(
-                "SELECT row_to_json(events)::text FROM adapter_journal_events AS events",
-                &[],
-            )
-            .await
-            .expect("read native adapter journal")
-            .iter()
-            .map(|row| row.get::<_, String>(0))
-            .collect::<Vec<_>>()
-            .join("\n")
+        std::fs::read_to_string(self.adapter_audit_path()).expect("read the Adapter audit file")
     }
 
     pub async fn direct_get_with_correlation(
@@ -602,6 +601,7 @@ impl AdapterProcess {
             .env("TEST_UPSTREAM_USERNAME", UPSTREAM_USERNAME)
             .env("TEST_UPSTREAM_PASSWORD", UPSTREAM_PASSWORD)
             .env("TEST_CURSOR_KEY", CURSOR_KEY)
+            .env("AUDIT_KEY", "synthetic-audit-hash-key-0123456789abcdef")
             .stdout(Stdio::null())
             .stderr(Stdio::from(log));
         let child = command.spawn().expect("native adapter binary starts");
@@ -657,6 +657,7 @@ fn export_contract(
         .env("TEST_UPSTREAM_USERNAME", UPSTREAM_USERNAME)
         .env("TEST_UPSTREAM_PASSWORD", UPSTREAM_PASSWORD)
         .env("TEST_CURSOR_KEY", CURSOR_KEY)
+        .env("AUDIT_KEY", "synthetic-audit-hash-key-0123456789abcdef")
         .output()
         .expect("run native adapter effective-contract export");
     assert!(
@@ -692,6 +693,7 @@ fn write_adapter_runtime(
     port: u16,
     source: &str,
     authorization: &TestAuthorizationServer,
+    audit: &Path,
 ) {
     std::fs::write(
         path,
@@ -723,13 +725,15 @@ oidc:
       allowedClients: [{MACHINE_CLIENT}]
 allowedPrivateCidrs: [192.168.0.0/16]
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/AUDIT_KEY
+  path: {audit}
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/TEST_CURSOR_KEY
 "#,
             issuer = authorization.issuer(),
             jwks = authorization.jwks_uri(),
+            audit = audit.display(),
         ),
     )
     .expect("write adapter runtime config");

@@ -2,7 +2,7 @@
 
 //! Live HTTP proof for the protected effective-contract readback and the
 //! whole-contract execution precondition. Every test uses the real Adapter
-//! binary and a real PostgreSQL journal. Absence of the database URL fails;
+//! binary over real PostgreSQL custody. Absence of the database URL fails;
 //! it never turns this security boundary into a skipped test.
 #![cfg(feature = "postgres-test")]
 
@@ -116,7 +116,8 @@ oidc:
 allowedPrivateCidrs:
   - 192.168.0.0/16
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/AUDIT_KEY
+  destination: stdout
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/CONTRACT_TEST_CURSOR_KEY
@@ -163,7 +164,7 @@ cursorKeyRef: secret:env/CONTRACT_TEST_CURSOR_KEY
 }
 
 #[tokio::test]
-async fn protected_readback_is_the_cached_offline_contract_and_checks_journal_readiness() {
+async fn protected_readback_is_the_cached_offline_contract_and_checks_audit_readiness() {
     let upstream = UpstreamDouble::start();
     let served = Served::start(&upstream.url("")).await;
     let token = served.token("other.scope");
@@ -199,30 +200,7 @@ async fn protected_readback_is_the_cached_offline_contract_and_checks_journal_re
         "readiness never probes the source"
     );
 
-    served
-        .execute_sql(
-            "DELETE FROM adapter_schema_migrations \
-             WHERE version = (SELECT max(version) FROM adapter_schema_migrations)",
-        )
-        .await;
-    let drift = served.get(WELL_KNOWN_PATH, Some(&token));
-    assert_protocol_problem(
-        drift.0,
-        &drift.1,
-        &drift.2,
-        503,
-        UNAVAILABLE_PROBLEM_CODE,
-        "Effective contract unavailable",
-    );
-    assert_eq!(
-        upstream.request_count(),
-        0,
-        "readiness still avoids the source"
-    );
-
-    served
-        .execute_sql("DROP TABLE adapter_schema_migrations")
-        .await;
+    served.break_audit();
     let unavailable = served.get(WELL_KNOWN_PATH, Some(&token));
     assert_protocol_problem(
         unavailable.0,
@@ -352,9 +330,7 @@ async fn authentication_and_admission_precede_the_pin_which_precedes_body_and_so
     assert!(!header(&pinned.1, REQUEST_ID_HEADER).is_empty());
     assert_eq!(upstream.request_count(), 1, "the exact pin admits the call");
 
-    served
-        .execute_sql("DROP TABLE adapter_journal_events")
-        .await;
+    served.break_audit();
     let journal_failure = served.request_declaring(
         "POST",
         "/v1/records/person",

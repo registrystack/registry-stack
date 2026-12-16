@@ -30,4 +30,5 @@ oidc:
       allowedClients:
         - registry-adapter-example-client
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/ADAPTER_AUDIT_HASH_KEY
+  path: /var/lib/registry-adapter/audit/audit.jsonl

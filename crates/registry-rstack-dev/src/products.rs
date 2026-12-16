@@ -3892,7 +3892,15 @@ impl<'a> ProductRunner<'a> {
                     "secretProviders": config["secretProviders"],
                     "oidc": issuer_set(oidc),
                     "authentication": {"callContext": self.call_context()?.verifier()},
-                    "audit": {"retentionDays": 1},
+                    "audit": {
+                        "hashKeyRef": self.retained_secret(
+                            name,
+                            &format!("{name}-audit-key"),
+                            random_secret()?.as_bytes(),
+                        )?,
+                        "hashKeyCustody": "development-generated",
+                        "path": config["audit"]["path"],
+                    },
                     "idempotency": {"responseRetentionSeconds": 3600},
                     "cursorKeyRef": self.retained_secret(name, "adapter-cursor-key", random_key_bytes()?.as_slice())?,
                 }));

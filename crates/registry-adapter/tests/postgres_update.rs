@@ -614,7 +614,7 @@ async fn pathless_create_places_the_authored_body_identity_in_the_route_header()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn put_post_send_uncertainty_stays_spent_after_journal_recovery() {
+async fn put_post_send_uncertainty_stays_spent_after_a_custody_failure() {
     let upstream = UpstreamDouble::start();
     let accepted = request_record("person-1", "Ada");
     upstream.respond_with(vec![Response::json(
@@ -657,7 +657,9 @@ async fn put_post_send_uncertainty_stays_spent_after_journal_recovery() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     served
-        .execute_sql("ALTER TABLE adapter_journal_events RENAME TO adapter_journal_broken")
+        .execute_sql(
+            "ALTER TABLE adapter_idempotency_entries RENAME TO adapter_idempotency_entries_broken",
+        )
         .await;
     let first = first.await.expect("first caller completes");
     assert_eq!(
@@ -667,7 +669,9 @@ async fn put_post_send_uncertainty_stays_spent_after_journal_recovery() {
         String::from_utf8_lossy(&first.body)
     );
     served
-        .execute_sql("ALTER TABLE adapter_journal_broken RENAME TO adapter_journal_events")
+        .execute_sql(
+            "ALTER TABLE adapter_idempotency_entries_broken RENAME TO adapter_idempotency_entries",
+        )
         .await;
 
     let retry = put(

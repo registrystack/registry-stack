@@ -153,23 +153,7 @@ fn import_summary(
 }
 
 async fn journal_rows(served: &Served) -> String {
-    let (client, connection) = tokio_postgres::connect(&served.database, tokio_postgres::NoTls)
-        .await
-        .expect("connect the served journal schema");
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    client
-        .query(
-            "SELECT to_jsonb(e)::text FROM adapter_journal_events AS e ORDER BY event_id",
-            &[],
-        )
-        .await
-        .expect("read every journal column")
-        .into_iter()
-        .map(|row| row.get::<_, String>(0))
-        .collect::<Vec<_>>()
-        .join("\n")
+    served.journal_text().await
 }
 
 #[tokio::test]

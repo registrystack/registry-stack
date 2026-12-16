@@ -74,7 +74,8 @@ oidc:
 allowedPrivateCidrs:
   - 192.168.0.0/16
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:file/cursor-key
+  path: /var/lib/registry-adapter/audit/audit.jsonl
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:file/cursor-key
@@ -96,6 +97,56 @@ fn ctl(arguments: &[&str]) -> Output {
 
 fn scratch() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
+/// The runtime file without its `database` block or the custody window that
+/// needs one: a deployment that serves only reads.
+fn write_read_only_runtime(directory: &Path) -> String {
+    let runtime = write_runtime(directory);
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    let text = text
+        .replace(
+            "database:\n  runtimeUrlRef: secret:file/runtime-database-url\n  migrationUrlRef: secret:file/migration-database-url\n",
+            "",
+        )
+        .replace("idempotency:\n  responseRetentionSeconds: 86400\n", "");
+    assert!(!text.contains("database:"), "{text}");
+    std::fs::write(&runtime, text).unwrap();
+    runtime
+}
+
+#[test]
+fn a_runtime_without_a_database_has_nothing_to_provision_and_says_so() {
+    let directory = scratch();
+    let runtime = write_read_only_runtime(directory.path());
+    // Neither the printed script nor a connection has anything to do.
+    let output = ctl(&["provision", "--runtime-config", &runtime, "--print-sql"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("nothing to provision"), "{stdout}");
+    assert!(stdout.contains("no database"), "{stdout}");
+    assert!(!stdout.contains("CREATE ROLE"), "{stdout}");
+
+    let output = ctl(&[
+        "--format",
+        "json",
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--admin-url-env",
+        "ADAPTERCTL_TEST_UNSET_ADMIN_URL",
+    ]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(report["status"], "complete", "{report}");
+    assert_eq!(report["command"], "provision");
+    assert_eq!(report["product"], "adapter");
+    assert_eq!(report["executed"], false);
+    assert_eq!(report["statements"], serde_json::json!([]));
+    assert!(report.get("database").is_none(), "{report}");
 }
 
 #[test]

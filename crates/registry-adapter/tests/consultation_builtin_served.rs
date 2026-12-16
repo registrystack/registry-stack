@@ -251,16 +251,8 @@ async fn capabilities_expose_only_the_three_schema_bound_views_the_caller_can_re
 #[tokio::test]
 async fn capabilities_are_not_released_when_the_audit_append_fails() {
     let upstream = UpstreamDouble::start();
-    let served = Served::start_with_project(&upstream.url(""), &project()).await;
-    served
-        .execute_sql(
-            "CREATE FUNCTION deny_capability_audit() RETURNS trigger LANGUAGE plpgsql AS $$ \
-             BEGIN IF NEW.operation = 'getCallerCapabilities' THEN \
-             RAISE EXCEPTION 'synthetic capability audit refusal'; END IF; RETURN NEW; END $$; \
-             CREATE TRIGGER deny_capability_audit BEFORE INSERT ON adapter_journal_events \
-             FOR EACH ROW EXECUTE FUNCTION deny_capability_audit()",
-        )
-        .await;
+    let served =
+        Served::start_with_project_auditing_to_closed_stdout(&upstream.url(""), &project()).await;
 
     let token = served.token("records.read");
     let (status, _, body) = served.get("/govstack/registries/v1/capabilities", Some(&token));

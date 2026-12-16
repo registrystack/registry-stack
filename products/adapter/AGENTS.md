@@ -16,7 +16,7 @@ product or any `registry-adapter*` crate.
 
 | Area | Owns |
 |---|---|
-| `crates/registry-adapter-core` | Source-neutral Adapter model, wire DTOs, `adapter.*` problem codes, and pure authoring checks; no I/O (it depends on `registry-platform-httputil` only for its pure header predicates and bounds) |
+| `crates/registry-adapter-core` | Source-neutral Adapter model, wire DTOs, `adapter.*` problem codes, and pure authoring checks; no I/O (it depends on `registry-platform-httputil` only for its pure header predicates and bounds, and on `registry-platform-audit` only for the shared `audit` destination types) |
 | `crates/registry-adapter-engine` | Bounded route engine, components, compilation and replay shared by facade, jobs and Evidence; no listener or PostgreSQL client |
 | `crates/registry-adapter` | Governed facade, caller security, audit journal and idempotency custody over the shared engine; optional typed payment host and PostgreSQL attempts |
 | `crates/registry-payment-protocol` | Runtime-free typed collection, disbursement, observation, reporting and problem contract |
@@ -29,7 +29,8 @@ product or any `registry-adapter*` crate.
 
 The platform reuse is fixed: the runtime reaches
 `registry-platform-script`, `-oidc`, `-httputil`, `-ratelimit`,
-`-audit` (host only, for the `CallContextAudit` type),
+`-audit` (the host's audit journal writer and the `CallContextAudit` type,
+and in core only the shared `audit` configuration types),
 `-config`, `-yaml`, `-authcommon`, `-crypto`, `-canonical-json`, `-metrics`
 (the operator-private metrics listeners), `-buildinfo`, `-httpsec`,
 `-resilience`, `-hooks`, and `-sqlite`, and never another

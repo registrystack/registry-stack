@@ -219,16 +219,8 @@ async fn openapi_capabilities_and_runtime_contract_resolve_the_same_public_opera
 #[tokio::test]
 async fn capability_release_at_the_public_mount_fails_closed_with_its_audit() {
     let upstream = UpstreamDouble::start();
-    let served = Served::start_with_project(&upstream.url(""), &project()).await;
-    served
-        .execute_sql(
-            "CREATE FUNCTION deny_namespaced_capability_audit() RETURNS trigger LANGUAGE plpgsql AS $$ \
-             BEGIN IF NEW.operation = 'getCallerCapabilities' THEN \
-             RAISE EXCEPTION 'synthetic capability audit refusal'; END IF; RETURN NEW; END $$; \
-             CREATE TRIGGER deny_namespaced_capability_audit BEFORE INSERT ON adapter_journal_events \
-             FOR EACH ROW EXECUTE FUNCTION deny_namespaced_capability_audit()",
-        )
-        .await;
+    let served =
+        Served::start_with_project_auditing_to_closed_stdout(&upstream.url(""), &project()).await;
 
     let reader = served.token("records.read");
     let (status, _, body) = served.get(CAPABILITIES, Some(&reader));

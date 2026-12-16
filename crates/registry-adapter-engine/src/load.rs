@@ -2007,7 +2007,7 @@ endpoints: []
 listener: {bind: '127.0.0.1:8080'}
 database: {runtimeUrlRef: 'secret:env/DB', migrationUrlRef: 'secret:env/DB'}
 allowedPrivateCidrs: [10.0.0.0/8]
-audit: {retentionDays: 90}
+audit: {hashKeyRef: 'secret:env/AUDIT_KEY', path: /var/lib/registry-adapter/audit/audit.jsonl}
 ";
 
     #[test]

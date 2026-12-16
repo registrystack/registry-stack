@@ -1827,8 +1827,8 @@ impl PostgresIdempotencyStore {
     }
 
     /// Record a terminal response through the caller's SQL client. The
-    /// served facade passes its journal transaction here so response custody
-    /// and terminal audit rows commit or roll back together.
+    /// served facade passes its custody transaction here and writes the
+    /// terminal audit entry only after that transaction commits.
     pub async fn finish_with_client(
         &self,
         client: &impl GenericClient,
@@ -2202,7 +2202,7 @@ impl PostgresIdempotencyStore {
             .await
     }
 
-    /// Commit terminal response custody through the journal transaction.
+    /// Commit terminal response custody through the caller's transaction.
     pub async fn finish_recovery_with_client(
         &self,
         client: &impl GenericClient,
@@ -2259,7 +2259,7 @@ impl PostgresIdempotencyStore {
         }
     }
 
-    /// Commit recovered acceptance through a journal transaction.
+    /// Commit recovered acceptance through the caller's transaction.
     pub async fn accept_recovery_with_client(
         &self,
         client: &impl GenericClient,

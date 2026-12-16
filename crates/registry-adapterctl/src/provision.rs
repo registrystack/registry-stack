@@ -2,7 +2,9 @@
 
 //! `adapterctl provision`: the shared command over the Adapter's runtime
 //! file. The file's two database URLs name the roles, the database and both
-//! passwords, so nothing is written twice.
+//! passwords, so nothing is written twice. A runtime file without a
+//! `database` block keeps no state in PostgreSQL, so there is nothing to
+//! provision.
 
 use std::path::Path;
 
@@ -49,12 +51,19 @@ fn secret_refused(member: DatabaseMember, error: &SecretError) -> Vec<Diagnostic
     in_runtime_file(secret_refusal("database", member, error))
 }
 
+/// What `adapterctl provision` tells a reader whose runtime file declares no
+/// database.
+pub(crate) const NOTHING_TO_PROVISION: &str = "adapterctl provision: nothing to provision. \
+The runtime configuration declares no database, so this deployment keeps no state in \
+PostgreSQL. A deployment that serves a write or hosts payments needs a database block.";
+
 /// Reads the runtime file exactly as `adapter serve` does and resolves the
-/// two database URLs and the CA behind `database.caBundleRef`.
+/// two database URLs and the CA behind `database.caBundleRef`. `None` when
+/// the file declares no database.
 pub(crate) fn load(
     path: &Path,
     declared: DeclaredPosture,
-) -> Result<ProvisionInput, Vec<Diagnostic>> {
+) -> Result<Option<ProvisionInput>, Vec<Diagnostic>> {
     let refuse = |code: &str, path: &str, message: String, action: &str| {
         vec![*refused(code, path, message, action)]
     };
@@ -78,6 +87,9 @@ pub(crate) fn load(
     .map_err(|error| error.diagnostics().to_vec())?;
     let explicit_settings = loaded.posture.explicit_setting_notices();
     let config = loaded.config;
+    let Some(database) = config.database.as_ref() else {
+        return Ok(None);
+    };
     let secrets = match config.secret_providers.as_ref() {
         Some(providers) => providers.resolver(loaded.development.as_ref()),
         None => SecretResolver::new([SecretProvider::Environment], ""),
@@ -101,13 +113,9 @@ pub(crate) fn load(
             .map(|text| Zeroizing::new(text.trim().to_owned()))
             .map_err(|_| in_runtime_file(url_not_text_refusal("database", member)))
     };
-    let migration_url = url(
-        DatabaseMember::MigrationUrl,
-        &config.database.migration_url_ref,
-    )?;
-    let runtime_url = url(DatabaseMember::RuntimeUrl, &config.database.runtime_url_ref)?;
-    let ca_pem = config
-        .database
+    let migration_url = url(DatabaseMember::MigrationUrl, &database.migration_url_ref)?;
+    let runtime_url = url(DatabaseMember::RuntimeUrl, &database.runtime_url_ref)?;
+    let ca_pem = database
         .ca_bundle_ref
         .as_deref()
         .map(|reference| {
@@ -115,12 +123,12 @@ pub(crate) fn load(
                 .map_err(|refused| in_runtime_file(*refused))
         })
         .transpose()?;
-    Ok(ProvisionInput {
+    Ok(Some(ProvisionInput {
         product: product(),
         migration_url,
         runtime_url,
         ca_pem,
-        transport: provision_transport(&config.database),
+        transport: provision_transport(database),
         explicit_settings,
-    })
+    }))
 }

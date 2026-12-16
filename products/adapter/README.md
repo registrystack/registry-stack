@@ -157,7 +157,7 @@ documentation credits Camel and the EIP book regardless.
 |---|---|
 | `crates/registry-adapter-core` | Source-neutral model, wire DTOs, `adapter.*` problem codes, and the pure authoring checks; no I/O |
 | `crates/registry-adapter-engine` | Listener-free route compilation, execution, components and replay shared by the facade, job host and Evidence |
-| `crates/registry-adapter` | The `adapter` binary: the governed facade, audit journal and idempotency store |
+| `crates/registry-adapter` | The `adapter` binary: the governed facade, its audit journal through the platform audit writer, and the PostgreSQL idempotency store a write needs |
 | `crates/registry-adapter-job` | The source-build `adapter-job` binary: bounded ingestion, item progress, scheduling and explicit destination delivery |
 | `crates/registry-adapter-connectors` | BReg client integration reachable only through the job host's default-off `direct-breg` feature |
 | `crates/registry-adapterctl` | The `adapterctl` binary: `check`, `compile`, `fixtures replay`, `verify --live`, and `schemas` |

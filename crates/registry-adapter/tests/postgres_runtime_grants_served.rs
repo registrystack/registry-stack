@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Journal retention through the real Adapter binary: a served deployment,
-//! read-only or write, deletes journal events older than
-//! `audit.retentionDays` and keeps the ones inside the window. The same
-//! suite covers the runtime role's grants: a split role starts with none and
-//! ends with exactly the privileges its deployment requires, a single role
-//! issues no grant, a runtime URL that does not connect stops startup before
-//! any grant, and a grant the migration role cannot make stops it with the cause.
+//! The runtime role's grants through the real Adapter binary: a split role
+//! starts with none and ends with exactly the privileges its deployment
+//! requires, a single role issues no grant, a runtime URL that does not
+//! connect stops startup before any grant, and a grant the migration role
+//! cannot make stops it with the cause. A deployment that serves only reads
+//! requires no table privilege, so it grants nothing.
 //! Absence of `ADAPTER_TEST_DATABASE_URL` is a failure, never a skip.
 #![cfg(feature = "postgres-test")]
 
@@ -18,9 +17,8 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use registry_adapter::journal::MAX_RETENTION_BATCH;
 use registry_adapter::payments::config::PaymentsConfig;
 use registry_platform_config::LoadedRuntimeConfig;
 use registry_platform_httpsec::{response_trace_id, TraceId};
@@ -37,27 +35,10 @@ use served_harness::{Served, StderrLog, AUDIENCE, ISSUER, PASSWORD, USERNAME};
 const CURSOR_KEY: &str = "synthetic-cursor-key-0123456789!";
 const RUNTIME_PASSWORD: &str = "synthetic-runtime-password";
 
-/// More expired rows than one retention batch removes, so the sweep has to
-/// drain a backlog. The harness deployment keeps 90 days.
-fn seed_expired_and_in_window_rows() -> String {
-    let expired = MAX_RETENTION_BATCH + 1;
-    format!(
-        "INSERT INTO adapter_journal_events \
-             (event_kind, exchange_id, operation, caller_ref, route_id, occurred_at, posture) \
-         SELECT 'exchangeCreated', 'expired-' || g, 'records-get', 'synthetic-caller', \
-                'seeded', now() - interval '91 days' - g * interval '1 millisecond', 'production' \
-         FROM generate_series(1, {expired}) AS g; \
-         INSERT INTO adapter_journal_events \
-             (event_kind, exchange_id, operation, caller_ref, route_id, occurred_at, posture) \
-         VALUES ('exchangeCreated', 'in-window', 'records-get', 'synthetic-caller', \
-                 'seeded', now() - interval '89 days', 'production');"
-    )
-}
-
 async fn connect(database: &str) -> tokio_postgres::Client {
     let (client, connection) = tokio_postgres::connect(database, tokio_postgres::NoTls)
         .await
-        .expect("connect the journal schema");
+        .expect("connect the test schema");
     tokio::spawn(connection);
     client
 }
@@ -70,21 +51,6 @@ async fn execute(database: &str, sql: &str) {
         .expect("run the statement");
 }
 
-async fn seeded_exchange_ids(database: &str) -> Vec<String> {
-    connect(database)
-        .await
-        .query(
-            "SELECT exchange_id FROM adapter_journal_events \
-             WHERE route_id = 'seeded' ORDER BY exchange_id",
-            &[],
-        )
-        .await
-        .expect("read the journal")
-        .iter()
-        .map(|row| row.get::<_, String>(0))
-        .collect()
-}
-
 /// Migrate a fresh schema through one deployment, then stop it, so no
 /// running sweeper sees the rows a test seeds afterwards.
 async fn migrated_schema(upstream: &UpstreamDouble, project: &Path, runtime_id: &str) -> String {
@@ -93,62 +59,6 @@ async fn migrated_schema(upstream: &UpstreamDouble, project: &Path, runtime_id: 
     let database = migrating.database.clone();
     drop(migrating);
     database
-}
-
-async fn seed(database: &str) {
-    execute(database, &seed_expired_and_in_window_rows()).await;
-    assert_eq!(
-        seeded_exchange_ids(database).await.len(),
-        usize::try_from(MAX_RETENTION_BATCH).expect("the batch fits usize") + 2
-    );
-}
-
-/// Wait until only the in-window seeded row remains.
-async fn await_retention(database: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let remaining = seeded_exchange_ids(database).await;
-        if remaining == ["in-window"] {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "expired journal events outlived audit.retentionDays: {} seeded rows remain",
-            remaining.len()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Seed a stopped deployment's schema, then start a second over it: its
-/// first retention tick runs at startup and must drain the backlog.
-async fn assert_served_retention(project: &Path, first_id: &str, second_id: &str) {
-    let upstream = UpstreamDouble::start();
-    let database = migrated_schema(&upstream, project, first_id).await;
-    seed(&database).await;
-    let serving =
-        Served::start_for_deployment(&upstream.url(""), project, second_id, Some(&database)).await;
-    await_retention(&serving.database).await;
-}
-
-#[tokio::test]
-async fn a_read_only_deployment_deletes_journal_events_past_audit_retention() {
-    assert_served_retention(
-        &Served::govstack_project(),
-        "govstack-retention-east",
-        "govstack-retention-west",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn a_write_deployment_deletes_journal_events_past_audit_retention() {
-    assert_served_retention(
-        &Served::example_project(),
-        "tracker-retention-east",
-        "tracker-retention-west",
-    )
-    .await;
 }
 
 /// One `adapter` process whose runtime and migration roles differ.
@@ -168,15 +78,15 @@ impl Drop for SplitRoles {
 }
 
 impl SplitRoles {
-    /// Serve the read-only GovStack project, migrating as the test
-    /// database's own role and serving as `runtime_url`'s role.
+    /// Serve the example write project, migrating as the test database's
+    /// own role and serving as `runtime_url`'s role.
     fn spawn(upstream_url: &str, migration_url: &str, runtime_url: &str) -> Self {
         Self::spawn_project(
             upstream_url,
             migration_url,
             runtime_url,
-            &Served::govstack_project(),
-            None,
+            &Served::example_project(),
+            Some(&Served::example_profile()),
             "tracker",
         )
     }
@@ -248,6 +158,11 @@ impl SplitRoles {
         let jwks = jwks_from_private_jwk(&key).to_string();
         let directory = private_scratch().expect("a scratch directory");
         let runtime = directory.path().join("runtime.yaml");
+        let audit_directory = directory.path().join("audit");
+        std::fs::create_dir(&audit_directory).expect("create the audit directory");
+        std::fs::set_permissions(&audit_directory, std::fs::Permissions::from_mode(0o700))
+            .expect("owner-only audit directory");
+        let audit_path = audit_directory.join("audit.jsonl").display().to_string();
         std::fs::write(
             &runtime,
             format!(
@@ -273,7 +188,8 @@ oidc:
 allowedPrivateCidrs:
   - 192.168.0.0/16
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/TEST_AUDIT_KEY
+  path: {audit_path}
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/TEST_CURSOR_KEY
@@ -309,6 +225,7 @@ cursorKeyRef: secret:env/TEST_CURSOR_KEY
             .env("TEST_DB_RUNTIME_URL", runtime_url)
             .env("TEST_JWKS", &jwks)
             .env("TEST_CURSOR_KEY", CURSOR_KEY)
+            .env("TEST_AUDIT_KEY", served_harness::AUDIT_KEY)
             .env("TEST_PAYMENT_TOKEN", "synthetic-payment-token")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -359,7 +276,9 @@ async fn create_login_role(database: &str, role: &str) {
 async fn drop_role(database: &str, role: &str) {
     execute(
         database,
-        &format!("DROP OWNED BY {role}; DROP ROLE {role};"),
+        &format!(
+            "REASSIGN OWNED BY {role} TO current_user; DROP OWNED BY {role}; DROP ROLE {role};"
+        ),
     )
     .await;
 }
@@ -374,18 +293,21 @@ async fn current_schema(database: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_split_runtime_role_with_no_grants_is_granted_what_it_needs_and_runs_retention() {
+async fn a_split_runtime_role_with_no_grants_is_granted_what_it_needs() {
     let upstream = UpstreamDouble::start();
     let database = migrated_schema(&upstream, &Served::govstack_project(), "govstack-grants").await;
     let schema = current_schema(&database).await;
     let role = format!("{schema}_runtime");
     create_login_role(&database, &role).await;
-    seed(&database).await;
     let runtime_url = as_role(&database, &role);
 
     let mut serving = SplitRoles::spawn(&upstream.url(""), &database, &runtime_url);
     serving.wait_until_listening();
-    await_retention(&database).await;
+    assert_eq!(
+        acl_grantees(&database, &schema).await,
+        std::collections::BTreeSet::from([role.clone()]),
+        "the runtime role received the grants"
+    );
     drop(serving);
     drop_role(&database, &role).await;
 }
@@ -494,6 +416,16 @@ async fn assert_serve_grants_exactly(
         expected(grants),
         "the runtime role holds exactly the privileges the deployment requires"
     );
+    if grants.is_empty() {
+        assert_eq!(
+            acl_grantees(&database, &schema).await,
+            std::collections::BTreeSet::new(),
+            "a deployment that requires no privilege grants none"
+        );
+        drop(serving);
+        drop_role(&database, &role).await;
+        return;
+    }
     let schema_privileges = connect(&database)
         .await
         .query_one(
@@ -516,10 +448,6 @@ async fn assert_serve_grants_exactly(
     drop_role(&database, &role).await;
 }
 
-const EVERY_DEPLOYMENT: [(&str, &[&str]); 2] = [
-    ("adapter_journal_events", &["INSERT", "SELECT", "DELETE"]),
-    ("adapter_schema_migrations", &["SELECT"]),
-];
 const WRITE: [(&str, &[&str]); 2] = [
     (
         "adapter_idempotency_entries",
@@ -540,35 +468,30 @@ const RECOVERY: [(&str, &[&str]); 2] = [
 
 #[tokio::test]
 async fn serve_grants_exactly_the_required_privileges() {
-    // A read-only deployment: the journal and the migration ledger only.
+    // A read-only deployment that declares a database keeps no state in it,
+    // so its runtime role needs no table privilege.
     assert_serve_grants_exactly(
         &Served::govstack_project(),
         None,
         "tracker",
         "grants-read",
-        &EVERY_DEPLOYMENT,
+        &[],
     )
     .await;
 
-    // A synchronous write adds idempotent claims and response custody, and
+    // A synchronous write needs idempotent claims and response custody, and
     // no artifact fence.
-    let write: Vec<_> = EVERY_DEPLOYMENT.iter().chain(&WRITE).copied().collect();
     assert_serve_grants_exactly(
         &Served::example_project(),
         Some(&Served::example_profile()),
         "tracker",
         "grants-write",
-        &write,
+        &WRITE,
     )
     .await;
 
     // A resumable write adds the artifact fence and the resume bindings.
-    let resumable: Vec<_> = EVERY_DEPLOYMENT
-        .iter()
-        .chain(&WRITE)
-        .chain(&RECOVERY)
-        .copied()
-        .collect();
+    let resumable: Vec<_> = WRITE.iter().chain(&RECOVERY).copied().collect();
     let recovery_project = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/adapter/examples/facade-recovery");
     assert_serve_grants_exactly(
@@ -821,7 +744,7 @@ async fn a_migration_role_that_does_not_own_the_tables_fails_startup_and_grants_
 
     let stderr = SplitRoles::spawn(&upstream.url(""), &migration_url, &runtime_url).refusal();
     assert!(
-        stderr.contains("INSERT, SELECT, DELETE on adapter_journal_events"),
+        stderr.contains("on adapter_idempotency_entries"),
         "{stderr}"
     );
     assert!(
@@ -837,9 +760,9 @@ async fn a_migration_role_that_does_not_own_the_tables_fails_startup_and_grants_
     drop_role(&database, &role).await;
 }
 
-/// The migration role owns the journal tables but not the idempotency ones, so
-/// the grants on the first succeed and the check on the second fails: nothing
-/// stays granted.
+/// The migration role owns the idempotency entries but not the resume table,
+/// so the grant on the first succeeds and the check on the second fails:
+/// nothing stays granted.
 #[tokio::test]
 async fn a_migration_role_that_owns_only_some_tables_grants_nothing() {
     let upstream = UpstreamDouble::start();
@@ -854,8 +777,8 @@ async fn a_migration_role_that_owns_only_some_tables_grants_nothing() {
         &format!(
             "GRANT USAGE, CREATE ON SCHEMA {schema} TO {migrator}; \
              GRANT ALL ON ALL TABLES IN SCHEMA {schema} TO {migrator}; \
-             ALTER TABLE {schema}.adapter_journal_events OWNER TO {migrator}; \
-             ALTER TABLE {schema}.adapter_schema_migrations OWNER TO {migrator};"
+             ALTER TABLE {schema}.adapter_idempotency_entries OWNER TO {migrator}; \
+             ALTER TABLE {schema}.adapter_idempotency_schema_migrations OWNER TO {migrator};"
         ),
     )
     .await;
@@ -872,7 +795,7 @@ async fn a_migration_role_that_owns_only_some_tables_grants_nothing() {
     )
     .refusal();
     assert!(
-        stderr.contains("on adapter_idempotency_entries"),
+        stderr.contains("on adapter_idempotency_resumes"),
         "{stderr}"
     );
     assert!(
@@ -1044,7 +967,7 @@ async fn single_role_serve_issues_no_grant() {
     // Positive control: the trigger does see a grant the same role issues.
     execute(
         &single_url,
-        "GRANT SELECT ON adapter_schema_migrations TO PUBLIC;",
+        "GRANT SELECT ON adapter_idempotency_schema_migrations TO PUBLIC;",
     )
     .await;
     assert_eq!(grants_by_role().await, 1, "the grant log records a grant");
@@ -1643,9 +1566,6 @@ async fn g2p_denial_and_failed_access_rows_record_the_verified_context() {
                 assert_empty_table(&client, table).await;
             }
         }
-        if matches!(host, PaymentHost::BesideFacade) {
-            assert_empty_table(&client, "adapter_journal_events").await;
-        }
     }
 }
 
@@ -2003,30 +1923,6 @@ async fn payment_grants_commit_with_the_facade_grants_or_not_at_all() {
     drop_role(&database, &role).await;
 }
 
-#[tokio::test]
-async fn served_journal_rows_include_the_declared_posture() {
-    let upstream = UpstreamDouble::start();
-    let url = upstream.url("");
-    for (served, expected) in [
-        (Served::start(&url).await, "production"),
-        (Served::start_development(&url).await, "development"),
-    ] {
-        let token = served.token("other.scope");
-        let (status, _, _) = served.request("GET", "/v1/records/person", Some(&token), &[], b"");
-        assert_ne!(status, 500);
-        let rows = connect(&served.database)
-            .await
-            .query("SELECT posture FROM adapter_journal_events", &[])
-            .await
-            .expect("read the posture of each journal event");
-        assert!(
-            !rows.is_empty(),
-            "the exchange writes journal rows: HTTP {status}"
-        );
-        assert!(rows.iter().all(|row| row.get::<_, &str>(0) == expected));
-    }
-}
-
 async fn served_get(port: u16, path: &str, bearer: Option<&str>) -> (u16, serde_json::Value) {
     let (status, _, body) = served_request(port, "GET", path, bearer).await;
     (status, serde_json::from_str(&body).unwrap())
@@ -2103,7 +1999,7 @@ async fn payments_only_probes_follow_the_payment_store() {
 }
 
 #[tokio::test]
-async fn combined_probes_follow_the_journal_and_configured_payment_store() {
+async fn combined_probes_follow_the_configured_payment_store() {
     assert_payment_probes(PaymentHost::BesideFacade).await;
 }
 
@@ -2199,74 +2095,6 @@ async fn assert_payment_probes(host: PaymentHost) {
         &format!("GRANT INSERT ON TABLE adapter_payment_events TO {role}"),
     )
     .await;
-
-    if matches!(host, PaymentHost::BesideFacade) {
-        execute(
-            &database,
-            &format!("REVOKE SELECT ON adapter_journal_events FROM {role}"),
-        )
-        .await;
-        assert_json(probe("GET", READY_PATH).await, 503, NOT_READY);
-        execute(
-            &database,
-            &format!("GRANT SELECT ON adapter_journal_events TO {role}"),
-        )
-        .await;
-    }
-    assert_json(probe("GET", READY_PATH).await, 200, READY);
-
-    if matches!(host, PaymentHost::BesideFacade) {
-        let holder = connect(&database).await;
-        holder
-            .batch_execute("BEGIN; LOCK TABLE adapter_schema_migrations IN ACCESS EXCLUSIVE MODE")
-            .await
-            .expect("hold the journal migration table for ordinary maintenance");
-        let holder_pid: i32 = holder
-            .query_one("SELECT pg_backend_pid()", &[])
-            .await
-            .unwrap()
-            .get(0);
-        let observer = connect(&database).await;
-        let observe_wait = async {
-            tokio::time::timeout(Duration::from_secs(3), async {
-                loop {
-                    if let Some(row) = observer
-                        .query_opt(
-                            "SELECT pid FROM pg_stat_activity
-                             WHERE usename = $1 AND $2 = ANY(pg_blocking_pids(pid))",
-                            &[&role, &holder_pid],
-                        )
-                        .await
-                        .expect("observe the runtime role waiting on maintenance")
-                    {
-                        return row.get::<_, i32>(0);
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("the readiness read reached PostgreSQL")
-        };
-        let started = Instant::now();
-        let (response, probe_pid) = tokio::join!(probe("GET", READY_PATH), observe_wait);
-        assert!(started.elapsed() < Duration::from_secs(3));
-        assert_json(response, 503, NOT_READY);
-        let clean = observer
-            .query_one(
-                "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity
-                 WHERE pid = $1 AND (state <> 'idle' OR xact_start IS NOT NULL))",
-                &[&probe_pid],
-            )
-            .await
-            .unwrap()
-            .get::<_, bool>(0);
-        holder.batch_execute("ROLLBACK").await.unwrap();
-        assert!(
-            clean,
-            "the readiness response must leave no running read or open transaction"
-        );
-        assert_json(probe("GET", READY_PATH).await, 200, READY);
-    }
 
     let missing = format!(
         "/v1/payments/cash-transfers/disbursements/{}",

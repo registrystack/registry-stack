@@ -84,6 +84,10 @@ async fn provision_then_serve_with_split_roles() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     };
     secret("cursor-key", CURSOR_KEY);
+    secret("audit-key", "synthetic-audit-hash-key-0123456789abcdef");
+    let audit_directory = directory.path().join("audit");
+    std::fs::create_dir(&audit_directory).unwrap();
+    std::fs::set_permissions(&audit_directory, std::fs::Permissions::from_mode(0o700)).unwrap();
     secret("upstream-user", "upstream-user");
     secret("upstream-password", "upstream-password");
     // The runtime verifies tokens against a static key set, so it starts
@@ -137,12 +141,14 @@ oidc:
 allowedPrivateCidrs:
   - 192.168.0.0/16
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:file/audit-key
+  path: {audit}
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:file/cursor-key
 ",
             secrets = secrets.display(),
+            audit = audit_directory.join("audit.jsonl").display(),
         ),
     )
     .unwrap();
@@ -250,13 +256,16 @@ cursorKeyRef: secret:file/cursor-key
         connect_verified(&url(&runtime_role, &runtime_password, &database), &ca, None).await;
     let granted = runtime_session
         .query_one(
-            "SELECT has_table_privilege(current_user, 'adapter_journal_events', 'INSERT'), \
+            "SELECT has_table_privilege(current_user, 'adapter_idempotency_entries', 'INSERT'), \
                     has_table_privilege(current_user, 'adapter_idempotency_schema_migrations', 'SELECT')",
             &[],
         )
         .await
         .unwrap();
-    assert!(granted.get::<_, bool>(0), "the journal is writable");
+    assert!(
+        granted.get::<_, bool>(0),
+        "the idempotency custody is writable"
+    );
     assert!(
         !granted.get::<_, bool>(1),
         "the idempotency migration ledger is not readable"

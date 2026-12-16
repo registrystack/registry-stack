@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Live HTTP proof for the unauthenticated `/health` and `/ready` probes of
-//! the facade listener. Every test uses the real Adapter binary and a real
-//! PostgreSQL journal. Absence of the database URL fails; it never turns
+//! the facade listener. Every test uses the real Adapter binary, its audit
+//! file and real PostgreSQL custody. Absence of the database URL fails; it never turns
 //! this boundary into a skipped test.
 #![cfg(feature = "postgres-test")]
 
@@ -148,23 +148,26 @@ async fn probes_answer_identically_under_three_projects_with_and_without_authori
 }
 
 #[tokio::test]
-async fn a_journal_that_is_not_ready_answers_the_constant_503_without_database_text() {
+async fn a_store_or_audit_journal_that_is_not_ready_answers_the_constant_503_without_cause_text() {
     let upstream = UpstreamDouble::start();
     let served = Served::start(&upstream.url("")).await;
     assert_probe(&raw(&served, "GET", READY_PATH, None), 200, READY_BODY);
 
     served
         .execute_sql(
-            "DELETE FROM adapter_schema_migrations \
-             WHERE version = (SELECT max(version) FROM adapter_schema_migrations)",
+            "ALTER TABLE adapter_idempotency_resumes RENAME TO adapter_idempotency_resumes_moved",
         )
         .await;
     let drift = raw(&served, "GET", READY_PATH, None);
     assert_probe(&drift, 503, NOT_READY_BODY);
 
     served
-        .execute_sql("DROP TABLE adapter_schema_migrations")
+        .execute_sql(
+            "ALTER TABLE adapter_idempotency_resumes_moved RENAME TO adapter_idempotency_resumes",
+        )
         .await;
+    assert_probe(&raw(&served, "GET", READY_PATH, None), 200, READY_BODY);
+    served.break_audit();
     let missing = raw(&served, "GET", READY_PATH, Some("Bearer anything"));
     assert_probe(&missing, 503, NOT_READY_BODY);
     assert_eq!(drift, missing, "the refusal does not carry the cause");
@@ -181,7 +184,7 @@ async fn a_journal_that_is_not_ready_answers_the_constant_503_without_database_t
 }
 
 #[tokio::test]
-async fn probes_append_no_journal_row() {
+async fn probes_append_no_audit_entry() {
     let upstream = UpstreamDouble::start();
     let served = Served::start(&upstream.url("")).await;
     let before = served.journal_kinds().await;
@@ -191,7 +194,9 @@ async fn probes_append_no_journal_row() {
         }
     }
     served
-        .execute_sql("DROP TABLE adapter_schema_migrations")
+        .execute_sql(
+            "ALTER TABLE adapter_idempotency_resumes RENAME TO adapter_idempotency_resumes_moved",
+        )
         .await;
     assert_eq!(raw(&served, "GET", READY_PATH, None).status, 503);
     assert_eq!(

@@ -349,8 +349,8 @@ EVIDENCE: dict[str, list[str]] = {
         "facade:tests/camel_direct.rs:the_targets_own_clauses_handle_the_target_first",
     ],
     "Event Notifier": [
-        "facade:tests/postgres_journal.rs:the_journal_refuses_unknown_kinds_and_oversized_details",
-        "facade:tests/postgres_journal.rs:append_stamps_occurred_at_from_the_runtime_clock",
+        "facade:tests/read_only_audit_served.rs:a_read_only_project_answers_without_a_database_and_pairs_its_audit_entries",
+        "facade:tests/read_only_audit_served.rs:an_unwritable_audit_destination_refuses_the_call_before_any_source_io",
         "facade:tests/records_get_served.rs:a_verified_caller_refused_by_scope_or_record_type_is_journaled_without_values",
         "facade:tests/records_get_served.rs:every_401_path_leaves_a_value_free_log_line",
     ],

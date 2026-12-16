@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- BREAKING: The facade writes its audit journal through the platform audit
+  writer, as the Base Registry Engine does, and no longer keeps it in
+  PostgreSQL. The runtime `audit` block takes the shared members:
+  `hashKeyRef` (required), `destination` (`file`, the default, or `stdout`),
+  `path` (required with `file`), `rotateBytes` and `retentionDays`.
+  Each exchange writes a durable request entry before any source I/O and a
+  response entry when it answers. Callers appear as keyed `hmac-sha256:`
+  references, never a subject.
+  See [Audit and data minimisation](../../docs/site/src/content/docs/configure/adapter.mdx#audit-and-data-minimisation).
+- BREAKING: A write commits its stored response in PostgreSQL before its final
+  audit entry, so the two are no longer one transaction. A crash or audit
+  failure between them answers the caller with an error and leaves the
+  exchange `unfinished` in the journal. A retry with the same key replays the
+  committed response without a fresh send.
+- PostgreSQL is required only for state. A facade that serves only reads runs
+  without a `database` block, and `adapterctl provision` reports that it has
+  nothing to provision. A facade that serves a write, or hosts payments,
+  refuses to start without one and names why.
+- Migration: add `audit.hashKeyRef` and `audit.path` (or
+  `audit.destination: stdout`) to each runtime file. A `retentionDays` value
+  now sets how long a rotated audit file is kept. Remove the `database` block
+  from a read-only facade if you want it to run without PostgreSQL. The
+  runtime role needs no journal grant. New databases no longer get the
+  `adapter_journal_events` and `adapter_schema_migrations` tables. In an
+  existing database the Adapter leaves them untouched: export
+  `adapter_journal_events` if you must keep its history, then drop both
+  tables yourself. The `adapter_retention_sweep_failures_total` metric no
+  longer has a `journal` store.
+
 ## 0.60.0
 
 - Remove `Registry-Acting-For` and `Registry-Acting-For-Actor` from direct

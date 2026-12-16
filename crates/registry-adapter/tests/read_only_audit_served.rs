@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A deployment that serves only reads keeps no state: it starts with no
+//! `database` block and audits each exchange through the platform audit
+//! writer, a `request` entry before the source is called and a `response`
+//! entry with the outcome. An audit destination that cannot be written
+//! refuses the call before any source I/O. A deployment that serves a write
+//! without a `database` block is refused at startup. None of these needs
+//! PostgreSQL.
+
+#[allow(dead_code)]
+#[path = "support/served/mod.rs"]
+mod served_harness;
+
+use serde_json::{json, Value};
+use served_harness::upstream::{Response, UpstreamDouble};
+use served_harness::{Served, SUBJECT};
+use std::path::{Path, PathBuf};
+
+const RETRIEVE: &str =
+    "/govstack/registries/v1/collections/birth-registrations/records/EVT-SYNTHETIC-001";
+const SOURCE_CANARY: &str = "SOURCE-UNRELATED-CANARY";
+
+fn opencrvs_project() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/examples/opencrvs-consultation")
+}
+
+fn opencrvs_pack() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/adapter/packs/opencrvs-events/pack.yaml")
+}
+
+fn oauth(upstream: &UpstreamDouble) -> String {
+    format!(
+        r#"      type: oauth2-client-credentials
+      tokenEndpoint: {}
+      clientIdRef: secret:env/TEST_UPSTREAM_USERNAME
+      clientSecretRef: secret:env/TEST_UPSTREAM_PASSWORD
+      scope: recordsearch
+      credentialPlacement: form-body
+      maximumCacheSeconds: 300
+      assumedLifetimeSeconds: 600
+"#,
+        upstream.url("/oauth/token")
+    )
+}
+
+fn source_answer() -> Vec<Response> {
+    let source = json!({
+        "total": 1,
+        "results": [{
+            "id": "00000000-0000-4000-8000-000000000001",
+            "trackingId": "EVT-SYNTHETIC-001",
+            "type": "birth",
+            "status": "REGISTERED",
+            "dateOfEvent": "2015-04-01",
+            "declaration": {"unrelated.field": SOURCE_CANARY}
+        }]
+    });
+    vec![
+        Response::json(
+            200,
+            r#"{"access_token":"synthetic-opencrvs-token","token_type":"Bearer","expires_in":300}"#,
+        ),
+        Response::json(200, &source.to_string()),
+    ]
+}
+
+#[tokio::test]
+async fn a_read_only_project_answers_without_a_database_and_pairs_its_audit_entries() {
+    let upstream = UpstreamDouble::start();
+    upstream.respond_with(source_answer());
+    let served = Served::start_without_database(
+        &upstream.url(""),
+        &opencrvs_project(),
+        &opencrvs_pack(),
+        "events",
+        &oauth(&upstream),
+    )
+    .await;
+    assert!(served.database.is_empty(), "no database was configured");
+    let token = served.token("records.read");
+
+    let (status, _, retrieved) = served.get(RETRIEVE, Some(&token));
+    assert_eq!(status, 200, "{retrieved}\n{}", served.stderr_text());
+    assert_eq!(retrieved["recordId"], "EVT-SYNTHETIC-001");
+
+    let entries = served.audit_entries();
+    assert_eq!(
+        entries.len(),
+        2,
+        "one request and one response: {entries:#?}"
+    );
+    let (request, response) = (&entries[0], &entries[1]);
+    assert_eq!(request["phase"], "request");
+    assert_eq!(response["phase"], "response");
+    assert_eq!(request["correlation"], response["correlation"]);
+    assert_eq!(request["schema"], "adapter-audit/v1");
+    assert_eq!(request["posture"], "production");
+    assert_eq!(request["record"]["events"][0]["kind"], "exchangeCreated");
+    assert_eq!(
+        request["record"]["operation"],
+        response["record"]["operation"]
+    );
+    assert_eq!(response["record"]["outcome"], "completed");
+
+    // The response entry carries what an auditor reads per exchange: the
+    // send with its endpoint, method, path template, status, duration, size
+    // and digest, and the terminal event.
+    let kinds: Vec<&str> = response["record"]["events"]
+        .as_array()
+        .expect("the response events")
+        .iter()
+        .map(|event| event["kind"].as_str().expect("a kind"))
+        .collect();
+    assert!(kinds.contains(&"exchangeSending"), "{kinds:?}");
+    assert!(kinds.contains(&"exchangeSent"), "{kinds:?}");
+    assert_eq!(kinds.last(), Some(&"exchangeCompleted"), "{kinds:?}");
+    let event = |kind: &str| {
+        response["record"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["kind"] == kind)
+            .cloned()
+            .unwrap_or_else(|| panic!("a {kind} event"))
+    };
+    let sending = event("exchangeSending");
+    assert_eq!(sending["detail"]["endpoint"], "events", "{sending}");
+    assert!(sending["detail"].get("method").is_some(), "{sending}");
+    let sent = event("exchangeSent");
+    assert_eq!(sent["detail"]["status"], 200, "{sent}");
+    assert!(sent["detail"].get("durationMs").is_some(), "{sent}");
+    assert!(
+        sent.get("at").is_some(),
+        "every event carries its instant: {sent}"
+    );
+
+    // The caller is a keyed reference, and no value reaches the journal.
+    let caller = request["record"]["callerRef"].as_str().expect("a caller");
+    assert!(caller.starts_with("hmac-sha256:"), "{caller}");
+    let text = served.journal_text().await;
+    for value in [
+        SUBJECT,
+        SOURCE_CANARY,
+        "EVT-SYNTHETIC-001",
+        "synthetic-opencrvs-token",
+        &token,
+    ] {
+        assert!(
+            !text.contains(value),
+            "the audit journal holds {value}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unwritable_audit_destination_refuses_the_call_before_any_source_io() {
+    let upstream = UpstreamDouble::start();
+    upstream.respond_with(source_answer());
+    let served = Served::start_without_database_auditing_to_closed_stdout(
+        &upstream.url(""),
+        &opencrvs_project(),
+        &opencrvs_pack(),
+        "events",
+        &oauth(&upstream),
+    )
+    .await;
+    let token = served.token("records.read");
+
+    let (status, _, body) = served.get(RETRIEVE, Some(&token));
+    assert_eq!(status, 500, "{body}\n{}", served.stderr_text());
+    assert!(
+        upstream.requests().is_empty(),
+        "no token request and no source read: {:?}",
+        upstream.requests()
+    );
+    let (status, _, _) = served.get(RETRIEVE, Some(&token));
+    assert_eq!(status, 500, "the stopped writer refuses every later call");
+    assert!(upstream.requests().is_empty());
+    let (status, _, ready) = served.get(registry_platform_httputil::probe::READY_PATH, None);
+    assert_eq!(status, 503, "{ready}");
+}
+
+#[tokio::test]
+async fn a_project_that_serves_a_write_without_a_database_is_refused_at_startup() {
+    let upstream = UpstreamDouble::start();
+    let stderr =
+        Served::refusal_without_database(&upstream.url(""), &Served::example_project()).await;
+    assert!(
+        stderr.contains("database is required"),
+        "the refusal names the missing database: {stderr}"
+    );
+    assert!(stderr.contains("write"), "the refusal names why: {stderr}");
+    assert!(upstream.requests().is_empty());
+}
+
+#[test]
+fn the_audit_reader_flattens_events() {
+    let directory = tempfile::tempdir().expect("scratch");
+    let path = directory.path().join("audit.jsonl");
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n{}\n",
+            json!({"phase": "request", "record": {"events": [{"kind": "exchangeCreated"}]}}),
+            json!({"phase": "response", "record": {"events": [{"kind": "exchangeCompleted"}]}})
+        ),
+    )
+    .expect("write");
+    let entries: Vec<Value> = served_harness::audit_entries(&path);
+    assert_eq!(entries.len(), 2);
+}

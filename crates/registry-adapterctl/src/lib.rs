@@ -338,13 +338,26 @@ fn provision(
             |path| job_provision::load(path, declared),
         )
     } else {
+        let loaded = match provision::load(&args.runtime_config, declared) {
+            Ok(None) => {
+                return registry_platform_provision::report_nothing_to_provision(
+                    "adapter",
+                    provision::NOTHING_TO_PROVISION,
+                    registry_platform_buildinfo::DISPLAY_VERSION,
+                    shared,
+                    declared,
+                );
+            }
+            Ok(Some(input)) => Ok(input),
+            Err(diagnostics) => Err(diagnostics),
+        };
         registry_platform_provision::run_provision(
             tool,
             registry_platform_buildinfo::DISPLAY_VERSION,
             args,
             shared,
             declared,
-            |path| provision::load(path, declared),
+            |_| loaded,
         )
     }
 }

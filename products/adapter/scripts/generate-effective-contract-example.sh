@@ -54,7 +54,8 @@ oidc:
       allowedClients: [adapter-example-client]
 allowedPrivateCidrs: [192.168.0.0/16]
 audit:
-  retentionDays: 90
+  hashKeyRef: secret:env/ADAPTER_EXAMPLE_AUDIT_KEY
+  destination: stdout
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/ADAPTER_EXAMPLE_CURSOR_KEY

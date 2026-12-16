@@ -4943,8 +4943,8 @@ formats:
     example: products/adapter/examples/dhis2-tracker/runtime.example.yaml
     conformance:
       requiredText: /listener/bind
-      optionalText: none
-      integer: /audit/retentionDays
+      optionalText: /audit/path
+      integer: /idempotency/responseRetentionSeconds
       boolean: none
     securityMembers:
       - pointer: /listener/bind
@@ -4987,6 +4987,8 @@ formats:
         whenOmitted: closed
       - pointer: /allowedPrivateCidrs
         whenOmitted: closed
+      - pointer: /audit/hashKeyRef
+        whenOmitted: refused
     restrictingMembers: [/allowedPrivateCidrs, /oidc/issuers/*/audience, /oidc/issuers/*/issuer, /oidc/issuers/*/allowedClients]
 
   - id: adapter/payment-provider-fixture

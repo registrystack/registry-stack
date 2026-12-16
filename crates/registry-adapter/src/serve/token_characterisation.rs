@@ -89,7 +89,7 @@ fn runtime_for(
         },
         "oidc": {"issuers": {"primary": issuer}},
         "allowedPrivateCidrs": ["10.0.0.0/8"],
-        "audit": {"retentionDays": 90}
+        "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
     });
     let path = home.join("runtime.json");
     std::fs::write(&path, runtime.to_string()).expect("adapter runtime file");

@@ -38,7 +38,10 @@ allowedPrivateCidrs:
   # refused unless their range is listed here.
   - 10.0.0.0/8
 audit:
-  retentionDays: 90
+  # The audit journal: the key its keyed caller references use and the
+  # owner-only directory the durable, rotated JSON Lines file lives in.
+  hashKeyRef: secret:env/ADAPTER_AUDIT_HASH_KEY
+  path: /var/lib/registry-adapter/audit/audit.jsonl
 idempotency:
   # How long the facade keeps a write's exact response and its resume
   # checkpoint. Keep it no longer than the provider's documented
