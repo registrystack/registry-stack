@@ -265,6 +265,9 @@ class DraftNotesTests(unittest.TestCase):
                     self.assertEqual(second.returncode, 0, second.stderr)
                     self.assertEqual(body, second.stdout)
 
+                    # The draft names the section `validate` resolves breaking notes under.
+                    self.assertIn("\n## Compatibility and upgrade\n\nTODO (release author):", body)
+                    self.assertNotIn("Compatibility and migration", body)
                     todo_index = body.index("TODO (release author):")
                     docs_index = body.index("[Release documentation](https://docs.registrystack.org/v/0.60.0/)")
                     compat_block = body[todo_index:docs_index]
