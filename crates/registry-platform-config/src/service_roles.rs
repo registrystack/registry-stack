@@ -109,6 +109,8 @@ struct ServiceRoleEnvelope {
     _functions: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "connections")]
     _connections: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "store")]
+    _store: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "session")]
     _session: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "roles")]
