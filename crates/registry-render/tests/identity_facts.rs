@@ -113,7 +113,7 @@ fn a_call_context_verifier_whose_keys_are_not_here_is_stated_as_not_compared() {
     );
     let facts = std::fs::read_to_string(&output).unwrap();
     assert!(
-        facts.ends_with("callContext:\n  issuerKeys: not-compared\n"),
+        facts.ends_with("callContext:\n  type: not-compared\n"),
         "{facts}"
     );
     assert!(!facts.contains("secret:"), "{facts}");

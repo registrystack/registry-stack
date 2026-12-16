@@ -354,7 +354,7 @@ pub struct IdentityFacts {
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
-    schemars(!remote, tag = "issuerKeys")
+    schemars(!remote, tag = "type")
 )]
 pub enum CallContextFacts {
     /// Every issuer key set was read where the facts were written, and none
@@ -376,17 +376,17 @@ pub enum CallContextFacts {
     },
 }
 
-registry_platform_yaml::tagged_union!(CallContextFacts, tag = "issuerKeys");
+registry_platform_yaml::tagged_union!(CallContextFacts);
 
 impl Serialize for CallContextFacts {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(None)?;
         match self {
-            Self::ComparedClean {} => map.serialize_entry("issuerKeys", "compared-clean")?,
-            Self::NotCompared {} => map.serialize_entry("issuerKeys", "not-compared")?,
+            Self::ComparedClean {} => map.serialize_entry("type", "compared-clean")?,
+            Self::NotCompared {} => map.serialize_entry("type", "not-compared")?,
             Self::Reused { issuer_id, kid } => {
-                map.serialize_entry("issuerKeys", "reused")?;
+                map.serialize_entry("type", "reused")?;
                 map.serialize_entry("issuerId", issuer_id)?;
                 if let Some(kid) = kid {
                     map.serialize_entry("kid", kid)?;

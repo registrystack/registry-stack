@@ -144,8 +144,8 @@ The launcher merges the facts and uses your deployment file to generate the issu
   `identity.session.call-context-verifier-missing`: configure `authentication.callContext` in the
   product, then regenerate its facts. A reached module whose product and audience no facts file
   states is refused with the same code, naming the module: supply that product's facts. A module
-  Session cannot resolve is left to Session's own checks. Facts with
-  `issuerKeys: reused` are refused with `identity.session.call-context-key-reused`, naming the
+  Session cannot resolve is left to Session's own checks. Facts whose `callContext` has
+  `type: reused` are refused with `identity.session.call-context-key-reused`, naming the
   product, the issuer entry and, when the facts carry one, the key id: give Session a call context
   key of its own, then regenerate the product's facts. The facts writer compares keys by
   thumbprint, so a copy under another file name is found, and the facts carry only the result,

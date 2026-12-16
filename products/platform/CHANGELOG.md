@@ -88,7 +88,7 @@
   `authentication.callContext` in the product, then regenerate its facts.
   A reached module whose product and audience no facts file states is
   refused with the same code, naming the module: supply that product's
-  facts. Facts with `issuerKeys: reused` are refused with
+  facts. Facts whose `callContext` has `type: reused` are refused with
   `identity.session.call-context-key-reused`: give Session a call context
   key of its own, then regenerate the product's facts. The facts writer
   compares keys by thumbprint and records only the result. It reads only

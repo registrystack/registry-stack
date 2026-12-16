@@ -641,7 +641,7 @@ fn every_product_a_signed_function_reaches_states_a_call_context_verifier() {
         }),
     );
     // Only the public function reaches vehicles, whose facts state no verifier.
-    with_call_context(&mut case, "farmers", json!({"issuerKeys": "compared-clean"}));
+    with_call_context(&mut case, "farmers", json!({"type": "compared-clean"}));
     let report = refusal_report(case.run());
     let [missing] = report.diagnostics() else {
         panic!("{report}");
@@ -667,7 +667,7 @@ fn every_product_a_signed_function_reaches_states_a_call_context_verifier() {
 
     // Keys fetched at run time, or unreadable where the facts were written,
     // were not compared. That is no finding.
-    with_call_context(&mut case, "land", json!({"issuerKeys": "not-compared"}));
+    with_call_context(&mut case, "land", json!({"type": "not-compared"}));
     case.run().unwrap();
 
     // A product reached as the caller is judged the same way.
@@ -702,7 +702,7 @@ fn a_reused_call_context_key_is_refused_once_with_its_product_issuer_entry_and_k
     with_call_context(
         &mut case,
         "vehicles",
-        json!({"issuerKeys": "reused", "issuerId": "vehicle-office", "kid": "context-2026"}),
+        json!({"type": "reused", "issuerId": "vehicle-office", "kid": "context-2026"}),
     );
     let report = refusal_report(case.run());
     let [reused] = report.diagnostics() else {
@@ -727,7 +727,7 @@ fn a_reused_call_context_key_is_refused_once_with_its_product_issuer_entry_and_k
     with_call_context(
         &mut case,
         "vehicles",
-        json!({"issuerKeys": "reused", "issuerId": "vehicle-office"}),
+        json!({"type": "reused", "issuerId": "vehicle-office"}),
     );
     let report = refusal_report(case.run());
     let [reused] = report.diagnostics() else {
@@ -779,7 +779,7 @@ fn a_destination_in_the_shared_person_audience_resolves_to_its_own_product() {
 
     // The register in the person audience states a verifier, the reached
     // documents instance does not.
-    with_call_context(&mut case, "farmers", json!({"issuerKeys": "compared-clean"}));
+    with_call_context(&mut case, "farmers", json!({"type": "compared-clean"}));
     let report = refusal_report(case.run());
     let [missing] = report.diagnostics() else {
         panic!("{report}");
@@ -792,7 +792,7 @@ fn a_destination_in_the_shared_person_audience_resolves_to_its_own_product() {
     assert!(missing.message.contains("documents"), "{}", missing.message);
 
     case.facts.insert("farmers", farmers.to_string());
-    with_call_context(&mut case, "documents", json!({"issuerKeys": "compared-clean"}));
+    with_call_context(&mut case, "documents", json!({"type": "compared-clean"}));
     case.run().unwrap();
 }
 
