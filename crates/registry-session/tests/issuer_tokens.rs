@@ -27,7 +27,11 @@ async fn production_refuses_each_development_marked_token_at_sign_in() {
         let refused = harness.sign_in_attempt("/apply/", "citizen-a").await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{fault:?}");
         assert!(refused.set_cookie(SESSION_COOKIE).is_none(), "{fault:?}");
-        assert_eq!(harness.store.session_count(), 0, "{fault:?}");
+        assert_eq!(
+            harness.store.session_count().await.expect("store"),
+            0,
+            "{fault:?}"
+        );
         harness.issuer.wait_live_families(0).await;
     }
     harness.issuer.set_fault(None);
@@ -52,7 +56,11 @@ async fn production_ends_the_session_if_either_renewed_token_is_development_mark
             .await;
         assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{fault:?}");
         assert!(refused.header("authorization").is_none(), "{fault:?}");
-        assert_eq!(harness.store.session_count(), 0, "{fault:?}");
+        assert_eq!(
+            harness.store.session_count().await.expect("store"),
+            0,
+            "{fault:?}"
+        );
         harness.issuer.wait_live_families(0).await;
     }
 }
@@ -104,7 +112,11 @@ async fn every_bad_id_token_and_incomplete_response_is_refused_and_revoked() {
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{fault:?}");
         assert!(refused.set_cookie(SESSION_COOKIE).is_none(), "{fault:?}");
         assert!(refused.marked(), "{fault:?}");
-        assert_eq!(harness.store.session_count(), 0, "{fault:?}");
+        assert_eq!(
+            harness.store.session_count().await.expect("store"),
+            0,
+            "{fault:?}"
+        );
         harness.issuer.wait_live_families(0).await;
     }
     harness.issuer.set_fault(None);
@@ -180,7 +192,7 @@ async fn source_renewal_refuses_a_token_with_several_audiences() {
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
     assert_eq!(refused.header("authorization"), None);
     assert_eq!(harness.issuer.refresh_calls(), 1);
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     harness.issuer.wait_live_families(0).await;
 }
 
@@ -219,7 +231,7 @@ async fn a_renewal_that_returns_another_audience_ends_the_session_and_revokes_it
         .check("GET", "/api/registry/records", Some(&citizen.cookie))
         .await;
     tokio::time::timeout(Duration::from_secs(10), async {
-        while harness.store.session_count() != 0 {
+        while harness.store.session_count().await.expect("store") != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -260,7 +272,7 @@ async fn a_renewal_with_no_readable_audience_ends_the_session_and_revokes_its_to
         .check("GET", "/api/registry/records", Some(&citizen.cookie))
         .await;
     tokio::time::timeout(Duration::from_secs(10), async {
-        while harness.store.session_count() != 0 {
+        while harness.store.session_count().await.expect("store") != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -281,7 +293,7 @@ fn impatient() -> reqwest::Client {
 
 async fn until_no_session(harness: &Harness) {
     tokio::time::timeout(Duration::from_secs(10), async {
-        while harness.store.session_count() != 0 {
+        while harness.store.session_count().await.expect("store") != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -320,7 +332,7 @@ async fn a_sign_in_refusal_answers_and_ends_at_once_while_revocation_stalls() {
         .await
         .expect("the refusal does not wait for the issuer");
     assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     harness.issuer.release_revocations();
     harness.issuer.wait_live_families(0).await;
 }
@@ -340,7 +352,7 @@ async fn a_renewal_refusal_ends_the_session_at_once_while_revocation_stalls() {
         .await
         .expect("the check does not wait for the issuer");
     assert_eq!(answered.status(), reqwest::StatusCode::UNAUTHORIZED);
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     harness.issuer.release_revocations();
     harness.issuer.wait_live_families(0).await;
 }

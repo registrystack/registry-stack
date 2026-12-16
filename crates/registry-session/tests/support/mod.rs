@@ -1567,7 +1567,7 @@ impl Harness {
             writing.send(()).expect("sign-out is waiting");
             runtime.block_on(async {
                 tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                    while store.read(&key, false).is_some() {
+                    while store.read(&key, false).await.expect("store").is_some() {
                         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                     }
                 })

@@ -24,7 +24,8 @@ use crate::journal::{Action, Journal, Outcome};
 use crate::pages::{self, Failure};
 use crate::public::{html, rate_limited, App};
 use crate::store::{
-    random_token, tokens_match, AudienceGrant, PendingSignIn, Person, Session, SessionKey, Store,
+    random_token, tokens_match, AudienceGrant, Exhausted, PendingSignIn, Person, Session,
+    SessionKey, Store, StoreError,
 };
 use crate::wire::{problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE};
 
@@ -182,7 +183,9 @@ pub(crate) async fn start<G: Grants + Redeemer>(
     // walked away from: that sign-in ends here, and the refresh tokens of the
     // hops it finished are revoked.
     if let Some(abandoned) = BrowserCookie::SignIn.read(&app.config, &headers) {
-        app.store.abandon_sign_in(abandoned);
+        if app.store.abandon_sign_in(abandoned).await.is_err() {
+            return problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE);
+        }
     }
     let audiences: Vec<String> = app
         .config
@@ -204,33 +207,47 @@ pub(crate) async fn start<G: Grants + Redeemer>(
         secrets.nonce.clone(),
         secrets.verifier.to_string(),
     );
-    if app
+    match app
         .store
         .begin_sign_in(&secrets.cookie, pending, lifetime(&app))
-        .is_err()
+        .await
     {
-        return problem(ProblemKind::Busy, StatusCode::SERVICE_UNAVAILABLE);
+        Ok(Ok(())) => authorize_redirect(&app, &location, &secrets.cookie),
+        Ok(Err(Exhausted)) => problem(ProblemKind::Busy, StatusCode::SERVICE_UNAVAILABLE),
+        Err(StoreError::Unavailable) => {
+            problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE)
+        }
     }
-    authorize_redirect(&app, &location, &secrets.cookie)
 }
 
-/// A session just opened whose cookie has not reached the browser. It travels
-/// with the answer: dropping it unconsumed, because the request behind the
-/// answer is gone, removes the session and queues its refresh tokens. The
+/// A session just opened whose cookie has not reached the browser. It is
+/// created as the store takes the session and travels with the answer:
+/// dropping it unconsumed, because the request behind the answer is gone or a
+/// later step failed, removes the session and queues its refresh tokens. The
 /// receiver of the answer disarms it once it has built the response.
 struct OpenSession {
     store: Arc<Store>,
     journal: Arc<Journal>,
     cookie: String,
+    kind: String,
+    tokens: Vec<RefreshToken>,
     armed: bool,
 }
 
 impl OpenSession {
-    fn new(store: Arc<Store>, journal: Arc<Journal>, cookie: String) -> Self {
+    fn new(
+        store: Arc<Store>,
+        journal: Arc<Journal>,
+        cookie: String,
+        kind: String,
+        tokens: Vec<RefreshToken>,
+    ) -> Self {
         Self {
             store,
             journal,
             cookie,
+            kind,
+            tokens,
             armed: true,
         }
     }
@@ -247,17 +264,41 @@ impl Drop for OpenSession {
         if !self.armed {
             return;
         }
-        tracing::warn!("a sign-in finished after its request was given up on");
-        if let Some(session) = self.store.remove(&SessionKey::of_cookie(&self.cookie)) {
-            self.store.release(&session);
-            let journal = self.journal.clone();
-            tokio::spawn(async move {
-                journal
-                    .session_ended(session.issuer(), session.subject(), session.kind())
-                    .await;
-            });
-        }
+        tracing::warn!("a sign-in opened a session that was not delivered");
+        let store = self.store.clone();
+        let journal = self.journal.clone();
+        let key = SessionKey::of_cookie(&self.cookie);
+        let kind = std::mem::take(&mut self.kind);
+        let tokens = std::mem::take(&mut self.tokens);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            undelivered(&store, &kind, tokens);
+            return;
+        };
+        // One attempt: a session the store could not remove ends at its
+        // expiry, and its tokens are revoked from the copy held here.
+        runtime.spawn(async move {
+            match store.remove(&key).await {
+                Ok(Some(session)) => {
+                    store.release(&session);
+                    journal
+                        .session_ended(session.issuer(), session.subject(), session.kind())
+                        .await;
+                }
+                // Whatever removed it already queued its tokens.
+                Ok(None) => {}
+                Err(StoreError::Unavailable) => undelivered(&store, &kind, tokens),
+            }
+        });
     }
+}
+
+/// Queue the tokens of an undelivered session the store could not remove.
+fn undelivered(store: &Store, kind: &str, tokens: Vec<RefreshToken>) {
+    store.revoke_later(kind, tokens);
+    tracing::error!(
+        "an undelivered sign-in could not be removed from the store: its tokens are queued \
+         for revocation and its entry ends at its expiry"
+    );
 }
 
 /// What a callback decided.
@@ -409,9 +450,18 @@ async fn complete<G: Grants + Redeemer>(
 ) -> Step {
     // Taking the pending sign-in consumes it, so a replayed callback finds
     // nothing, whatever it carries.
-    let pending = BrowserCookie::SignIn
-        .read(&app.config, headers)
-        .and_then(|cookie| app.store.finish_sign_in(cookie));
+    let pending = match BrowserCookie::SignIn.read(&app.config, headers) {
+        Some(cookie) => match app.store.finish_sign_in(cookie).await {
+            Ok(pending) => pending,
+            Err(StoreError::Unavailable) => {
+                return Step::Failed {
+                    failure: Failure::Unavailable,
+                    return_to: None,
+                };
+            }
+        },
+        None => None,
+    };
     let Some(mut pending) = pending else {
         return Step::Failed {
             failure: Failure::Refused,
@@ -598,21 +648,25 @@ async fn next_hop<G: Grants + Redeemer>(
     let (kind, return_to) = (pending.kind.clone(), pending.return_to.clone());
     let subject = pending.person.as_ref().map(|person| person.subject.clone());
     let tokens = pending.refresh_tokens();
-    if app
+    let failure = match app
         .store
         .begin_sign_in(&secrets.cookie, pending, lifetime(app))
-        .is_err()
+        .await
     {
-        app.store.revoke_later(&kind, tokens);
-        audit_refusal(app, &kind, subject.as_deref()).await;
-        return Step::Failed {
-            failure: Failure::Busy,
-            return_to: Some(return_to),
-        };
-    }
-    Step::Next {
-        location,
-        flow_cookie: secrets.cookie,
+        Ok(Ok(())) => {
+            return Step::Next {
+                location,
+                flow_cookie: secrets.cookie,
+            };
+        }
+        Ok(Err(Exhausted)) => Failure::Busy,
+        Err(StoreError::Unavailable) => Failure::Unavailable,
+    };
+    app.store.revoke_later(&kind, tokens);
+    audit_refusal(app, &kind, subject.as_deref()).await;
+    Step::Failed {
+        failure,
+        return_to: Some(return_to),
     }
 }
 
@@ -681,34 +735,51 @@ async fn open_session<G: Grants + Redeemer>(
         };
     }
     let key = SessionKey::of_cookie(&cookie);
-    let Ok(replaced) = app.store.insert(&key, session) else {
-        app.store.revoke_later(&kind, tokens);
-        audit_refusal(app, &kind, Some(&person.subject)).await;
-        return Step::Failed {
-            failure: if external && app.store.now() >= deadline {
-                Failure::Refused
-            } else {
-                Failure::Busy
-            },
-            return_to: Some(return_to),
-        };
+    let failure = match app.store.insert(&key, session).await {
+        Ok(Ok(replaced)) => Ok(replaced),
+        Ok(Err(Exhausted)) if external && app.store.now() >= deadline => Err(Failure::Refused),
+        Ok(Err(Exhausted)) => Err(Failure::Busy),
+        Err(StoreError::Unavailable) => Err(Failure::Unavailable),
+    };
+    let replaced = match failure {
+        Ok(replaced) => replaced,
+        Err(failure) => {
+            app.store.revoke_later(&kind, tokens);
+            audit_refusal(app, &kind, Some(&person.subject)).await;
+            return Step::Failed {
+                failure,
+                return_to: Some(return_to),
+            };
+        }
+    };
+    // From here on, every exit that does not hand the cookie over drops the
+    // guard, which ends the session.
+    let session = OpenSession::new(app.store.clone(), app.journal.clone(), cookie, kind, tokens);
+    let failed = |failure| Step::Failed {
+        failure,
+        return_to: Some(return_to.clone()),
     };
     // The person's oldest sessions ended to make room, and the session this
     // browser held: their tokens go too.
     for ended in replaced.sessions() {
         end_audited(app, ended).await;
     }
-    if let Some(held) = previous.and_then(|held| app.store.remove(&SessionKey::of_cookie(held))) {
-        end_audited(app, &held).await;
+    if let Some(held) = previous {
+        match app.store.remove(&SessionKey::of_cookie(held)).await {
+            Ok(Some(held)) => end_audited(app, &held).await,
+            Ok(None) => {}
+            Err(StoreError::Unavailable) => return failed(Failure::Unavailable),
+        }
     }
-    if external && app.store.read(&key, false).is_none() {
-        return Step::Failed {
-            failure: Failure::Refused,
-            return_to: Some(return_to),
-        };
+    if external {
+        match app.store.read(&key, false).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return failed(Failure::Refused),
+            Err(StoreError::Unavailable) => return failed(Failure::Unavailable),
+        }
     }
     Step::Done {
-        session: OpenSession::new(app.store.clone(), app.journal.clone(), cookie),
+        session,
         return_to,
         max_age: if external {
             let remaining = deadline.saturating_duration_since(app.store.now());
@@ -739,6 +810,7 @@ pub(crate) mod tests {
     use crate::grants::{GrantError, Redeemed, Renewed};
     use crate::journal::Journal;
     use crate::public::router;
+    use crate::store::ChoiceStored;
 
     /// An issuer double for the production posture, whose plain-HTTP token
     /// endpoint the real client could not reach.
@@ -749,11 +821,16 @@ pub(crate) mod tests {
         /// Fills the pending store while a redemption is in flight, so the
         /// next hop finds it full.
         crowd: Option<Arc<Store>>,
+        /// Makes the next store call fail once the next redemption answers.
+        store_fails_next: std::sync::Mutex<Option<Arc<Store>>>,
     }
 
     impl Redeemer for Issuer {
         async fn redeem(&self, _redemption: &Redemption<'_>) -> Result<Redeemed, GrantError> {
             let count = self.redemptions.fetch_add(1, Ordering::SeqCst);
+            if let Some(store) = self.store_fails_next.lock().expect("store").take() {
+                store.fail_next();
+            }
             if let Some(store) = &self.crowd {
                 let crowded = PendingSignIn::new(
                     "citizen".to_owned(),
@@ -765,6 +842,8 @@ pub(crate) mod tests {
                 );
                 store
                     .begin_sign_in("crowd", crowded, Duration::from_secs(60))
+                    .await
+                    .expect("store")
                     .expect("room for the crowd");
             }
             Ok(Redeemed {
@@ -886,6 +965,7 @@ pub(crate) mod tests {
             redemptions: AtomicUsize::new(0),
             revoked: std::sync::Mutex::new(Vec::new()),
             crowd: crowd_the_store.then(|| store.clone()),
+            store_fails_next: std::sync::Mutex::new(None),
         });
         tokio::spawn(revoker.run(issuer.clone()));
         let app = Arc::new(App {
@@ -905,7 +985,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn send(router: &Router, request: Request<Body>) -> axum::response::Response {
+    pub(crate) async fn send(router: &Router, request: Request<Body>) -> axum::response::Response {
         router.clone().oneshot(request).await.expect("a response")
     }
 
@@ -918,14 +998,14 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn cookie_named(response: &axum::response::Response, name: &str) -> String {
+    pub(crate) fn cookie_named(response: &axum::response::Response, name: &str) -> String {
         set_cookies(response)
             .into_iter()
             .find(|cookie| cookie.starts_with(&format!("{name}=")))
             .unwrap_or_else(|| panic!("a {name} cookie"))
     }
 
-    fn pair(cookie: &str) -> String {
+    pub(crate) fn pair(cookie: &str) -> String {
         cookie.split(';').next().expect("a pair").to_owned()
     }
 
@@ -944,7 +1024,7 @@ pub(crate) mod tests {
             .expect("a state")
     }
 
-    fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
+    pub(crate) fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
         let mut request = Request::get(path);
         if let Some(cookie) = cookie {
             request = request.header(header::COOKIE, cookie);
@@ -1017,7 +1097,7 @@ pub(crate) mod tests {
         let audit = sink.text();
         assert!(audit.contains("\"action\":\"sign-in\""), "{audit}");
         assert!(audit.contains("refused"), "{audit}");
-        assert_eq!(store.session_count(), 0);
+        assert_eq!(store.session_count().await, Ok(0));
         // The first hop's refresh token reached the revocation queue.
         tokio::time::timeout(Duration::from_secs(5), async {
             while issuer.revoked.lock().expect("revoked").is_empty() {
@@ -1055,16 +1135,19 @@ pub(crate) mod tests {
         );
         let _ = store
             .insert(&SessionKey::of_cookie("cookie"), session)
+            .await
+            .expect("store")
             .expect("room");
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let step = Step::Done {
-            session: OpenSession::new(store.clone(), journal, "cookie".to_owned()),
+            session: guard(&store, journal, "refresh-x"),
             return_to: "/apply/".to_owned(),
             max_age: 60,
         };
         assert!(sender.send(step).is_ok(), "the receiver was still there");
         drop(receiver);
-        assert_eq!(store.session_count(), 0);
+        // The guard's cleanup runs on its own task: the tokens are queued
+        // once the session has gone from the store.
         tokio::time::timeout(Duration::from_secs(5), async {
             while issuer.revoked.lock().expect("revoked").is_empty() {
                 tokio::task::yield_now().await;
@@ -1072,7 +1155,206 @@ pub(crate) mod tests {
         })
         .await
         .expect("the session's token was revoked");
+        assert_eq!(store.session_count().await, Ok(0));
         assert_eq!(*issuer.revoked.lock().expect("revoked"), ["refresh-x"]);
+    }
+
+    /// The guard of the citizen session stored under `cookie`, holding a
+    /// copy of its refresh token `refresh`.
+    fn guard(store: &Arc<Store>, journal: Arc<Journal>, refresh: &str) -> OpenSession {
+        OpenSession::new(
+            store.clone(),
+            journal,
+            "cookie".to_owned(),
+            "citizen".to_owned(),
+            vec![RefreshToken::new(refresh).expect("token")],
+        )
+    }
+
+    /// Wait until the revocation queue has delivered `tokens` to the issuer.
+    async fn until_revoked(issuer: &Issuer, tokens: &[&str]) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while *issuer.revoked.lock().expect("revoked") != tokens {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "revoked {:?}, not {tokens:?}",
+                issuer.revoked.lock().expect("revoked")
+            )
+        });
+    }
+
+    fn citizen_session(subject: &str, refresh: Option<&str>) -> Session {
+        Session::new(
+            "citizen".to_owned(),
+            "https://id.example".to_owned(),
+            subject.to_owned(),
+            Map::new(),
+            refresh
+                .map(|refresh| AudienceGrant {
+                    audience: "urn:person".to_owned(),
+                    access_token: BearerToken::new("access-x").expect("token"),
+                    expires_at: Instant::now() + Duration::from_secs(300),
+                    issued_at: Instant::now(),
+                    refresh_token: Some(RefreshToken::new(refresh).expect("token")),
+                })
+                .into_iter()
+                .collect(),
+            Instant::now() + Duration::from_secs(3600),
+        )
+    }
+
+    /// The store cannot remove an undelivered session: the guard queues its
+    /// own copy of the tokens, writes no `session-ended` entry, and logs it.
+    /// The row ends at its expiry.
+    #[tokio::test]
+    async fn an_undelivered_sign_in_is_revoked_from_the_guard_when_the_store_fails() {
+        crate::check::tests::captured_logs();
+        let Fixture {
+            store,
+            issuer,
+            journal,
+            sink,
+            ..
+        } = production(false, false);
+        let _ = store
+            .insert(
+                &SessionKey::of_cookie("cookie"),
+                citizen_session("person-1", Some("refresh-x")),
+            )
+            .await
+            .expect("store")
+            .expect("room");
+        store.fail_next();
+        drop(guard(&store, journal, "refresh-x"));
+        until_revoked(&issuer, &["refresh-x"]).await;
+        assert_eq!(store.session_count().await, Ok(1), "the row stays");
+        assert!(!sink.text().contains("session-ended"), "{}", sink.text());
+        assert!(crate::check::tests::captured_logs().contains(
+            "an undelivered sign-in could not be removed from the store: its tokens are \
+             queued for revocation and its entry ends at its expiry"
+        ));
+    }
+
+    /// The store fails after it took the session: the sign-in fails, and the
+    /// guard created at the insert ends the session it could not deliver.
+    #[tokio::test]
+    async fn a_store_failure_after_the_insert_fails_the_sign_in_and_cleans_up() {
+        let Fixture {
+            router,
+            store,
+            sink,
+            issuer,
+            ..
+        } = production(false, false);
+        // The person already holds the most sessions a person may: the new
+        // one ends the oldest, and the browser presents the newest.
+        let mut newest = String::new();
+        for _ in 0..3 {
+            newest = random_token().expect("cookie");
+            let _ = store
+                .insert(
+                    &SessionKey::of_cookie(&newest),
+                    citizen_session("person-1", None),
+                )
+                .await
+                .expect("store")
+                .expect("room");
+        }
+        let started = send(&router, get("/session/sign-in?return=%2Fapply%2F", None)).await;
+        let flow = cookie_named(&started, crate::config::FLOW_COOKIE);
+        let state = state_of(&started);
+        // The sign-in entry is two writes, and the end of the oldest session
+        // is the next: the store fails from that point on, after the insert.
+        let (first, second) = (sink.clone(), store.clone());
+        sink.on_next_write(move || {
+            let after = first.clone();
+            first.on_next_write(move || {
+                after.on_next_write(move || {
+                    second.fail_next();
+                    Ok(())
+                });
+                Ok(())
+            });
+            Ok(())
+        });
+        let cookies = format!(
+            "{}; {}={newest}",
+            pair(&flow),
+            crate::config::SESSION_COOKIE
+        );
+        let failed = send(&router, get(&callback_path(&state), Some(&cookies))).await;
+        assert_eq!(
+            failed.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            sink.text()
+        );
+        assert!(
+            set_cookies(&failed)
+                .iter()
+                .all(|cookie| !cookie.starts_with(crate::config::SESSION_COOKIE)),
+            "no session cookie leaves"
+        );
+        let page = to_bytes(failed.into_body(), 64 * 1024).await.expect("page");
+        let page = String::from_utf8(page.to_vec()).expect("utf-8");
+        assert!(page.contains("sign-in-unavailable"), "{page}");
+        // The guard ends the new session: its token is revoked, its end
+        // audited, and the two sessions left are the person's older ones.
+        until_revoked(&issuer, &["refresh-0"]).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sink.text().matches("\"session-ended\"").count() < 4 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both ends are audited");
+        assert_eq!(store.session_count().await, Ok(2));
+        assert!(store
+            .read(&SessionKey::of_cookie(&newest), false)
+            .await
+            .expect("store")
+            .is_some());
+    }
+
+    /// A store failure while a sign-in carries tokens refuses it with the
+    /// failed page and a refused `sign-in` entry, and queues every token.
+    #[tokio::test]
+    async fn a_store_failure_at_the_next_hop_or_the_insert_refuses_the_sign_in() {
+        for (label, return_to) in [("next hop", "%2Fstaff%2F"), ("insert", "%2Fapply%2F")] {
+            let Fixture {
+                router,
+                store,
+                sink,
+                issuer,
+                ..
+            } = production(false, false);
+            let started = send(
+                &router,
+                get(&format!("/session/sign-in?return={return_to}"), None),
+            )
+            .await;
+            let flow = cookie_named(&started, crate::config::FLOW_COOKIE);
+            let state = state_of(&started);
+            *issuer.store_fails_next.lock().expect("store") = Some(store.clone());
+            let failed = send(&router, get(&callback_path(&state), Some(&pair(&flow)))).await;
+            assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE, "{label}");
+            assert!(failed.headers().get(header::LOCATION).is_none(), "{label}");
+            let page = to_bytes(failed.into_body(), 64 * 1024).await.expect("page");
+            let page = String::from_utf8(page.to_vec()).expect("utf-8");
+            assert!(page.contains("sign-in-unavailable"), "{label}: {page}");
+            let audit = sink.text();
+            assert!(audit.contains("\"action\":\"sign-in\""), "{label}: {audit}");
+            assert!(
+                audit.contains("\"outcome\":\"refused\""),
+                "{label}: {audit}"
+            );
+            until_revoked(&issuer, &["refresh-0"]).await;
+            assert_eq!(store.session_count().await, Ok(0), "{label}");
+        }
     }
 
     #[tokio::test]
@@ -1088,10 +1370,12 @@ pub(crate) mod tests {
         );
         let _ = store
             .insert(&SessionKey::of_cookie("cookie"), session)
+            .await
+            .expect("store")
             .expect("room");
-        let guard = OpenSession::new(store.clone(), journal, "cookie".to_owned());
+        let guard = guard(&store, journal, "refresh-x");
         assert_eq!(guard.disarm(), "cookie");
-        assert_eq!(store.session_count(), 1);
+        assert_eq!(store.session_count().await, Ok(1));
     }
 
     #[tokio::test]
@@ -1110,7 +1394,11 @@ pub(crate) mod tests {
             Vec::new(),
             Instant::now() + Duration::from_secs(3600),
         );
-        let _ = store.insert(&key, session).expect("room");
+        let _ = store
+            .insert(&key, session)
+            .await
+            .expect("store")
+            .expect("room");
 
         let get_me = || async {
             let response = send(&router, get("/session/me", Some(&cookie_header))).await;
@@ -1130,7 +1418,10 @@ pub(crate) mod tests {
             register: "urn:register:alpha".to_owned(),
             party: "11111111-1111-4111-8111-111111111111".to_owned(),
         };
-        assert!(store.set_acting_for(&key, Some(choice)));
+        assert_eq!(
+            store.set_acting_for(&key, None, choice).await,
+            Ok(ChoiceStored::Stored)
+        );
         let chosen = get_me().await;
         assert_eq!(chosen["signIn"], "citizen");
         assert_eq!(chosen["claims"], json!({ "sub": "citizen-a" }));
@@ -1142,7 +1433,10 @@ pub(crate) mod tests {
             })
         );
 
-        assert!(store.set_acting_for(&key, None));
+        assert!(matches!(
+            store.clear_acting_for(&key).await,
+            Ok(Some(Some(_)))
+        ));
         let cleared = get_me().await;
         assert_eq!(cleared["signIn"], "citizen");
         assert_eq!(cleared["claims"], json!({ "sub": "citizen-a" }));

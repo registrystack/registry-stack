@@ -47,7 +47,7 @@ async fn a_later_hop_whose_access_token_names_another_person_is_refused_and_ever
     let refused = harness.callback(&callback, Some(&flow)).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert!(refused.set_cookie(SESSION_COOKIE).is_none());
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     harness.issuer.wait_live_families(0).await;
 }
 
@@ -73,7 +73,11 @@ async fn a_renewal_for_another_person_ends_the_session_and_revokes_its_tokens() 
         assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{fault:?}");
         assert_eq!(refused.header("authorization"), None, "{fault:?}");
         assert_eq!(harness.issuer.refresh_calls(), 1, "{fault:?}");
-        assert_eq!(harness.store.session_count(), 0, "{fault:?}");
+        assert_eq!(
+            harness.store.session_count().await.expect("store"),
+            0,
+            "{fault:?}"
+        );
         harness.issuer.wait_live_families(0).await;
     }
 }

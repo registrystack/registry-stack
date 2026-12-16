@@ -28,7 +28,7 @@ use crate::grants::{Grants, Redeemer};
 use crate::journal::{Action, Journal, Outcome};
 use crate::pages;
 use crate::signin;
-use crate::store::{SessionKey, Store};
+use crate::store::{ChoiceStored, SessionKey, Store, StoreError};
 use crate::wire::{problem, ProblemKind};
 
 /// The one key of the global sign-in limit.
@@ -163,14 +163,20 @@ pub(crate) fn html(status: StatusCode, body: String) -> Response {
 /// `GET /session/me`: the session behind the cookie, without renewing it.
 async fn me<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>, headers: HeaderMap) -> Response {
     let cookie = BrowserCookie::Session.read(&app.config, &headers);
-    let found = cookie.map(SessionKey::of_cookie).and_then(|key| {
-        let live = app.store.read(&key, true)?;
-        Some((
+    let live = match cookie.map(SessionKey::of_cookie) {
+        Some(key) => match app.store.read(&key, true).await {
+            Ok(live) => live,
+            Err(StoreError::Unavailable) => return unavailable(),
+        },
+        None => None,
+    };
+    let found = live.map(|live| {
+        (
             live.kind,
             live.acting_for,
             live.claims,
             (live.issuer, live.subject),
-        ))
+        )
     });
     let Some((kind, acting_for, claims, (issuer, subject))) = found else {
         return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
@@ -242,7 +248,7 @@ fn reaches_breg_register(config: &RuntimeConfig, register: &str) -> bool {
 }
 
 /// Entry and live-session check shared by `PUT` and `DELETE /session/acting-for`.
-fn acting_for_session<G>(
+async fn acting_for_session<G>(
     app: &App<G>,
     headers: &HeaderMap,
 ) -> Result<SessionKey, (ProblemKind, StatusCode)> {
@@ -253,10 +259,18 @@ fn acting_for_session<G>(
         return Err((ProblemKind::Expired, StatusCode::UNAUTHORIZED));
     };
     let key = SessionKey::of_cookie(cookie);
-    if app.store.read(&key, true).is_none() {
-        return Err((ProblemKind::Expired, StatusCode::UNAUTHORIZED));
+    match app.store.read(&key, true).await {
+        Ok(Some(_)) => Ok(key),
+        Ok(None) => Err((ProblemKind::Expired, StatusCode::UNAUTHORIZED)),
+        Err(StoreError::Unavailable) => {
+            Err((ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE))
+        }
     }
-    Ok(key)
+}
+
+/// The answer when the session store cannot be reached.
+fn unavailable() -> Response {
+    problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE)
 }
 
 /// Wait for the per-session choice lock before spawning so a caller that gives
@@ -293,7 +307,7 @@ async fn set_acting_for<G: Grants + Redeemer>(
     body: Body,
     has_call_context_signer: bool,
 ) -> Response {
-    let key = match acting_for_session(&app, &headers) {
+    let key = match acting_for_session(&app, &headers).await {
         Ok(key) => key,
         Err((kind, status)) => return problem(kind, status),
     };
@@ -321,8 +335,10 @@ async fn apply_acting_for_set<G>(
     key: SessionKey,
     choice: ActingForContext,
 ) -> Response {
-    let Some(current) = app.store.read(&key, false) else {
-        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    let current = match app.store.read(&key, false).await {
+        Ok(Some(current)) => current,
+        Ok(None) => return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED),
+        Err(StoreError::Unavailable) => return unavailable(),
     };
     if current.acting_for.as_ref() == Some(&choice) {
         return StatusCode::NO_CONTENT.into_response();
@@ -341,24 +357,34 @@ async fn apply_acting_for_set<G>(
         tracing::error!("an acting-for change could not be audited");
         return problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE);
     }
-    if !app.store.set_acting_for(&key, Some(choice.clone())) {
-        if app
-            .journal
-            .record_acting_for_set_refused(
-                &current.kind,
-                &person,
-                &choice,
-                previous,
-                ProblemKind::Expired.suffix(),
-            )
-            .await
-            .is_err()
-        {
-            tracing::error!("a compensating acting-for refusal could not be audited");
-        }
-        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    // The choice is stored only over the one this change read and journaled
+    // as previous.
+    let refused = match app
+        .store
+        .set_acting_for(&key, previous, choice.clone())
+        .await
+    {
+        Ok(ChoiceStored::Stored) => return StatusCode::NO_CONTENT.into_response(),
+        Ok(ChoiceStored::Gone) => ProblemKind::Expired,
+        // Another change of this session went first.
+        Ok(ChoiceStored::Changed) => ProblemKind::Unavailable,
+        // The choice may have been stored and its acknowledgement lost: a
+        // refusal beside a stored choice would deny a party calls carry, so
+        // the entry written stands alone.
+        Err(StoreError::Unavailable) => return unavailable(),
+    };
+    if app
+        .journal
+        .record_acting_for_set_refused(&current.kind, &person, &choice, previous, refused.suffix())
+        .await
+        .is_err()
+    {
+        tracing::error!("a compensating acting-for refusal could not be audited");
     }
-    StatusCode::NO_CONTENT.into_response()
+    match refused {
+        ProblemKind::Expired => problem(refused, StatusCode::UNAUTHORIZED),
+        _ => unavailable(),
+    }
 }
 
 /// `DELETE /session/acting-for`: clear any party this session acts for.
@@ -366,7 +392,7 @@ async fn clear_acting_for<G: Grants + Redeemer>(
     State(app): State<Arc<App<G>>>,
     headers: HeaderMap,
 ) -> Response {
-    let key = match acting_for_session(&app, &headers) {
+    let key = match acting_for_session(&app, &headers).await {
         Ok(key) => key,
         Err((kind, status)) => return problem(kind, status),
     };
@@ -381,11 +407,17 @@ async fn clear_acting_for<G: Grants + Redeemer>(
 }
 
 async fn apply_acting_for_clear<G>(app: &App<G>, key: SessionKey) -> Response {
-    let Some(current) = app.store.read(&key, false) else {
-        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    let current = match app.store.read(&key, false).await {
+        Ok(Some(current)) => current,
+        Ok(None) => return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED),
+        Err(StoreError::Unavailable) => return unavailable(),
     };
-    let Some(removed) = app.store.clear_acting_for(&key) else {
-        return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED);
+    // A clear the store could not confirm writes no entry: as far as the
+    // service knows nothing was cleared, and a repeat is a no-op.
+    let removed = match app.store.clear_acting_for(&key).await {
+        Ok(Some(removed)) => removed,
+        Ok(None) => return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED),
+        Err(StoreError::Unavailable) => return unavailable(),
     };
     if let Some(removed) = removed {
         let person = app
@@ -433,9 +465,15 @@ async fn sign_out<G: Grants + Redeemer>(
     if !same_origin(&headers, &app.config.origin()) {
         return problem(ProblemKind::Refused, StatusCode::FORBIDDEN);
     }
-    let ended = BrowserCookie::Session
-        .read(&app.config, &headers)
-        .and_then(|cookie| app.store.remove(&SessionKey::of_cookie(cookie)));
+    let ended = match BrowserCookie::Session.read(&app.config, &headers) {
+        Some(cookie) => match app.store.remove(&SessionKey::of_cookie(cookie)).await {
+            Ok(ended) => ended,
+            // The cookie stays and nothing is journaled, so the person can
+            // sign out again once the store answers.
+            Err(StoreError::Unavailable) => return unavailable(),
+        },
+        None => None,
+    };
     let mut response = match ended {
         Some(session) => {
             let person = app
@@ -542,7 +580,9 @@ mod tests {
             Vec::new(),
             Instant::now() + Duration::from_secs(3600),
         );
-        let _ = fixture.store.insert(&key, session).expect("room");
+        let _ = crate::store::at_once(fixture.store.insert(&key, session))
+            .expect("store")
+            .expect("room");
         let cookie = format!("{}={cookie_value}", crate::config::SESSION_COOKIE);
         (fixture, cookie, key)
     }
@@ -583,6 +623,177 @@ mod tests {
         let me = read_me(&fixture.router, &cookie).await;
         assert_eq!(me["signIn"], "citizen");
         assert_eq!(fixture.store.reads() - before, 1);
+    }
+
+    /// The `record` of each `response` entry the journal holds.
+    fn responses(fixture: &Fixture) -> Vec<Value> {
+        fixture
+            .sink
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("journal JSON"))
+            .filter(|entry| entry["phase"] == "response")
+            .map(|entry| entry["record"].clone())
+            .collect()
+    }
+
+    fn delete_acting_for(cookie: &str) -> Request<Body> {
+        Request::delete("/session/acting-for")
+            .header(header::COOKIE, cookie)
+            .header("origin", "https://app.example")
+            .body(Body::empty())
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn sign_out_with_the_store_unavailable_keeps_the_cookie() {
+        let (fixture, cookie, _key) = signed_in_fixture(false);
+        let sign_out = || {
+            Request::post("/session/sign-out")
+                .header(header::COOKIE, &cookie)
+                .header("origin", "https://app.example")
+                .body(Body::empty())
+                .expect("request")
+        };
+        fixture.store.fail_next();
+        let refused = fixture
+            .router
+            .clone()
+            .oneshot(sign_out())
+            .await
+            .expect("response");
+        assert!(
+            refused.headers().get(header::SET_COOKIE).is_none(),
+            "the cookie stays, so the person can try again"
+        );
+        assert_eq!(
+            response_code(refused).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable".to_owned()
+            )
+        );
+        assert!(fixture.sink.text().is_empty(), "no sign-out entry");
+
+        // Once the store answers, the same cookie signs out.
+        assert_eq!(read_me(&fixture.router, &cookie).await["signIn"], "citizen");
+        let signed_out = fixture
+            .router
+            .clone()
+            .oneshot(sign_out())
+            .await
+            .expect("response");
+        assert_eq!(signed_out.status(), StatusCode::SEE_OTHER);
+        assert!(signed_out.headers().get(header::SET_COOKIE).is_some());
+        let entries = responses(&fixture);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0]["action"], "sign-out");
+    }
+
+    #[tokio::test]
+    async fn acting_for_set_that_lost_to_another_change_is_recorded_as_refused() {
+        let (fixture, cookie, key) = signed_in_fixture(true);
+        let other = ActingForContext {
+            register: BREG_REGISTER.to_owned(),
+            party: PARTY_TWO.to_owned(),
+        };
+        // Another change of this session, through another replica, stores
+        // its choice while this one writes its entry.
+        let (store, stored) = (fixture.store.clone(), other.clone());
+        fixture.sink.on_next_write(move || {
+            let outcome =
+                crate::store::at_once(store.set_acting_for(&key, None, stored)).expect("store");
+            assert_eq!(outcome, crate::store::ChoiceStored::Stored);
+            Ok(())
+        });
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(put_acting_for(&cookie, BREG_REGISTER, PARTY_ONE))
+            .await
+            .expect("response");
+        assert_eq!(
+            response_code(response).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable".to_owned()
+            )
+        );
+        let entries = responses(&fixture);
+        let [chosen, refused] = entries.as_slice() else {
+            panic!("an ok and a refused entry: {entries:?}");
+        };
+        assert_eq!(chosen["action"], "acting-for-set");
+        assert_eq!(chosen["outcome"], "ok");
+        assert_eq!(refused["action"], "acting-for-set");
+        assert_eq!(refused["outcome"], "refused");
+        assert_eq!(refused["reason"], "unavailable");
+        assert_eq!(
+            read_me(&fixture.router, &cookie).await["actingFor"],
+            json!({ "register": BREG_REGISTER, "party": PARTY_TWO })
+        );
+    }
+
+    #[tokio::test]
+    async fn acting_for_set_keeps_its_entry_when_the_store_fails_after_it() {
+        let (fixture, cookie, _key) = signed_in_fixture(true);
+        let store = fixture.store.clone();
+        fixture.sink.on_next_write(move || {
+            store.fail_next();
+            Ok(())
+        });
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(put_acting_for(&cookie, BREG_REGISTER, PARTY_ONE))
+            .await
+            .expect("response");
+        assert_eq!(
+            response_code(response).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable".to_owned()
+            )
+        );
+        let entries = responses(&fixture);
+        let [chosen] = entries.as_slice() else {
+            panic!("one entry: {entries:?}");
+        };
+        assert_eq!(chosen["action"], "acting-for-set");
+        assert_eq!(chosen["outcome"], "ok");
+    }
+
+    #[tokio::test]
+    async fn acting_for_clear_is_refused_when_the_store_fails() {
+        let (fixture, cookie, _key) = signed_in_fixture(true);
+        let chosen = fixture
+            .router
+            .clone()
+            .oneshot(put_acting_for(&cookie, BREG_REGISTER, PARTY_ONE))
+            .await
+            .expect("response");
+        assert_eq!(chosen.status(), StatusCode::NO_CONTENT);
+        let before = fixture.sink.text();
+        fixture.store.fail_every(true);
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(delete_acting_for(&cookie))
+            .await
+            .expect("response");
+        fixture.store.fail_every(false);
+        assert_eq!(
+            response_code(response).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable".to_owned()
+            )
+        );
+        assert_eq!(fixture.sink.text(), before, "no entry");
+        assert_eq!(
+            read_me(&fixture.router, &cookie).await["actingFor"],
+            json!({ "register": BREG_REGISTER, "party": PARTY_ONE })
+        );
     }
 
     #[tokio::test]

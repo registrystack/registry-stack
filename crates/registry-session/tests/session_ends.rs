@@ -36,11 +36,11 @@ async fn a_sign_in_nobody_returns_to_has_its_first_hops_token_revoked_when_it_is
     first_staff_hop(&harness).await;
     assert_eq!(harness.issuer.live_families(), 1);
 
-    harness.store.reap();
+    harness.store.reap().await;
     assert_eq!(harness.issuer.live_families(), 1, "not over yet");
 
     clock.advance(Duration::from_secs(601));
-    let (sign_ins, sessions) = harness.store.reap();
+    let (sign_ins, sessions) = harness.store.reap().await;
     assert_eq!((sign_ins, sessions), (1, 0));
     harness.issuer.wait_live_families(0).await;
 }
@@ -95,7 +95,7 @@ async fn a_cancelled_callback_does_not_drop_tokens_the_issuer_issued() {
     harness.issuer.release_codes();
 
     harness.issuer.wait_live_families(0).await;
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
 }
 
 #[tokio::test]
@@ -175,7 +175,7 @@ async fn sign_out_is_never_rate_limited_per_person() {
         .set_cookie(SESSION_COOKIE)
         .expect("cleared")
         .contains("Max-Age=0"));
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await.expect("store"), 0);
     harness.issuer.wait_live_families(0).await;
 }
 

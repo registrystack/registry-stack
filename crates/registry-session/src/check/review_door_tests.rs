@@ -133,12 +133,10 @@ async fn a_review_renewal_rereads_through_the_bearer_index() {
         let lines = AuditLines::default();
         let harness = Harness::with_functions(FIXTURE, &lines);
         let staff = harness.sign_in_short("staff", Duration::from_secs(10));
-        let key = SessionKey::of_cookie(&staff);
         let authorization = harness.bearer(&staff, CASEWORK);
         let authorization = authorization.to_str().expect("bearer");
         let access = harness
-            .store
-            .read(&key, false)
+            .view(&staff)
             .and_then(|view| view.access(CASEWORK))
             .expect("grant");
         harness.clock.advance(Duration::from_secs(6));
@@ -166,6 +164,8 @@ async fn a_review_renewal_rereads_through_the_bearer_index() {
                             access.expires_at,
                         ),
                     )
+                    .await
+                    .expect("store")
                     .expect("room");
             } else {
                 harness.clock.advance(Duration::from_secs(5));
@@ -241,17 +241,14 @@ async fn review_does_not_touch_the_session_and_sign_out_removes_its_bearer() {
             .code(),
         "session.expired"
     );
-    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.store.session_count().await, Ok(0));
     assert_eq!(indexed(&harness, &key, authorization), (false, false));
 
     let staff = harness.sign_in("staff");
     let key = SessionKey::of_cookie(&staff);
     let authorization = harness.bearer(&staff, CASEWORK);
     let authorization = authorization.to_str().expect("bearer");
-    assert!(harness
-        .store
-        .remove(&SessionKey::of_cookie(&staff))
-        .is_some());
+    assert!(harness.end(&staff).is_some());
     assert_eq!(indexed(&harness, &key, authorization), (false, false));
     assert_eq!(
         review(&harness, "GET", REGISTRY, authorization)
@@ -299,10 +296,8 @@ async fn a_casework_renewal_keeps_the_previous_bearer_only_until_its_expiry() {
 async fn a_bearer_held_by_two_live_sessions_is_refused() {
     let harness = Harness::with_functions(FIXTURE, &AuditLines::default());
     let staff = harness.sign_in("staff");
-    let key = SessionKey::of_cookie(&staff);
     let access = harness
-        .store
-        .read(&key, false)
+        .view(&staff)
         .and_then(|view| view.access(CASEWORK))
         .expect("grant");
     let other = SessionKey::of_cookie(&random_token().expect("cookie"));
@@ -325,6 +320,8 @@ async fn a_bearer_held_by_two_live_sessions_is_refused() {
                 access.expires_at,
             ),
         )
+        .await
+        .expect("store")
         .expect("room");
     let authorization = harness.bearer(&staff, CASEWORK);
     let authorization = authorization.to_str().expect("bearer");
@@ -334,7 +331,7 @@ async fn a_bearer_held_by_two_live_sessions_is_refused() {
             .code(),
         "session.refused"
     );
-    assert!(harness.store.remove(&other).is_some());
+    assert!(harness.store.remove(&other).await.expect("store").is_some());
     assert_eq!(
         review(&harness, "GET", REGISTRY, authorization)
             .await
@@ -349,8 +346,7 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
     let staff = harness.sign_in("staff");
     let key = SessionKey::of_cookie(&staff);
     let (issuer, subject) = harness
-        .store
-        .read(&key, false)
+        .view(&staff)
         .map(|view| (view.issuer, view.subject))
         .expect("person");
     let bearer = harness.bearer(&staff, CASEWORK);
@@ -370,6 +366,8 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
                     harness.store.now() + Duration::from_secs(300),
                 ),
             )
+            .await
+            .expect("store")
             .expect("room");
     }
     assert_eq!(
@@ -381,11 +379,7 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
     let staff = harness.sign_in_short("staff", Duration::from_secs(10));
     let bearer = harness.bearer(&staff, CASEWORK);
     let bearer = bearer.to_str().expect("bearer");
-    let refresh = harness
-        .store
-        .renewal_read(&SessionKey::of_cookie(&staff), PERSON)
-        .map(|read| read.refresh_token)
-        .expect("a source refresh token");
+    let refresh = harness.refresh_token(&staff, PERSON);
     harness
         .issuer
         .revoke("staff", &refresh)
@@ -400,10 +394,7 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
         review(&harness, "GET", REGISTRY, bearer).await.code(),
         "session.expired"
     );
-    assert!(harness
-        .store
-        .read(&SessionKey::of_cookie(&staff), false)
-        .is_none());
+    assert!(harness.view(&staff).is_none());
     assert_eq!(
         indexed(&harness, &SessionKey::of_cookie(&staff), bearer),
         (false, false)
