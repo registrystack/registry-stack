@@ -144,11 +144,17 @@ impl RuntimeKind {
 
     fn accepts_readiness(&self, status: reqwest::StatusCode) -> bool {
         match self {
+            // The probe carries no bearer token and asks for `/`. A mock that
+            // requires a token refuses it before routing. One that does not
+            // answers as its routes say, and a project may declare a route at
+            // `/`, so any answer but the token refusal and the busy answer
+            // shows the mock is serving.
             Self::SourceMock { authenticated, .. } => {
                 if *authenticated {
                     status == reqwest::StatusCode::UNAUTHORIZED
                 } else {
-                    status == reqwest::StatusCode::NOT_FOUND
+                    status != reqwest::StatusCode::UNAUTHORIZED
+                        && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
                 }
             }
             _ => status.is_success(),
@@ -10110,15 +10116,20 @@ mod tests {
             StatusCode::NO_CONTENT,
             StatusCode::UNAUTHORIZED,
             StatusCode::NOT_FOUND,
+            StatusCode::METHOD_NOT_ALLOWED,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::NOT_IMPLEMENTED,
             StatusCode::SERVICE_UNAVAILABLE,
         ] {
             assert_eq!(
                 mock(true).accepts_readiness(status),
                 status == StatusCode::UNAUTHORIZED
             );
+            // A mock with no bearer token may declare a route at `/`, so the
+            // probe can meet any answer of a served route, not only "no route".
             assert_eq!(
                 mock(false).accepts_readiness(status),
-                status == StatusCode::NOT_FOUND
+                status != StatusCode::UNAUTHORIZED && status != StatusCode::SERVICE_UNAVAILABLE
             );
             assert_eq!(
                 RuntimeKind::Product(Product::Evidence).accepts_readiness(status),
