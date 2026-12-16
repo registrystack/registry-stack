@@ -185,7 +185,8 @@ test('a product 401 keeps its validated problem and identifies the module', asyn
     detail: 'The bearer credential is missing, invalid, or expired. Sign in again.',
     traceId: '0123456789abcdef0123456789abcdef',
     type: 'https://id.registrystack.org/problems/registry-casework/authentication/refused',
-  }), { status: 401, headers: { 'content-type': 'application/problem+json' } }))
+  }), { status: 401, headers: { 'content-type': 'application/problem+json',
+    traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01' } }))
   await assert.rejects(make(Casework, { baseUrl, fetch }).call('describeCasework', {
     query: { accessProfile: 'fixture' },
   }), (error: unknown) => {
