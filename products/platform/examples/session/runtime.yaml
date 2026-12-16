@@ -33,6 +33,15 @@ signIns:
     scopes: [registry:read]
 session:
   absoluteLifetimeSeconds: 28800
+  store:
+    database:
+      runtimeUrlRef: secret:file/session-runtime-url
+      migrationUrlRef: secret:file/session-migration-url
+      caBundleRef: secret:file/session-database-ca
+    sealingKeys:
+      current:
+        version: 1
+        keyRef: secret:file/session-sealing-key
 audit:
   hashKeyRef: secret:env/SESSION_AUDIT_KEY
   path: /var/lib/session/audit.jsonl
