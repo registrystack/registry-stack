@@ -2518,6 +2518,7 @@ pub(crate) fn prepare_check(
     let mut projection = session_exchange::read(runtime)?;
     projection.check_without_runtime = runtime.is_none();
     let mut bindings = function_bindings(source, deployment, document)?;
+    projection.functions_not_checked = runtime.is_none() && bindings.has_signed_functions;
     projection.bind_keys(deployment, &mut bindings)?;
     // The offline check discards its render. Reuse a fixture's public half
     // to exercise the same validations without creating a private key.

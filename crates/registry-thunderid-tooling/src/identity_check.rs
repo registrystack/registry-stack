@@ -101,10 +101,10 @@ fn check_bytes(
         Err(refused) => return report_of(file, refused),
     };
     let mut report = document.warnings();
-    if !facts.is_empty()
+    let exchange_not_checked = !facts.is_empty()
         && session_runtime.is_none()
-        && !deployment.session_exchange_clients.is_empty()
-    {
+        && !deployment.session_exchange_clients.is_empty();
+    if exchange_not_checked {
         report.push(document.diagnostic_at_value(
             Severity::Warning,
             "identity.session.runtime-not-checked",
@@ -146,6 +146,22 @@ fn check_bytes(
             return report;
         }
     };
+    // One warning for the one missing file: the exchange warning above
+    // already names it.
+    if !facts.is_empty() && projection.functions_not_checked && !exchange_not_checked {
+        let mut warning = Diagnostic::warning(
+            "identity.session.runtime-not-checked",
+            "/functions",
+            "the call context verifiers of the products the service's functions reach were not checked against a Session runtime file",
+            "Pass --session-runtime-config FILE to check them.",
+        );
+        warning.source = Some(Source {
+            file: service_label.clone(),
+            line: None,
+            column: None,
+        });
+        report.push(warning);
+    }
     if facts.is_empty() {
         let service = match registry_platform_config::service_roles::decode_role_document(
             service.label,

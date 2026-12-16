@@ -236,6 +236,10 @@ fn registers() -> Registers {
 
 impl Registers {
     fn run(&self) -> Result<Generated, ToolingError> {
+        self.run_with_runtime(Some(&self.runtime))
+    }
+
+    fn run_with_runtime(&self, runtime: Option<&str>) -> Result<Generated, ToolingError> {
         let facts: Vec<_> = self
             .facts
             .iter()
@@ -263,9 +267,9 @@ impl Registers {
             facts: &facts,
             public_jwks: &public_jwks,
         };
-        let runtime = Some(Source {
+        let runtime = runtime.map(|runtime| Source {
             label: "session-runtime.yaml",
-            bytes: self.runtime.as_bytes(),
+            bytes: runtime.as_bytes(),
         });
         if self.enforce_exchange_grants {
             generate_with_session_runtime_enforcement(&inputs, runtime, true)
@@ -544,6 +548,424 @@ fn a_scope_free_exchange_audience_counts_toward_the_server_limit_without_a_runti
             }
         }
     }
+}
+
+/// The runtime's functions: `signed`, then a public function that reaches
+/// vehicles.
+fn with_functions(case: &mut Registers, signed: Value) {
+    let mut runtime = parse(&case.runtime);
+    runtime["functions"] = json!({"entries": [
+        signed,
+        {
+            "id": "lookup",
+            "callers": {"public": {}},
+            "asService": {
+                "role": "lookup",
+                "products": [{"product": "vehicles", "module": "vehicles"}]
+            }
+        }
+    ]});
+    case.runtime = runtime.to_string();
+}
+
+fn with_call_context(case: &mut Registers, name: &'static str, member: Value) {
+    let mut facts = parse(&case.facts[name]);
+    facts["callContext"] = member;
+    case.facts.insert(name, facts.to_string());
+}
+
+fn refusal_report(result: Result<Generated, ToolingError>) -> registry_platform_yaml::Report {
+    match result {
+        Err(ToolingError::FileRefused { report, .. }) => *report,
+        Ok(_) => panic!("expected a refusal"),
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+}
+
+#[test]
+fn every_product_a_signed_function_reaches_states_a_call_context_verifier() {
+    let mut case = registers();
+    with_functions(
+        &mut case,
+        json!({
+            "id": "apply",
+            "callers": {"page": {"signIns": ["citizen"]}},
+            "asCaller": [{"product": "farmers", "module": "farmers"}],
+            "asService": {
+                "role": "farm-reader",
+                "products": [{"product": "land", "module": "land"}]
+            }
+        }),
+    );
+    // Only the public function reaches vehicles, whose facts state no verifier.
+    with_call_context(&mut case, "farmers", json!({"issuerKeys": "compared-clean"}));
+    let report = refusal_report(case.run());
+    let [missing] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(
+        missing.code,
+        "identity.session.call-context-verifier-missing"
+    );
+    assert_eq!(missing.path, "/functions/entries/0/asService/products/0");
+    assert!(missing.message.contains("land"), "{}", missing.message);
+    assert_eq!(
+        missing.source.as_ref().unwrap().file,
+        "session-runtime.yaml"
+    );
+
+    // Keys fetched at run time, or unreadable where the facts were written,
+    // were not compared. That is no finding.
+    with_call_context(&mut case, "land", json!({"issuerKeys": "not-compared"}));
+    case.run().unwrap();
+
+    // A product reached as the caller is judged the same way.
+    case.facts
+        .insert("farmers", fixture("registers/facts-farmers.yaml"));
+    let report = refusal_report(case.run());
+    let [missing] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(
+        missing.code,
+        "identity.session.call-context-verifier-missing"
+    );
+    assert_eq!(missing.path, "/functions/entries/0/asCaller/0");
+    assert!(missing.message.contains("farmers"), "{}", missing.message);
+}
+
+#[test]
+fn a_reused_call_context_key_is_refused_once_with_its_product_issuer_entry_and_key() {
+    let mut case = registers();
+    with_functions(
+        &mut case,
+        json!({
+            "id": "apply",
+            "callers": {"page": {"signIns": ["citizen"]}},
+            "asCaller": [{"product": "vehicles", "module": "vehicles"}],
+            "asService": {
+                "role": "farm-reader",
+                "products": [{"product": "vehicles", "module": "vehicles"}]
+            }
+        }),
+    );
+    with_call_context(
+        &mut case,
+        "vehicles",
+        json!({"issuerKeys": "reused", "issuerId": "vehicle-office", "kid": "context-2026"}),
+    );
+    let report = refusal_report(case.run());
+    let [reused] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(reused.code, "identity.session.call-context-key-reused");
+    assert_eq!(reused.path, "/functions/entries/0/asCaller/0");
+    for named in ["vehicles", "vehicle-office", "context-2026"] {
+        assert!(reused.message.contains(named), "{}", reused.message);
+    }
+    assert!(
+        reused
+            .suggested_action
+            .contains("call context key of its own"),
+        "{}",
+        reused.suggested_action
+    );
+
+    with_call_context(
+        &mut case,
+        "vehicles",
+        json!({"issuerKeys": "reused", "issuerId": "vehicle-office"}),
+    );
+    let report = refusal_report(case.run());
+    let [reused] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(reused.code, "identity.session.call-context-key-reused");
+    assert!(reused.message.contains("vehicle-office"), "{}", reused.message);
+}
+
+#[test]
+fn a_destination_in_the_shared_person_audience_resolves_to_its_own_product() {
+    let person = "urn:registry:person";
+    let mut case = registers();
+    let mut deployment = parse(&case.deployment);
+    deployment
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionExchangeClients");
+    deployment["personAudience"] = json!(person);
+    deployment["audiences"]["farmers"] = json!(person);
+    case.deployment = deployment.to_string();
+    let mut runtime = parse(&case.runtime);
+    runtime["signIns"] = json!({"staff": {"clientId": "staff-portal"}});
+    runtime["personAudience"] = json!(person);
+    runtime["modules"][0]["audience"] = json!("person");
+    runtime["modules"].as_array_mut().unwrap().push(json!({
+        "id": "records",
+        "product": "documents",
+        "prefix": "/api/records/",
+        "audience": "person"
+    }));
+    case.runtime = runtime.to_string();
+    with_functions(
+        &mut case,
+        json!({
+            "id": "apply",
+            "callers": {"page": {"signIns": ["staff"]}},
+            "asCaller": [{"product": "records", "module": "records"}]
+        }),
+    );
+    let mut farmers = parse(&case.facts["farmers"]);
+    farmers["audience"] = json!(person);
+    case.facts.insert("farmers", farmers.to_string());
+    let mut documents = parse(&case.facts["land"]);
+    documents["product"] = json!("documents");
+    documents["audience"] = json!(person);
+    documents["allowedClients"] = json!(["farm-office"]);
+    documents["accessProfiles"] = json!([{"id": "reader", "scopes": ["documents:read"]}]);
+    case.facts.insert("documents", documents.to_string());
+
+    // The register in the person audience states a verifier, the reached
+    // documents instance does not.
+    with_call_context(&mut case, "farmers", json!({"issuerKeys": "compared-clean"}));
+    let report = refusal_report(case.run());
+    let [missing] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(
+        missing.code,
+        "identity.session.call-context-verifier-missing"
+    );
+    assert_eq!(missing.path, "/functions/entries/0/asCaller/0");
+    assert!(missing.message.contains("documents"), "{}", missing.message);
+
+    case.facts.insert("farmers", farmers.to_string());
+    with_call_context(&mut case, "documents", json!({"issuerKeys": "compared-clean"}));
+    case.run().unwrap();
+}
+
+/// A native staff page function reaches the documents module `records` as the
+/// caller. No facts document states documents in that module's audience.
+fn a_reach_no_facts_describe() -> Registers {
+    let mut case = registers();
+    let mut deployment = parse(&case.deployment);
+    deployment
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionExchangeClients");
+    case.deployment = deployment.to_string();
+    let mut service = parse(&case.service);
+    service["functions"] = json!({"apply": {"callers": {"page": {}}, "asCaller": ["records"]}});
+    case.service = service.to_string();
+    let mut runtime = parse(&case.runtime);
+    runtime["signIns"] = json!({"staff": {"clientId": "staff-portal"}});
+    runtime["modules"].as_array_mut().unwrap().push(json!({
+        "id": "records",
+        "product": "documents",
+        "prefix": "/api/records/",
+        "audience": "urn:documents:records",
+        "signIns": ["staff"]
+    }));
+    case.runtime = runtime.to_string();
+    with_functions(
+        &mut case,
+        json!({
+            "id": "apply",
+            "callers": {"page": {"signIns": ["staff"]}},
+            "asCaller": [{"product": "records", "module": "records"}]
+        }),
+    );
+    case
+}
+
+fn assert_missing_facts_named(report: &registry_platform_yaml::Report) {
+    let [missing] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(missing.severity, Severity::Error);
+    assert_eq!(
+        missing.code,
+        "identity.session.call-context-verifier-missing"
+    );
+    assert_eq!(missing.path, "/functions/entries/0/asCaller/0");
+    assert!(missing.message.contains("records"), "{}", missing.message);
+    assert!(
+        missing.suggested_action.contains("documents"),
+        "{}",
+        missing.suggested_action
+    );
+    assert!(
+        missing.suggested_action.contains("identity facts"),
+        "{}",
+        missing.suggested_action
+    );
+}
+
+#[test]
+fn generation_names_the_module_of_a_reach_no_facts_describe() {
+    assert_missing_facts_named(&refusal_report(a_reach_no_facts_describe().run()));
+}
+
+#[test]
+fn the_check_names_the_module_of_a_reach_no_facts_describe() {
+    let case = a_reach_no_facts_describe();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("keys")).unwrap();
+    let key = "keys/farm-office.jwks.json";
+    fs::write(root.join(key), fixture(&format!("registers/{key}"))).unwrap();
+    let mut facts = Vec::new();
+    for (name, text) in &case.facts {
+        let path = root.join(format!("{name}.yaml"));
+        fs::write(&path, text).unwrap();
+        facts.push(path);
+    }
+    for (name, text) in [
+        ("deployment.yaml", &case.deployment),
+        ("service.yaml", &case.service),
+        ("session-runtime.yaml", &case.runtime),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+    }
+    let check = crate::identity_check::check_file_with_session_runtime(
+        &root.join("deployment.yaml"),
+        &facts,
+        Some(&root.join("session-runtime.yaml")),
+    );
+    assert_missing_facts_named(&check.report);
+}
+
+#[test]
+fn generation_without_a_runtime_judges_no_call_context() {
+    let mut case = registers();
+    let mut service = parse(&case.service);
+    service["functions"] = json!({"apply": {"callers": {"page": {}}, "asCaller": ["farmers"]}});
+    case.service = service.to_string();
+    // The existing refusal of an unpaired exchange client is the only finding.
+    assert_eq!(
+        refusal_codes(case.run_with_runtime(None)),
+        ["identity.session.exchange-grant-unused"]
+    );
+    let mut deployment = parse(&case.deployment);
+    deployment
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionExchangeClients");
+    case.deployment = deployment.to_string();
+    case.run_with_runtime(None).unwrap();
+}
+
+#[test]
+fn the_check_names_the_unchecked_runtime_once_for_a_deployment_whose_functions_sign() {
+    let case = registers();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("keys")).unwrap();
+    let key = "keys/farm-office.jwks.json";
+    fs::write(root.join(key), fixture(&format!("registers/{key}"))).unwrap();
+    let facts: Vec<PathBuf> = case
+        .facts
+        .iter()
+        .map(|(name, text)| {
+            let path = root.join(format!("{name}.yaml"));
+            fs::write(&path, text).unwrap();
+            path
+        })
+        .collect();
+    let path = root.join("deployment.yaml");
+    let service_path = root.join("service.yaml");
+    let check = |service: &Value, deployment: &Value, facts: &[PathBuf], runtime: Option<&Path>| {
+        fs::write(&service_path, service.to_string()).unwrap();
+        fs::write(&path, deployment.to_string()).unwrap();
+        crate::identity_check::check_file_with_session_runtime(&path, facts, runtime).report
+    };
+    let with_exchange = parse(&case.deployment);
+    let mut without_exchange = with_exchange.clone();
+    without_exchange
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionExchangeClients");
+    let mut service = parse(&case.service);
+
+    // No function and no exchange client: nothing went unchecked.
+    let report = check(&service, &without_exchange, &facts, None);
+    assert!(report.is_empty(), "{report}");
+
+    service["functions"] = json!({"apply": {"callers": {"page": {}}, "asCaller": ["farmers"]}});
+    let report = check(&service, &without_exchange, &facts, None);
+    let [warning] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(warning.code, "identity.session.runtime-not-checked");
+    assert_eq!(warning.path, "/functions");
+    assert_eq!(
+        warning.source.as_ref().unwrap().file,
+        service_path.display().to_string()
+    );
+    assert_eq!(
+        warning.suggested_action,
+        "Pass --session-runtime-config FILE to check them."
+    );
+
+    // With exchange clients as well, the exchange warning stands alone.
+    let report = check(&service, &with_exchange, &facts, None);
+    let [warning] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(warning.code, "identity.session.runtime-not-checked");
+    assert_eq!(warning.path, "/sessionExchangeClients");
+    assert_eq!(
+        warning.message,
+        "the Session exchange clients were not checked against a Session runtime file"
+    );
+
+    // Without facts nothing would be checked against a runtime.
+    let report = check(&service, &without_exchange, &[], None);
+    assert_eq!(report.warning_count(), 0, "{report}");
+
+    // With the runtime file, the check judges each reached product instead.
+    let mut runtime = parse(&case.runtime);
+    runtime["signIns"] = json!({"staff": {"clientId": "staff-portal"}});
+    runtime["functions"] = json!({"entries": [{
+        "id": "apply",
+        "callers": {"page": {"signIns": ["staff"]}},
+        "asCaller": [{"product": "farmers", "module": "farmers"}]
+    }]});
+    let session = root.join("session-runtime.yaml");
+    fs::write(&session, runtime.to_string()).unwrap();
+    let report = check(&service, &without_exchange, &facts, Some(&session));
+    let [missing] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(
+        missing.code,
+        "identity.session.call-context-verifier-missing"
+    );
+    assert_eq!(missing.path, "/functions/entries/0/asCaller/0");
+
+    // A deployment whose only function is public signs no call context.
+    service["functions"] = json!({"lookup": {
+        "callers": {"public": {}},
+        "asService": {"role": "lookup", "products": ["vehicles"]}
+    }});
+    service["roles"]["lookup"] = json!({
+        "actorKind": "service", "accessProfiles": {"breg": ["reader"]}
+    });
+    service["service"] = json!({"publicService": "registers"});
+    service["products"] = json!({"breg": {"projects": {"vehicles": {"path": "registry"}}}});
+    let report = check(&service, &without_exchange, &facts, None);
+    // The binding passed: the one error is generation's own, for the
+    // repeated register an asService role cannot select.
+    assert_eq!(
+        report
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>(),
+        ["identity.deployment.function-product-facts-required"],
+        "{report}"
+    );
 }
 
 #[test]

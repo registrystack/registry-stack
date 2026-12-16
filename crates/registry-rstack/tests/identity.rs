@@ -53,6 +53,71 @@ fi
 }
 
 #[test]
+fn identity_generation_reports_a_host_refusal_as_one_json_error() {
+    let workspace = Workspace::new();
+    let host = workspace.stub("bregctl", VERSION);
+    let service = workspace.path("deployment/service.yaml");
+    let mut declared = fs::read_to_string(&service).unwrap();
+    declared.push_str("\nservice: {publicService: permits, manifest: manifest.yaml}\nfunctions:\n  nightly: {callers: {machine: {}}}\n");
+    fs::write(service, declared).unwrap();
+    let deployment = workspace.deployment();
+    let mut declared = fs::read_to_string(&deployment).unwrap();
+    declared.push_str("\npublicOrigin: https://service.example.test\n");
+    fs::write(&deployment, declared).unwrap();
+    let stub = fs::read_to_string(&host).unwrap();
+    for (exit, class) in [(1, "domain"), (2, "usage"), (3, "operational")] {
+        let mut script = stub.clone();
+        script.insert_str(
+            script.find("set -euo pipefail\n").unwrap() + "set -euo pipefail\n".len(),
+            &format!(
+                r#"
+if [[ "$1" == rstack-dev ]]; then
+    printf '%s\n' 'function identity host refused the fixture' >&2
+    exit {exit}
+fi
+"#
+            ),
+        );
+        fs::write(&host, script).unwrap();
+        let output = workspace.path("generated");
+        let run = workspace.rstack(
+            &[
+                "--format",
+                "json",
+                "identity",
+                "generate",
+                "thunderid",
+                "--deployment",
+                deployment.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+                "--breg-project",
+                "project-dir",
+                "--breg-runtime-config",
+                workspace.path("breg-runtime.yaml").to_str().unwrap(),
+            ],
+            Some(&host),
+        );
+        assert_eq!(run.status.code(), Some(exit), "{}", text(&run.stderr));
+        assert_eq!(run.stderr, b"function identity host refused the fixture\n");
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {:?}", text(&run.stdout)));
+        assert_eq!(
+            report,
+            serde_json::json!({
+                "schema_version": "registry.rstack.error.v1",
+                "status": "refused",
+                "error": {
+                    "class": class,
+                    "message": "the function identity host refused; its message is on stderr",
+                },
+            })
+        );
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn identity_generation_passes_the_breg_facts_revision_to_the_key_host() {
     let workspace = Workspace::new();
     let host = workspace.stub("bregctl", VERSION);

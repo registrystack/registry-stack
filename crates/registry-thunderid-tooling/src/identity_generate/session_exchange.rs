@@ -52,6 +52,41 @@ struct Runtime {
 struct Functions {
     #[serde(default)]
     service_identities: Vec<registry_platform_config::session_functions::ServiceIdentity>,
+    #[serde(default)]
+    entries: Vec<Function>,
+    #[serde(flatten)]
+    _other: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Function {
+    #[serde(default)]
+    as_caller: Vec<Reach>,
+    as_service: Option<ServiceReach>,
+    #[serde(default)]
+    callers: Callers,
+    #[serde(flatten)]
+    _other: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Default, Deserialize)]
+struct Callers {
+    public: Option<serde::de::IgnoredAny>,
+    #[serde(flatten)]
+    _other: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct ServiceReach {
+    products: Vec<Reach>,
+    #[serde(flatten)]
+    _other: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct Reach {
+    module: String,
     #[serde(flatten)]
     _other: BTreeMap<String, serde::de::IgnoredAny>,
 }
@@ -93,6 +128,8 @@ struct ProductTokens {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Module {
+    id: Option<String>,
+    product: Option<String>,
     audience: String,
     sign_ins: Option<UniqueList<LocalId>>,
     source_reads: Option<SourceReads>,
@@ -128,14 +165,27 @@ pub(super) struct Exchange {
     lifetime_seconds: u32,
 }
 
+/// A product a function that is not public reaches, by the kind and audience
+/// of the module it reaches it through. Session signs a call context for it.
+pub(super) struct Destination {
+    pointer: String,
+    module: String,
+    product: String,
+    audience: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Projection {
     pub(super) exchanges: Vec<Exchange>,
+    destinations: Vec<Destination>,
     pub(super) issuer: Option<String>,
     session_document: Option<Document>,
     pub(super) runtime_digest: Option<String>,
     // Only the offline check can defer pairing. Generation always requires it.
     pub(super) check_without_runtime: bool,
+    /// The offline check has no runtime, and the service declares a function
+    /// that is not public, so the products it reaches were not judged.
+    pub(crate) functions_not_checked: bool,
 }
 
 fn invalid(code: &'static str, message: &'static str, kind: &str) -> ToolingError {
@@ -326,6 +376,50 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
             lifetime_seconds: lifetime_seconds.min(3600),
         });
     }
+    // Session refuses a reach whose module is absent, has no product, or
+    // uses the person audience without declaring it; this check skips one.
+    for (index, function) in runtime
+        .functions
+        .iter()
+        .flat_map(|functions| functions.entries.iter())
+        .enumerate()
+        .filter(|(_, function)| function.callers.public.is_none())
+    {
+        let reaches = function
+            .as_caller
+            .iter()
+            .enumerate()
+            .map(|(position, reach)| (format!("asCaller/{position}"), reach))
+            .chain(function.as_service.iter().flat_map(|service| {
+                service
+                    .products
+                    .iter()
+                    .enumerate()
+                    .map(|(position, reach)| (format!("asService/products/{position}"), reach))
+            }));
+        for (at, reach) in reaches {
+            let Some(module) = runtime
+                .modules
+                .iter()
+                .find(|module| module.id.as_ref() == Some(&reach.module))
+            else {
+                continue;
+            };
+            let audience = if module.audience == "person" {
+                runtime.person_audience.as_ref()
+            } else {
+                Some(&module.audience)
+            };
+            if let (Some(product), Some(audience)) = (&module.product, audience) {
+                result.destinations.push(Destination {
+                    pointer: format!("/functions/entries/{index}/{at}"),
+                    module: reach.module.clone(),
+                    product: product.clone(),
+                    audience: audience.clone(),
+                });
+            }
+        }
+    }
     result.issuer = Some(runtime.issuer.id);
     result.session_document = Some(document);
     result.runtime_digest = Some(digest_of(source.bytes));
@@ -408,6 +502,60 @@ impl Projection {
                     .push(Diagnostic::error(code, pointer, message, action));
             }
         };
+
+        // Each product instance a signed function reaches verifies the call
+        // context under keys of its own, judged once at its first reach.
+        // Keys its facts writer did not compare are no finding. An instance no
+        // facts document states has no verifier either, named by its module.
+        let mut judged = BTreeSet::new();
+        for destination in &self.destinations {
+            if !judged.insert((&destination.product, &destination.audience)) {
+                continue;
+            }
+            let Some((reference, product)) = facts.products.iter().find(|(_, product)| {
+                product.product == destination.product && product.audience == destination.audience
+            }) else {
+                session_error(
+                    findings,
+                    &destination.pointer,
+                    "identity.session.call-context-verifier-missing",
+                    &format!(
+                        "the function reaches module {}, whose product no identity facts document states in its audience",
+                        destination.module
+                    ),
+                    &format!(
+                        "Supply the identity facts of the {} product at {}.",
+                        destination.product, destination.audience
+                    ),
+                );
+                continue;
+            };
+            match &product.call_context {
+                None => session_error(
+                    findings,
+                    &destination.pointer,
+                    "identity.session.call-context-verifier-missing",
+                    &format!(
+                        "the function reaches {reference}, whose identity facts state no call context verifier"
+                    ),
+                    "Configure authentication.callContext in the product, then regenerate its identity facts.",
+                ),
+                Some(facts_file::CallContextFacts::Reused { issuer_id, kid }) => session_error(
+                    findings,
+                    &destination.pointer,
+                    "identity.session.call-context-key-reused",
+                    &format!(
+                        "the function reaches {reference}, whose issuer entry {issuer_id} holds {}",
+                        kid.as_ref().map_or_else(
+                            || "a call context key".to_owned(),
+                            |kid| format!("the call context key {kid}")
+                        )
+                    ),
+                    "Give Session a call context key of its own, then regenerate the product's identity facts.",
+                ),
+                Some(facts_file::CallContextFacts::ComparedClean {} | facts_file::CallContextFacts::NotCompared {}) => {}
+            }
+        }
 
         // Step 1: Pairing. Every external kind matches one deployment entry,
         // and every deployment entry matches one external kind.

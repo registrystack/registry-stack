@@ -77,6 +77,29 @@
   with `identity.session.exchange-grant-unused`. The check reports the warning
   `identity.session.runtime-not-checked` instead.
 
+- BREAKING: With `--session-runtime-config FILE`,
+  `rstack identity generate thunderid` and `rstack identity check` judge the
+  call context verifier of each product instance that a function without
+  `callers.public` reaches through `asCaller` or `asService.products`.
+  Product facts writers now
+  record `callContext`, so regenerate facts written by an earlier release.
+  Facts without `callContext` are refused with
+  `identity.session.call-context-verifier-missing`: configure
+  `authentication.callContext` in the product, then regenerate its facts.
+  A reached module whose product and audience no facts file states is
+  refused with the same code, naming the module: supply that product's
+  facts. Facts with `issuerKeys: reused` are refused with
+  `identity.session.call-context-key-reused`: give Session a call context
+  key of its own, then regenerate the product's facts. The facts writer
+  compares keys by thumbprint and records only the result. It reads only
+  key files it can reach where it runs, so you mount nothing new. Keys
+  fetched at run time and key files it cannot read are not compared, and
+  that is no finding. With `--facts` alone and no Session exchange clients,
+  `rstack identity check` reports `identity.session.runtime-not-checked`
+  once at `/functions` in `service.yaml` when a function without
+  `callers.public` exists. See
+  [the identity configuration guide](../../docs/site/src/content/docs/operate/advanced/generate-identity-configuration.mdx#how-the-inputs-fit-together).
+
 ## 0.59.0
 
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to

@@ -26,6 +26,9 @@ pub struct ProductFacts {
     pub access_profiles: BTreeMap<String, AccessProfile>,
     /// The claims this product reads, with their types.
     pub claims: BTreeMap<String, ClaimType>,
+    /// The product's call context verifier and how its keys compare with
+    /// the access-token issuer keys. `None`: it verifies no call context.
+    pub call_context: Option<CallContextFacts>,
 }
 
 /// The facts of every product in one deployment.
@@ -265,6 +268,7 @@ pub fn merge_with_audiences(
                     .map(|profile| (profile.id.clone(), profile))
                     .collect(),
                 claims: facts.claims,
+                call_context: facts.call_context,
             },
         );
     }
