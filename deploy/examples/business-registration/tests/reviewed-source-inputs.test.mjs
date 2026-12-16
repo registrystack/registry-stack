@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   allowedGatewayRegistryRoutes, functionHostRoutes, gatewayRegistrySocket, socketRoutes,
 } from './function-host-routes.mjs'
-import { sessionStoreFindings } from './session-store-inputs.mjs'
+import { sessionStoreBlockFindings, sessionStoreFindings } from './session-store-inputs.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const service = fileURLToPath(new URL('../../../../products/breg/acceptance/reviewed-evidence-journey', import.meta.url))
@@ -36,6 +36,7 @@ test('reviewed-source inputs send human BReg reads only through the review door'
     assert.equal(statSync(join(root, path)).mode & 0o777, 0o600, path)
   }
   assert.deepEqual(sessionStoreFindings(root), [])
+  assert.deepEqual(sessionStoreBlockFindings(yaml('session.yaml')), [])
   // The issuer keeps only public keys; BReg and Casework each hold their own
   // machine client's private key.
   for (const [id, holder] of [['registry-producer', 'breg/admin/secrets/producer-jwk'],

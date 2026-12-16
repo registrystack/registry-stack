@@ -22,7 +22,7 @@ import {
 import { staffTokensToFunctionHost } from './routes.mjs'
 import { registrarOnly } from './claim-config.mjs'
 import { businessStreamNames } from './service-bundle.mjs'
-import { sessionStoreFindings } from './session-store-inputs.mjs'
+import { sessionStoreBlockFindings, sessionStoreFindings } from './session-store-inputs.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const preview = fileURLToPath(new URL('../../../../products/platform/examples/service-previews/business-registration/',
@@ -139,12 +139,14 @@ test('each reference run stages fresh Session database inputs for the shared ini
   skip: !yamlModule,
 }, async t => {
   const seen = []
+  const blocks = []
   for (const [profile, options] of [
     ['breg'], ['breg', { claim: true }], ['coordinator'], ['casework'], ['casework', { chartReview: true }],
   ]) {
     const root = inputRoot(t, profile)
-    await stage(t, profile, { ...options, root })
+    const read = await stage(t, profile, { ...options, root })
     assert.deepEqual(sessionStoreFindings(root), [], profile)
+    blocks.push([[profile, ...Object.keys(options ?? {})].join(' '), sessionStoreBlockFindings(read('session.yaml'))])
     for (const path of ['session/secrets/sealing-key', 'postgres/session-migration-password',
       'postgres/session-runtime-password']) {
       const value = readFileSync(join(root, path))
@@ -152,6 +154,8 @@ test('each reference run stages fresh Session database inputs for the shared ini
       seen.push(value)
     }
   }
+  // Every staged runtime file at once, the chart's included, so one profile hides no other.
+  assert.deepEqual(Object.fromEntries(blocks), Object.fromEntries(blocks.map(([profile]) => [profile, []])))
 })
 
 test('the claim run gives BReg a verifier for the Session call-context key', { skip: !yamlModule }, async t => {
