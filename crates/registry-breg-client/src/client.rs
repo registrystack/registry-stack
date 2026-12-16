@@ -228,6 +228,7 @@ impl BaseRegistryClient {
         Self {
             config: self.config.clone(),
             transport,
+            caller: self.caller.clone(),
         }
     }
 
